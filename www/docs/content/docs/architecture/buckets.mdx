@@ -30,6 +30,7 @@ sequenceDiagram
 
 1. The writer asks the leader, which checks the bucket's access and picks the holders.
    The writer is the controller that took the request, or a sandbox's worker.
+   The answer has a [voucher](#who-may-ask-a-holder) for the next steps.
 2. The writer sends the bytes to the first holder.
 3. It asks the other holders to hold the blob.
    Each one copies it from the first, and answers within 5 seconds whether it has all of it.
@@ -65,6 +66,16 @@ All parts are on the same holders, and the first holder joins them into one blob
 The reader asks the leader for the object's row, which names the blob and its holders.
 It asks the holders that have the blob, starting with the ones that the leader heard from last.
 If one fails, it asks the next.
+
+### Who may ask a holder
+
+A holder serves another host only with a voucher from the leader.
+It says which project and which blob or upload it is for, whether for reading or writing, and which hosts may use it.
+Knowing a blob's digest isn't enough.
+
+A voucher is valid for an hour, and a holder checks it when a request starts.
+An upload that takes longer gets a new one on the way.
+So does a download, unless the object was deleted or replaced since it began: then it fails after an hour.
 
 The controllers reach holders through the worker beside them.
 A controller started with `--no-worker` has none, so it refuses requests for the bytes of objects.

@@ -60,8 +60,8 @@ sudo capsid cluster init --endpoint 10.0.0.10:7000
 
 <Callout type="warn">
 
-You can't change `--endpoint` later.
-With `127.0.0.1:7000`, no other host can ever join this one.
+`capsid cluster init` can't change `--endpoint` later.
+With `127.0.0.1:7000`, no other host can join this one until you [rebuild the cluster](/docs/reference/cli/clusters#capsid-cluster-rebuild) with another address.
 
 </Callout>
 
@@ -133,11 +133,11 @@ sudo capsid route rm api
 ```
 
 The API's address stays in the cluster, so the daemon keeps serving there even without `--api-listen`.
-To close it for other machines, move it to the loopback address:
+To close it, remove the address from the cluster, and install without the flag:
 
 ```sh
-sudo capsid install --api-listen 127.0.0.1:7443
-sudo capsid cluster init --endpoint 10.0.0.10:7000
+sudo capsid cluster init --endpoint 10.0.0.10:7000 --no-api
+sudo capsid install
 ```
 
 ## Next

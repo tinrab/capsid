@@ -551,6 +551,11 @@ test-worker-loss *args:
 test-cluster-snapshots *args:
     {{ python }} scripts/test_cluster_snapshots.py "$@"
 
+# Lose controllers, certificates, and hosts, and bring the cluster back.
+[positional-arguments]
+test-recovery *args:
+    {{ python }} scripts/test_recovery.py "$@"
+
 # Qualify durable grouped jobs through two control-only workers and real VMs.
 [positional-arguments]
 test-job-groups *args:

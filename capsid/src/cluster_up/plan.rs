@@ -31,6 +31,8 @@ named_enum! {
         Install = "install",
         Restart = "restart",
         Start = "start",
+        // Sets the labels and taints that the leader keeps of it.
+        Mark = "mark",
     }
 }
 
@@ -44,6 +46,7 @@ impl Action {
             Self::Install => "install",
             Self::Restart => "change the service and restart it",
             Self::Start => "start",
+            Self::Mark => "set its labels and taints",
         }
     }
 }
@@ -77,6 +80,7 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
     let setup = Setup {
         role: host.role,
         worker: host.worker,
+        seal_file: !controller || file.seal_file,
         api_listen: controller.then(|| host.api_endpoint()),
         ssh_listen: host.ssh_listen,
         ingress: (!controller).then(|| host.ingress_endpoint()),
@@ -84,8 +88,6 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
             listen,
             acme: file.acme.is_some(),
         }),
-        labels: host.labels.clone(),
-        taints: host.taints.clone(),
         args: host.args.clone(),
     };
     setup
@@ -181,13 +183,14 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             ));
         } else if probe.has_controller_state
             && probe.joined.is_none()
+            && !probe.replaced
             && (exists || Some(&host.name) != starter)
         {
             problem(
                 "it already runs a Capsid of its own, which can't join a cluster; remove that with `capsid uninstall --purge --yes` there"
                     .to_owned(),
             );
-        } else if probe.joined.is_some() {
+        } else if probe.joined.is_some() || probe.replaced {
             match cluster {
                 None => problem(
                     "it belongs to a cluster that none of the file's controllers is in".to_owned(),

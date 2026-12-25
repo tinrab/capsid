@@ -127,8 +127,6 @@ class Lab:
                 "worker",
                 "--state-dir",
                 owner.root,
-                "--label",
-                "pool=jobs",
                 "--control-only",
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -143,7 +141,9 @@ class Lab:
         self.session.initialize_cluster(f"{self.network.controller}:{control}")
         for index, owner in enumerate(self.workers):
             grant = self.root / f"worker-{index}-grant.json"
-            self.session.command("cluster", "token", "--output", grant)
+            self.session.command(
+                *("cluster", "token", "--label", "pool=jobs", "--output", grant)
+            )
             owner.node = json.loads(
                 self.network.workers[index].run(
                     self.session.capsid,

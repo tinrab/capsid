@@ -9,12 +9,12 @@ use rusqlite::params;
 
 use crate::{
     Registry,
-    certificates::{DELETE_MEMBER_CERTIFICATES, Receipt, insert_certificate},
+    certificates::{Receipt, insert_certificate, retire_certificates},
     ensure_capacity,
 };
 
 const LIVE_NODE_ROLE: &str =
-    "SELECT role FROM nodes WHERE id = ?1 AND revoked = 0 AND role <> 'controller'";
+    "SELECT role FROM nodes WHERE id = ?1 AND revoked_at IS NULL AND role <> 'controller'";
 
 const RECOVERY_BY_REQUEST: &str =
     "SELECT node, csr_sha256, record FROM credential_recoveries WHERE request = ?1";
@@ -41,6 +41,7 @@ impl Registry {
             return Err(Error::invalid("invalid credential recovery request"));
         }
 
+        let (ca, ttl) = (self.certificate_authority()?, self.certificate_ttl());
         let tx = self.connection.write()?;
         let role: Role = records::value(&tx, LIVE_NODE_ROLE, [request.node])?
             .ok_or_else(|| Error::denied("recovery requires an existing nonrevoked node"))?;
@@ -80,8 +81,7 @@ impl Registry {
             MAX_RECOVERIES,
             "credential recovery history capacity is full",
         )?;
-        let certificate =
-            capsid_identity::sign(&self.identity, request.node, role, &request.csr, now)?;
+        let certificate = ca.sign(request.node, role, &request.csr, now, ttl)?;
         let record = records::encode(&certificate)?;
         records::execute(
             &tx,
@@ -89,7 +89,7 @@ impl Registry {
             params![request.request_id, request.node, csr_sha256, record],
         )?;
         // Preserve sessions and their generation fence, but retire every previous credential.
-        records::execute(&tx, DELETE_MEMBER_CERTIFICATES, params![request.node, role])?;
+        retire_certificates(&tx, request.node, role, now)?;
         insert_certificate(
             &tx,
             &certificate,

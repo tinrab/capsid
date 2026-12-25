@@ -2,11 +2,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{Extension, Router, extract::ConnectInfo};
 use capsid_client::Stream;
-use capsid_core::{ErrorReport, diagnostic};
-use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, net::Acceptor};
-use capsid_identity::Identity;
-use capsid_model::time::UnixMillis;
+use capsid_error::Result;
+use capsid_host::net::Acceptor;
+use capsid_identity::Signatory;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -24,8 +22,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
-const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
 pub(crate) struct Listener {
     listener: TcpListener,
 
@@ -33,8 +29,8 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
-    pub(crate) async fn bind(address: SocketAddr, identity: &Identity) -> Result<Self> {
-        let config = capsid_identity::api_server(identity, UnixMillis::now())?;
+    pub(crate) async fn bind(address: SocketAddr, controller: Arc<Signatory>) -> Result<Self> {
+        let config = capsid_identity::api_server(controller)?;
         Ok(Self {
             listener: TcpListener::bind(address).await?,
             tls: TlsAcceptor::from(Arc::new(config)),
@@ -104,20 +100,4 @@ pub(crate) async fn serve_connection(
 
     // A client that drops mid-request is routine; nothing reports it.
     let _ = serving.await;
-}
-
-// Waits until this node holds the controller identity that signs the API
-// certificate, which happens when it initializes or joins a cluster.
-pub(crate) async fn identity(root: &StateRoot) -> Identity {
-    loop {
-        match Identity::load_if_present(root) {
-            Ok(Some(identity)) => return identity,
-            Ok(None) => {}
-            Err(error) => {
-                diagnostic::warning!("network API identity: {}", Error::from(error).report());
-            }
-        }
-
-        time::sleep(IDENTITY_POLL_INTERVAL).await;
-    }
 }

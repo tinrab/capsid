@@ -1040,17 +1040,14 @@ def single(report, args):
 
 def cluster(report, args):
     # Their own workers take no functions.
-    controllers = Controllers(
-        report, args.capsid, args.assets, daemon_args=("--taint", HOST_TAINT)
-    )
+    controllers = Controllers(report, args.capsid, args.assets, taints=[HOST_TAINT])
     first = controllers.up()
     workers = Cluster(report, first, 2, cpus=None)
     options = {
-        "labels": ["pool=functions"],
         "ingress": False,
         "arguments": ["--guest-assets", args.assets, "--control-only"],
     }
-    nodes = set(workers.up(**options))
+    nodes = set(workers.up(labels=["pool=functions"], **options))
     report.defer(controllers.remove_everything)
     credentials = controllers.credentials("functions", report.root / "credentials.json")
     anywhere = first.with_credentials(credentials)

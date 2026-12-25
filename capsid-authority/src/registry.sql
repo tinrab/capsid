@@ -1,7 +1,10 @@
 CREATE TABLE IF NOT EXISTS cluster_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     cluster TEXT NOT NULL,
-    ca TEXT NOT NULL
+    ca TEXT NOT NULL,
+    -- The CA's key, plain until the cluster has a keyring.
+    key BLOB NOT NULL,
+    sealed INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS enrollment_tokens (
     sha256 TEXT PRIMARY KEY,
@@ -9,27 +12,38 @@ CREATE TABLE IF NOT EXISTS enrollment_tokens (
     expires_at INTEGER NOT NULL,
     node TEXT,
     csr_sha256 TEXT,
-    certificate TEXT
+    certificate TEXT,
+    -- The labels and taints of the host that joins.
+    marks TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT NOT NULL,
     role TEXT NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0,
+    -- Certificates that were signed before this are not taken in again.
+    certified_after INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER,
     forgotten INTEGER NOT NULL DEFAULT 0,
+    -- It joined after the state that this cluster was restored from.
+    adopted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(id, role)
 );
+CREATE TABLE IF NOT EXISTS node_marks (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS certificates (
     sha256 TEXT PRIMARY KEY,
     node TEXT NOT NULL,
     role TEXT NOT NULL,
-    receipt TEXT UNIQUE NOT NULL,
-    csr_sha256 TEXT NOT NULL,
+    -- Of the request it answered; a certificate that was taken in has none.
+    receipt TEXT UNIQUE,
+    csr_sha256 TEXT,
     expires_at INTEGER NOT NULL,
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS controller_epoch (
     id INTEGER PRIMARY KEY CHECK(id = 1),
-    generation INTEGER NOT NULL CHECK(generation >= 0)
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    -- When the state was last restored or rebuilt. A certificate that was signed
+    -- before then may be of a node that this registry never saw.
+    restored_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS worker_sessions (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS credential_recoveries (

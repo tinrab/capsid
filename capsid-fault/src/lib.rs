@@ -208,6 +208,19 @@ pub fn restart_delay(root: &StateRoot, normal: Duration) -> Duration {
     }
 }
 
+// How long something lasts, from the milliseconds that a suite wrote to the file
+// `name` so that it needn't wait for the normal time.
+pub fn lifetime(root: &StateRoot, name: &str, normal: Duration) -> Duration {
+    if !ENABLED {
+        return normal;
+    }
+
+    fs::read_to_string(root.fault(name))
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .map_or(normal, Duration::from_millis)
+}
+
 // The time this controller stamps its records with, off by the milliseconds in
 // `clock_offset_ms`, so that one machine can stand in for several.
 pub fn wall_clock(root: &StateRoot) -> UnixMillis {

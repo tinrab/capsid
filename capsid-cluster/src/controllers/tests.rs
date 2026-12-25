@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
+use capsid_cluster_protocol::TokenRequest;
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
@@ -18,7 +19,7 @@ use capsid_store::{
 use tokio::time;
 
 use super::*;
-use crate::Service;
+use crate::{Service, testing};
 
 fn address() -> Result<SocketAddr> {
     Ok(free_address()?)
@@ -82,7 +83,7 @@ impl Controller {
 }
 
 async fn first() -> Result<Controller> {
-    let controller = Controller::start(tempfile::tempdir()?)?;
+    let controller = Controller::start(testing::state_directory()?)?;
     controller
         .service()?
         .initialize(
@@ -95,10 +96,21 @@ async fn first() -> Result<Controller> {
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader.service()?.token(Role::Controller, 600_000).await?;
-    let root = tempfile::tempdir()?;
+    let grant = leader
+        .service()?
+        .token(TokenRequest::new(Role::Controller, 600_000))
+        .await?;
+    let root = testing::state_directory()?;
     let node = NodeId::new();
-    join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
+    join_cluster(
+        &StateRoot::new(root.path()),
+        &grant,
+        node,
+        address()?,
+        None,
+        false,
+    )
+    .await?;
     let controller = Controller::start(root)?;
     controller.service()?.start(node).await?;
     Ok(controller)
@@ -314,6 +326,94 @@ async fn test_a_controller_whose_host_runs_instances_takes_another_controller() 
     a.store_mut()?
         .create_instance(new_instance(RequestId::new(), spec("after")))?;
     wait(|| Ok(b.store()?.list_instances().is_ok_and(|all| all.len() == 2))).await?;
+    for controller in [&mut a, &mut b] {
+        controller.stop().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_only_the_leader_takes_in_a_certificate() -> Result {
+    let mut a = first().await?;
+    let mut b = join(&a).await?;
+    let signer = Arc::new(identity(&a)?);
+    let now = UnixMillis::now();
+    let mut leader = Registry::open(&a.store()?.authority(), Arc::clone(&signer))?;
+    let worker = testing::enroll(&mut leader, Role::Worker, now)?.member.node;
+    let ca = leader.certificate_authority()?;
+    let unseen = testing::unseen(&ca, worker, Role::Worker, now)?;
+    let der = testing::der(&unseen)?;
+
+    let authority = b.store()?.authority();
+    wait(|| Ok(Registry::open_existing(&authority, Arc::clone(&signer))?.is_some())).await?;
+    let mut follower = Registry::open(&authority, signer)?;
+    assert!(follower.take_in(&der, now).is_err());
+    leader.take_in(&der, now)?;
+    let digest = &unseen.member.certificate_sha256;
+    wait(|| Ok(follower.authorize(digest, now, Role::Worker).is_ok())).await?;
+    drop((leader, follower, authority));
+    for controller in [&mut a, &mut b] {
+        controller.stop().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Result {
+    let mut a = first().await?;
+    create(a.store_mut()?)?;
+    let mut b = join(&a).await?;
+    wait(|| Ok(b.store()?.find_ledger("tasks").is_ok())).await?;
+    a.stop().await;
+    b.stop().await;
+
+    let root = StateRoot::new(b.root.path());
+    let node = identity(&b)?.node;
+    let kept = succession::survivor(&root)?;
+    let rebuilt = succession::rebuild(&root, succession::Options::default())?;
+    assert_eq!(rebuilt.node, node);
+    assert_eq!(rebuilt.index, kept.last);
+    assert_eq!(rebuilt.lost, [identity(&a)?.node]);
+    let mut b = Controller::start(b.root)?;
+    b.service()?.start(node).await?;
+    wait(|| Ok(b.store()?.authority().leadership().is_leader())).await?;
+    assert!(b.store()?.find_ledger("tasks").is_ok());
+
+    // The other one meets the new era, which ends it.
+    let host = identity(&a)?.node;
+    let mut a = Controller::start(a.root)?;
+    a.service()?.start(host).await?;
+    let authority = a.store()?.authority();
+    time::timeout(Duration::from_secs(15), authority.replaced()).await?;
+    drop(authority);
+    a.stop().await;
+    let directory = a.root;
+    let root = StateRoot::new(directory.path());
+
+    let grant = b
+        .service()?
+        .token(TokenRequest::new(Role::Controller, 600_000))
+        .await?;
+    let refused = join_cluster(&root, &grant, host, address()?, None, false).await;
+    assert!(refused.is_err());
+    let own = address()?;
+    let joined = join_cluster(&root, &grant, host, own, None, true).await?;
+    assert!(joined.replaced.is_some());
+    let mut a = Controller::start(directory)?;
+    a.service()?.start(host).await?;
+    wait(|| Ok(a.store()?.find_ledger("tasks").is_ok())).await?;
+
+    // The same credential again would take the log away from a voter.
+    wait(|| {
+        b.store()?.promote_controllers()?;
+        Ok(b.store()?.controllers().voters.len() == 2)
+    })
+    .await?;
+    let root = StateRoot::new(a.root.path());
+    let Err(refused) = join_cluster(&root, &grant, host, own, None, true).await else {
+        return Err("a voter joined again".into());
+    };
+    assert!(refused.to_string().contains("already"));
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

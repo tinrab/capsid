@@ -839,7 +839,8 @@ impl ControllerStore {
         match (&instance, durable.instance) {
             (Some(current), previous) if previous != Some(current.id) => {
                 durable.instance = Some(current.id);
-                durable.generation += 1;
+                // Past those that the replicas saw before a restore, too.
+                durable.generation = durable.generation.max(class.last_generation) + 1;
             }
             (None, Some(_)) => durable.instance = None,
             _ => {}
@@ -1536,6 +1537,7 @@ pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> 
                 .spec
                 .has_shards()
                 .then(|| durable::shard_of(&durable.key, class.spec.shard_count())),
+            clients: shards::clients(connection, &class)?,
             limits: projects::terms(connection, durable.project)?.durable_limits(),
         });
     }

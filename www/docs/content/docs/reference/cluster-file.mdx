@@ -38,16 +38,19 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 
 ## The cluster
 
-| Field              | Default       | Range            | Meaning                                                                |
-| ------------------ | ------------- | ---------------- | ---------------------------------------------------------------------- |
-| `name`             | required      | a name           | Names the cluster in the output, and your context for it               |
-| `api.host`         | none          | a host name      | The host name of the [route to the API](/docs/reference/route#the-api) |
-| `acme.email`       | required      | an email address | Where the CA can write to you about the certificates                   |
-| `acme.agree_terms` | required      | `true`           | Says that you agree to the CA's terms of service                       |
-| `acme.directory`   | Let's Encrypt | an `https` URL   | The directory of the ACME CA                                           |
+| Field              | Default       | Range            | Meaning                                                                                                      |
+| ------------------ | ------------- | ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `name`             | required      | a name           | Names the cluster in the output, and your context for it                                                     |
+| `seal_file`        | `true`        | `true`, `false`  | Whether the controllers open the keyring with a [seal file](/docs/concepts/secrets-and-identity#the-keyring) |
+| `api.host`         | none          | a host name      | The host name of the [route to the API](/docs/reference/route#the-api)                                       |
+| `acme.email`       | required      | an email address | Where the CA can write to you about the certificates                                                         |
+| `acme.agree_terms` | required      | `true`           | Says that you agree to the CA's terms of service                                                             |
+| `acme.directory`   | Let's Encrypt | an `https` URL   | The directory of the ACME CA                                                                                 |
 
 **Rules**
 
+- With `seal_file = false`, only [key shares](/docs/guides/unlock-with-key-shares) open the keyring.
+  `cluster up` then neither makes a seal file nor copies one between the controllers.
 - `[api]` and `[acme]` are optional, and each needs a host with `edge = true`.
   `acme.email` and `acme.agree_terms` are required in `[acme]`.
 - Without `[api]`, your context uses the controllers' own addresses.
@@ -90,27 +93,28 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 
 `args` can't have a flag that Capsid writes itself:
 
-| Flags                                                      | Instead                                    |
-| ---------------------------------------------------------- | ------------------------------------------ |
-| `--label`, `--taint`                                       | `labels`, `taints`                         |
-| `--edge`, `--edge-acme`                                    | `edge` and `edge_listen`, and `[acme]`     |
-| `--api-listen`, `--ingress-endpoint`, `--ssh-listen`       | `api_port`, `ingress_port`, `ssh_listen`   |
-| `--no-worker`                                              | `worker = false`                           |
-| `--state-dir`, `--guest-assets`, `--seal-file`, `--socket` | None; `cluster up` needs the paths it sets |
+| Flags                                                | Instead                                    |
+| ---------------------------------------------------- | ------------------------------------------ |
+| `--edge`, `--edge-acme`                              | `edge` and `edge_listen`, and `[acme]`     |
+| `--api-listen`, `--ingress-endpoint`, `--ssh-listen` | `api_port`, `ingress_port`, `ssh_listen`   |
+| `--no-worker`                                        | `worker = false`                           |
+| `--seal-file`                                        | `seal_file`                                |
+| `--state-dir`, `--guest-assets`, `--socket`          | None; `cluster up` needs the paths it sets |
 
 ## What `cluster up` does
 
 `capsid cluster up FILE --plan` prints the actions for each host and changes nothing.
 
-| Action                            | When                                                                                 |
-| --------------------------------- | ------------------------------------------------------------------------------------ |
-| copy the release                  | The host doesn't have this version in `/opt/capsid/releases`                         |
-| install                           | The host isn't in the cluster, or its daemon is stopped and its service has changed  |
-| start the cluster                 | The host is the file's first controller, and none of the controllers is in a cluster |
-| join the cluster                  | The host isn't in the cluster, and isn't the one that starts it                      |
-| change the service and restart it | The host's part of the file has changed, or someone changed its service              |
-| start                             | Only the host's daemon is stopped                                                    |
-| upgrade                           | The host runs another release, and you use `--upgrade`                               |
+| Action                            | When                                                                                                                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| copy the release                  | The host doesn't have this version in `/opt/capsid/releases`                                                                                                                                                                          |
+| install                           | The host isn't in the cluster, or its daemon is stopped and its service has changed                                                                                                                                                   |
+| start the cluster                 | The host is the file's first controller, and none of the controllers is in a cluster                                                                                                                                                  |
+| join the cluster                  | The host isn't in the cluster, and isn't the one that starts it; or it has a controller that a [restored or rebuilt](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) cluster replaced, whose worker keeps everything |
+| change the service and restart it | The host's part of the file has changed, or someone changed its service                                                                                                                                                               |
+| set its labels and taints         | The leader has others for the host than the file; nothing restarts                                                                                                                                                                    |
+| start                             | Only the host's daemon is stopped                                                                                                                                                                                                     |
+| upgrade                           | The host runs another release, and you use `--upgrade`                                                                                                                                                                                |
 
 **Rules**
 

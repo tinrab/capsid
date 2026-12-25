@@ -15,8 +15,8 @@ The sections go from small parts to large ones.
 | A worker's host          | Other workers; some of its work moves there          | Bring it back, or forget it                        |
 | An edge                  | Replicas, and the other edges                        | Bring it back                                      |
 | One of three controllers | Everything; another one leads after 3 to 4 seconds   | Bring it back, or replace it                       |
-| Most controllers         | Instances, private calls, and routes, but no changes | Bring them back, or restore a snapshot             |
-| All controllers          | The same                                             | The same                                           |
+| Most controllers         | Instances, private calls, and routes, but no changes | Bring them back, or rebuild from one               |
+| All controllers          | The same                                             | Bring them back, or restore a snapshot             |
 
 ## Your program, or its supervisor
 
@@ -35,19 +35,19 @@ An instance with `unless_stopped` starts again, and one with `on_failure` doesn'
 Instances keep running, because their supervisors are separate processes.
 Several other things are part of the daemon, or of `capsid worker`, and stop with it:
 
-| Part of the host                           | While the daemon is away                                                                                                          |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Instances and their network rules          | Keep running                                                                                                                      |
-| Ports from `capsid run -p`                 | Stay open; those of a sleeping sandbox close, since the worker holds them                                                         |
-| Ports of a service                         | Stay open if the daemon runs as root; otherwise they close. Replicas on other workers get no new connections after 1 to 5 minutes |
-| `exec`, copies, and port forwards          | End                                                                                                                               |
-| The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates                                               |
-| Storage of durables                        | Can't load or commit                                                                                                              |
-| Private calls to and from the host         | End, and new ones fail                                                                                                            |
-| Connections through an egress policy       | End within about 3 seconds, and new ones fail                                                                                     |
-| Shared workspaces                          | Can't be read or written                                                                                                          |
-| An edge on the host                        | Stops serving                                                                                                                     |
-| A sandbox with `--standby always`          | Is [paused](#leases) after 20 seconds, and resumes when the daemon is back                                                        |
+| Part of the host                           | While the daemon is away                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------- |
+| Instances and their network rules          | Keep running                                                                        |
+| Ports from `capsid run -p`                 | Stay open; those of a sleeping sandbox close, since the worker holds them           |
+| Ports of a service                         | Stay open if the daemon runs as root; otherwise they close                          |
+| `exec`, copies, and port forwards          | End                                                                                 |
+| The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates |
+| Storage of durables                        | Can't load or commit                                                                |
+| Private calls to and from the host         | End, and new ones fail                                                              |
+| Connections through an egress policy       | End within about 3 seconds, and new ones fail                                       |
+| Shared workspaces                          | Can't be read or written                                                            |
+| An edge on the host                        | Stops serving                                                                       |
+| A sandbox with `--standby always`          | Is [paused](#leases) after 20 seconds, and resumes when the daemon is back          |
 
 When the daemon starts, it reads its records, finds its supervisors, and continues.
 
@@ -208,7 +208,7 @@ It makes no difference to the workers whether one controller of three is left or
 | Deploys, scaling, wakes, moves       | Stop; nothing new starts                                                                                     |
 | Private calls                        | Work between running replicas; a call that has to wake something waits for a minute and fails                |
 | Routes at an edge                    | Work for running replicas; calls of functions and the route to the API fail                                  |
-| Proxies                              | Keep open connections, and forward new ones for 1 to 5 minutes more                                          |
+| Proxies                              | Forward connections to the replicas they know                                                                |
 | Ports that a controller publishes    | Close on a controller that still runs but can't reach a majority                                             |
 | Connections through an egress policy | End within about 3 seconds, and new ones are refused, since each needs the leader's permission               |
 | The guest API                        | Refuses what needs the leader: child sandboxes, functions, buckets, KMS keys, and certificates               |
@@ -219,22 +219,45 @@ It makes no difference to the workers whether one controller of three is left or
 
 Nobody can open a new command, copy, or port forward either.
 
-A proxy, or the process that holds a service's ports, connects to a replica on another worker with a certificate that only a controller can issue, and that's valid for 5 minutes.
-An edge and a private call use the worker's own certificate, which is valid for a day.
+Edges, proxies, private calls, and the process that holds a service's ports connect to a replica with their host's own certificate, which is valid for a day.
+The replica's worker decides from its own table whether to let them in, so none of them needs a controller for a new connection.
 
 All of this resumes with the next leader.
 Connections through an egress policy can take up to 30 seconds more, since the gateway asks less often the longer it gets no answer.
 
 Don't leave it like this for more than an hour.
-Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and they stop working without a valid one.
-A host renews its certificate an hour before the end, so the first ones can expire after an hour, and the last ones after a day.
-Their VMs keep running, but you then have to [recover](/docs/guides/recover-a-cluster) each of these hosts by hand.
+Workers and proxies need a controller to renew their [certificates](/docs/architecture/cluster-network#certificates-that-expire-in-a-day), and the first ones can expire after an hour.
+Other hosts then refuse such a worker, but its VMs keep running.
 
-If enough controllers come back in time, everything continues without you.
-If they don't, restore a [snapshot](/docs/guides/back-up-the-controllers) into a new controller.
-On another host, that also needs the [`worker.db`](/docs/guides/back-up-the-controllers#restore-on-another-host) of the controller that made it.
-Workers whose certificate is older than the snapshot connect to it, and it learns from them what's running.
-The others you [bring back](/docs/guides/recover-a-cluster#bring-back-a-worker) by hand, because the new controller doesn't know their certificates.
+### Continue with one controller
+
+If enough controllers come back, everything continues without you.
+If they don't, one controller can take over the cluster alone, in one of two ways:
+
+|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-the-controllers) |
+| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------- |
+| Starts from           | The disk of a controller that's left                                  | A snapshot, with the seal file or shares        |
+| Where                 | On that controller                                                    | On any host                                     |
+| What you lose         | Changes of the last moments that never reached this controller        | Every change since the snapshot                 |
+| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                            |
+
+After both, the workers connect automatically and tell the controller what they run.
+What only the controller has is lost, as after `capsid cluster forget`, and what only the worker has is stopped.
+
+- An instance that started again after the snapshot keeps running as it is now.
+- A volume that was created after the snapshot isn't in the cluster.
+  Its files stay on its worker, in case you restore a later snapshot.
+- An instance that moved to another worker after the snapshot is lost.
+- A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
+- A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and one whose labels or taints changed has the old ones again.
+- API tokens, sessions, and hosts that were revoked after the snapshot are valid again.
+  `--revoke` names the hosts that mustn't come back.
+
+The old controllers can't disturb the cluster.
+Each rebuild or restore begins another [era](/docs/architecture/replication#when-most-controllers-are-gone), which every message from a controller carries.
+Workers refuse a controller of an older era, and an older controller that meets a newer one stops for good.
+Its host can [join again](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) with what runs there.
+Two groups that can't reach each other don't find out, so stop the old controllers first.
 
 Take snapshots regularly, and keep the seal file somewhere else.
 Without it, the secrets in a snapshot can't be opened.

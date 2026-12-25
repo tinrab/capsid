@@ -1,5 +1,4 @@
 use std::{
-    net::IpAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -7,99 +6,20 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{
-    Broker, Destination, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*,
-};
-use capsid_cluster_protocol::{Binding, relay::Plan};
+use capsid_attachment::{Broker, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
+use capsid_cluster_protocol::relay::Plan;
 use capsid_core::{Category, testing::Result};
-use capsid_error::{self as error, Error};
+use capsid_error as error;
 use capsid_host::net::{read_frame, write_frame};
-use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
-use capsid_membership::testing::origin;
 use capsid_model::{
-    AttemptId, ClusterId, InstanceId, NodeId, TicketId,
-    cluster::{Role, WorkerSession},
-    logs::LogStream,
-    time::UnixMillis,
-    versions,
+    AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream, time::UnixMillis,
 };
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
-use rustls::pki_types;
 use tokio::{io, time};
 use uuid::Uuid;
 
 use crate::testing::{Cluster, tag};
-
-#[tokio::test]
-async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let fixture = Fixture::create()?;
-    let broker = Arc::new(Broker::default());
-    let delegation = fixture.delegate(&broker, Box::new(()))?;
-    let server = capsid_identity::server(&fixture.cluster.identity, UnixMillis::now())?;
-    let client = capsid_identity::client(
-        &fixture.cluster.identity.info,
-        Some(delegation.issued.credentials()),
-    )?;
-    let (client_socket, server_socket) = io::duplex(32 * 1024);
-    let serving = async {
-        let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
-            .accept(server_socket)
-            .await?;
-        let certificate = stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(|chain| chain.first())
-            .ok_or_else(|| Error::internal("TLS client certificate missing"))?;
-        for (node, role, allowed) in [
-            (fixture.plan.proxy, Role::Proxy, true),
-            (NodeId::new(), Role::Proxy, false),
-            (fixture.plan.proxy, Role::Worker, false),
-        ] {
-            let origin = origin(Binding {
-                version: versions::CLUSTER_PROTOCOL,
-                cluster: fixture.cluster.identity.info.id,
-                node,
-                role,
-                peer: capsid_p2p::PeerId::random(),
-                certificate_sha256: PeerDigest::of(b"a"),
-                expires_at: UnixMillis::now() + Duration::from_secs(60),
-                generation: 1,
-                revoked: false,
-            });
-            let result = DirectGrant::read_from(Some(&origin), certificate.as_ref());
-            if allowed {
-                result?;
-            } else {
-                assert_eq!(
-                    result.err().map(|error| error.category()),
-                    Some(Category::PermissionDenied)
-                );
-            }
-        }
-        stream.write_u8(1).await?;
-        Ok::<_, Error>(())
-    };
-    let connecting = async {
-        let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
-            .connect(
-                pki_types::ServerName::IpAddress(IpAddr::from([127, 0, 0, 1]).into()),
-                client_socket,
-            )
-            .await?;
-        assert_eq!(stream.read_u8().await?, 1);
-        Ok::<_, Error>(())
-    };
-    let (served, connected) = time::timeout(Duration::from_secs(5), async {
-        tokio::join!(serving, connecting)
-    })
-    .await?;
-    connected?;
-    served?;
-    Ok(())
-}
 
 struct Fixture {
     cluster: Cluster,
@@ -140,7 +60,8 @@ impl Fixture {
 
     fn delegate_holding(&self, broker: &Arc<Broker>, held: Held) -> error::Result<Delegation> {
         broker.delegate(
-            &self.cluster.identity,
+            self.cluster.identity.info.clone(),
+            &self.cluster.authority.signatory(),
             self.plan.clone(),
             Target {
                 project: capsid_model::ProjectId::DEFAULT,
@@ -157,7 +78,6 @@ impl Fixture {
     }
 
     fn request(&self, value: &Delegation) -> Result<DirectRequest> {
-        let leaf = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
         Ok(DirectRequest {
             session: WorkerSession {
                 cluster: self.cluster.identity.info.id,
@@ -165,8 +85,7 @@ impl Fixture {
                 agent: tag(1)?,
                 controller_epoch: self.plan.epoch,
             },
-            ticket: value.ticket.id,
-            certificate_sha256: PeerDigest::of(leaf.as_ref()),
+            ticket: value.open()?.ticket.id,
             action: Action::Claim,
         })
     }
@@ -181,51 +100,34 @@ impl Drop for Scope {
 }
 
 #[tokio::test]
-async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticket_action_and_proxy_without_server_authority()
--> Result {
+async fn test_a_delegation_names_its_ticket_and_only_its_own_cluster_takes_it() -> Result {
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let value = fixture.delegate(&broker, Box::new(()))?;
-    value.validate()?;
-    let bytes = serde_json::to_vec(&value)?;
-    for field in [
-        "cluster", "node", "instance", "attempt", "ticket", "action", "proxy",
-    ] {
-        let mut changed: Delegation = serde_json::from_slice(&bytes)?;
-        let Destination::Attempt(target) = &mut changed.ticket.target else {
-            return Err("a delegation names an attempt".into());
-        };
-        match field {
-            "cluster" => changed.cluster.id = ClusterId::new(),
-            "node" => target.node = NodeId::new(),
-            "instance" => target.instance = InstanceId::new(),
-            "attempt" => target.attempt = AttemptId::new(),
-            "ticket" => changed.ticket.id = TicketId::new(),
-            "action" => {
-                changed.ticket.operation = Operation::Attach {
-                    exec_id: Uuid::new_v4().to_string(),
-                    offset: 20,
-                }
-            }
-            "proxy" => changed.proxy = NodeId::new(),
-            _ => unreachable!(),
-        }
-        assert!(changed.validate().is_err(), "changed {field} accepted");
-    }
-    let der = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
-    let cert = capsid_identity::inspect(der.as_ref())?;
-    assert!(cert.client_auth && !cert.server_auth);
-    let ordinary = capsid_identity::sign(
-        &fixture.cluster.identity,
-        NodeId::new(),
-        Role::Worker,
-        &SigningRequest::generate()?.csr,
-        UnixMillis::now(),
-    )?;
+    let attachment = value.open()?;
+    assert_eq!(attachment.proxy, fixture.plan.proxy);
+    assert_eq!(attachment.ticket.target.node(), fixture.plan.worker);
     assert!(
-        DirectGrant::read(capsid_identity::certificates(&ordinary.certificate)?[0].as_ref())
-            .is_err()
+        broker
+            .direct_target(&fixture.request(&value)?)
+            .is_ok_and(|(target, ..)| target.node() == fixture.plan.worker)
     );
+
+    let at = |time| {
+        value
+            .voucher
+            .open::<DirectAttachment>(&value.cluster, None, time)
+    };
+    at(UnixMillis::now())?;
+    assert!(at(UnixMillis::now() + Duration::from_mins(1)).is_err());
+
+    let bytes = serde_json::to_vec(&value)?;
+    let mut elsewhere: Delegation = serde_json::from_slice(&bytes)?;
+    elsewhere.cluster = Cluster::create()?.identity.info;
+    assert!(elsewhere.open().is_err());
+    let mut later: Delegation = serde_json::from_slice(&bytes)?;
+    later.version += 1;
+    assert!(later.open().is_err());
     broker.shutdown().await;
     Ok(())
 }
@@ -250,10 +152,6 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     request.action = Action::Check;
     assert!(broker.direct_apply(&request, true).is_err());
     request.action = Action::Claim;
-    let certificate = request.certificate_sha256.clone();
-    request.certificate_sha256 = PeerDigest::of(b"another certificate");
-    assert!(broker.direct_apply(&request, true).is_err());
-    request.certificate_sha256 = certificate;
     let node = request.session.node;
     request.session.node = NodeId::new();
     assert!(broker.direct_apply(&request, true).is_err());
@@ -283,7 +181,7 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     assert_eq!(usage["delegated_streams"], 1);
     assert_eq!(usage["controller_streams"], 0);
     let cancel = broker
-        .ticket_cancel(value.ticket.id)
+        .ticket_cancel(request.ticket)
         .ok_or("missing ticket")?;
     request.action = Action::Close;
     assert!(!slot.load(Ordering::Acquire));
@@ -296,12 +194,12 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
         "completion must not truncate queued TLS data"
     );
     let deadline = broker
-        .ticket_deadline(value.ticket.id)
+        .ticket_deadline(request.ticket)
         .ok_or("missing draining ticket")?;
     broker.direct_apply(&request, true)?;
     assert_eq!(
         broker
-            .ticket_deadline(value.ticket.id)
+            .ticket_deadline(request.ticket)
             .ok_or("missing draining ticket")?,
         deadline
     );
@@ -322,13 +220,10 @@ async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let expired = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?;
-    assert!(broker.expire_ticket(value.ticket.id), "missing ticket");
-    assert!(
-        broker
-            .direct_apply(&fixture.request(&value)?, true)
-            .is_err()
-    );
+    let request =
+        fixture.request(&fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?)?;
+    assert!(broker.expire_ticket(request.ticket), "missing ticket");
+    assert!(broker.direct_apply(&request, true).is_err());
     time::timeout(Duration::from_secs(2), async {
         while !expired.load(Ordering::Acquire) {
             time::sleep(Duration::from_millis(10)).await;

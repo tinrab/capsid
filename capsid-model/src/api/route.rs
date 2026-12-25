@@ -364,6 +364,7 @@ routes! {
         CLUSTER_CONTROLLER_REMOVE, cluster_controller_remove = "/v1/cluster/controllers/{member}/remove" (member);
         CLUSTER_ADDRESS, cluster_address = "/v1/cluster/addresses/{name}" (name);
         CLUSTER_ADDRESS_REMOVE, cluster_address_remove = "/v1/cluster/addresses/{name}/remove" (name);
+        CLUSTER_NODE_MARKS, cluster_node_marks = "/v1/cluster/nodes/{node}/marks" (node);
         CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
         CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
         CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);

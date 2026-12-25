@@ -1,3 +1,4 @@
+mod adoption;
 pub(crate) mod departures;
 
 use std::{
@@ -57,7 +58,7 @@ const LIST_REFERENCED_IMAGES: &str = "
     UNION
     SELECT image FROM image_names";
 
-const LIST_INSTANCES_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
+const LIST_INSTANCE_IDS_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments (instance, record) VALUES (?1, ?2)
@@ -92,8 +93,8 @@ struct Channel {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<Command>,
 
-    // Set by a restore: the next poll takes the worker's receipt as accepted,
-    // since the worker may have accepted commands after the snapshot.
+    // Set by a restore, since the worker may have accepted commands after the
+    // snapshot: the leader sends it nothing until it took in what the worker has.
     #[serde(default, skip_serializing_if = "is_default")]
     adopt: bool,
 
@@ -105,11 +106,6 @@ struct Channel {
     // Those instances, which the worker stops.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     strays: BTreeSet<InstanceId>,
-
-    // The worker reports an instance only when it changes, so after a
-    // restore the next poll asks it to report every one again.
-    #[serde(default, skip_serializing_if = "is_default")]
-    resend: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,19 +232,6 @@ fn put_assignment(connection: &Connection, id: InstanceId, assignment: &Assignme
     Ok(())
 }
 
-// Takes a worker's accepted sequence as the base of its assignments and
-// clears their fingerprints, so each instance gets a new command after it.
-fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
-    for id in records::values::<InstanceId>(connection, LIST_INSTANCES_ON_WORKER, [node])? {
-        if let Some(mut entry) = assignment(connection, id)? {
-            entry.command = entry.command.max(accepted);
-            entry.fingerprint.clear();
-            put_assignment(connection, id, &entry)?;
-        }
-    }
-    departures::adopt(connection, node, accepted)
-}
-
 fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>> {
     records::get(connection, EXECUTION_CHANNEL_BY_NODE, [node])
 }
@@ -340,23 +323,6 @@ impl ControllerStore {
             .map_or_default(|channel| channel.strays.into_iter().collect()))
     }
 
-    // Whether the worker should report every instance again; a restored
-    // channel asks once.
-    pub fn take_worker_resend(&mut self, node: NodeId) -> Result<bool> {
-        let Some(mut channel) = channel(&self.connection, node)? else {
-            return Ok(false);
-        };
-        if !channel.resend || channel.adopt {
-            return Ok(false);
-        }
-
-        channel.resend = false;
-        let tx = self.connection.write()?;
-        put_channel(&tx, node, &channel)?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     // The commands a worker has yet to accept, with new ones for the instances
     // that changed since the last call.
     pub fn worker_commands(
@@ -389,14 +355,15 @@ impl ControllerStore {
 
     // Records the commands a worker accepted, which its reports refer to.
     pub fn worker_receipt(&mut self, node: NodeId, received: Option<&Receipt>) -> Result<()> {
+        if self.worker_unadopted(node, received)?.is_some() {
+            return Ok(());
+        }
+
         let mut current = channel(&self.connection, node)?.unwrap_or_default();
         // A poll with a newer receipt can overtake the report that carries this
         // one. A worker that lost its journal is refused at its next poll.
         let sequence = |receipt: Option<&Receipt>| receipt.map(|receipt| receipt.sequence);
-        if current.adopt
-            || sequence(received) < sequence(current.accepted.as_ref())
-            || !current.receive(received)?
-        {
+        if sequence(received) < sequence(current.accepted.as_ref()) || !current.receive(received)? {
             return Ok(());
         }
 
@@ -412,30 +379,12 @@ impl ControllerStore {
         work: Changed<InstanceId>,
     ) -> Result<(Vec<Command>, Changed<InstanceId>)> {
         let mut current = channel(&self.connection, node)?.unwrap_or_default();
-        let adopted = current.adopt;
-        let accepted = if adopted {
-            current.pending.clear();
-            current.adopt = false;
-            match received {
-                Some(_) => current.accepted = received.cloned(),
-                None => {
-                    current.receive(None)?;
-                }
-            }
-            true
-        } else {
-            current.receive(received)?
-        };
-        let work = if adopted { Changed::All } else { work };
+        let accepted = current.receive(received)?;
         if !accepted && work.is_empty() {
             return Ok((current.pending, work));
         }
 
         let tx = self.connection.write()?;
-        if adopted && let Some(received) = received {
-            adopt(&tx, node, received.sequence)?;
-        }
-
         let (issued, rest) = issue(&tx, node, &mut current, work)?;
         if accepted || issued {
             put_channel(&tx, node, &current)?;
@@ -689,11 +638,13 @@ impl ControllerStore {
         let completion = assignment(&self.connection, instance.id)?
             .and_then(|assignment| assignment.observation)
             .and_then(|observed| observed.observation.completion);
-        // A lost worker never sends its logs; the service keeps what reached
-        // the controller.
+        // A worker that is lost, or has nothing of the instance, never sends its
+        // logs; the service keeps what reached the controller.
         let completion = match completion {
             Some(completion) => completion,
-            None if failure::lost(&self.connection, instance.worker)? => Default::default(),
+            None if instance.arrived || failure::lost(&self.connection, instance.worker)? => {
+                Default::default()
+            }
             None => return Ok(false),
         };
         self.capture_completion(
@@ -712,8 +663,9 @@ impl ControllerStore {
     }
 
     pub fn completion_ready(&self, instance: &Instance) -> Result<bool> {
-        // A lost worker never reports the completion logs.
-        if failure::lost(&self.connection, instance.worker)? {
+        // A worker that is lost, or has nothing of the instance, never reports its
+        // completion.
+        if instance.arrived || failure::lost(&self.connection, instance.worker)? {
             return Ok(true);
         }
 
@@ -725,7 +677,8 @@ impl ControllerStore {
 }
 
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool> {
-    // One that arrived ended before it left the other worker.
+    // Nothing of one that arrived, or that its worker lacks after a restore, runs
+    // there.
     if instance.arrived || failure::lost(connection, instance.worker)? {
         return Ok(true);
     }
@@ -789,7 +742,7 @@ fn issue(
     work: Changed<InstanceId>,
 ) -> Result<(bool, Changed<InstanceId>)> {
     let changed: Vec<InstanceId> = match work {
-        Changed::All => records::values(connection, LIST_INSTANCES_ON_WORKER, [node])?
+        Changed::All => records::values(connection, LIST_INSTANCE_IDS_ON_WORKER, [node])?
             .into_iter()
             .chain(departures::departed(connection, node)?)
             .collect(),

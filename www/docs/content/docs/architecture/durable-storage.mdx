@@ -147,7 +147,9 @@ Once the new sandbox's worker has claimed the key at a majority, the old sandbox
 A key that is removed and made again starts above the class's highest generation, with an empty database.
 
 The sandbox's worker doesn't need to be a replica.
-It sends each commit to every replica and answers once a majority applied it.
+So the leader gives it a voucher, a signed statement that this worker runs the key at this generation.
+The replicas take claims, commits, and copies of the key only with that voucher.
+The worker sends each commit to every replica and answers once a majority applied it.
 A claim of one key waits at most 250 milliseconds more once a majority of the replicas have answered, since the next commit brings the others up to date.
 
 A sandbox whose commit failed claims its key again at the same generation.

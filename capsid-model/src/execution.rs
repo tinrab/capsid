@@ -1,11 +1,11 @@
-use std::num::NonZeroU64;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use capsid_core::units::{KIB, bytes_usize};
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attempt, AttemptId, Instance,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, VolumeId,
     checkpoint::{Checkpoint, RestoreSource},
     cluster::WorkerSession,
     error::Result,
@@ -13,6 +13,7 @@ use crate::{
     management::{self, Intent},
     pool::{Arm, Lease},
     usage::Span,
+    volume::Volume,
     worker::WorkerRecord,
 };
 
@@ -86,6 +87,60 @@ pub struct Receipt {
     pub sequence: NonZeroU64,
 
     pub digest: ContentDigest,
+}
+
+// What a worker has, for controllers that came back from an earlier state.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Inventory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<Held>,
+
+    // Those of the instances it was asked about that it had and removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<InstanceId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Volume>,
+}
+
+// An instance that a worker has and didn't remove.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_attempt: Option<AttemptId>,
+
+    pub desired: DesiredState,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup_workspaces: Vec<RequiredMount>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<VolumeId>,
+
+    // All that it has something of, the current one included.
+    pub attempts: BTreeSet<AttemptId>,
+}
+
+impl Held {
+    pub fn of(instance: &Instance, attempts: BTreeSet<AttemptId>) -> Self {
+        Self {
+            instance: instance.id,
+            attempt: instance.attempt,
+            previous_attempt: instance.previous_attempt,
+            desired: instance.desired,
+            startup_workspaces: instance.startup_workspaces.clone(),
+            mounts: instance.spec.volumes().collect(),
+            attempts,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
 use capsid_identity::private_read;
 use capsid_membership::credential_recovery::{self, PendingRequest};
-use capsid_model::cluster::Role;
+use capsid_model::cluster::{Endpoint, Role};
 use clap::Subcommand;
 
 use crate::{
@@ -32,6 +32,22 @@ pub(crate) enum Command {
 
     #[command(about = "Renew this host's certificate now")]
     Renew(StateDirArgs),
+
+    #[command(
+        about = "Tell this host where the controllers are, after a restore or a rebuild moved them",
+        long_about = "Tell this host where the controllers are, after a restore or a rebuild moved them.\n\nStop the daemon first. It hears of every later change from the controllers themselves."
+    )]
+    Controllers {
+        #[arg(
+            required = true,
+            value_name = "HOST:PORT",
+            help = "The address of a controller; repeat for several"
+        )]
+        controllers: Vec<Endpoint>,
+
+        #[command(flatten)]
+        state: StateDirArgs,
+    },
 
     #[command(about = "Write a request for a new certificate, once the old one expired")]
     RecoveryRequest {
@@ -76,6 +92,9 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
         }
         Command::Probe(args) => capsid_membership::probe(&args.state_dir, role).await?,
         Command::Renew(args) => capsid_membership::renew(&args.state_dir, role).await?,
+        Command::Controllers { controllers, state } => {
+            capsid_membership::set_controllers(&state.state_dir, role, controllers)?
+        }
         Command::RecoveryRequest {
             state,
             file: path,

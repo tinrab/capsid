@@ -4,6 +4,7 @@ use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     InstanceSpec, ProjectId, Valid,
     drain::DrainRequest,
+    failure::WORKER_LOST,
     load::Wakes,
     private_network::{Endpoint, NetworkSpec},
     project::Limit,

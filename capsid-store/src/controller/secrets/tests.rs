@@ -831,7 +831,9 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
 
 #[test]
 fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
-    use capsid_authority::{read_header, restore_snapshot, snapshot_id, write_snapshot};
+    use capsid_authority::{
+        ReplicatedConnection, Successor, read_header, restore_snapshot, snapshot_id, write_snapshot,
+    };
     use capsid_model::{ClusterId, NodeId, snapshot::SnapshotHeader, versions};
 
     let root = tempfile::tempdir()?;
@@ -847,13 +849,21 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
         b"kept-credential",
         UnixMillis::now(),
     )?;
+    let mut registry = ReplicatedConnection::open_registry(&authority)?;
+    let tx = registry.write()?;
+    tx.execute(
+        "INSERT INTO controller_epoch (id, generation) VALUES (1, 1)",
+        [],
+    )?;
+    tx.commit()?;
     let mut backup = authority.backup()?;
+    let node = NodeId::new();
     let header = SnapshotHeader {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
         authority: backup.epoch,
-        controller: NodeId::new(),
+        controller: node,
         member: backup.member,
         index: backup.index,
         schema: versions::STORE_SCHEMA,
@@ -863,13 +873,23 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
     };
     let mut file = Vec::new();
     write_snapshot(&mut file, header, &key.root()?, b"{}", &mut backup.file)?;
-    drop(store);
+    drop((store, registry));
     drop(authority);
     assert_eq!(read_header(&mut file.as_slice())?.index, backup.index);
 
     let target = tempfile::tempdir()?;
     let restored = StateRoot::new(target.path()).controller_db();
-    restore_snapshot(&mut file.as_slice(), &restored, &key.root()?, |_| Ok(()))?;
+    restore_snapshot(
+        &mut file.as_slice(),
+        &restored,
+        &key.root()?,
+        &Successor {
+            node,
+            endpoint: None,
+            revoke: Vec::new(),
+            now: UnixMillis::now(),
+        },
+    )?;
     let store = ControllerStore::open(&Authority::isolated(&restored)?)?;
     store.verify_root(&key.root()?)?;
     assert_eq!(

@@ -11,15 +11,15 @@ use crate::controller::{
     ControllerStore,
     dispatch::departures,
     durables, instances, ledgers, metering, relocations, saves,
-    volumes::{update_backup, update_volume},
+    volumes::{fail_backup, update_volume},
 };
 
 const LOST_WORKER_BY_NODE: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
-const LIST_INSTANCES_ON_WORKER: &str = "
+pub(crate) const LIST_INSTANCES_ON_WORKER: &str = "
     SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
-const LIST_VOLUMES_ON_WORKER: &str =
+pub(crate) const LIST_VOLUMES_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LIST_PENDING_BACKUPS_ON_WORKER: &str = "
@@ -179,10 +179,7 @@ impl ControllerStore {
         let backups: Vec<backup::Backup> =
             records::list(&tx, LIST_PENDING_BACKUPS_ON_WORKER, [node])?;
         for mut pending in backups {
-            pending.state = backup::State::Failed {
-                reason: WORKER_LOST.into(),
-            };
-            update_backup(&tx, &pending, now)?;
+            fail_backup(&tx, &mut pending, WORKER_LOST, now)?;
         }
 
         tx.commit()?;
@@ -209,7 +206,7 @@ impl ControllerStore {
                     && instance.desired != DesiredState::Absent
                     && relocations::under_way(&self.connection, instance.id)?.is_none()
                 {
-                    instance = self.lose_sleep(instance.id, now)?;
+                    instance = self.lose_sleep(instance.id, WORKER_LOST, now)?;
                 }
 
                 let observed = if instance.desired == DesiredState::Absent {

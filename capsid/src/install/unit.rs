@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use capsid_error::{Error, Result};
-use capsid_model::{cluster::Labels, cluster_file::HostRole};
+use capsid_model::cluster_file::HostRole;
 use serde::{Deserialize, Serialize};
 
 use crate::install::layout::{
@@ -35,6 +35,9 @@ pub(crate) struct Setup {
     // A controller that also runs instances.
     pub(crate) worker: bool,
 
+    // A controller that opens its keyring with the key in the seal file.
+    pub(crate) seal_file: bool,
+
     pub(crate) api_listen: Option<SocketAddr>,
 
     pub(crate) ssh_listen: Option<SocketAddr>,
@@ -43,10 +46,6 @@ pub(crate) struct Setup {
     pub(crate) ingress: Option<SocketAddr>,
 
     pub(crate) edge: Option<Edge>,
-
-    pub(crate) labels: Labels,
-
-    pub(crate) taints: Labels,
 
     // Flags for the daemon that pass through unchanged.
     pub(crate) args: Vec<String>,
@@ -58,12 +57,15 @@ impl Setup {
         let misplaced = match self.role {
             HostRole::Controller => self.ingress.is_some(),
             HostRole::Worker => {
-                self.api_listen.is_some() || self.ssh_listen.is_some() || !self.worker
+                self.api_listen.is_some()
+                    || self.ssh_listen.is_some()
+                    || !self.worker
+                    || !self.seal_file
             }
         };
         if misplaced {
             return Err(Error::invalid(
-                "--ingress-endpoint is for workers; --api-listen, --ssh-listen, and --no-worker are for controllers",
+                "--ingress-endpoint is for workers; --api-listen, --ssh-listen, --no-worker, and --no-seal-file are for controllers",
             ));
         }
 
@@ -87,7 +89,7 @@ impl Setup {
 
     // Every flag that install writes, with its values on this host. One that
     // takes no value has the empty one, and one that isn't set has none.
-    fn flags(&self) -> [(&'static str, Vec<String>); 12] {
+    fn flags(&self) -> [(&'static str, Vec<String>); 10] {
         let controller = self.role == HostRole::Controller;
         let when = |on: bool, value: &str| {
             if on {
@@ -97,22 +99,14 @@ impl Setup {
             }
         };
         let address = |listen: Option<SocketAddr>| listen.iter().map(ToString::to_string).collect();
-        let pairs = |labels: &Labels| {
-            labels
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect()
-        };
         let edge = self.edge.as_ref();
         [
             ("--state-dir", when(!controller, WORKER_STATE)),
             ("--guest-assets", when(true, CURRENT_GUEST_ASSETS)),
-            ("--seal-file", when(controller, SEAL_FILE)),
+            ("--seal-file", when(controller && self.seal_file, SEAL_FILE)),
             ("--api-listen", address(self.api_listen)),
             ("--ssh-listen", address(self.ssh_listen)),
             ("--ingress-endpoint", address(self.ingress)),
-            ("--label", pairs(&self.labels)),
-            ("--taint", pairs(&self.taints)),
             ("--edge", address(edge.map(|edge| edge.listen))),
             ("--edge-acme", when(edge.is_some_and(|edge| edge.acme), "")),
             ("--no-worker", when(controller && !self.worker, "")),

@@ -1,6 +1,7 @@
 use capsid_core::{Category, len_u64, testing::Result};
+use capsid_identity::testing::certify;
 use capsid_model::{
-    InstanceSpec, RequestId, Valid,
+    InstanceSpec, NodeId, RequestId, UploadId, Valid,
     bucket::{
         Access, Binding, Conditions, CopyObject, DEFAULT_CONTENT_TYPE, NoneMatch, Object, Write,
     },
@@ -15,7 +16,10 @@ use capsid_store::{
 use serde_json::json;
 
 use super::World;
-use crate::{Admitted, BucketOperation, GuestOperation, GuestReply};
+use crate::{
+    Admitted, BlobAdmission, BucketOperation, GuestOperation, GuestReply,
+    blobs::{BlobAccess, BlobGrant},
+};
 
 fn write(key: &str, content: &[u8]) -> Write {
     Write {
@@ -177,10 +181,10 @@ fn test_a_script_uses_only_the_buckets_its_own_version_binds() -> Result {
 #[test]
 fn test_a_read_names_a_blob_of_the_bucket() -> Result {
     let mut world = world()?;
-    let admit = |content: &[u8]| BucketOperation::Admit {
-        access: Access::Read,
-        digest: Some(ContentDigest::of(content)),
-        bytes: None,
+    let admit = |content: &[u8]| {
+        BucketOperation::Admit(BlobAdmission::Read {
+            digest: ContentDigest::of(content),
+        })
     };
     let GuestReply::Admitted(Admitted { most, holders, .. }) =
         world.execute(on("reports", admit(b"report"))?)?
@@ -198,11 +202,10 @@ fn test_a_read_names_a_blob_of_the_bucket() -> Result {
         Category::NotFound
     );
 
-    let send = BucketOperation::Admit {
-        access: Access::Write,
-        digest: None,
+    let send = BucketOperation::Admit(BlobAdmission::Upload {
+        upload: UploadId::new(),
         bytes: Some(1),
-    };
+    });
     assert_eq!(
         world.refusal(on("logs", send.clone())?)?,
         Category::PermissionDenied
@@ -277,6 +280,70 @@ fn test_conditions_and_copies_hold_for_guests() -> Result {
     assert_eq!(
         world.refusal(on("reports", delete)?)?,
         Category::PreconditionFailed
+    );
+    Ok(())
+}
+
+#[test]
+fn test_each_admission_vouches_for_its_own_bytes_to_those_that_move_them() -> Result {
+    let mut world = world()?;
+    let now = UnixMillis::now();
+    let digest = ContentDigest::of(b"report");
+    let read = BlobAdmission::Read {
+        digest: digest.clone(),
+    };
+    let admit = |world: &mut World, admission: &BlobAdmission| -> Result<Admitted> {
+        let operation = BucketOperation::Admit(admission.clone());
+        let GuestReply::Admitted(admitted) = world.execute(on("reports", operation)?)? else {
+            return Err("expected an admission".into());
+        };
+        Ok(admitted)
+    };
+    // Without a cluster there is nobody to show it to.
+    assert!(admit(&mut world, &read)?.voucher.is_none());
+
+    let identity = certify(&world.store.authority().signatory(), now)?;
+    let (upload, others) = (UploadId::new(), [NodeId::new(), NodeId::new()]);
+    let write = BlobAdmission::Write {
+        digest: digest.clone(),
+        bytes: 6,
+        holders: others.to_vec(),
+    };
+    let send = BlobAdmission::Upload {
+        upload,
+        bytes: Some(6),
+    };
+    for admission in [read, send, write] {
+        let Admitted {
+            project,
+            most,
+            voucher,
+            ..
+        } = admit(&mut world, &admission)?;
+        let voucher = voucher.ok_or("no voucher")?;
+        let digest = digest.clone();
+        let (access, copied) = match admission {
+            BlobAdmission::Read { .. } => (BlobAccess::Read { digest }, false),
+            BlobAdmission::Upload { .. } => (BlobAccess::Upload { upload, most }, false),
+            BlobAdmission::Write { bytes, .. } => (BlobAccess::Write { digest, bytes }, true),
+        };
+        let opened = voucher.open::<BlobGrant>(&identity.info, Some(node()), now)?;
+        assert_eq!(opened.grant, BlobGrant { project, access });
+        // The holders of a new blob copy it from each other.
+        for other in others {
+            let opened = voucher.open::<BlobGrant>(&identity.info, Some(other), now);
+            assert_eq!(opened.is_ok(), copied);
+        }
+    }
+
+    let crowd = BlobAdmission::Write {
+        digest,
+        bytes: 6,
+        holders: (0..4).map(|_| NodeId::new()).collect(),
+    };
+    assert_eq!(
+        world.refusal(on("reports", BucketOperation::Admit(crowd))?)?,
+        Category::InvalidInput
     );
     Ok(())
 }

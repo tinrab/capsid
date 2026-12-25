@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     process::Child,
     time::{Duration, Instant},
@@ -11,13 +11,16 @@ use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceId, RuntimeMode, WorkloadId,
+    AttemptId, InstanceId, RuntimeMode, WorkloadId,
     load::{Load, Reporter},
     publication::{Publication, PublicationTarget},
     time::UnixMillis,
     workload::{Lifecycle, Replica, Revision, State, UpdateStatus, Workload},
 };
-use capsid_proxy::{ingress, routes};
+use capsid_proxy::{
+    ingress::{self, WorkerAddress},
+    routes,
+};
 use capsid_publication::{self as publication, PublisherState};
 use capsid_store::ControllerStore;
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
@@ -91,25 +94,24 @@ impl Publishers {
         state.create_directory()?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
             state.request_stop()?;
-            ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
 
         state.clear_stop()?;
         state.configure(&revision.spec.launch.published_ports, &revision.spec.tcp)?;
-        let ready = self.ready_targets(store, workload)?;
+        let (ready, workers) = self.ready_targets(store, workload)?;
+        ingress::save_workers(&self.root, workload.id, workers)?;
         self.ensure_publisher(workload.id)?;
         let split = workload
             .update_status
             .as_ref()
             .and_then(UpdateStatus::split);
-        let route = store.publish_route(workload.id, ready.clone(), split)?;
+        let route = store.publish_route(workload.id, ready, split)?;
         let state = PublisherState::new(&self.root, workload.id);
         state.mirror(&route)?;
         // After the route, so a held connection finds a replica that just woke
         // before the publisher stops holding.
         state.admit(&store.admission(workload)?)?;
-        ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
 
@@ -117,7 +119,7 @@ impl Publishers {
         &self,
         store: &ControllerStore,
         workload: &Workload,
-    ) -> Result<Vec<PublicationTarget>> {
+    ) -> Result<(Vec<PublicationTarget>, BTreeMap<AttemptId, WorkerAddress>)> {
         let (_, nodes) = worker_inventory(&self.root, store)?
             .ok_or_else(|| Error::busy("the controller is starting; no worker can connect yet"))?;
         // A service keeps its replicas on workers that are still on their way to
@@ -129,7 +131,7 @@ impl Publishers {
         } else {
             Vec::new()
         };
-        let mut ready = Vec::new();
+        let (mut ready, mut workers) = (Vec::new(), BTreeMap::new());
         for replica in &workload.replicas {
             if !matches!(replica.state, State::Bound { .. }) {
                 continue;
@@ -138,8 +140,7 @@ impl Publishers {
             let Some(target) = serving_target(store, replica)? else {
                 continue;
             };
-            let instance = store.find_instance(target.instance)?;
-            let node = instance.worker;
+            let node = store.find_instance(target.instance)?.worker;
             let Some(ingress) = nodes
                 .iter()
                 .find(|known| known.id == node)
@@ -150,17 +151,10 @@ impl Publishers {
             else {
                 continue;
             };
-            ingress::prepare(
-                &self.root,
-                workload.id,
-                &target,
-                node,
-                ingress,
-                &instance.spec.published_ports,
-            )?;
+            workers.insert(target.attempt, WorkerAddress { node, ingress });
             ready.push(target);
         }
-        Ok(ready)
+        Ok((ready, workers))
     }
 
     fn ensure_publisher(&mut self, workload: WorkloadId) -> Result<()> {

@@ -874,7 +874,6 @@ dependencies = [
  "capsid-error",
  "capsid-host",
  "capsid-identity",
- "capsid-membership",
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",
@@ -908,6 +907,7 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-host",
+ "capsid-identity",
  "capsid-model",
  "capsid-raft",
  "rusqlite",
@@ -1001,6 +1001,7 @@ dependencies = [
 name = "capsid-cluster"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "capsid-announce",
  "capsid-artifact",
  "capsid-attachment",
@@ -1101,6 +1102,7 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-error",
+ "capsid-fault",
  "capsid-host",
  "capsid-identity",
  "capsid-model",
@@ -1111,6 +1113,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1176,6 +1179,7 @@ dependencies = [
  "capsid-database",
  "capsid-dataset",
  "capsid-disk",
+ "capsid-edge",
  "capsid-egress",
  "capsid-error",
  "capsid-guest-gateway",
@@ -1284,6 +1288,7 @@ dependencies = [
  "capsid-durable-sqlite",
  "capsid-error",
  "capsid-host",
+ "capsid-identity",
  "capsid-model",
  "capsid-protocol",
  "capsid-quorum",
@@ -1461,6 +1466,7 @@ dependencies = [
  "capsid-egress",
  "capsid-error",
  "capsid-host",
+ "capsid-identity",
  "capsid-membership",
  "capsid-model",
  "capsid-placement",

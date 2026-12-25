@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::{len_u64, sync};
+use capsid_core::{Category, ErrorReport, diagnostic, len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
 use capsid_identity::{ControlTransport, Credentials, Info};
@@ -130,7 +130,7 @@ impl Link {
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
         let body = encoded(route, body)?;
-        self.attempt(info, |target| {
+        self.attempt(info, route, |target| {
             client::exchange(self, info, target, credentials, route, body.clone())
         })
         .await
@@ -147,7 +147,7 @@ impl Link {
         body: &impl Serialize,
     ) -> Result<TokioIo<Upgraded>> {
         let body = encoded(route, body)?;
-        self.attempt(info, |target| {
+        self.attempt(info, route, |target| {
             client::upgrade(
                 &self.shared.root,
                 info,
@@ -164,7 +164,12 @@ impl Link {
     // Asks one controller after the other until one answers with a success or
     // may have acted on the request. Of an attempt's two results, the outer
     // error is the transport's and the inner one the controller's.
-    async fn attempt<T, F>(&self, info: &Info, attempt: impl Fn(Controller) -> F) -> Result<T>
+    async fn attempt<T, F>(
+        &self,
+        info: &Info,
+        route: Route,
+        attempt: impl Fn(Controller) -> F,
+    ) -> Result<T>
     where
         F: Future<Output = Result<Result<T>>>,
     {
@@ -187,6 +192,16 @@ impl Link {
                 // The connection still works, whatever the answer.
                 Ok(Err(refusal)) => {
                     sync::lock(&self.shared.state).answered(target);
+                    // One that another cluster state replaced still answers at its
+                    // address. The session is with the one that isn't older.
+                    if route == Route::Connect && refusal.category() == Category::Conflict {
+                        diagnostic::warning!(
+                            "the controller {target} refused this worker: {}",
+                            refusal.report()
+                        );
+                        last = Some(refusal);
+                        continue;
+                    }
                     refusal
                 }
                 Err(error) => {

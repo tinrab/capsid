@@ -39,9 +39,9 @@ pub fn silent_worker(
     silent_ms: u64,
 ) -> Result<()> {
     if Identity::load_if_present(root)?.is_none() {
-        let identity = capsid_identity::bootstrap(NodeId::new(), None, UnixMillis::now())?;
+        let (identity, ca) = capsid_identity::bootstrap(NodeId::new(), None, UnixMillis::now())?;
         files::private_directory(&root.cluster())?;
-        Registry::initialize(&store.authority(), &identity)?;
+        Registry::initialize(&store.authority(), &identity, &ca)?;
         capsid_host::atomic_json(&root.cluster().identity(), &identity)?;
     }
 

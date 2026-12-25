@@ -3,11 +3,11 @@ mod catalog;
 use std::num::NonZeroU64;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    ClusterId, ProjectId, RequestId, Runtime, Valid,
+    ClusterId, InstanceSpec, ProjectId, RequestId, Runtime, Valid,
     cluster::WorkerSession,
     event, relocation,
     time::UnixMillis,
@@ -715,6 +715,30 @@ fn test_only_a_firecracker_volume_has_a_key_and_only_a_mounting_instance_gets_it
             .volume_key(&none, f.session.node, instance.id, f.volume.id)
             .is_err()
     );
+
+    // Nor does a worker get it for an instance that mounts it on another one.
+    f.source
+        .observe_volume(f.volume.id, State::Ready, UnixMillis::now())?;
+    let mounting = InstanceSpec {
+        mounts: vec![VolumeMount {
+            volume: f.volume.id,
+            target: "/data".into(),
+            read_only: false,
+        }],
+        ..spec("mounting")
+    };
+    let mounting = f
+        .source
+        .create_instance(new_instance(RequestId::new(), mounting).on(f.session.node))?
+        .instance;
+    let mut key = |node| {
+        f.source
+            .volume_key(&none, node, mounting.id, f.volume.id)
+            .err()
+            .map(|error| error.category())
+    };
+    assert_eq!(key(f.session.node), None);
+    assert_eq!(key(NodeId::new()), Some(Category::PermissionDenied));
     let gvisor = f.source.create_volume(
         RequestId::new(),
         Valid::create(Spec {

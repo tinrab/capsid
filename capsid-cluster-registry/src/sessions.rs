@@ -10,7 +10,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::{Identity, MemberInfo, PeerDigest};
 use capsid_model::{
     AgentTag, AttemptId, NodeId,
-    cluster::{Role, WorkerSession},
+    cluster::{Role, WorkerSession, era},
     time::{BootId, UnixMillis},
     versions,
 };
@@ -33,8 +33,13 @@ const PUT_WORKER_SESSION: &str =
 
 const UPDATE_CONTROLLER_EPOCH: &str = "UPDATE controller_epoch SET generation = ?1 WHERE id = 1";
 
-const LIST_MEMBERS: &str =
-    "SELECT id, role, revoked FROM nodes WHERE role <> 'controller' ORDER BY id";
+const LIST_MEMBERS: &str = "
+    SELECT id, role, revoked_at IS NOT NULL, adopted, COALESCE(node_marks.record, '{}')
+    FROM nodes LEFT JOIN node_marks ON node_marks.node = nodes.id
+    WHERE role <> 'controller' ORDER BY id";
+
+const RESTORED: &str =
+    "SELECT EXISTS(SELECT 1 FROM controller_epoch WHERE id = 1 AND restored_at IS NOT NULL)";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -436,17 +441,23 @@ impl Registry {
                 r.get::<_, NodeId>(0)?,
                 r.get::<_, Role>(1)?,
                 r.get::<_, bool>(2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
+        let restored = records::exists(&self.connection, RESTORED, [])?;
         let mut result = Vec::new();
-        for (id, role, revoked) in members {
+        for (id, role, revoked, adopted, marks) in members {
             let mut node = Node {
                 returning: false,
+                adopted,
+                awaited: false,
                 loss: None,
                 draining: false,
                 lost: false,
                 id,
                 role,
+                marks: records::decode(&marks)?,
                 availability: Availability::NeverConnected,
                 agent: None,
                 controller_epoch: None,
@@ -458,8 +469,14 @@ impl Registry {
                 observe(&mut node, stored, epoch, now);
             }
 
+            node.awaited = restored
+                && role == Role::Worker
+                && node
+                    .controller_epoch
+                    .map_or(adopted, |seen| era(seen) < era(epoch));
             if revoked {
                 node.availability = Availability::Revoked;
+                node.awaited = false;
             }
 
             result.push(node);

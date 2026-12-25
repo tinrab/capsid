@@ -28,6 +28,9 @@ pub enum Error {
     #[error("the leader cannot reach a quorum")]
     NoQuorum,
 
+    #[error("a database's journal is in use")]
+    JournalInUse,
+
     #[error("raft stopped while waiting to apply")]
     Wait(#[source] WaitError),
 
@@ -62,7 +65,9 @@ impl Error {
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
-            Self::NotLeader { .. } | Self::NoLeader | Self::NoQuorum => Category::Busy,
+            Self::NotLeader { .. } | Self::NoLeader | Self::NoQuorum | Self::JournalInUse => {
+                Category::Busy
+            }
             Self::Membership(_) | Self::Initialize(_) => Category::Conflict,
             Self::Config(_) => Category::InvalidInput,
             Self::Io(error) => capsid_core::io_category(error),

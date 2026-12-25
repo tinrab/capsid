@@ -11,7 +11,7 @@ use capsid_model::{
     standby::Standby,
     workload::Template,
 };
-use capsid_placement::{Candidate, labels_match};
+use capsid_placement::Candidate;
 use rusqlite::Connection;
 
 use crate::controller::projects::{quota, terms, terms_for, usage};
@@ -321,7 +321,7 @@ pub(crate) fn placement<'c>(
     let required = &terms.policy().placement;
     let allowed: Vec<&Candidate> = candidates
         .iter()
-        .filter(|candidate| required.is_empty() || labels_match(required, &candidate.report))
+        .filter(|candidate| candidate.marks.labels.contains(required))
         .collect();
     if let Some(node) = target
         && candidates.iter().any(|candidate| candidate.node == node)

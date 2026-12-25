@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use capsid_core::{is_default, named_enum};
 use capsid_model::{
     AgentTag, AttemptId, NodeId,
-    cluster::{Endpoint, Role, WorkerSession},
+    cluster::{Endpoint, Marks, Role, WorkerSession},
     failure::Loss,
     time::BootId,
     versions,
@@ -119,9 +119,20 @@ pub struct Node {
     #[serde(default)]
     pub lost: bool,
 
+    // Joined after the state that the cluster was restored from.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub adopted: bool,
+
+    // Known from before the restore, and not heard from since.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub awaited: bool,
+
     pub id: NodeId,
 
     pub role: Role,
+
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
 
     pub availability: Availability,
 

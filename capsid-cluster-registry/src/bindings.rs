@@ -13,7 +13,7 @@ use crate::{Registry, authorize, ensure_capacity};
 const CERTIFIED_BINDING_BY_PEER: &str =
     "SELECT p.record FROM peer_bindings p JOIN certificates c ON c.node = p.node JOIN
             nodes n ON n.id = c.node AND n.role = c.role WHERE p.peer = ?1 AND c.sha256 = ?2 AND
-            c.expires_at > ?3 AND n.revoked = 0";
+            c.expires_at > ?3 AND n.revoked_at IS NULL";
 
 const PEER_BINDING_BY_PEER: &str = "SELECT record FROM peer_bindings WHERE peer = ?1";
 
@@ -25,7 +25,8 @@ const INSERT_PEER_BINDING_RECEIPT: &str =
     "INSERT INTO peer_binding_receipts (request, node, request_sha256, expires_at, record)
             VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const LIST_PEER_BINDINGS: &str = "SELECT p.record, n.revoked FROM peer_bindings p JOIN nodes n ON
+const LIST_PEER_BINDINGS: &str =
+    "SELECT p.record, n.revoked_at IS NOT NULL FROM peer_bindings p JOIN nodes n ON
             n.id = p.node AND n.role = json_extract(p.record, '$.role') ORDER BY p.node LIMIT ?1";
 
 const RECEIPT_BY_REQUEST: &str =

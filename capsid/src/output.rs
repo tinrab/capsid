@@ -10,8 +10,9 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::millis;
 use capsid_error::{Error, Result};
-use capsid_model::{ProjectId, RequestId, api::route, project::Project};
+use capsid_model::{ProjectId, RequestId, api::route, project::Project, time::UnixMillis};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -182,10 +183,20 @@ pub(crate) fn joined(values: impl IntoIterator<Item = impl fmt::Display>) -> Str
 // A length of time in a table, as the flag that sets it takes it: a whole
 // number of the largest unit that fits.
 pub(crate) fn span(ms: u64) -> String {
+    in_largest_unit(ms, |length| ms.is_multiple_of(length))
+}
+
+// A time that passed, in the largest unit that it fills.
+pub(crate) fn elapsed(from: UnixMillis, to: UnixMillis) -> String {
+    let ms = millis(to.duration_since(from));
+    in_largest_unit(ms, |length| ms >= length)
+}
+
+fn in_largest_unit(ms: u64, fits: impl Fn(u64) -> bool) -> String {
     let (unit, length) = parse::UNITS
         .into_iter()
         .rev()
-        .find(|(_, length)| ms.is_multiple_of(*length))
+        .find(|(_, length)| fits(*length))
         .unwrap_or(("ms", 1));
     format!("{}{unit}", ms / length)
 }
@@ -382,7 +393,7 @@ fn closed_io(error: &io::Error) -> bool {
 mod tests {
     use std::os::unix::net::UnixStream;
 
-    use capsid_core::{millis, testing::Result};
+    use capsid_core::testing::Result;
 
     use super::*;
 
@@ -421,6 +432,14 @@ mod tests {
             "labels: none\nname: web\nowner: -\nplacement:\n  node: a\n  zones: none\nports: 80, 443\nreplicas:\n  -\n    id: 1\n    ready: true\n"
         );
         Ok(())
+    }
+
+    #[test]
+    fn test_an_elapsed_time_drops_the_smaller_units() {
+        for (ms, text) in [(0, "0ms"), (59_999, "59s"), (3_600_123, "1h")] {
+            let to = UnixMillis::from_ms(ms);
+            assert_eq!(elapsed(UnixMillis::from_ms(0), to), text);
+        }
     }
 
     #[test]

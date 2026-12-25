@@ -32,8 +32,10 @@ use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Admitted, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation,
-    GuestReply, KindOperation, Reach, ScriptOperation, children,
+    Admitted, BlobAdmission, BucketOperation, CaOperation, FunctionOperation, GuestCall,
+    GuestOperation, GuestReply, KindOperation, Reach, ScriptOperation,
+    blobs::{self, BlobAccess},
+    children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended, its
@@ -437,6 +439,69 @@ fn buckets(store: &ControllerStore, caller: &Caller<'_>) -> Result<Vec<Bucket>> 
         .collect()
 }
 
+// Admits a transfer of an object's bytes, and vouches for it to the workers
+// that hold them.
+fn admit_blob(
+    store: &ControllerStore,
+    caller: &Caller<'_>,
+    bucket: &Bucket,
+    admission: &BlobAdmission,
+    now: UnixMillis,
+) -> Result<Admitted> {
+    let (project, worker) = (bucket.project, caller.instance.worker);
+    let (most, holders, access) = match admission {
+        BlobAdmission::Read { digest } => {
+            if !store.bucket_has_blob(bucket.id, digest)? {
+                return Err(Error::not_found(format!(
+                    "no object of bucket {} holds blob {digest}",
+                    bucket.name
+                )));
+            }
+
+            let access = BlobAccess::Read {
+                digest: digest.clone(),
+            };
+            (0, store.blob_sources(project, digest)?, access)
+        }
+        BlobAdmission::Upload { upload, bytes } => {
+            let (_, most) = store.admit_bucket_object(bucket.id, None, *bytes)?;
+            let holders = store.blob_holders(project, None, Some(worker), HOLDERS)?;
+            let upload = *upload;
+            (most, holders, BlobAccess::Upload { upload, most })
+        }
+        BlobAdmission::Write {
+            digest,
+            bytes,
+            holders,
+        } => {
+            if holders.len() > HOLDERS {
+                return Err(Error::invalid(format!(
+                    "at most {HOLDERS} workers hold a blob"
+                )));
+            }
+
+            let (_, most) = store.admit_bucket_object(bucket.id, Some(digest), Some(*bytes))?;
+            let access = BlobAccess::Write {
+                digest: digest.clone(),
+                bytes: *bytes,
+            };
+            (most, holders.clone(), access)
+        }
+    };
+    // Holders copy a blob that is written from each other.
+    let mut bearers = vec![worker];
+    if matches!(access, BlobAccess::Write { .. }) {
+        bearers.extend(holders.iter().filter(|holder| **holder != worker));
+    }
+
+    Ok(Admitted {
+        project,
+        most,
+        holders,
+        voucher: blobs::vouch(store, project, access, bearers, now)?,
+    })
+}
+
 fn bucket_operation(
     store: &mut ControllerStore,
     caller: &Caller<'_>,
@@ -446,37 +511,8 @@ fn bucket_operation(
 ) -> Result<GuestReply> {
     let bucket = bound(store, caller, name, operation.access())?;
     Ok(match operation {
-        BucketOperation::Admit {
-            access: Access::Read,
-            digest,
-            ..
-        } => {
-            let digest = digest
-                .as_ref()
-                .ok_or_else(|| Error::invalid("a read of an object names its blob"))?;
-            if !store.bucket_has_blob(bucket.id, digest)? {
-                return Err(Error::not_found(format!(
-                    "no object of bucket {name} holds blob {digest}"
-                )));
-            }
-            GuestReply::Admitted(Admitted {
-                project: bucket.project,
-                most: 0,
-                holders: store.blob_sources(bucket.project, digest)?,
-            })
-        }
-        BucketOperation::Admit { digest, bytes, .. } => {
-            let (_, most) = store.admit_bucket_object(bucket.id, digest.as_ref(), *bytes)?;
-            GuestReply::Admitted(Admitted {
-                project: bucket.project,
-                most,
-                holders: store.blob_holders(
-                    bucket.project,
-                    digest.as_ref(),
-                    Some(caller.instance.worker),
-                    HOLDERS,
-                )?,
-            })
+        BucketOperation::Admit(admission) => {
+            GuestReply::Admitted(admit_blob(store, caller, &bucket, admission, now)?)
         }
         BucketOperation::Put {
             request,

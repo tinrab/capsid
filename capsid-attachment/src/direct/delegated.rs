@@ -16,13 +16,13 @@ use tokio_rustls::client::TlsStream;
 
 use crate::{
     Operation,
-    direct::{self, Delegation},
+    direct::{self, Delegation, DirectAttachment},
 };
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 // Completes the operations the daemon hands to a peer worker by connecting
-// to that worker directly with the delegated credentials.
+// to that worker directly with the voucher it gave.
 pub struct Delegator;
 
 impl Delegate for Delegator {
@@ -61,27 +61,27 @@ fn incompatible(what: &str) -> Error {
 }
 
 async fn control(client: &Client, bytes: &[u8]) -> Result<Vec<u8>> {
-    let delegation: Delegation = serde_json::from_slice(bytes)?;
+    let (delegation, attachment) = read(bytes)?;
     if !matches!(
-        delegation.ticket.operation,
+        attachment.ticket.operation,
         Operation::Control { .. } | Operation::Logs { .. } | Operation::Result { .. }
     ) {
         return Err(incompatible("control"));
     }
 
-    let mut stream = connect(client, &delegation).await?;
+    let mut stream = connect(client, &delegation, &attachment).await?;
     let result: GuestResult = read_frame(&mut stream).await?;
     result.validate()?;
     Ok(serde_json::to_vec(&result)?)
 }
 
 async fn attach(client: &Client, bytes: &[u8]) -> Result<Attachment> {
-    let delegation: Delegation = serde_json::from_slice(bytes)?;
-    if !matches!(delegation.ticket.operation, Operation::Attach { .. }) {
+    let (delegation, attachment) = read(bytes)?;
+    if !matches!(attachment.ticket.operation, Operation::Attach { .. }) {
         return Err(incompatible("terminal"));
     }
 
-    let mut stream = connect(client, &delegation).await?;
+    let mut stream = connect(client, &delegation, &attachment).await?;
     match read_frame(&mut stream).await? {
         Event::Attached => Ok(Box::new(stream)),
         Event::Rejected {
@@ -106,21 +106,21 @@ async fn tcp(
     instance: InstanceId,
     port: NonZeroU16,
 ) -> Result<Attachment> {
-    let delegation: Delegation = serde_json::from_slice(bytes)?;
-    if delegation.ticket.target.attempt()?.instance != instance
-        || !matches!(delegation.ticket.operation, Operation::Tcp { port: granted } if granted == port)
+    let (delegation, attachment) = read(bytes)?;
+    if attachment.ticket.target.attempt()?.instance != instance
+        || !matches!(attachment.ticket.operation, Operation::Tcp { port: granted } if granted == port)
     {
         return Err(Error::denied(
             "TCP delegation differs from the selected instance or port",
         ));
     }
-    Ok(Box::new(connect(client, &delegation).await?))
+    Ok(Box::new(connect(client, &delegation, &attachment).await?))
 }
 
 async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<DelegatedCopy> {
-    let delegation: Delegation = serde_json::from_slice(bytes)?;
+    let (delegation, attachment) = read(bytes)?;
     let (Operation::Copy { request_id, action } | Operation::ManagedCopy { request_id, action }) =
-        &delegation.ticket.operation
+        &attachment.ticket.operation
     else {
         return Err(incompatible("copy"));
     };
@@ -130,7 +130,7 @@ async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<D
         ));
     }
 
-    let mut stream = connect(client, &delegation).await?;
+    let mut stream = connect(client, &delegation, &attachment).await?;
     match read_frame(&mut stream).await? {
         Response::Ready => Ok(DelegatedCopy::Stream(Box::new(stream))),
         Response::Complete { receipt } => {
@@ -169,13 +169,22 @@ async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<D
     }
 }
 
-async fn connect(client: &Client, delegation: &Delegation) -> Result<TlsStream<Attachment>> {
-    delegation.validate()?;
+fn read(bytes: &[u8]) -> Result<(Delegation, DirectAttachment)> {
+    let delegation: Delegation = serde_json::from_slice(bytes)?;
+    let attachment = delegation.open()?;
+    Ok((delegation, attachment))
+}
+
+async fn connect(
+    client: &Client,
+    delegation: &Delegation,
+    attachment: &DirectAttachment,
+) -> Result<TlsStream<Attachment>> {
     let socket = match delegation.destination {
-        NodeAddress::Libp2p { peer } => client.peer_data(delegation.proxy, peer).await?,
+        NodeAddress::Libp2p { peer } => client.peer_data(attachment.proxy, peer).await?,
         destination @ NodeAddress::Tcp { .. } => {
             connect_destination(None, destination, DATA_PROTOCOL).await?
         }
     };
-    direct::connect(delegation, socket).await
+    direct::connect(delegation, &attachment.ticket, socket).await
 }

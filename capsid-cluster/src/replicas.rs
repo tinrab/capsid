@@ -7,9 +7,10 @@ use capsid_core::{
     diagnostic::{Level, RepeatedBy},
     units::MIB,
 };
-use capsid_durable_storage::{Reply, Request, Shards};
+use capsid_durable_storage::{Message, Reply, Request, Shards};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot};
+use capsid_identity::Info;
 use capsid_model::{NodeId, durable::MAX_STORAGE_MIB};
 use capsid_quorum::{Peers, Sending};
 use tokio::{task, time};
@@ -18,6 +19,7 @@ use tokio_rustls::server::TlsStream;
 use crate::{
     ingress_server::Ends,
     peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
+    vouchers,
 };
 
 // How often the worker claims the shards that moved to its hosts.
@@ -55,10 +57,10 @@ impl ReplicaPeers {
     }
 }
 
-impl Peers<Request, Reply> for ReplicaPeers {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
+impl Peers<Message, Reply> for ReplicaPeers {
+    fn send(&self, node: NodeId, message: Message) -> Sending<'_, Reply> {
         Box::pin(async move {
-            let (connections, expected) = match request {
+            let (connections, expected) = match message.request {
                 Request::Claim { .. } | Request::Apply { .. } => {
                     (&self.commits, SHORT_ANSWER_BYTES)
                 }
@@ -66,15 +68,17 @@ impl Peers<Request, Reply> for ReplicaPeers {
                 Request::Fetch { .. } => (&self.copies, COPY_BYTES),
             };
             let reply = connections
-                .call(node, request.encode()?, expected, REQUEST_TIMEOUT)
+                .call(node, message.encode()?, expected, REQUEST_TIMEOUT)
                 .await?;
             Reply::decode(&reply)
         })
     }
 }
 
-// Serves the requests from the worker of a shard's owner.
+// Serves the requests of the workers that write to the shards kept here.
 pub(crate) async fn incoming<T>(
+    root: StateRoot,
+    cluster: Info,
     Ends { from, .. }: Ends,
     shards: Shards,
     stream: TlsStream<T>,
@@ -83,12 +87,17 @@ where
     T: Stream + 'static,
 {
     peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
-        let shards = shards.clone();
+        let (root, cluster, shards) = (root.clone(), cluster.clone(), shards.clone());
         async move {
-            let request = Request::decode(&message)?;
-            task::spawn_blocking(move || shards.serve(from, &request))
-                .await??
-                .encode()
+            let Message { request, voucher } = Message::decode(&message)?;
+            task::spawn_blocking(move || {
+                let seat = voucher
+                    .map(|voucher| vouchers::open(&root, &cluster, &voucher, Some(from)))
+                    .transpose()?;
+                shards.serve(from, &request, seat.as_ref())
+            })
+            .await??
+            .encode()
         }
     })
     .await

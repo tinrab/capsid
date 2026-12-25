@@ -5,7 +5,7 @@ use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime, RuntimeMode,
     certificate::{EdgeTls, MAX_COVERED_NAMES},
     checkpoint::Compatibility,
-    cluster::{Endpoint, Labels},
+    cluster::Endpoint,
     edge::{
         Entrance,
         addresses::{AddressReport, MAX_ADDRESSES},
@@ -309,12 +309,6 @@ impl Ingress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scheduling {
-    pub labels: Labels,
-
-    // Only an instance that tolerates every one of these runs here.
-    #[serde(default, skip_serializing_if = "Labels::is_empty")]
-    pub taints: Labels,
-
     pub public_egress: bool,
 
     pub overhead_mib: u64,

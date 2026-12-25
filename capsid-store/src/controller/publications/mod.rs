@@ -1,12 +1,12 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    WorkloadId,
+    DesiredState, Instance, NodeId, WorkloadId,
     publication::{PublicationTarget, Route, Split},
     versions,
 };
 use rusqlite::params;
 
-use crate::controller::ControllerStore;
+use crate::controller::{ControllerStore, failure::LIST_INSTANCES_ON_WORKER};
 
 const PUT_PUBLICATION_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)
@@ -18,6 +18,21 @@ const PUBLICATION_ROUTE_BY_WORKLOAD: &str =
 impl ControllerStore {
     pub fn get_publication_route(&self, workload: WorkloadId) -> Result<Option<Route>> {
         records::get(&self.connection, PUBLICATION_ROUTE_BY_WORKLOAD, [workload])
+    }
+
+    // The instances on `node` that a service's route may name, by their service.
+    pub fn list_published_instances(&self, node: NodeId) -> Result<Vec<(WorkloadId, Instance)>> {
+        let instances: Vec<Instance> =
+            records::list(&self.connection, LIST_INSTANCES_ON_WORKER, [node])?;
+        let mut published: Vec<_> = instances
+            .into_iter()
+            .filter(|instance| {
+                instance.desired == DesiredState::Running && !instance.observed.ended()
+            })
+            .filter_map(|instance| Some((instance.publisher?, instance)))
+            .collect();
+        published.sort_by_key(|(_, instance)| instance.id);
+        Ok(published)
     }
 
     pub fn publish_route(

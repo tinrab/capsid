@@ -24,13 +24,20 @@ Anyone else who uses the secret after that is refused.
 ## Certificates that expire in a day
 
 A host's certificate is valid for 24 hours, and the host renews it during the last one.
-So a stolen certificate is useful for a day at most, and nobody has to remember a yearly renewal.
+So nobody has to remember a yearly renewal, and a certificate that is stolen alone is useful for a day at most.
+With its key, it can be renewed, so [cut off the host](/docs/architecture/security#cut-off-a-worker).
 
-A host that has been off for longer has an expired certificate and can't renew it.
-It keeps its identity, and you [recover it](/docs/guides/recover-a-cluster) with a request file that a controller signs.
+A host that was off, or couldn't reach a controller, for longer has an expired certificate.
+It can still renew that one for 7 days: it signs the request with its old key, and the leader checks that the cluster signed the old certificate and that nobody revoked the host.
+So a host reconnects automatically after a holiday or a broken switch.
+After those 7 days, you [certify it again](/docs/guides/recover-a-cluster#certify-a-host-again) with a request file that a controller signs.
 
-`capsid cluster revoke` cuts a host off from the controllers at once.
-[Security](/docs/architecture/security#cut-off-a-worker) says what the host can still reach until its certificate expires.
+The leader also accepts a certificate that it has no record of, if the cluster's certificate authority signed it.
+That happens after a restore, when a host has renewed its certificate since the snapshot.
+
+`capsid cluster revoke` cuts a host off from the controllers at once, and from the other hosts within seconds.
+Each worker gets the list of hosts that were revoked in the last 24 hours with its work, and refuses them although their certificates are still valid.
+[Security](/docs/architecture/security#cut-off-a-worker) has the steps for a host that was taken over.
 
 ## Workers call the controllers
 
@@ -93,7 +100,8 @@ Others reach it through the controller's own address.
 If the controllers talk over libp2p, only its own host can reach it, so services there can't be published from another controller.
 
 An address alone doesn't let anyone in.
-For each `exec`, copy, or forwarded port, the controller hands out a short-lived certificate for that one operation, and the worker checks it.
+For each `exec`, copy, or forwarded port, the controller signs a [voucher](/docs/architecture/security#a-hostile-worker) for that one operation, and the worker checks it.
+For a service's ports, the worker has a table from the leader with the hosts that may open each one.
 
 A worker can have 256 of these open at the same time, and one project can use at most 128 of them.
 
@@ -111,8 +119,10 @@ Two more kinds of hosts can join a cluster, and neither runs instances.
 
 A **proxy** publishes a service's ports, for example on a host with a public address.
 It gets the list of ready replicas from the controller and forwards connections to their workers.
-Without a controller, it uses the list that it has, but takes new connections only for 1 to 5 minutes.
-The certificates that it shows the workers are valid for 5 minutes, and only a controller issues them.
+It connects with its own certificate, and each worker's table says which proxies may open which ports.
+Both keep what they have while there's no controller, so new connections work until the proxy's certificate ends.
+
+A proxy that the leader hasn't heard from for 5 minutes is taken out of the tables, and is back in them when it reports again.
 Connections that are open stay open.
 
 A **relay** passes on `exec`, copy, and port-forward connections to workers that your machine can't reach.
@@ -126,6 +136,6 @@ A **relay** passes on `exec`, copy, and port-forward connections to workers that
 | `capsid-cluster-registry` | The same, on the controller's side, and the sessions                                                                        |
 | `capsid-cluster-protocol` | The messages                                                                                                                |
 | `capsid-cluster`          | The controller's server, the worker's agent in `src/agent/`, and the connections between workers in `src/peer_connections/` |
-| `capsid-attachment`       | Which worker a terminal, a copy, or a forward goes to, and the certificates for each one                                    |
+| `capsid-attachment`       | Which worker a terminal, a copy, or a forward goes to, and the vouchers for each one                                        |
 | `capsid-p2p`              | libp2p                                                                                                                      |
 | `capsid-proxy`            | Proxies and relays                                                                                                          |

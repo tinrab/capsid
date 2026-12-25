@@ -129,6 +129,24 @@ const LIST_CALLER_PROJECTS: &str = "
     WHERE state <> 'removed' AND json_extract(record, '$.worker') = ?1
         AND json_array_length(record, '$.spec.durables') > 0";
 
+// The workers with an instance that binds a class of its project by name, or
+// with a script host of the project while one of its scripts does.
+const LIST_WORKERS_BINDING_CLASS: &str = "
+    SELECT json_extract(i.record, '$.worker')
+    FROM instances i, json_each(i.record, '$.spec.durables') b
+    WHERE i.project = ?1 AND b.value = ?2 AND i.state <> 'removed'
+        AND json_extract(i.record, '$.worker') IS NOT NULL
+    UNION
+    SELECT json_extract(i.record, '$.worker')
+    FROM instances i
+    JOIN scripts s ON s.project = i.project AND s.state <> 'removed'
+    JOIN script_versions v ON v.script = s.id,
+    json_each(v.record, '$.spec.durables') b
+    WHERE i.project = ?1 AND b.value = ?2 AND i.state <> 'removed'
+        AND json_extract(i.record, '$.script_host') = 1
+        AND json_extract(i.record, '$.worker') IS NOT NULL
+    ORDER BY 1";
+
 pub(crate) fn of_class(connection: &Connection, class: DurableClassId) -> Result<Vec<Shard>> {
     records::list(connection, LIST_SHARDS, [class])
 }
@@ -842,6 +860,16 @@ pub(crate) struct NodeRoutes {
     pub(crate) seats: Vec<Seat>,
 }
 
+// The workers from which the durables of `class` take calls. The API and the
+// edges reach them in other ways.
+pub(crate) fn clients(connection: &Connection, class: &DurableClass) -> Result<Vec<NodeId>> {
+    records::values(
+        connection,
+        LIST_WORKERS_BINDING_CLASS,
+        params![class.project, class.spec.name],
+    )
+}
+
 pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<NodeRoutes> {
     let classes: BTreeMap<DurableClassId, DurableClass> =
         records::list::<DurableClass>(connection, LIST_STORAGE_CLASSES, [])?
@@ -871,6 +899,7 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
             owner: shard.owner,
             replicas: shard.replicas,
             previous: shard.previous,
+            clients: Vec::new(),
             storage_mib: class
                 .spec
                 .storage_limit_mib()
@@ -886,6 +915,15 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
             .collect();
+    for route in routes
+        .values_mut()
+        .filter(|route| route.owner.is_some_and(|owner| owner.node == node))
+    {
+        if let Some(class) = classes.get(&route.class) {
+            route.clients = clients(connection, class)?;
+        }
+    }
+
     let mut projects: Vec<ProjectId> =
         records::values(connection, LIST_NODE_HOST_PROJECTS, [node])?;
     projects.extend(records::values::<ProjectId>(

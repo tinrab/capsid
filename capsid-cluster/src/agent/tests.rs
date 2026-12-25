@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
+use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, TokenRequest, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker, testing::report};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
@@ -47,7 +47,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let grant = registry.token(Role::Worker, 900_000, past)?;
+    let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,
@@ -78,8 +78,6 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_mins(30)).await?;
     let state = StateRoot::new(root.path());
     report.scheduling = Some(node::Scheduling {
-        labels: Default::default(),
-        taints: Default::default(),
         public_egress: false,
         overhead_mib: 128,
         public_egress_mib: 0,
@@ -103,7 +101,10 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
-        let grant = registry.token(Role::Controller, 900_000, UnixMillis::now())?;
+        let grant = registry.token(
+            &TokenRequest::new(Role::Controller, 900_000),
+            UnixMillis::now(),
+        )?;
         registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
@@ -225,29 +226,53 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation()
--> Result {
-    let (_root, service, worker, report) = fixture(Duration::from_hours(48)).await?;
-    let original = fs::read(worker.membership())?;
-    let mut client = client_state(&worker)?;
-    assert_eq!(
-        client
-            .tick(report)
-            .await
-            .err()
-            .ok_or("accepted expired credential")?
-            .category(),
-        Category::PermissionDenied
-    );
-    assert_eq!(
-        ContentDigest::of(&fs::read(worker.membership())?),
-        ContentDigest::of(&original)
-    );
-    assert!(!worker.renewal_pending().exists());
-    assert_eq!(
-        service.nodes().await?[0].availability,
-        Availability::NeverConnected
-    );
+async fn test_a_worker_that_was_off_for_days_renews_once_a_controller_answers() -> Result {
+    let (root, service, worker, report) = fixture(Duration::from_hours(6 * 24)).await?;
+    let before = load_membership(&worker, Role::Worker)?;
     service.shutdown().await;
+    let mut client = client_state(&worker)?;
+    let error = client
+        .tick(report.clone())
+        .await
+        .err()
+        .ok_or("no controller runs")?;
+    assert!(!fatal(&error), "{error}");
+    assert!(error.to_string().contains("certificate ended"), "{error}");
+
+    let state = StateRoot::new(root.path());
+    let restarted = Service::new(state.clone(), service.authority().clone());
+    restarted.start(Identity::load(&state)?.node).await?;
+    let mut client = client_state(&worker)?;
+    client.tick(report).await?;
+    let after = load_membership(&worker, Role::Worker)?;
+    assert_ne!(after.key, before.key);
+    assert_eq!(after.node(), before.node());
+    assert!(
+        !after
+            .certificate
+            .member
+            .expires_at
+            .reached_by(UnixMillis::now())
+    );
+    restarted.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_certificate_that_ended_long_ago_or_was_revoked_is_not_renewed() -> Result {
+    for (days, revoked, message) in [(9, false, "recovery-request"), (3, true, "revoked")] {
+        let (_root, service, worker, report) = fixture(Duration::from_hours(days * 24)).await?;
+        if revoked {
+            service.revoke(report.id).await?;
+        }
+
+        let original = fs::read(worker.membership())?;
+        let mut client = client_state(&worker)?;
+        let error = client.tick(report).await.err().ok_or("it was renewed")?;
+        assert!(fatal(&error), "{error}");
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(fs::read(worker.membership())?, original);
+        service.shutdown().await;
+    }
     Ok(())
 }

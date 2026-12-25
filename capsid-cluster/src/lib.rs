@@ -16,16 +16,23 @@ mod keys;
 mod ledgers;
 mod log_export;
 mod peer_connections;
+mod peer_streams;
 mod polling;
 mod private_calls;
 mod private_services;
 pub mod project_api;
+mod published_ports;
 mod replicas;
 mod transport;
+mod vouchers;
 mod workspaces;
 
 pub use crate::{
-    controllers::{ControllerConnections, RaftPeers, join_controller, remove_controller},
+    controllers::{
+        ControllerConnections, Joined, RaftPeers, join_controller, remove_controller,
+        replacement::finish as finish_replacement,
+        succession::{Options as SuccessionOptions, Succeeded, rebuild, restore, survivor},
+    },
     dispatch::ConfigurePeer,
     edge::addresses::{AddressView, Reported},
     egress_authority::require_egress,

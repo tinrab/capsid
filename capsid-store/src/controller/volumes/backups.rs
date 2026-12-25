@@ -121,7 +121,7 @@ struct Pruned {
     pruned: bool,
 }
 
-fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
+pub(crate) fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
     named::find_id::<Backup>(connection, &id)
 }
 
@@ -166,6 +166,18 @@ pub(crate) fn update_backup(
         backup.id,
     )?;
     events::record(connection, Some(&before), backup, now)
+}
+
+pub(crate) fn fail_backup(
+    connection: &Connection,
+    backup: &mut Backup,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    backup.state = backup::State::Failed {
+        reason: reason::truncate(reason),
+    };
+    update_backup(connection, backup, now)
 }
 
 // Has a volume's worker stop taking `backup`, and answers the volume.
@@ -399,10 +411,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        backup.state = backup::State::Failed {
-            reason: reason::truncate(reason),
-        };
-        update_backup(&tx, &backup, now)?;
+        fail_backup(&tx, &mut backup, reason, now)?;
         release(&tx, &backup, now)?;
         tx.commit()
     }

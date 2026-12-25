@@ -1,24 +1,28 @@
 pub(crate) mod artifacts;
+pub(crate) mod certificate;
 mod connections;
 pub(crate) mod keyring;
+pub(crate) mod replacement;
+pub(crate) mod revocation;
+pub(crate) mod succession;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
+use capsid_authority::{Authority, Joining, ReplicatedConnection, prepare_join};
 use capsid_cluster_protocol::{Call, Grant, Route};
 use capsid_cluster_registry::Registry;
-use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, present};
-use capsid_identity::{ControlTransport, Identity, Info};
+use capsid_host::StateRoot;
+use capsid_identity::{
+    ControlTransport, ControllerCertificates, ControllerCredentials, Identity, Info, SigningRequest,
+};
 use capsid_model::{
-    AuthorityEpoch, NodeId,
+    NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
-pub(crate) use connections::controller_credentials;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
@@ -33,16 +37,19 @@ pub(crate) struct JoinRequest {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api: Option<SocketAddr>,
+
+    #[serde(with = "capsid_core::encoding")]
+    csr: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JoinReply {
-    member: u64,
-
-    epoch: AuthorityEpoch,
+    joining: Joining,
 
     identity: Identity,
+
+    certificates: ControllerCertificates,
 }
 
 impl Call for JoinRequest {
@@ -92,7 +99,7 @@ pub(crate) fn check_removed(
 
 pub fn remove_controller(root: &StateRoot, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
-    Registry::load(root, store)?.remove_controller(member)
+    Registry::load(root, store)?.remove_controller(member, UnixMillis::now())
 }
 
 pub(crate) fn join(
@@ -114,23 +121,38 @@ pub(crate) fn join(
     }
 
     let mut registry = Registry::open(authority, Arc::clone(identity))?;
+    let ca = registry.certificate_authority()?;
+    let now = UnixMillis::now();
     let member = registry.join_controller(
         &request.token,
         request.node,
         request.address,
         request.api,
-        UnixMillis::now(),
+        now,
     )?;
+    // A voter's log counts toward the majority, and joining again would move it
+    // aside.
+    if registry.connection.votes(member) {
+        return Err(Error::conflict(format!(
+            "controller {member} already joined with this credential"
+        )));
+    }
+
     registry
         .connection
         .add_learner(member, &request.address.to_string())?;
     let mut joined = Identity::clone(identity);
     joined.node = request.node;
     joined.endpoint = Some(Endpoint::try_from(request.address)?);
+    let certificates = ca.certify_controller(joined.node, joined.endpoint, &request.csr, now)?;
     Ok(JoinReply {
-        member,
-        epoch: registry.connection.epoch(),
+        joining: Joining {
+            member,
+            epoch: registry.connection.epoch(),
+            era: authority.era(),
+        },
         identity: joined,
+        certificates,
     })
 }
 
@@ -139,11 +161,23 @@ pub async fn join_controller(
     grant: &Grant,
     address: SocketAddr,
     api: Option<SocketAddr>,
-) -> Result<u64> {
+    replace: bool,
+) -> Result<Joined> {
     grant.cluster.validate()?;
-    files::private_directory(root)?;
-    let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
-    join_cluster(root, grant, node, address, api).await
+    let _lock = succession::lock(root)?;
+    replacement::finish(root)?;
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    succession::check_host(&journal, &grant.cluster)?;
+    join_cluster(root, grant, journal.node_id()?, address, api, replace).await
+}
+
+#[derive(Debug, Serialize)]
+pub struct Joined {
+    pub member: u64,
+
+    // Where the files of the controller that was here are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<PathBuf>,
 }
 
 async fn join_cluster(
@@ -152,15 +186,24 @@ async fn join_cluster(
     node: NodeId,
     address: SocketAddr,
     api: Option<SocketAddr>,
-) -> Result<u64> {
+    replace: bool,
+) -> Result<Joined> {
     if grant.role != Role::Controller {
         return Err(Error::invalid("joining requires a controller credential"));
     }
 
-    if present(&root.cluster().identity())? {
-        return Err(Error::conflict("this node already belongs to a cluster"));
+    succession::check_controller(root, replace)?;
+    // The files of another cluster stay, whatever `replace` says.
+    if let Some(identity) = Identity::load_if_present(root)?
+        && identity.info.ca_certificate != grant.cluster.ca_certificate
+    {
+        return Err(succession::other_cluster(
+            identity.info.id,
+            grant.cluster.id,
+        ));
     }
 
+    let SigningRequest { csr, key } = SigningRequest::generate()?;
     let reply = capsid_cluster_protocol::call(
         root,
         &grant.cluster,
@@ -170,6 +213,7 @@ async fn join_cluster(
             node,
             address,
             api,
+            csr,
         },
     )
     .await?;
@@ -179,10 +223,18 @@ async fn join_cluster(
         return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    files::private_directory(&root.cluster())?;
-    prepare_join(&root.controller_db(), reply.member, reply.epoch)?;
-    capsid_host::atomic_json(&root.cluster().identity(), &reply.identity)?;
-    Ok(reply.member)
+    let staging = replacement::stage(root)?;
+    prepare_join(&staging.controller_db(), reply.joining)?;
+    capsid_host::atomic_json(&staging.cluster().identity(), &reply.identity)?;
+    let credentials = ControllerCredentials {
+        certificates: reply.certificates,
+        key,
+    };
+    credentials.save(&staging)?;
+    Ok(Joined {
+        member: reply.joining.member,
+        replaced: replacement::commit(root, &staging)?,
+    })
 }
 
 #[cfg(test)]

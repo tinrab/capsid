@@ -9,14 +9,13 @@ use std::{
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic, WorkerProtocol,
+    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, TokenRequest, Traffic,
+    WorkerProtocol,
 };
 use capsid_core::{Category, files, testing::Result};
-use capsid_durable_storage::Shards;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo, private_read};
-use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_membership::{
     p2p::{self, PeerTraffic, install_peer_profile},
     peers,
@@ -26,16 +25,7 @@ use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 use tokio::{net::TcpStream, time};
 
-use crate::{
-    Service,
-    blobs::BlobHolders,
-    edge::Shares,
-    ingress_server::{self, Serving},
-    ledgers::SegmentPeers,
-    private_calls::CallCounter,
-    replicas::ReplicaPeers,
-    testing,
-};
+use crate::{Service, ingress_server, testing};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -218,7 +208,9 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 .is_err()
         );
         assert_eq!(fs::read(retained)?, bytes);
-        let grant = service.token(Role::Worker, 900_000).await?;
+        let grant = service
+            .token(TokenRequest::new(Role::Worker, 900_000))
+            .await?;
         let grant_file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&grant_file, &grant)?;
         let enrolled =
@@ -540,7 +532,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let info = service
             .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
             .await?;
-        let grant = service.token(role, 900_000).await?;
+        let grant = service.token(TokenRequest::new(role, 900_000)).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         let enrolled = capsid_membership::join(&node, private_read(&file)?, None, role).await?;
@@ -713,7 +705,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
         .await?;
     for root in [&source, &destination] {
-        let grant = service.token(Role::Worker, 900_000).await?;
+        let grant = service
+            .token(TokenRequest::new(Role::Worker, 900_000))
+            .await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         capsid_membership::join(root, private_read(&file)?, None, Role::Worker).await?;
@@ -734,15 +728,34 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         peer: destination_peer,
         connected: true,
     };
+    let worker = testing::serving(&destination)?;
     // Both certificates are current enrolled worker credentials. Only the source
     // certificate belongs to the authenticated peer opening this data stream.
-    for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
+    // The matching peer passes the identity boundary and reaches the
+    // destination's routes, which it has none of yet, until it is revoked.
+    let revoked = format!("worker {} was revoked", source_member.node());
+    for (member, cut_off, refusal) in [
+        (
+            &destination_member,
+            false,
+            "inner credential differs from the authenticated data peer",
+        ),
+        (
+            &source_member,
+            false,
+            "this worker has no routes yet; it gets them from its controller",
+        ),
+        (&source_member, true, revoked.as_str()),
+    ] {
+        if cut_off {
+            testing::table_revoking(source_member.node()).store(&destination)?;
+        }
+
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![WorkerProtocol::PrivateService.alpn().to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
             destination_member.node(),
         ))?;
-        let shares = Shares::open(destination.clone())?;
         let serving = async {
             let incoming = destination_network
                 .incoming
@@ -757,20 +770,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         destination.clone(),
                         socket,
                         None,
-                        Some(Serving {
-                            calls: CallCounter::default(),
-                            shares: shares.clone(),
-                            shards: Shards::new(
-                                destination.clone(),
-                                Arc::new(ReplicaPeers::new(destination.clone())),
-                            ),
-                            ledgers: Ledgers::new(
-                                destination.clone(),
-                                Arc::new(SegmentPeers::new(destination.clone())),
-                                Arc::new(NoLedgerKeys),
-                            ),
-                            holders: BlobHolders::new(destination.clone()),
-                        }),
+                        worker.clone(),
                         Some(origin),
                     )
                 })
@@ -792,19 +792,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         requested?;
         let error = served
             .err()
-            .ok_or("a worker without routes accepted a private connection")?;
+            .ok_or("a worker accepted a private connection it has no route for")?;
         assert_eq!(error.category(), Category::PermissionDenied);
-        // The matching peer passes the identity boundary and reaches the
-        // destination's routes, which it has none of yet; the substituted
-        // credential cannot.
-        assert_eq!(
-            error.to_string(),
-            if substituted {
-                "inner credential differs from the authenticated data peer"
-            } else {
-                "this worker has no private routes yet; it gets them from its controller"
-            }
-        );
+        assert_eq!(error.to_string(), refusal);
     }
     destination_network.shutdown().await?;
     source_network.shutdown().await?;
@@ -828,7 +818,9 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Worker, 900_000).await?;
+    let grant = service
+        .token(TokenRequest::new(Role::Worker, 900_000))
+        .await?;
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let enrolled = capsid_membership::join(&node, private_read(&file)?, None, Role::Worker).await?;

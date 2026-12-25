@@ -1,15 +1,22 @@
-use std::{num::NonZeroU64, path::Path};
+use std::{
+    fs::Permissions, io, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path, sync::Arc,
+};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    Enrollment, Grant,
+    Enrollment, Grant, TokenRequest,
     sessions::{Connect, Heartbeat},
 };
-use capsid_cluster_registry::{Moment, Registry};
+use capsid_cluster_registry::{Moment, Registry, Revoked};
 use capsid_core::testing::Result;
+use capsid_durable_storage::Shards;
 use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
+use capsid_identity::{
+    CERT_TTL, Certificate, CertificateAuthority, ControlTransport, Identity, PeerDigest,
+    SigningRequest,
+};
+use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
@@ -19,7 +26,17 @@ use capsid_model::{
 use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
-use crate::bootstrap;
+use crate::{
+    blobs::BlobHolders, bootstrap, edge::Shares, ingress_server::Serving, ledgers::SegmentPeers,
+    private_calls::CallCounter, private_services::RouteTable, replicas::ReplicaPeers,
+};
+
+// A state directory that only this user can read, as a daemon wants its own.
+pub(crate) fn state_directory() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+}
 
 // Creates the cluster of `state` and opens it to other hosts at `endpoint`.
 pub(crate) fn initialize(
@@ -33,12 +50,9 @@ pub(crate) fn initialize(
     bootstrap::open(state, authority, endpoint, transport)
 }
 
+// The identity of a cluster whose registry a test doesn't need.
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
-    Ok(capsid_identity::bootstrap(
-        node,
-        Some(endpoint),
-        UnixMillis::now(),
-    )?)
+    Ok(capsid_identity::bootstrap(node, Some(endpoint), UnixMillis::now())?.0)
 }
 
 pub(crate) fn authority() -> Result<Identity, Error> {
@@ -60,8 +74,52 @@ pub(crate) fn enroll(
     role: Role,
     current: UnixMillis,
 ) -> Result<Certificate, Error> {
-    let grant = registry.token(role, 900_000, current)?;
+    let grant = registry.token(&TokenRequest::new(role, 900_000), current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
+}
+
+// A certificate that the registry never saw, as one renewed after a snapshot.
+pub(crate) fn unseen(
+    ca: &CertificateAuthority,
+    node: NodeId,
+    role: Role,
+    issued_at: UnixMillis,
+) -> Result<Certificate> {
+    let request = SigningRequest::generate()?;
+    Ok(ca.sign(node, role, &request.csr, issued_at, CERT_TTL)?)
+}
+
+pub(crate) fn der(certificate: &Certificate) -> Result<Vec<u8>> {
+    let [der] = capsid_identity::certificates(&certificate.certificate)?
+        .try_into()
+        .map_err(|_| "a member has one certificate")?;
+    Ok(der.to_vec())
+}
+
+// What a worker without routes, shards, or ledgers serves from `root`.
+pub(crate) fn serving(root: &StateRoot) -> Result<Serving> {
+    Ok(Serving {
+        calls: CallCounter::default(),
+        shares: Shares::open(root.clone())?,
+        shards: Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone()))),
+        ledgers: Ledgers::new(
+            root.clone(),
+            Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(NoLedgerKeys),
+        ),
+        holders: BlobHolders::new(root.clone()),
+    })
+}
+
+// The table of a worker that has nothing but the news that `node` was revoked.
+pub(crate) fn table_revoking(node: NodeId) -> RouteTable {
+    RouteTable {
+        revoked: vec![Revoked {
+            node,
+            role: Role::Worker,
+        }],
+        ..RouteTable::default()
+    }
 }
 
 // A new agent that has started `generation` times.
@@ -106,7 +164,7 @@ impl Cluster {
     }
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
-        let root = tempfile::tempdir()?;
+        let root = state_directory()?;
         let state = StateRoot::new(root.path());
         let authority = Authority::isolated(&state.controller_db())?;
         let identity = initialize(
@@ -147,7 +205,7 @@ impl Cluster {
         let mut registry = self.registry()?;
         let node = NodeId::new();
         let current = UnixMillis::now();
-        let grant = registry.token(role, 900_000, current)?;
+        let grant = registry.token(&TokenRequest::new(role, 900_000), current)?;
         let certificate = registry.enroll(&enrollment(&grant, node, role)?, current)?;
         Ok(Member {
             node,

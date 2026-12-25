@@ -156,7 +156,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 // `protocol`.
 pub async fn connect_worker<S>(
     info: &Info,
-    credentials: Credentials<'_>,
+    credentials: Option<Credentials<'_>>,
     node: NodeId,
     protocol: WorkerProtocol,
     stream: S,
@@ -164,7 +164,7 @@ pub async fn connect_worker<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut config = capsid_identity::client(info, Some(credentials))?;
+    let mut config = capsid_identity::client(info, credentials)?;
     config.alpn_protocols = vec![protocol.alpn().to_vec()];
     let name = ServerName::try_from(capsid_identity::worker_name(node))
         .map_err(capsid_identity::Error::from)?;

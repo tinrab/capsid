@@ -2,9 +2,9 @@
 """A system workload on three workers.
 
 Two workers carry `role=edge` and the third `role=batch`. The workload runs
-one replica on each edge worker. Restarting the batch worker as an edge
-worker gives it a replica, and restarting an edge worker without the label
-takes its replica away. A drain neither moves a system replica nor waits on
+one replica on each edge worker. Giving the batch worker the label of the
+edges gives it a replica, and taking the label from an edge worker takes its
+replica away. A drain neither moves a system replica nor waits on
 it, `scale` refuses the workload, an action runs in every replica, and an
 update replaces the replicas in place.
 """
@@ -101,7 +101,7 @@ def main():
         session.refused("workload", "move", "agent", "-d", contains="does not move")
         report.check("scale and move refuse a system workload")
 
-        cluster.restart(2, ["role=edge"])
+        cluster.label(2, "role=edge")
         session.wait(running(nodes), timeout=300)
         report.check("a worker that gains the labels gains a replica")
 
@@ -141,7 +141,7 @@ def main():
         assert ran.stdout.split() == ["two"] * 3, ran.stdout
         report.check("an update replaces each replica on its worker")
 
-        cluster.restart(1, ["role=batch"])
+        cluster.label(1, "role=batch")
         session.wait(running([nodes[0], nodes[2]]), timeout=300)
         report.check("a worker that loses the labels loses its replica")
 

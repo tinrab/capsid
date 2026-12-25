@@ -85,7 +85,8 @@ def main():
         session.start()
         session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(2)]
-        cluster.start(0, ["pool=compute", "host=source"])
+        cluster.label(0, "pool=compute", "host=source")
+        cluster.start(0)
         session.import_image(args.layout, "base")
         volume = session.json(
             "volume", "create", "data", "--node", nodes[0], "--size", "32MiB"
@@ -163,7 +164,8 @@ def main():
         # The target worker has two CPUs: one for the service, one for the
         # sandbox that moves with its volume.
         session.command("workload", "rm", "waiting")
-        cluster.start(1, ["pool=compute", "host=target"])
+        cluster.label(1, "pool=compute", "host=target")
+        cluster.start(1)
         moved = session.wait(lambda: cluster.serving_on(nodes[1], "web"), timeout=90)
         assert moved["revision"]["id"] == original["revision"]["id"]
         assert moved["workload"]["generation"] == original["workload"]["generation"]

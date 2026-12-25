@@ -57,6 +57,7 @@ use crate::{
         traffic::Uncounted,
     },
     ingress_server::{self, Ends},
+    peer_streams::PeerStream,
     polling::current_session,
     private_calls::CallCounter,
 };
@@ -118,8 +119,7 @@ fn present(store: &ControllerStore, node: &Node, required: &[Capability]) -> boo
 
 fn region(nodes: &[Node], node: NodeId) -> Option<&str> {
     let node = nodes.iter().find(|known| known.id == node)?;
-    let scheduling = node.report.as_ref()?.scheduling.as_ref()?;
-    scheduling.labels.get(REGION_LABEL)
+    node.marks.labels.get(REGION_LABEL)
 }
 
 // Those of `workers` in another region than `node`. One that doesn't say where
@@ -447,7 +447,9 @@ impl Replicas {
         .await?;
         write_frame(&mut stream, &call).await?;
         Ok(match read_frame(&mut stream).await? {
-            Answer::Open => Connected::Open(stream),
+            Answer::Open => {
+                Connected::Open(Box::new(PeerStream::new(stream, root, &self.calls, node)))
+            }
             Answer::Full => Connected::Full,
             Answer::Moved => Connected::Moved,
             Answer::Failed(failure) => return Err(failure.error()),
@@ -568,7 +570,9 @@ impl Upstream for Replicas {
 // the limit is checked here.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
-    Ends { here, from: edge }: Ends,
+    Ends {
+        here, from: edge, ..
+    }: Ends,
     ingress_server::Serving {
         calls,
         shares,

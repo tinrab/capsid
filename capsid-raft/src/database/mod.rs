@@ -10,7 +10,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub use backup::{Restored, backup, backup_index, restore, seed};
+pub use backup::{
+    LogEnd, Restored, backup, backup_index, compact, log_end, restore, salvage, seed,
+};
 use capsid_core::{Scratch, frame, sync::lock};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
@@ -18,7 +20,7 @@ use openraft::{
 };
 use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
-    backup::Progress, params, session::ConflictAction,
+    TransactionBehavior, backup::Progress, params, session::ConflictAction,
 };
 use serde::{Deserialize, Serialize};
 use tokio::fs;
@@ -39,6 +41,7 @@ const SCRATCH_SUFFIX: &str = ".snapshot-";
 const SCHEMA: &str = "
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=NORMAL;
+    PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS raft_applied (id INTEGER PRIMARY KEY CHECK (id = 1),
         log_id TEXT NOT NULL, membership TEXT NOT NULL);";
 
@@ -169,7 +172,9 @@ impl Database {
         }
 
         let mut connection = lock(&self.connection);
-        let transaction = connection.transaction()?;
+        // SQLite makes a transaction that writes from its start wait for another
+        // writer, and refuses one that has read already.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut record = applied(&transaction)?;
         for (log_id, command) in targeted {
             if record

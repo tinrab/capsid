@@ -30,7 +30,7 @@ impl PeerIngress {
         root: StateRoot,
         mut network: Network,
         direct: Option<Context>,
-        private: Option<Serving>,
+        serving: Serving,
     ) -> Result<Self> {
         let handle = network
             .runtime
@@ -50,7 +50,7 @@ impl PeerIngress {
         let streams = Streams {
             root,
             direct,
-            private,
+            serving,
             data_streams,
             running: JoinSet::new(),
         };
@@ -87,7 +87,7 @@ struct Streams {
 
     direct: Option<Context>,
 
-    private: Option<Serving>,
+    serving: Serving,
 
     data_streams: usize,
 
@@ -131,14 +131,13 @@ impl Streams {
             return;
         }
 
-        let (root, direct, private) =
-            (self.root.clone(), self.direct.clone(), self.private.clone());
+        let (root, direct, serving) =
+            (self.root.clone(), self.direct.clone(), self.serving.clone());
         self.running.spawn(async move {
             with_authority(&root, Role::Worker, incoming.peer, |origin| {
-                let serving = |socket| {
-                    ingress_server::serve(root.clone(), socket, direct, private, Some(origin))
-                };
-                net::serve_bridged(incoming.stream, serving)
+                net::serve_bridged(incoming.stream, |socket| {
+                    ingress_server::serve(root.clone(), socket, direct, serving, Some(origin))
+                })
             })
             .await
         });

@@ -23,20 +23,14 @@ If the connection between the regions breaks, the other region keeps serving, an
 ## Say where each worker is
 
 Capsid reads a worker's region from its `region` label.
-[Change the daemon's flags](/docs/guides/change-the-daemons-flags) on the worker in Europe, with the other flags that it has:
+Set it on the worker in Europe, by its ID from `capsid cluster nodes`, and on the one in the US:
 
 ```sh
-sudo capsid install --ingress-endpoint 10.0.0.21:7001 \
-  --edge '[::]:443' --edge-acme --label region=eu -- --edge-shared
+capsid cluster label NODE region=eu
+capsid cluster label OTHER_NODE region=us
 ```
 
-And on the one in the US:
-
-```sh
-sudo capsid install --ingress-endpoint 10.0.1.21:7001 \
-  --edge '[::]:443' --edge-acme --label region=us -- --edge-shared
-```
-
+The labels take effect within seconds.
 A worker without the label counts as near for every edge.
 
 ## Put a replica in each region

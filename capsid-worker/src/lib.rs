@@ -334,8 +334,6 @@ impl Worker {
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {
-                labels: Default::default(),
-                taints: Default::default(),
                 public_egress: network::preflight(self.mode).is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),

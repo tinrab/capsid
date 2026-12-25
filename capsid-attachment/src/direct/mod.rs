@@ -1,7 +1,6 @@
 pub mod delegated;
 
 use std::{
-    fmt::Display,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -11,14 +10,10 @@ use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, WorkerProtocol, rela
 use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
 use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
-use capsid_identity::{Identity, Info, Issued, PeerDigest, ScopedGrant, grant_live};
-use capsid_membership::p2p::Origin;
-use capsid_model::{
-    AttemptId, ClusterId, InstanceId, NodeId, TicketId, cluster::WorkerSession, time::UnixMillis,
-    versions,
-};
+use capsid_identity::{Info, Purpose, Signatory, Vouched, Voucher};
+use capsid_model::{NodeId, TicketId, cluster::WorkerSession, time::UnixMillis, versions};
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::{ContentDigest, copy};
+use capsid_protocol::copy;
 use serde::{Deserialize, Serialize};
 use tokio::time;
 use tokio_rustls::client::TlsStream;
@@ -28,7 +23,7 @@ use crate::{
     Operation, PREPARE_TTL, Target, Ticket, at_capacity,
 };
 
-pub const GRANT_TTL: Duration = Duration::from_secs(60);
+const VOUCHER_TTL: Duration = Duration::from_mins(1);
 
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
 
@@ -41,6 +36,7 @@ const REAP_INTERVAL: Duration = Duration::from_millis(500);
 // A valid check may use the full control request budget after its polling delay.
 const SERVING_TTL: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 
+// What a client needs to reach a worker for one operation.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delegation {
@@ -48,112 +44,38 @@ pub struct Delegation {
 
     pub cluster: Info,
 
-    pub proxy: NodeId,
-
     pub destination: NodeAddress,
 
-    pub ticket: Ticket,
-
-    pub issued: Issued,
+    pub voucher: Voucher,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct DirectGrant {
-    pub cluster: ClusterId,
-
-    pub node: NodeId,
-
-    instance: InstanceId,
-
-    attempt: AttemptId,
-
-    ticket: TicketId,
-
-    // The bare hex of the operation's `ContentDigest`; SPIFFE paths do not allow its `sha256:` prefix.
-    operation: String,
-
+// What the voucher of a delegation allows: one operation, over the proxy that
+// connects to the worker for the client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectAttachment {
     pub proxy: NodeId,
+
+    pub ticket: Ticket,
 }
 
-impl DirectGrant {
-    pub fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
-        let target = ticket.target.attempt()?;
-        Ok(Self {
-            cluster,
-            node: target.node,
-            instance: target.instance,
-            attempt: target.attempt,
-            ticket: ticket.id,
-            operation: ContentDigest::of(&serde_json::to_vec(&ticket.operation)?)
-                .hex()
-                .to_owned(),
-            proxy,
-        })
-    }
-
-    // Reads the grant a client presented and checks that the authenticated data
-    // peer, when there is one, is the proxy the grant delegates to.
-    pub fn read_from(origin: Option<&Origin>, certificate: &[u8]) -> Result<(Self, UnixMillis)> {
-        let (grant, expires_at) = Self::read(certificate)?;
-        if let Some(origin) = origin {
-            origin.proxy(Some(grant.proxy))?;
-        }
-        Ok((grant, expires_at))
-    }
-}
-
-impl ScopedGrant for DirectGrant {
-    const SCOPE: &'static str = "attachment";
-
-    fn cluster(&self) -> ClusterId {
-        self.cluster
-    }
-
-    fn fields(&self) -> Vec<&dyn Display> {
-        vec![
-            &self.node,
-            &self.instance,
-            &self.attempt,
-            &self.ticket,
-            &self.operation,
-            &self.proxy,
-        ]
-    }
-
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> capsid_identity::Result<Self> {
-        let [node, instance, attempt, ticket, operation, proxy] = fields else {
-            return Err(capsid_identity::Error::denied(
-                "certificate does not authorize an attachment",
-            ));
-        };
-        let operation = ContentDigest::from_hex(operation).map_err(|error| {
-            capsid_identity::Error::denied("noncanonical attachment grant").with_source(error)
-        })?;
-        Ok(Self {
-            cluster,
-            node: capsid_identity::field(node)?,
-            instance: capsid_identity::field(instance)?,
-            attempt: capsid_identity::field(attempt)?,
-            ticket: capsid_identity::field(ticket)?,
-            operation: operation.hex().to_owned(),
-            proxy: capsid_identity::field(proxy)?,
-        })
-    }
+impl Vouched for DirectAttachment {
+    const PURPOSE: Purpose = Purpose::Attachment;
 }
 
 impl Delegation {
-    pub fn validate(&self) -> Result<()> {
-        let (grant, expires_at) = DirectGrant::read_leaf(&self.issued.certificate)?;
-        if self.version != versions::CLUSTER_PROTOCOL
-            || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
-            || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
-            || self.destination.validate().is_err()
-        {
-            return Err(Error::denied(
-                "attachment delegation differs from its certificate or has expired",
+    pub fn open(&self) -> Result<DirectAttachment> {
+        if self.version != versions::CLUSTER_PROTOCOL {
+            return Err(Error::unsupported(
+                "the controller delegates attachments in another version",
             ));
         }
-        Ok(())
+
+        self.destination.validate()?;
+        Ok(self
+            .voucher
+            .open(&self.cluster, None, UnixMillis::now())?
+            .grant)
     }
 }
 
@@ -175,17 +97,6 @@ impl Held {
     }
 }
 
-// What the broker keeps for a delegated ticket in `Delegated::grant`.
-pub(crate) struct Grant {
-    plan: Plan,
-
-    fingerprint: PeerDigest,
-
-    slot: Option<Box<dyn Send>>,
-
-    _scope: Box<dyn Send>,
-}
-
 capsid_core::named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Action {
@@ -201,8 +112,6 @@ pub struct DirectRequest {
     pub session: WorkerSession,
 
     pub ticket: TicketId,
-
-    pub certificate_sha256: PeerDigest,
 
     pub action: Action,
 }
@@ -227,24 +136,22 @@ pub struct Handshake {
     pub failure: Option<Failure>,
 }
 
-fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Grant> {
+fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Delegated> {
     let state = entry
         .direct
         .as_ref()
         .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
-    let grant = &state.grant;
     if entry.deadline <= Instant::now()
         || entry.ticket.target.node() != request.session.node
-        || grant.fingerprint != request.certificate_sha256
         || entry
             .session
             .is_some_and(|session| session != request.session)
     {
         return Err(Error::denied(
-            "attachment grant differs from its worker, session, certificate, or deadline",
+            "attachment ticket belongs to another worker or session, or has expired",
         ));
     }
-    Ok(grant)
+    Ok(state)
 }
 
 // How long a delegated ticket may wait for its claim, and how long the claimed
@@ -260,7 +167,8 @@ fn windows(operation: &Operation) -> (Duration, Duration) {
 impl Broker {
     pub fn delegate(
         self: &Arc<Self>,
-        identity: &Identity,
+        cluster: Info,
+        signatory: &Signatory,
         plan: Plan,
         target: Target,
         operation: Operation,
@@ -278,41 +186,31 @@ impl Broker {
             target: Destination::Attempt(target),
             operation,
         };
-        let now = UnixMillis::now();
-        let issued = capsid_identity::issue_grant(
-            identity,
-            DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            now,
-            GRANT_TTL,
-        )?;
-        let fingerprint = issued.fingerprint()?;
+        // It names no bearers, since the client has no certificate. The worker asks
+        // the leader about the ticket, which can be claimed once.
+        let attachment = DirectAttachment {
+            proxy: plan.proxy,
+            ticket: ticket.clone(),
+        };
+        let voucher = signatory.sign(attachment, Vec::new(), UnixMillis::now(), VOUCHER_TTL)?;
         let delegation = Delegation {
             version: versions::CLUSTER_PROTOCOL,
-            cluster: identity.info.clone(),
-            proxy: plan.proxy,
+            cluster,
             destination: plan.destination,
-            ticket,
-            issued,
+            voucher,
         };
-        let id = delegation.ticket.id;
+        let id = ticket.id;
         let mut entries = sync::lock(&self.entries);
-        if self.stop.is_cancelled()
-            || at_capacity(
-                &entries,
-                &delegation.ticket.target,
-                &delegation.ticket.operation,
-            )
-        {
+        if self.stop.is_cancelled() || at_capacity(&entries, &ticket.target, &ticket.operation) {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
 
-        let (pending, lifetime) = windows(&delegation.ticket.operation);
+        let (pending, lifetime) = windows(&ticket.operation);
         let limit = Instant::now() + lifetime;
-        let retained = delegation.ticket.clone();
         entries.insert(
             id,
             Entry {
-                ticket: retained,
+                ticket,
                 session: None,
                 deadline: Instant::now() + pending,
                 offered: None,
@@ -322,12 +220,9 @@ impl Broker {
                 direct: Some(Delegated {
                     claim: ClaimState::Pending,
                     limit,
-                    grant: Grant {
-                        plan,
-                        fingerprint,
-                        slot: Some(held.slot),
-                        _scope: held.scope,
-                    },
+                    plan,
+                    slot: Some(held.slot),
+                    _scope: held.scope,
                 }),
             },
         );
@@ -375,12 +270,12 @@ impl Broker {
         let entries = sync::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
-            .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
-        let grant = entry_state(entry, request)?;
+            .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
+        let state = entry_state(entry, request)?;
         Ok((
             entry.ticket.target.clone(),
             entry.ticket.operation.access(),
-            grant.plan.clone(),
+            state.plan.clone(),
         ))
     }
 
@@ -388,16 +283,16 @@ impl Broker {
         let mut entries = sync::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
-            .ok_or_else(|| Error::denied("attachment grant expired"))?;
+            .ok_or_else(|| Error::denied("attachment ticket expired"))?;
         entry_state(entry, request)?;
         let state = entry
             .direct
             .as_mut()
-            .ok_or_else(|| Error::internal("attachment grant missing"))?;
+            .ok_or_else(|| Error::internal("attachment ticket is not direct"))?;
         match request.action {
             Action::Claim => {
                 if state.claim != ClaimState::Pending {
-                    return Err(Error::denied("attachment grant already claimed"));
+                    return Err(Error::denied("attachment ticket already claimed"));
                 }
 
                 if !ready {
@@ -411,7 +306,7 @@ impl Broker {
             Action::Check => {
                 if state.claim != ClaimState::Serving || !ready {
                     return Err(Error::denied(
-                        "attachment grant is unclaimed or no longer authorized",
+                        "attachment ticket is unclaimed or no longer authorized",
                     ));
                 }
 
@@ -429,7 +324,7 @@ impl Broker {
                     // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
                     entry.deadline = entry.deadline.min(Instant::now() + DRAIN_GRACE);
-                    state.grant.slot = None;
+                    state.slot = None;
                 }
                 ClaimState::Draining => {}
             },
@@ -438,19 +333,21 @@ impl Broker {
     }
 }
 
-pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsStream<Attachment>> {
-    delegation.validate()?;
-    let ticket = &delegation.ticket;
+pub async fn connect(
+    delegation: &Delegation,
+    ticket: &Ticket,
+    socket: Attachment,
+) -> Result<TlsStream<Attachment>> {
     let mut stream = capsid_cluster_protocol::connect_worker(
         &delegation.cluster,
-        delegation.issued.credentials(),
+        None,
         ticket.target.node(),
         WorkerProtocol::Attachment,
         socket,
     )
     .await?;
     let handshake = async {
-        write_frame(&mut stream, ticket).await?;
+        write_frame(&mut stream, &delegation.voucher).await?;
         let answer: Handshake = read_frame(&mut stream).await?;
         match answer.failure {
             Some(failure) => Err(failure.error()),

@@ -12,7 +12,7 @@ use capsid_model::{
     api::{ALL_PROJECTS, route},
     certificate::AcmeAccount,
     checkpoint::Checkpoint,
-    cluster::Role,
+    cluster::{MarkRequest, Marks, Role},
     cluster_file::{ClusterFile, Host},
     edge::{Access, AllowEdge, Limits, PutRouteRequest, Route, RouteSpec, Target},
 };
@@ -84,12 +84,15 @@ impl Controllers {
                     return Ok(None);
                 }
 
-                let whoami: Whoami = client.get(route::WHOAMI).await?;
-                Ok(whoami.controller)
+                node(client).await
             },
             || format!("{name}: the controller did not become a voter of the cluster"),
         )
         .await
+    }
+
+    pub(crate) async fn node(&self, name: &str) -> Result<Option<NodeId>> {
+        node(self.client(name)?).await
     }
 
     pub(crate) async fn status(&self, name: &str) -> Result<ControllerStatus> {
@@ -105,6 +108,11 @@ impl Controllers {
     }
 }
 
+async fn node(client: &Client) -> Result<Option<NodeId>> {
+    let whoami: Whoami = client.get(route::WHOAMI).await?;
+    Ok(whoami.controller)
+}
+
 async fn status(client: &Client) -> Result<ControllerStatus> {
     Ok(client.get(route::CLUSTER_CONTROLLERS).await?)
 }
@@ -116,17 +124,36 @@ pub(crate) async fn initialize(client: &Client, endpoint: SocketAddr) -> Result<
         libp2p: None,
         control_transport: ControlTransport::Tcp,
         api_listen: None,
+        no_api: false,
     };
     let _: Info = client.post(route::CLUSTER, &request).await?;
     Ok(())
 }
 
-pub(crate) async fn grant(leader: &Client, role: Role) -> Result<Grant> {
+pub(crate) async fn grant(leader: &Client, role: Role, host: &Host) -> Result<Grant> {
     let request = TokenRequest {
         role,
         ttl_ms: GRANT_TTL_MS,
+        marks: host.marks(),
     };
     Ok(leader.post(route::CLUSTER_TOKENS, &request).await?)
+}
+
+// What the leader has to change for the node to have the marks of its host in
+// the file.
+pub(crate) fn mark_request(nodes: &[Node], node: NodeId, host: &Host) -> Option<MarkRequest> {
+    let current = nodes
+        .iter()
+        .find(|found| found.id == node && found.role == Role::Worker)
+        .map_or_default(|found| found.marks.clone());
+    MarkRequest::between(&current, &host.marks())
+}
+
+pub(crate) async fn mark(leader: &Client, node: NodeId, request: &MarkRequest) -> Result<()> {
+    let _: Marks = leader
+        .post(&route::cluster_node_marks(node), request)
+        .await?;
+    Ok(())
 }
 
 // What the file says of the cluster rather than of a host.

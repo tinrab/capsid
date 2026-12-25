@@ -13,7 +13,7 @@ use std::{
 use capsid_attachment::Broker;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, WorkerProtocol};
+use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, Route, WorkerProtocol};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
@@ -24,11 +24,11 @@ use capsid_host::{
     secret::Keyring,
     with_deadline,
 };
-use capsid_identity::{ControlTransport, Identity, PeerDigest};
+use capsid_identity::{ControlTransport, Identity, Info, PeerDigest, Signatory};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
-use capsid_model::time::UnixMillis;
 use capsid_network::protection;
 use capsid_protocol::forwarding;
+use capsid_raft::INSTALL_TIMEOUT;
 use http_body_util::Full;
 use hyper::{
     body::{self, Bytes},
@@ -47,7 +47,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    controllers::{self, artifacts},
+    controllers::{self, artifacts, certificate, keyring, revocation},
     project_api::Slot,
     transport::{
         Connection, Lead, Operations, control, hello,
@@ -81,6 +81,10 @@ const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+
+    certificate: ServiceTask<Error>,
+
+    revocations: ServiceTask<Error>,
 
     unsealing: ServiceTask<Error>,
 
@@ -149,7 +153,7 @@ impl Listener {
 
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
-        let acceptor = acceptor(&identity)?;
+        let acceptor = acceptor(&identity.info, authority.signatory())?;
         let tcp = match identity.endpoint {
             Some(endpoint) if identity.info.control_transport == ControlTransport::Tcp => {
                 Some(TcpListener::bind(endpoint.address()).await?)
@@ -174,11 +178,27 @@ impl Listener {
             })
         };
         let unsealing = {
-            let (root, authority, keyring) =
+            let (root, authority, unsealed) =
                 (root.as_ref().clone(), authority.clone(), keyring.clone());
             let connections = Arc::clone(&connections);
             ServiceTask::spawn("keyring unsealing", move |_| async move {
-                controllers::keyring::run(root, authority, connections, keyring).await;
+                keyring::run(root, authority, connections, unsealed).await;
+                Ok(())
+            })
+        };
+        let certificate = {
+            let (root, authority) = (root.as_ref().clone(), authority.clone());
+            let (identity, operations) = (Arc::clone(&identity), operations.clone());
+            ServiceTask::spawn("controller certificate", move |_| async move {
+                certificate::run(root, authority, identity, operations).await;
+                Ok(())
+            })
+        };
+        let revocations = {
+            let (authority, identity) = (authority.clone(), Arc::clone(&identity));
+            let (operations, attachments) = (operations.clone(), Arc::clone(&attachments));
+            ServiceTask::spawn("attachment revocation", move |_| async move {
+                revocation::run(authority, identity, operations, attachments).await;
                 Ok(())
             })
         };
@@ -205,6 +225,7 @@ impl Listener {
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,
+                taken_in: Arc::default(),
                 leading: false,
                 leader: None,
             },
@@ -218,6 +239,8 @@ impl Listener {
         });
         Ok(Self {
             artifacts,
+            certificate,
+            revocations,
             unsealing,
             task,
         })
@@ -229,6 +252,8 @@ impl Listener {
         }
 
         drop(self.artifacts);
+        drop(self.certificate);
+        drop(self.revocations);
         drop(self.unsealing);
     }
 }
@@ -441,8 +466,8 @@ async fn accept_tcp(listener: &mut Option<Acceptor<TcpListener>>) -> TcpStream {
 
 // Nodes share an HTTP/2 connection between their requests. Streams that take
 // a connection over, and the controllers' Raft traffic, use HTTP/1.1.
-pub(crate) fn acceptor(identity: &Identity) -> Result<TlsAcceptor> {
-    let mut config = capsid_identity::server(identity, UnixMillis::now())?;
+pub(crate) fn acceptor(cluster: &Info, controller: Arc<Signatory>) -> Result<TlsAcceptor> {
+    let mut config = capsid_identity::server(cluster, controller)?;
     config.alpn_protocols = vec![HTTP2.to_vec(), HTTP1.to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
@@ -496,6 +521,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         .and_then(|values| values.first());
     let shared = session.alpn_protocol() == Some(HTTP2);
     let peer = leaf.map(|value| PeerDigest::of(value));
+    connection.taken_in = Arc::default();
     connection.certificate = leaf.map(|value| Arc::new(value.to_vec()));
     // Only controllers reuse an HTTP/1.1 connection, for their Raft and
     // artifact traffic; an idle one closes when no request header arrives.
@@ -559,8 +585,13 @@ async fn respond_within(
         return failure(&Error::busy(reason));
     }
 
+    let timeout = match Route::parse(request.uri().path()) {
+        // It may install a snapshot.
+        Some(Route::Raft) => INSTALL_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    };
     with_deadline(
-        REQUEST_TIMEOUT,
+        timeout,
         "management request",
         handle(request, peer, connection),
     )

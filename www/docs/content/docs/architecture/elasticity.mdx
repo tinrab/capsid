@@ -96,7 +96,8 @@ To remove a replica, the leader must have heard from everyone, without a gap, fo
 So a proxy that's cut off, or a change of leader, can delay scaling down but never cause it.
 
 A proxy that's lost blocks this for 5 minutes.
-That's how long its credentials for the replicas last, and after that it can't open a connection, so nobody waits for its report.
+After that, the leader takes it out of the tables in which the replicas' workers see who may connect.
+Once each of these workers has the new table, or hasn't been heard from for 5 minutes either, the proxy can't open a connection, so nobody waits for its report.
 
 ## How fast the count changes
 

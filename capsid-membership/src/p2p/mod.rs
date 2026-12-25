@@ -68,9 +68,14 @@ pub async fn connect_worker(
     protocol: WorkerProtocol,
 ) -> Result<Attachment> {
     let transport = connect_data(root, ingress).await?;
-    let stream =
-        capsid_cluster_protocol::connect_worker(cluster, credentials, node, protocol, transport)
-            .await?;
+    let stream = capsid_cluster_protocol::connect_worker(
+        cluster,
+        Some(credentials),
+        node,
+        protocol,
+        transport,
+    )
+    .await?;
     Ok(Box::new(stream))
 }
 

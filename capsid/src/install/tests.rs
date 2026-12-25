@@ -10,7 +10,6 @@ use std::{
 use capsid_core::testing::Result;
 use capsid_model::{
     NodeId,
-    cluster::Labels,
     cluster_file::HostRole,
     release::{
         ARCHITECTURE, CAPSID, FIRECRACKER, GUEST_ASSETS, JAILER, RELEASE_FILE, RELEASE_SCHEMA,
@@ -86,12 +85,11 @@ fn single() -> Setup {
     Setup {
         role: HostRole::Controller,
         worker: true,
+        seal_file: true,
         api_listen: None,
         ssh_listen: None,
         ingress: None,
         edge: None,
-        labels: Labels::default(),
-        taints: Labels::default(),
         args: Vec::new(),
     }
 }
@@ -100,6 +98,7 @@ fn worker() -> Setup {
     Setup {
         role: HostRole::Worker,
         worker: true,
+        seal_file: true,
         api_listen: None,
         ssh_listen: None,
         ingress: Some(SocketAddr::from(([10, 0, 0, 21], 7001))),
@@ -107,8 +106,6 @@ fn worker() -> Setup {
             listen: SocketAddr::from(([0, 0, 0, 0], 443)),
             acme: true,
         }),
-        labels: "zone=a".parse().unwrap_or_default(),
-        taints: Labels::default(),
         args: vec!["--cpu-overcommit".to_owned(), "2".to_owned()],
     }
 }
@@ -132,12 +129,27 @@ fn test_a_single_host_runs_the_daemon_with_its_seal_file() {
 }
 
 #[test]
+fn test_a_controller_that_only_shares_open_has_no_seal_file() {
+    let setup = Setup {
+        seal_file: false,
+        ..single()
+    };
+    assert!(!setup.unit().contains("--seal-file"));
+    assert!(setup.validate().is_ok());
+    let setup = Setup {
+        seal_file: false,
+        ..worker()
+    };
+    assert!(setup.validate().is_err());
+}
+
+#[test]
 fn test_a_worker_unit_names_its_state_edge_and_passed_flags() {
     let unit = worker().unit();
     assert_eq!(
         exec_start(&unit),
         Some(
-            "\"/opt/capsid/current/bin/capsid\" \"worker\" \"--state-dir\" \"/var/lib/capsid-worker\" \"--guest-assets\" \"/opt/capsid/current/guest/builder.json\" \"--ingress-endpoint\" \"10.0.0.21:7001\" \"--label\" \"zone=a\" \"--edge\" \"0.0.0.0:443\" \"--edge-acme\" \"--cpu-overcommit\" \"2\""
+            "\"/opt/capsid/current/bin/capsid\" \"worker\" \"--state-dir\" \"/var/lib/capsid-worker\" \"--guest-assets\" \"/opt/capsid/current/guest/builder.json\" \"--ingress-endpoint\" \"10.0.0.21:7001\" \"--edge\" \"0.0.0.0:443\" \"--edge-acme\" \"--cpu-overcommit\" \"2\""
         )
     );
 }

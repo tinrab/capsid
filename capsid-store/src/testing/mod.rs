@@ -10,12 +10,12 @@ pub mod workspace;
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_core::{testing::Result, units::GIB};
+use capsid_core::{len_u64, testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image_id, publication_target, valid_name};
 use capsid_model::{
     Instance, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
-    cluster::Labels,
+    cluster::{Labels, Marks},
     event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
@@ -223,12 +223,32 @@ pub fn candidate(node: NodeId) -> Candidate {
         gpus: Vec::new(),
     };
     report.scheduling = Some(Scheduling {
-        labels: Labels::default(),
-        taints: Labels::default(),
         public_egress: true,
         overhead_mib: 128,
         public_egress_mib: 256,
         gpu_headroom_percent: 0,
     });
-    Candidate { node, report }
+    Candidate {
+        node,
+        marks: Marks::default(),
+        report,
+    }
+}
+
+// A worker that few instances fill, without public egress.
+pub fn small_candidate(node: NodeId, cpus: usize) -> Candidate {
+    let mut worker = candidate(node);
+    worker.report.capacity = Capacity {
+        logical_cpus: cpus,
+        vcpus: len_u64(cpus),
+        memory_total_mib: 4096,
+        memory_available_mib: 4096,
+        storage_total_bytes: 8 * GIB,
+        storage_available_bytes: 8 * GIB,
+        ..worker.report.capacity
+    };
+    if let Some(scheduling) = &mut worker.report.scheduling {
+        scheduling.public_egress = false;
+    }
+    worker
 }

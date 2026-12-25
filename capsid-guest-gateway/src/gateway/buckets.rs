@@ -17,8 +17,8 @@ use capsid_host::net;
 use capsid_model::{
     Name, NodeId, RequestId, UploadId,
     bucket::{
-        self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
-        Listing, METADATA_HEADER_PREFIX, Object, Write,
+        self, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery, Listing,
+        METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
@@ -26,8 +26,8 @@ use futures_util::StreamExt;
 use serde::Serialize;
 
 use crate::{
-    Admitted, BucketOperation, GuestOperation, GuestReply,
-    blobs::{self, BlobReply, BlobStep, HolderRequest},
+    Admitted, BlobAdmission, BucketOperation, GuestOperation, GuestReply,
+    blobs::{self, BlobReply, BlobStep, Transfer},
     gateway::{
         Context, ask,
         request::{Parameters, Reply, json_body, parameters},
@@ -125,70 +125,91 @@ async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
 pub(crate) async fn admit(
     context: &Context,
     bucket: &Name,
-    access: Access,
-    digest: Option<ContentDigest>,
-    bytes: Option<u64>,
+    admission: BlobAdmission,
 ) -> Result<Admitted> {
-    let operation = BucketOperation::Admit {
-        access,
-        digest,
-        bytes,
-    };
-    operate(context, bucket, operation).await
+    operate(context, bucket, BucketOperation::Admit(admission)).await
 }
 
-// A step on a holder of the admitted blob.
-pub(crate) async fn step(
-    context: &Context,
-    admitted: &Admitted,
-    holder: NodeId,
-    step: BlobStep,
-) -> Result<BlobReply> {
-    let request = HolderRequest {
-        project: admitted.project,
-        most: admitted.most,
-        step,
-    };
-    context.gateway.holders.step(holder, request).await
+// Asks the leader to admit a transfer, and again before its voucher ends.
+pub(crate) async fn begin(
+    context: &Arc<Context>,
+    bucket: &Name,
+    admission: BlobAdmission,
+) -> Result<(Admitted, Transfer)> {
+    let admitted = admit(context, bucket, admission.clone()).await?;
+    let holders = Arc::clone(&context.gateway.holders);
+    let (context, bucket) = (Arc::clone(context), bucket.clone());
+    let transfer = Transfer::new(
+        holders,
+        admitted.project,
+        admitted.voucher.clone(),
+        move || {
+            let (context, bucket) = (Arc::clone(&context), bucket.clone());
+            let admission = admission.clone();
+            Box::pin(async move { Ok(admit(&context, &bucket, admission).await?.voucher) })
+        },
+    );
+    Ok((admitted, transfer))
+}
+
+pub(crate) fn first(holders: &[NodeId]) -> Result<NodeId> {
+    holders
+        .first()
+        .copied()
+        .ok_or_else(|| Error::busy(NO_HOLDERS))
 }
 
 // A blob that an upload left on the first of its holders.
 pub(crate) struct Uploaded {
-    pub(crate) admitted: Admitted,
+    pub(crate) holders: Vec<NodeId>,
 
     pub(crate) digest: ContentDigest,
 
     pub(crate) bytes: u64,
 }
 
-// Sends a body in pieces under a new upload to the first of the admitted
-// holders, where it becomes a blob named by its digest.
-pub(crate) async fn upload(context: &Context, admitted: Admitted, body: Body) -> Result<Uploaded> {
+// Sends a body of `declared` bytes in pieces under a new upload to the first of
+// `holders`, or of those the leader picks, where it becomes a blob named by its
+// digest.
+pub(crate) async fn upload(
+    context: &Arc<Context>,
+    bucket: &Name,
+    body: Body,
+    declared: Option<u64>,
+    holders: Option<Vec<NodeId>>,
+) -> Result<Uploaded> {
     let upload = UploadId::new();
-    let sent = send(context, &admitted, upload, body).await;
+    let admission = BlobAdmission::Upload {
+        upload,
+        bytes: declared,
+    };
+    let (admitted, mut transfer) = begin(context, bucket, admission).await?;
+    let (most, holders) = (admitted.most, holders.unwrap_or(admitted.holders));
+    let holder = first(&holders)?;
+    let sent = send(&mut transfer, holder, most, upload, body).await;
     let (digest, bytes) = match sent {
         Ok(blob) => blob,
         Err(error) => {
-            if let Ok(first) = admitted.first() {
-                let _ = step(context, &admitted, first, BlobStep::Discard { upload }).await;
-            }
+            let _ = transfer
+                .step(holder, most, BlobStep::Discard { upload })
+                .await;
             return Err(error);
         }
     };
     Ok(Uploaded {
-        admitted,
+        holders,
         digest,
         bytes,
     })
 }
 
 async fn send(
-    context: &Context,
-    admitted: &Admitted,
+    transfer: &mut Transfer,
+    holder: NodeId,
+    most: u64,
     upload: UploadId,
     body: Body,
 ) -> Result<(ContentDigest, u64)> {
-    let first = admitted.first()?;
     let mut stream = body.into_data_stream();
     let mut buffer = Vec::with_capacity(CHUNK_BYTES);
     let mut offset = 0;
@@ -214,7 +235,7 @@ async fn send(
                 offset,
                 data,
             };
-            let BlobReply::Held(held) = step(context, admitted, first, append).await? else {
+            let BlobReply::Held(held) = transfer.step(holder, most, append).await? else {
                 return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             offset += length;
@@ -231,7 +252,8 @@ async fn send(
         }
     }
 
-    match step(context, admitted, first, BlobStep::Finish { upload }).await? {
+    let finish = BlobStep::Finish { upload };
+    match transfer.step(holder, most, finish).await? {
         BlobReply::Blob { digest, bytes } => Ok((digest, bytes)),
         _ => Err(Error::unexpected_reply(blobs::HOLDER)),
     }
@@ -240,25 +262,24 @@ async fn send(
 // Records an object whose blob is on the first of its holders, once a
 // majority of them holds it.
 pub(crate) async fn commit(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     description: Description,
     uploaded: Uploaded,
     request: Option<RequestId>,
 ) -> Result<Object> {
     let Uploaded {
-        admitted,
+        holders,
         digest,
         bytes,
     } = uploaded;
-    let holders = blobs::spread(
-        context.gateway.holders.as_ref(),
-        admitted.project,
-        &admitted.holders,
-        &digest,
+    let admission = BlobAdmission::Write {
+        digest: digest.clone(),
         bytes,
-    )
-    .await?;
+        holders: holders.clone(),
+    };
+    let (_, mut transfer) = begin(context, bucket, admission).await?;
+    let holders = transfer.spread(&holders, &digest, bytes).await?;
     let write = Write {
         key: description.key,
         digest,
@@ -276,7 +297,7 @@ pub(crate) async fn commit(
 }
 
 pub(crate) async fn write(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     description: Description,
     body: Body,
@@ -298,15 +319,14 @@ pub(crate) async fn write(
         }
     }
 
-    let admitted = admit(context, bucket, Access::Write, None, declared).await?;
-    let uploaded = upload(context, admitted, body).await?;
+    let uploaded = upload(context, bucket, body, declared, None).await?;
     commit(context, bucket, description, uploaded, request).await
 }
 
 // An object's bytes, or the range the request names, with the headers that
 // describe it.
 pub(crate) async fn read(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: Name,
     key: &str,
     headers: &HeaderMap,
@@ -323,16 +343,11 @@ pub(crate) async fn read(
         return Ok((status, headers).into_response());
     };
 
-    let digest = object.digest.clone();
-    let admitted = admit(context, &bucket, Access::Read, Some(digest.clone()), None).await?;
-    let body = blobs::body(
-        Arc::clone(&context.gateway.holders),
-        admitted.project,
-        admitted.holders,
-        digest,
-        part.start,
-        part.end,
-    );
+    let admission = BlobAdmission::Read {
+        digest: object.digest.clone(),
+    };
+    let (admitted, transfer) = begin(context, &bucket, admission).await?;
+    let body = transfer.body(admitted.holders, object.digest, part.start, part.end);
     Ok((status, headers, body).into_response())
 }
 

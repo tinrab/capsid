@@ -19,17 +19,16 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_model::{
-    AttemptId, Name, UploadId,
+    AttemptId, Name, NodeId, UploadId,
     bucket::{
-        Access, Conditions, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag,
-        parse_etag,
+        Conditions, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag, parse_etag,
     },
 };
 use capsid_protocol::{ContentDigest, guest::PATH_PREFIX, reason};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use crate::{
-    Admitted, BucketOperation,
+    BlobAdmission, BucketOperation,
     blobs::{self, BlobReply, BlobStep},
     gateway::{
         Context, UNKNOWN_ENDPOINT,
@@ -75,7 +74,7 @@ struct Multipart {
 
     description: Description,
 
-    admitted: Admitted,
+    holders: Vec<NodeId>,
 
     parts: BTreeMap<u32, (ContentDigest, u64)>,
 
@@ -568,7 +567,7 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
 }
 
 async fn put_object(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     key: &str,
     headers: &HeaderMap,
@@ -679,7 +678,7 @@ async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<
 }
 
 async fn create_multipart(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     key: &str,
     headers: &HeaderMap,
@@ -689,13 +688,17 @@ async fn create_multipart(
         conditions: Conditions::default(),
         ..buckets::description(key, headers, METADATA_PREFIX)?
     };
-    let admitted = buckets::admit(context, bucket, Access::Write, None, None).await?;
     let upload = UploadId::new();
+    let admission = BlobAdmission::Upload {
+        upload,
+        bytes: None,
+    };
+    let admitted = buckets::admit(context, bucket, admission).await?;
     let multipart = Multipart {
         attempt: context.attempt.instance.attempt,
         bucket: bucket.clone(),
         description,
-        admitted,
+        holders: admitted.holders,
         parts: BTreeMap::new(),
         owner: Arc::downgrade(&context.attempt) as Weak<dyn Any + Send + Sync>,
     };
@@ -712,7 +715,7 @@ async fn create_multipart(
 }
 
 async fn upload_part(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     key: &str,
     upload: UploadId,
@@ -723,14 +726,11 @@ async fn upload_part(
     let multiparts = &context.gateway.multiparts;
     let attempt = context.attempt.instance.attempt;
     let holders = multiparts.with_upload(attempt, bucket, key, upload, |multipart| {
-        Ok(multipart.admitted.holders.clone())
+        Ok(multipart.holders.clone())
     })?;
     let declared = buckets::declared(headers)?;
-    let admitted = Admitted {
-        holders,
-        ..buckets::admit(context, bucket, Access::Write, None, declared).await?
-    };
-    let Uploaded { digest, bytes, .. } = buckets::upload(context, admitted, body).await?;
+    let Uploaded { digest, bytes, .. } =
+        buckets::upload(context, bucket, body, declared, Some(holders)).await?;
     let tag = etag(&digest);
     multiparts.with_upload(attempt, bucket, key, upload, |multipart| {
         multipart.parts.insert(number, (digest, bytes));
@@ -772,7 +772,7 @@ fn listed(request: &str, multipart: &Multipart) -> Result<Vec<(ContentDigest, u6
 }
 
 async fn complete_multipart(
-    context: &Context,
+    context: &Arc<Context>,
     bucket: &Name,
     key: &str,
     upload: UploadId,
@@ -788,7 +788,7 @@ async fn complete_multipart(
             Ok((
                 listed(&request, multipart)?,
                 multipart.description.clone(),
-                multipart.admitted.holders.clone(),
+                multipart.holders.clone(),
             ))
         })?;
     let description = Description {
@@ -796,21 +796,22 @@ async fn complete_multipart(
         ..description
     };
     let total = parts.iter().map(|(_, bytes)| bytes).sum();
-    let admitted = Admitted {
-        holders,
-        ..buckets::admit(context, bucket, Access::Write, None, Some(total)).await?
+    let joined = UploadId::new();
+    let admission = BlobAdmission::Upload {
+        upload: joined,
+        bytes: Some(total),
     };
-    let first = admitted.first()?;
+    let (admitted, mut transfer) = buckets::begin(context, bucket, admission).await?;
+    let first = buckets::first(&holders)?;
     let join = BlobStep::Join {
-        upload: UploadId::new(),
+        upload: joined,
         parts: parts.into_iter().map(|(digest, _)| digest).collect(),
     };
-    let BlobReply::Blob { digest, bytes } = buckets::step(context, &admitted, first, join).await?
-    else {
+    let BlobReply::Blob { digest, bytes } = transfer.step(first, admitted.most, join).await? else {
         return Err(Error::unexpected_reply(blobs::HOLDER));
     };
     let uploaded = Uploaded {
-        admitted,
+        holders,
         digest,
         bytes,
     };

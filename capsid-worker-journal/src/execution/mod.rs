@@ -9,7 +9,8 @@ use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Validate,
     checkpoint::{Checkpoint, Export, Purpose, RestoreSource, State},
     execution::{
-        self, COLLECTION_BATCH, Completion, Delivery, HISTORY_CAPACITY, Observation, Receipt,
+        self, COLLECTION_BATCH, Completion, Delivery, HISTORY_CAPACITY, Held, Inventory,
+        Observation, Receipt,
     },
     logs::RetainedLog,
     time::UnixMillis,
@@ -205,25 +206,42 @@ impl WorkerJournal {
         let Some(mut intent) = get_intent(&tx, id)? else {
             return Ok(());
         };
-        if intent.instance.desired != DesiredState::Running {
+        let observed = &intent.instance.observed;
+        let over = observed.ended() || *observed == ObservedState::Removed;
+        if intent.instance.desired != DesiredState::Running && !over {
             return Ok(());
         }
 
+        // The controller names it until it hears that it ended.
         intent.instance.desired = DesiredState::Stopped;
         save(&tx, &intent)?;
         Ok(tx.commit()?)
     }
 
-    // Queues an observation of every instance, for a controller restored
-    // from a snapshot that may not know them.
-    pub fn resend_observations(&mut self) -> Result<()> {
-        let tx = self.connection.write()?;
-        let intents: Vec<Intent> = records::list(&tx, LIST_INTENTS, [])?;
-        for intent in &intents {
-            save(&tx, intent)?;
-        }
+    // What this worker has, with those of `created` that it removed.
+    pub fn inventory(&self, created: &[InstanceId]) -> Result<Inventory> {
+        let _snapshot = self.connection.snapshot()?;
+        let mut inventory = Inventory {
+            volumes: volumes::list_held(&self.connection)?,
+            ..Inventory::default()
+        };
+        for intent in self.list_intents()? {
+            let instance = intent.instance;
+            if instance.observed == ObservedState::Removed {
+                if created.contains(&instance.id) {
+                    inventory.removed.push(instance.id);
+                }
 
-        Ok(tx.commit()?)
+                continue;
+            }
+
+            let attempts = list_attempts(&self.connection, instance.id)?
+                .into_iter()
+                .map(|attempt| attempt.id)
+                .collect();
+            inventory.instances.push(Held::of(&instance, attempts));
+        }
+        Ok(inventory)
     }
 
     pub fn get_execution_receipt(&self) -> Result<Option<Receipt>> {
@@ -636,9 +654,12 @@ fn check_command(delivery: &Delivery) -> Result<CommandOwnership> {
 
 // A restored volume replaces the volume a stopped instance mounts; the spec
 // changes only in the volume IDs it names. The controller restores a volume
-// only once the instance stopped, so the old intent already asked for that.
+// only once the instance stopped, so the old intent already asked for that,
+// unless a restored controller knows only the volume from before and stops it.
 pub(crate) fn remapped(old: &Instance, incoming: &Instance) -> bool {
-    if old.desired == DesiredState::Running || old.spec.mounts.len() != incoming.spec.mounts.len() {
+    if old.desired == DesiredState::Running && incoming.desired == DesiredState::Running
+        || old.spec.mounts.len() != incoming.spec.mounts.len()
+    {
         return false;
     }
 
@@ -663,9 +684,8 @@ fn retire_attempts(
         || old.instance.creation_input != incoming.creation_input
         || (old.instance.attempt == incoming.attempt
             && old.instance.startup_workspaces != incoming.startup_workspaces)
-        || matches!(old.instance.observed, ObservedState::Removed)
-            && (incoming.attempt != old.instance.attempt
-                || incoming.desired != DesiredState::Absent)
+        || old.instance.observed == ObservedState::Removed
+            && incoming.desired != DesiredState::Absent
     {
         return Err(StoreError::conflict(
             "execution command changes immutable instance ownership",
@@ -692,7 +712,9 @@ fn retire_attempts(
                 "new execution attempt lacks prior termination proof",
             ));
         }
-    } else if incoming.previous_attempt != old.instance.previous_attempt {
+    } else if incoming.previous_attempt != old.instance.previous_attempt
+        && old.instance.observed != ObservedState::Removed
+    {
         return Err(StoreError::conflict(
             "execution command changed the current attempt's disk predecessor",
         ));
@@ -701,13 +723,12 @@ fn retire_attempts(
     drop_attempts(connection, incoming.id, commanded)
 }
 
-// Whether an instance that left this worker, which removed what it had, comes
-// back from another one.
+// Whether an instance that this worker had and removed comes back, from another
+// worker or from a restored controller.
 fn returned(old: &Intent, incoming: &Instance) -> bool {
-    matches!(old.instance.observed, ObservedState::Removed)
+    old.instance.observed == ObservedState::Removed
         && old.instance.project == incoming.project
         && old.instance.attempt != incoming.attempt
-        && incoming.desired == DesiredState::Running
 }
 
 // Forgets the attempts that the controller no longer names, whose resources

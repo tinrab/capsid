@@ -13,8 +13,8 @@ mod streams;
 
 pub use authority::{answer, execute};
 pub use operation::{
-    BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT, FunctionOperation, GuestCall,
-    GuestOperation, KindOperation, ScriptOperation,
+    BlobAdmission, BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT,
+    FunctionOperation, GuestCall, GuestOperation, KindOperation, ScriptOperation,
 };
 pub use reply::{Admitted, GuestReply, Reach};
 pub use streams::Streams;

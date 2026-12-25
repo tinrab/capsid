@@ -14,6 +14,7 @@ pub fn connect(path: &Path) -> Result<Connection> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    connection.pragma_update(None, "secure_delete", true)?;
     let version = version(&connection)?;
     if version != 0 && version != versions::STORE_SCHEMA {
         return Err(StoreError::conflict(format!(

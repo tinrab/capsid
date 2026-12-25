@@ -1,5 +1,5 @@
 use capsid_core::{len_u64, testing::Result};
-use capsid_model::{ProjectId, bucket::DEFAULT_CONTENT_TYPE};
+use capsid_model::bucket::DEFAULT_CONTENT_TYPE;
 
 use super::*;
 
@@ -48,11 +48,7 @@ fn multipart(owner: &Arc<()>, parts: &[(u32, &[u8])]) -> Result<Multipart> {
             metadata: BTreeMap::new(),
             conditions: Conditions::default(),
         },
-        admitted: Admitted {
-            project: ProjectId::DEFAULT,
-            most: 0,
-            holders: Vec::new(),
-        },
+        holders: Vec::new(),
         parts: parts
             .iter()
             .map(|(number, content)| {

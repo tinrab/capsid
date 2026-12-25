@@ -40,7 +40,7 @@ Pass the worker's other flags too, because `capsid install` replaces them all:
 
 ```sh
 sudo capsid install --ingress-endpoint 10.0.0.21:7001 \
-  --edge 0.0.0.0:443 --edge-acme --label site=ams -- --edge-shared
+  --edge 0.0.0.0:443 --edge-acme -- --edge-shared
 ```
 
 `--edge-shared` lets the cluster put shared addresses on this host.
@@ -52,10 +52,11 @@ Check each host for the programs and capabilities:
 sudo capsid doctor --edge-shared
 ```
 
-On the controller, allow each worker to be an edge, with its ID from `capsid cluster nodes`:
+Allow each worker to be an edge, with its ID from `capsid cluster nodes`, and give it a label that the address can select it by:
 
 ```sh
 capsid node allow-edge NODE
+capsid cluster label NODE site=ams
 ```
 
 ## By BGP

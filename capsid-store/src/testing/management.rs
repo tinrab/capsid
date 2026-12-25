@@ -90,8 +90,6 @@ impl Fixture {
         report.capacity.storage_total_bytes = 8 * GIB;
         report.capacity.storage_available_bytes = 8 * GIB;
         report.scheduling = Some(Scheduling {
-            labels: Default::default(),
-            taints: Default::default(),
             public_egress: false,
             overhead_mib: 128,
             public_egress_mib: 256,

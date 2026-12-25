@@ -1,10 +1,10 @@
-use std::num::NonZeroU64;
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, State},
-    execution::{Command, Observation},
+    execution::{Command, Held, Observation},
     time::UnixMillis,
     worker::CleanupState,
 };
@@ -113,15 +113,41 @@ pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<Inst
         .collect())
 }
 
-// Does for the instances that left `node` what `dispatch::adopt` does for those
+// Does for the instances that left `node` what `adoption::renumber` does for those
 // that are on it.
-pub(crate) fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
+pub(crate) fn renumber(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
     for mut departure in records::list::<Departure>(connection, LIST_DEPARTURES_FROM_NODE, [node])?
     {
         if let Some(entry) = &mut departure.assignment {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
             departure.put(connection)?;
+        }
+    }
+    Ok(())
+}
+
+// Takes what a worker still has of the instances that left it out of `held`, and
+// forgets those that it removed, or took back, since.
+pub(crate) fn take_in(
+    connection: &Connection,
+    node: NodeId,
+    held: &mut BTreeMap<InstanceId, &Held>,
+) -> Result<()> {
+    for mut departure in records::list::<Departure>(connection, LIST_DEPARTURES_FROM_NODE, [node])?
+    {
+        let id = departure.instance.id;
+        let kept = held
+            .get(&id)
+            .filter(|held| held.attempt == departure.instance.attempt);
+        if let Some(kept) = kept {
+            departure
+                .history
+                .retain(|attempt| kept.attempts.contains(&attempt.id));
+            departure.put(connection)?;
+            held.remove(&id);
+        } else {
+            records::execute(connection, DELETE_DEPARTURE, params![id, node])?;
         }
     }
     Ok(())

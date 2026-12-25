@@ -109,6 +109,7 @@ HOST = [
     ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
+    ("recovery", "cluster", "test_recovery.py", []),
     ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
     ("faults", "cluster", "test_faults.py", []),
     ("disruption", "cluster", "test_disruption.py", []),

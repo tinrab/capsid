@@ -1,4 +1,4 @@
-mod backups;
+pub(crate) mod backups;
 mod catalog;
 pub(crate) mod keys;
 mod moves;
@@ -6,7 +6,7 @@ pub(crate) mod references;
 pub(crate) mod spares;
 mod sync;
 
-pub(crate) use backups::update_backup;
+pub(crate) use backups::fail_backup;
 pub use catalog::{ClaimedVolume, VolumeInput};
 pub(crate) use catalog::{Fork, create_fork_volumes};
 pub use references::VolumeReferences;

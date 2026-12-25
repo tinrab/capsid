@@ -79,6 +79,11 @@ directory! {
         membership = "membership.json";
         worker_db = "worker.db";
         controller_db = "controller.db";
+        // The files of a controller that take the place of the ones here: while
+        // they are written, once they are whole, and while they move in.
+        controller_staging = ".controller-staging";
+        controller_ready = ".controller-ready";
+        controller_placing = ".controller-placing";
         pulls_db = "pulls.db";
         images_db = "images.db";
         artifacts = "artifacts";
@@ -171,7 +176,8 @@ directory! {
 
     ClusterDir {
         identity = "identity.json";
-        bootstrap = "bootstrap.json";
+        // The controller's own certificates and their key.
+        credentials = "credentials.json";
         bootstrap_lock = "bootstrap.lock";
         socket = "control.sock";
     }
@@ -255,7 +261,7 @@ directory! {
         stop = "stop.json";
         route = "route.json";
         admission = "admission.json";
-        ingress = "ingress";
+        workers = "workers.json";
     }
 
     BucketsDir {
@@ -494,12 +500,6 @@ impl DurableShardDir {
     // middle of writing them can finish them.
     pub fn object_pending(&self, name: &str) -> PathBuf {
         self.objects().join(format!("{name}.commit"))
-    }
-}
-
-impl PublisherDir {
-    pub fn ingress_route(&self, attempt: AttemptId) -> PathBuf {
-        self.ingress().join(format!("{attempt}.json"))
     }
 }
 

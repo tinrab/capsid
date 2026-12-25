@@ -5,7 +5,7 @@ use std::{
 
 use capsid_attachment::{
     Operation, Ticket,
-    direct::{Action, DirectGrant, DirectRequest, GRANT_TTL, Reply},
+    direct::{Action, DirectAttachment, DirectRequest, Reply},
 };
 use capsid_client::Stream;
 use capsid_error::{Error, Result};
@@ -13,21 +13,19 @@ use capsid_host::{
     StateRoot,
     net::{self, read_frame},
 };
-use capsid_identity::{PeerDigest, grant_live, peer_certificate};
+use capsid_identity::Voucher;
 use capsid_membership::{MemberLink, load_membership, p2p};
-use capsid_model::{
-    cluster::{Role, WorkerSession},
-    time::UnixMillis,
-};
+use capsid_model::cluster::{Role, WorkerSession};
 use tokio::{sync::watch, time};
 use tokio_rustls::server;
 
 use crate::{
     attachments::worker::{Handles, answer},
     enrolled::ManagementHandle,
+    vouchers,
 };
 
-const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
+const VOUCHER_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(35);
 
@@ -56,55 +54,33 @@ async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
         .map_err(|error| Error::failure(error.category(), "attachment control").with_source(error))
 }
 
-struct Admitted {
-    session: WorkerSession,
-
-    ticket: Ticket,
-
-    fingerprint: PeerDigest,
-}
-
-// Checks the caller's grant certificate against this worker and reads the
-// ticket it signs.
+// Reads the caller's voucher, and takes the ticket in it if it is for this worker.
 async fn admit<T: Stream>(
     root: &StateRoot,
     stream: &mut server::TlsStream<T>,
     context: &mut Context,
     origin: Option<&p2p::Origin>,
-) -> Result<Admitted> {
+) -> Result<(WorkerSession, Ticket)> {
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
     let member = load_membership(root, Role::Worker)?;
-    let certificate = peer_certificate(stream.get_ref().1, "an attachment")?;
-    let (grant, expires_at) = DirectGrant::read_from(origin, certificate)?;
-    let fingerprint = PeerDigest::of(certificate);
-    if grant.cluster != member.cluster.id
-        || grant.node != member.node()
-        || grant.node != session.node
-        || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
-    {
-        return Err(Error::denied(
-            "attachment certificate differs from this worker or its admission lifetime",
-        ));
-    }
-
-    let ticket: Ticket =
-        capsid_host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
+    let voucher: Voucher =
+        capsid_host::with_deadline(VOUCHER_TIMEOUT, "attachment voucher", read_frame(stream))
             .await?
             .map_err(|error| {
                 let error = Error::from(error);
-                Error::failure(error.category(), "reading attachment ticket").with_source(error)
+                Error::failure(error.category(), "reading attachment voucher").with_source(error)
             })?;
-    if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
-        return Err(Error::denied(
-            "attachment payload differs from its signed operation",
-        ));
+    let DirectAttachment { proxy, ticket } = vouchers::open(root, &member.cluster, &voucher, None)?;
+    if let Some(origin) = origin {
+        origin.proxy(proxy)?;
     }
-    Ok(Admitted {
-        session,
-        ticket,
-        fingerprint,
-    })
+
+    let node = ticket.target.node();
+    if node != member.node() || node != session.node {
+        return Err(Error::denied("the voucher is for another worker"));
+    }
+    Ok((session, ticket))
 }
 
 // Claims the ticket from the controller, retrying until it is ready.
@@ -130,16 +106,11 @@ pub(crate) async fn serve<T>(
 where
     T: Stream + AsFd + 'static,
 {
-    let Admitted {
-        session,
-        ticket,
-        fingerprint,
-    } = admit(&root, &mut stream, &mut context, origin.as_ref()).await?;
+    let (session, ticket) = admit(&root, &mut stream, &mut context, origin.as_ref()).await?;
     let socket: OwnedFd = stream.get_ref().0.as_fd().try_clone_to_owned()?;
     let mut request = DirectRequest {
         session,
         ticket: ticket.id,
-        certificate_sha256: fingerprint,
         action: Action::Claim,
     };
     let accepted = tokio::select! {

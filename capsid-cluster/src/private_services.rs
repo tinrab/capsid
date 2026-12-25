@@ -6,13 +6,16 @@ use std::{
 use capsid_attempt::private_network;
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
+use capsid_cluster_registry::Revoked;
 use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
+use capsid_durable_storage::KeySeat;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::blobs::{BlobAccess, BlobGrant};
 use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, Policy, read_frame, write_frame},
 };
-use capsid_identity::Membership;
+use capsid_identity::{Membership, Voucher};
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
@@ -39,7 +42,12 @@ use tokio::{
 };
 use tokio_rustls::server;
 
-use crate::{ingress_server::Ends, private_calls::CallCounter};
+use crate::{
+    blobs::CopyOrder,
+    ingress_server::Ends,
+    private_calls::CallCounter,
+    published_ports::{Openers, Published},
+};
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
@@ -58,12 +66,16 @@ const MAX_CONNECTIONS: usize = 1024;
 // commands.
 const MAX_TABLE_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 
-// What a worker holds of the private service policy: the routes the
-// controller compiled for it, and how to reach the workers their backends
-// run on. Both ends of a connection decide from their own table, so a
-// connection needs no controller, and a change applies as soon as either
-// worker has it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// How long a voucher in a worker's table lasts; the leader signs another at
+// half of it.
+const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
+
+// What the leader compiled for a worker: the routes it calls and serves, how to
+// reach the workers of their backends, the copies and seats it has vouchers for,
+// its published ports, and whom it refuses. Both ends of a connection decide from
+// their own table, so a connection needs no controller, and a change applies as
+// soon as either worker has it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteTable {
     pub routes: Routes,
@@ -73,13 +85,33 @@ pub(crate) struct RouteTable {
     // The checkpoints this worker holds for others to read, or reads from
     // their holders.
     pub checkpoints: Vec<CheckpointRoute>,
+
+    // The blobs of buckets the worker is to copy.
+    pub blob_copies: Vec<CopyOrder>,
+
+    // What proves to the replicas of a key-fenced shard that a durable's
+    // sandbox runs on this worker.
+    pub seats: BTreeMap<InstanceId, Voucher>,
+
+    pub published: Published,
+
+    // Whom this worker takes no connection from, though their certificates are
+    // still good.
+    pub revoked: Vec<Revoked>,
 }
 
 impl RouteTable {
     // The controller's side: the routes of `node`, keeping only backends on
     // workers that serve private connections, and the ingress of every worker
     // others reach, since any of them may hold a blob of a bucket.
-    pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
+    pub(crate) fn compile(
+        store: &ControllerStore,
+        nodes: &[Node],
+        openers: &Openers,
+        revoked: Vec<Revoked>,
+        node: NodeId,
+        now: UnixMillis,
+    ) -> Result<Self> {
         // A new leader's first tables keep the backends on workers that are
         // still on their way to it.
         let returning = store.commits().workers_returning();
@@ -122,11 +154,44 @@ impl RouteTable {
             });
         }
 
+        let signatory = store.authority().signatory();
+        let blob_copies = store
+            .blob_copies(node)?
+            .into_iter()
+            .map(|blob| {
+                let grant = BlobGrant {
+                    project: blob.project,
+                    access: BlobAccess::Read {
+                        digest: blob.digest.clone(),
+                    },
+                };
+                let voucher = signatory.sign_once(grant, vec![node], now, TABLE_VOUCHER_TTL)?;
+                Ok(CopyOrder { blob, voucher })
+            })
+            .collect::<Result<_>>()?;
+        let seats = routes
+            .seats
+            .iter()
+            .filter(|seat| seat.shard.is_some())
+            .map(|seat| {
+                let grant = KeySeat::of(seat);
+                let voucher = signatory.sign_once(grant, vec![node], now, TABLE_VOUCHER_TTL)?;
+                Ok((seat.instance, voucher))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
             routes,
             ingress,
+            blob_copies,
+            seats,
             checkpoints: store.checkpoint_routes(node)?,
+            published: Published::compile(store, openers, node)?,
+            revoked,
         })
+    }
+
+    fn revokes(&self, node: NodeId, role: Role) -> bool {
+        self.revoked.contains(&Revoked { node, role })
     }
 
     // Refuses a table that a worker could not receive.
@@ -151,10 +216,37 @@ impl RouteTable {
         Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
     }
 
-    fn require(root: &StateRoot) -> Result<Self> {
+    pub(crate) fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
-            Error::denied("this worker has no private routes yet; it gets them from its controller")
+            Error::denied("this worker has no routes yet; it gets them from its controller")
         })
+    }
+}
+
+// Refuses a node that was revoked. A worker without a table was never told of one.
+pub(crate) fn check_revoked(root: &StateRoot, node: NodeId, role: Role) -> Result<()> {
+    if RouteTable::load(root)?.is_some_and(|table| table.revokes(node, role)) {
+        return Err(Error::denied(format!("{role} {node} was revoked")));
+    }
+    Ok(())
+}
+
+// Ends once `node` is revoked, with the reason.
+pub(crate) async fn revoked(
+    root: &StateRoot,
+    calls: &CallCounter,
+    node: NodeId,
+    role: Role,
+) -> Error {
+    let mut routed = calls.watch_routes();
+    loop {
+        if let Err(error) = check_revoked(root, node, role) {
+            return error;
+        }
+
+        if routed.changed().await.is_err() {
+            return future::pending().await;
+        }
     }
 }
 
@@ -266,7 +358,8 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     };
     tokio::select! {
         relayed = net::relay_held(&mut stream, &mut remote, hold) => Ok(relayed?),
-        () = follow(root, calls, source.instance, backend, &held) => Ok(()),
+        () = follow(root, calls, source.instance, backend.instance, &held) => Ok(()),
+        error = revoked(root, calls, backend.node, Role::Worker) => Err(error),
     }
 }
 
@@ -319,7 +412,7 @@ async fn reach(
     calls: &CallCounter,
     member: &Membership,
     source: &ConnectRequest,
-) -> Result<(Attachment, InstanceId)> {
+) -> Result<(Attachment, Endpoint)> {
     let deadline = Instant::now() + HOLD_TIMEOUT;
     let mut waiting = None;
     loop {
@@ -376,7 +469,7 @@ async fn connect(
     table: &RouteTable,
     route: &CallRoute,
     source: &ConnectRequest,
-) -> Result<(Attachment, InstanceId)> {
+) -> Result<(Attachment, Endpoint)> {
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
@@ -415,7 +508,7 @@ async fn connect(
         )
         .await;
         match attempt {
-            Ok(Ok(remote)) => return Ok((remote, backend.instance)),
+            Ok(Ok(remote)) => return Ok((remote, backend)),
             Ok(Err(error)) => failure = Some(error),
             Err(error) => failure = Some(error.into()),
         }
@@ -577,8 +670,7 @@ mod tests {
                 faults,
                 ..Routes::default()
             },
-            ingress: BTreeMap::new(),
-            checkpoints: Vec::new(),
+            ..RouteTable::default()
         };
         let (ended, later) = (UnixMillis::from_ms(0), UnixMillis::now().after(60_000));
         let both = table(vec![fault(Some(100), later), fault(None, later)]);

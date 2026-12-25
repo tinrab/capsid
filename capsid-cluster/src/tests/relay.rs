@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    BindRequest, Enrollment,
+    BindRequest, Enrollment, TokenRequest,
     relay::{RelayAssignment, RelayPoll},
     sessions::Heartbeat,
 };
@@ -206,7 +206,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     assert!(f.send(&poll)?.workers.is_empty());
-    registry.revoke(f.proxy)?;
+    registry.revoke(f.proxy, UnixMillis::now())?;
     assert!(f.send(&poll).is_err());
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     assert!(!registry.relays(Moment::now()?)?[0].online);
@@ -247,7 +247,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     assert!(check(&registry.connection, &plan, Moment::now()?).is_err());
     f.send(&poll)?;
-    registry.revoke(f.proxy)?;
+    registry.revoke(f.proxy, UnixMillis::now())?;
     let mut called = false;
     assert!(
         registry
@@ -324,7 +324,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         .await?;
     let identity: Identity = capsid_identity::private_read(&state.cluster().identity())?;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(Role::Proxy, 900_000, UnixMillis::now())?;
+    let token = registry.token(&TokenRequest::new(Role::Proxy, 900_000), UnixMillis::now())?;
     let node = NodeId::new();
     let key = SigningRequest::generate()?;
     let cert = registry.enroll(

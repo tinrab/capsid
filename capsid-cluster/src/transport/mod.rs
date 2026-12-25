@@ -38,13 +38,18 @@ const MAX_OPERATIONS: u16 = 32;
 // Chunks of images, bundles, checkpoints, and volumes read or written at once.
 const MAX_TRANSFERS: usize = 16;
 
+const MAX_LATE_RENEWALS: usize = 4;
+
 #[derive(Clone)]
-struct Operations {
+pub(crate) struct Operations {
     general: Arc<Semaphore>,
 
     transfers: Arc<Semaphore>,
 
     egress: Arc<Semaphore>,
+
+    // Anybody who reaches a controller may ask for one of these.
+    late_renewals: Arc<Semaphore>,
 }
 
 impl Default for Operations {
@@ -53,12 +58,13 @@ impl Default for Operations {
             general: Arc::new(Semaphore::new(usize::from(MAX_OPERATIONS))),
             transfers: Arc::new(Semaphore::new(MAX_TRANSFERS)),
             egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
+            late_renewals: Arc::new(Semaphore::new(MAX_LATE_RENEWALS)),
         }
     }
 }
 
 impl Operations {
-    async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -152,6 +158,9 @@ struct Connection {
 
     certificate: Option<Arc<Vec<u8>>>,
 
+    // Whether the registry was seen to have the certificate.
+    taken_in: Arc<AtomicBool>,
+
     leading: bool,
 
     leader: Option<String>,
@@ -193,10 +202,26 @@ impl Connection {
         self.owner()?.call(request).await
     }
 
+    // Lets the registry have the certificate that the TLS handshake accepted,
+    // once for each connection.
+    async fn take_in(&self) -> Result<()> {
+        if self.taken_in.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        if let Some(certificate) = self.certificate.clone() {
+            self.registry(move |registry| registry.take_in(&certificate, UnixMillis::now()))
+                .await?;
+            self.taken_in.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
     // Requires the worker's client certificate and, on a peer transport, the
     // binding between that certificate and the Noise peer.
     async fn admit(&self, route: Route, peer: Option<PeerDigest>) -> Result<PeerDigest> {
         let peer = require_peer(peer)?;
+        self.take_in().await?;
         if let Some(transport) = &self.transport_peer
             && !route.binds_peer()
         {

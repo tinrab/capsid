@@ -213,20 +213,30 @@ impl ShardStore {
         Ok(())
     }
 
+    // The newest writer that the object `name` of a key-fenced shard accepted.
+    pub(crate) fn writer(&self, name: &str) -> Result<Writer> {
+        let recorded = self.state.keys.get(name).copied().unwrap_or_default();
+        Ok(self
+            .version(name)?
+            .map_or(recorded, |version| version.writer().max(recorded)))
+    }
+
     // Takes a writer of the object `name` of a key-fenced shard: answers the
     // newer writer the object accepted, or records this one when it is newer.
     // The writer of the version the object holds counts as accepted, so a
     // copy carries its fence with it.
     pub(crate) fn fence_key(&mut self, name: &str, writer: Writer) -> Result<Option<Writer>> {
-        let recorded = self.state.keys.get(name).copied().unwrap_or_default();
-        let held = self
-            .version(name)?
-            .map_or(recorded, |version| version.writer().max(recorded));
+        let held = self.writer(name)?;
         if writer < held {
             return Ok(Some(held));
         }
 
-        if writer > recorded {
+        if self
+            .state
+            .keys
+            .get(name)
+            .is_none_or(|recorded| writer > *recorded)
+        {
             let mut state = self.state.clone();
             state.keys.insert(name.to_owned(), writer);
             self.save(state)?;

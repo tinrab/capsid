@@ -23,11 +23,11 @@ use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
     self as membership, MemberLink, Renewer, fatal, load_membership,
     p2p::{Network, PeerTraffic},
-    renew_locked,
+    peers, renew_locked,
 };
 use capsid_model::{
     AgentTag, ClusterId, NodeId, RuntimeMode,
-    cluster::{Endpoint, Labels, Role, WorkerSession},
+    cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
     versions,
 };
@@ -132,6 +132,13 @@ pub struct AgentStatus {
     pub connectivity: Connectivity,
 }
 
+impl AgentStatus {
+    // Whether the worker runs, and its last heartbeat reached a controller.
+    pub fn is_connected(&self) -> bool {
+        self.process_live && matches!(self.record.state, State::Connected { .. })
+    }
+}
+
 pub fn status(root: &StateRoot) -> Result<AgentStatus> {
     let record: Record = private_read(&root.agent_status())?;
     let process_live = record.process.is_live(&capsid_host::boot_id()?)?;
@@ -173,6 +180,8 @@ impl ClientState {
 }
 
 struct Heartbeats {
+    root: StateRoot,
+
     link: MemberLink,
 
     journal: WorkerJournal,
@@ -193,6 +202,7 @@ impl Heartbeats {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
+            root: root.to_owned(),
             link,
             journal,
             tag: started.tag,
@@ -256,6 +266,12 @@ impl Heartbeats {
             boot_id: report.boot_id,
             last_controller_epoch: self.last_epoch,
         };
+        // A controller restored from a snapshot has the peer binding of an older
+        // certificate.
+        if membership.cluster.libp2p.is_some() {
+            peers::bind_membership(&self.root, Role::Worker, membership).await?;
+        }
+
         let connected: Connected = self.link.call_as(membership, &request).await?;
         if connected.protocol != versions::CLUSTER_PROTOCOL
             || connected.session.node != report.id
@@ -328,16 +344,6 @@ fn offered(drivers: &mut Drivers) -> Result<()> {
     Ok(())
 }
 
-// What the operator tells placement about a worker.
-#[derive(Debug, Clone, Default)]
-pub struct Settings {
-    pub labels: Labels,
-
-    pub taints: Labels,
-
-    pub edge: Option<Listen>,
-}
-
 // How other hosts reach the worker's ingress.
 #[derive(Debug, Clone, Copy)]
 enum Reach {
@@ -381,7 +387,7 @@ impl Reach {
     }
 }
 
-pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivity) -> Result<()> {
+pub async fn serve(mut host: Host, edge: Option<Listen>, connectivity: Connectivity) -> Result<()> {
     host.network.validate()?;
     let _lock = membership::lock_node(&host.root)?;
     host.root = StateRoot::new(fs::canonicalize(&host.root)?);
@@ -411,8 +417,7 @@ pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivit
 
     let reach = Reach::Configured(connectivity);
     let link = MemberLink::new(root.clone(), Role::Worker);
-    let edge = settings.edge.clone();
-    let mut agent = Agent::start(&root, link.clone(), reach, settings)?;
+    let mut agent = Agent::start(&root, link.clone(), reach)?;
     let started = match offered(&mut host.drivers) {
         Ok(()) => Services::start(host, link, reach, network, None, edge.as_ref()).await,
         Err(error) => Err(error),
@@ -448,15 +453,13 @@ struct Agent {
 
     reach: Reach,
 
-    settings: Settings,
-
     client: ClientState,
 
     record: Record,
 }
 
 impl Agent {
-    fn start(root: &StateRoot, link: MemberLink, reach: Reach, settings: Settings) -> Result<Self> {
+    fn start(root: &StateRoot, link: MemberLink, reach: Reach) -> Result<Self> {
         let client = ClientState::open(root, link)?;
         let membership = client.renewer.membership();
         let record = Record {
@@ -473,7 +476,6 @@ impl Agent {
         let agent = Self {
             root: root.to_owned(),
             reach,
-            settings,
             client,
             record,
         };
@@ -547,11 +549,6 @@ impl Agent {
         report.edge = services.edge.as_ref().map(Edge::entrance);
         report.edge_tls = services.edge.as_ref().and_then(Edge::tls);
         report.edge_addresses = services.announcer.as_ref().map(Announcer::report);
-
-        if let Some(scheduling) = &mut report.scheduling {
-            scheduling.labels.clone_from(&self.settings.labels);
-            scheduling.taints.clone_from(&self.settings.taints);
-        }
 
         report.execution_error = report
             .execution_error
@@ -650,7 +647,7 @@ impl Services {
         let table = private_services::RouteTable::load(&root)?;
         if let Some(table) = &table {
             let node = load_membership(&root, Role::Worker)?.node();
-            shards.route(node, &table.routes)?;
+            shards.route(node, &table.routes, &table.seats)?;
             ledgers.route(node, &table.routes)?;
         }
 
@@ -723,20 +720,22 @@ impl Services {
             .ingress()
             .then(|| private_services::Gateway::start(root.clone(), calls.clone()))
             .transpose()?;
-        let local = ingress_server::Serving {
+        let serving = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
             shards: shards.clone(),
             ledgers: ledgers.clone(),
             holders: holders.clone(),
         };
-        let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
         let ingress = match reach {
-            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct(), local)?),
+            Reach::Controller => Some(ingress_server::listen_local(
+                root.clone(),
+                direct(),
+                serving.clone(),
+            )?),
             Reach::Configured(Connectivity::Direct(endpoint)) => Some(
-                ingress_server::listen(root.clone(), endpoint, Some(direct()), serving.clone())
-                    .await?,
+                ingress_server::listen(root.clone(), endpoint, direct(), serving.clone()).await?,
             ),
             Reach::Configured(_) => None,
         };

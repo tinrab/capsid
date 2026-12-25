@@ -13,6 +13,7 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, poll_until_async};
+use capsid_identity::Voucher;
 use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId,
     durable::{OWNER_LEASE_MS, ObjectCall, Settled, ShardReport, StoredState, shard_of},
@@ -30,9 +31,10 @@ use crate::{
     KeyName, ShardKey,
     keys::Keys,
     replica::{
-        self, ClaimRound, CommitRound, CopyStep, ObjectClaim, Outcome, Reply, Request, Routed,
-        Transfer,
+        self, ClaimRound, CommitRound, CopyStep, Message, ObjectClaim, Outcome, Reply, Request,
+        Routed, Transfer,
     },
+    seat::KeySeat,
     shard::{Applied, ObjectFile, ShardStore, Stored, Version, Writer, object_name, remove_others},
 };
 
@@ -65,6 +67,17 @@ struct Table {
     routes: BTreeMap<ShardKey, DurableRoute>,
 
     seats: BTreeMap<InstanceId, Seat>,
+
+    // The seats here that keep storage, by the names of their objects.
+    passes: BTreeMap<(DurableClassId, String), Pass>,
+}
+
+// A seat of this worker, with what proves it to the replicas.
+#[derive(Clone)]
+struct Pass {
+    seat: KeySeat,
+
+    voucher: Voucher,
 }
 
 impl Table {
@@ -84,7 +97,7 @@ struct Inner {
     // This worker, as its routes name it; unknown until the first routes.
     node: Mutex<Option<NodeId>>,
 
-    peers: Arc<dyn Peers<Request, Reply>>,
+    peers: Arc<dyn Peers<Message, Reply>>,
 
     // Locked before `slots` wherever both are.
     table: Mutex<Table>,
@@ -145,7 +158,7 @@ pub struct Loaded {
 pub struct Shards(Arc<Inner>);
 
 impl Shards {
-    pub fn new(root: StateRoot, peers: Arc<dyn Peers<Request, Reply>>) -> Self {
+    pub fn new(root: StateRoot, peers: Arc<dyn Peers<Message, Reply>>) -> Self {
         Self(Arc::new(Inner {
             root,
             node: Mutex::default(),
@@ -167,10 +180,15 @@ impl Shards {
         &self.0.keys
     }
 
-    // Takes the durable routes of worker `node`'s table, and deletes the
-    // storage of the shards it no longer keeps, those of removed classes
-    // among them.
-    pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
+    // Takes the durable routes of worker `node`'s table, with the vouchers for
+    // its seats, and deletes the storage of the shards it no longer keeps,
+    // those of removed classes among them.
+    pub fn route(
+        &self,
+        node: NodeId,
+        routes: &Routes,
+        vouchers: &BTreeMap<InstanceId, Voucher>,
+    ) -> Result<()> {
         *lock(&self.0.node) = Some(node);
         let kept: BTreeSet<ShardKey> = {
             let mut table = lock(&self.0.table);
@@ -183,6 +201,17 @@ impl Shards {
                 .seats
                 .iter()
                 .map(|seat| (seat.instance, seat.clone()))
+                .collect();
+            table.passes = routes
+                .seats
+                .iter()
+                .filter_map(|seat| {
+                    let pass = Pass {
+                        seat: KeySeat::of(seat),
+                        voucher: vouchers.get(&seat.instance)?.clone(),
+                    };
+                    Some(((seat.class, object_name(&seat.key)), pass))
+                })
                 .collect();
             lock(&self.0.objects).retain(|(class, key), held| {
                 table.seats.values().any(|seat| {
@@ -311,6 +340,13 @@ impl Shards {
             .filter(|route| route.project == project)
             .ok_or_else(unknown)?;
         Ok(route.clone())
+    }
+
+    // Refuses a call to an object here from a worker that nothing binding its
+    // class runs on, as far as this worker knows yet.
+    pub fn check_caller(&self, from: NodeId, call: &ObjectCall) -> Result<()> {
+        let route = self.find_route(call.class, call.shard)?;
+        check_client(from, call.class, &route.clients)
     }
 
     // The owner, on worker `node`, of the shard that a request for `call`
@@ -697,8 +733,9 @@ impl Shards {
         })
     }
 
-    // Answers a request from worker `from` about a shard this worker keeps.
-    pub fn serve(&self, from: NodeId, request: &Request) -> Result<Reply> {
+    // Answers a request from worker `from`, which holds `seat`, about a shard
+    // this worker keeps.
+    pub fn serve(&self, from: NodeId, request: &Request, seat: Option<&KeySeat>) -> Result<Reply> {
         let (class, shard) = request.shard();
         let node = self.node()?;
         let route = lock(&self.0.table)
@@ -710,13 +747,15 @@ impl Shards {
                 ))
             })?;
         let routed = Routed {
+            project: route.project,
             generation: route.generation,
             keeper: route.keeper(),
             fencing: route.fencing,
+            copying: !route.previous.is_empty(),
         };
         let limit = limit_bytes(&route);
         self.with_store(class, shard, |store| {
-            replica::serve(store, routed, from, request, limit)
+            replica::serve(store, routed, from, request, seat, limit)
         })
     }
 
@@ -1008,12 +1047,23 @@ impl Shards {
 
     // Sends a request to a replica, this worker's own included.
     async fn send(&self, node: NodeId, request: Request, timeout: Duration) -> Result<Reply> {
+        let (class, _) = request.shard();
+        let pass = request
+            .object()
+            .and_then(|name| lock(&self.0.table).passes.get(&(class, name)).cloned());
         if node == self.node()? {
             let shards = self.clone();
-            return task::spawn_blocking(move || shards.serve(node, &request)).await?;
+            return task::spawn_blocking(move || {
+                shards.serve(node, &request, pass.as_ref().map(|pass| &pass.seat))
+            })
+            .await?;
         }
 
-        capsid_quorum::send(&*self.0.peers, node, request, timeout).await
+        let message = Message {
+            request,
+            voucher: pass.map(|pass| pass.voucher),
+        };
+        capsid_quorum::send(&*self.0.peers, node, message, timeout).await
     }
 
     // Sends a request in the background; its answer comes on `replies`.
@@ -1132,6 +1182,17 @@ impl Follow {
             decided = self.round.receive(node, reply.as_ref().ok());
         }
     }
+}
+
+// Refuses a worker that `clients` doesn't name as one that binds `class`. It
+// tries again, since the routes here may be older than its sandbox.
+pub fn check_client(from: NodeId, class: DurableClassId, clients: &[NodeId]) -> Result<()> {
+    if !clients.contains(&from) {
+        return Err(Error::busy(format!(
+            "no sandbox or script on worker {from} binds durable class {class}"
+        )));
+    }
+    Ok(())
 }
 
 fn gone(class: DurableClassId, shard: u16) -> Error {

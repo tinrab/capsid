@@ -21,7 +21,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-pub(crate) use intervals::{forget_worker, observe};
+pub(crate) use intervals::{forget_attempt, forget_worker, observe};
 pub(crate) use ledger::{Ledger, Owner};
 
 use crate::{

@@ -1,12 +1,9 @@
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
 
-use capsid_authority::{Commits, REPORT_TTL};
+use capsid_authority::REPORT_TTL;
 use capsid_error::Result;
 use capsid_model::{AttemptId, autoscale::Measured, load::Reporter};
-use capsid_proxy::{ingress::GRANT_TTL, routes};
+use capsid_proxy::routes::{self, SILENCE_TTL};
 use capsid_store::ControllerStore;
 
 use crate::{
@@ -15,6 +12,10 @@ use crate::{
 };
 
 const PERCENT: u64 = 100;
+
+// How long the number of replicas waits for a worker that says nothing of its
+// calls before it counts none there.
+const CALLS_TTL: Duration = Duration::from_secs(300);
 
 const CPU_MILLI: u64 = 1000;
 
@@ -49,17 +50,20 @@ impl Reports {
         let reports = commits.loads().of(round.workload.id);
         for node in routes::serving(round.root, store, round.workload.id)? {
             let reporter = Reporter::Proxy { node };
-            let silence = reports.get(&reporter).map_or_else(
-                || led_for(&commits, round.now),
-                |received| received.age(round.now),
-            );
             let fresh = reports.get(&reporter).is_some_and(|received| {
                 received.fresh(round.now) && received.load.admission == round.control.generation
             });
-            // Without credentials it can open no connection, so there is
-            // nothing left to wait for.
-            if !fresh && silence < GRANT_TTL {
-                missing.push(reporter);
+            if !fresh {
+                let silence = routes::silence(&commits, round.workload.id, node, round.now);
+                let tables = service.workers().into_iter().map(|worker| {
+                    commits
+                        .loads()
+                        .table_age(worker, round.now)
+                        .unwrap_or_else(|| commits.led_for(round.now))
+                });
+                if !shut_out(silence, tables) {
+                    missing.push(reporter);
+                }
             }
         }
 
@@ -74,7 +78,7 @@ impl Reports {
                 let calls = commits.loads().calls(node, round.now);
                 let silence = calls
                     .as_ref()
-                    .map_or_else(|| led_for(&commits, round.now), |(_, age)| *age);
+                    .map_or_else(|| commits.led_for(round.now), |(_, age)| *age);
                 match calls {
                     Some((calls, age)) if age < REPORT_TTL => {
                         for (attempt, count) in calls.active {
@@ -84,7 +88,7 @@ impl Reports {
                             }
                         }
                     }
-                    _ if silence < GRANT_TTL => missing.push(Reporter::Worker { node }),
+                    _ if silence < CALLS_TTL => missing.push(Reporter::Worker { node }),
                     _ => {}
                 }
             }
@@ -128,8 +132,30 @@ impl Reports {
     }
 }
 
-fn led_for(commits: &Commits, now: Instant) -> Duration {
-    commits
-        .led_since()
-        .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
+// Whether a proxy that said nothing for `silence` can open no connection any more:
+// each worker of the service has had a table without it, or is silent too.
+// `tables` has the age of the newest table of each.
+fn shut_out(silence: Duration, mut tables: impl Iterator<Item = Duration>) -> bool {
+    silence
+        .checked_sub(SILENCE_TTL)
+        .is_some_and(|left_out_for| tables.all(|age| age <= left_out_for || age >= SILENCE_TTL))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_silent_proxy_is_waited_for_until_every_worker_has_a_table_without_it() {
+        let second = Duration::from_secs(1);
+        let shut_out = |silence, tables: [Duration; 2]| shut_out(silence, tables.into_iter());
+        assert!(!shut_out(
+            SILENCE_TTL.saturating_sub(second),
+            [Duration::ZERO; 2]
+        ));
+        let silence = SILENCE_TTL + 10 * second;
+        assert!(shut_out(silence, [second, 10 * second]));
+        assert!(!shut_out(silence, [second, 11 * second]));
+        assert!(shut_out(silence, [second, SILENCE_TTL]));
+    }
 }

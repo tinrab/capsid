@@ -245,7 +245,8 @@ The policy is what a project may do.
 To give a customer workers of their own, put a label and a taint on the workers, and both in the profile:
 
 ```sh
-capsid worker --state-dir /var/lib/capsid-worker --label pool=acme --taint pool=acme
+capsid cluster label NODE pool=acme
+capsid cluster taint NODE pool=acme
 capsid profile put pool-acme --placement pool=acme --tolerations pool=acme
 capsid project set acme --profile pool-acme
 ```

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     agent::{self, Agent},
-    ingress::{self, Remote},
+    ingress::{Caller, Remote},
     routes::{Close, MAX_SERVICE_BYTES, Observation, Released, RouteAssignment, RoutePoll},
 };
 
@@ -117,7 +117,6 @@ fn validate(
         || snapshot.node != member.node()
         || !snapshot.route.valid()
         || snapshot.route.version != versions::STATE_RECORD
-        || snapshot.ingress.len() != snapshot.route.targets.len()
         || previous.is_some_and(|old| {
             old.workload != snapshot.workload
                 || snapshot.epoch < old.epoch
@@ -131,21 +130,17 @@ fn validate(
         ));
     }
 
-    for target in &snapshot.route.targets {
-        let config = snapshot
-            .ingress
+    let targets = &snapshot.route.targets;
+    if snapshot.workers.len() != targets.len()
+        || !targets
             .iter()
-            .find(|c| c.target == *target)
-            .ok_or_else(|| Error::internal("proxy route is missing an ingress capability"))?;
-        if config.cluster.id != member.cluster.id
-            || config.cluster.ca_certificate != member.cluster.ca_certificate
-            || config.workload != snapshot.workload
-        {
-            return Err(Error::internal(
-                "proxy ingress capability belongs to another authority",
-            ));
-        }
+            .all(|target| snapshot.workers.contains_key(&target.attempt))
+    {
+        return Err(Error::internal(
+            "a proxy route must name the worker of each of its replicas",
+        ));
     }
+
     Ok(PublishedPort::validate_all(ports)?)
 }
 
@@ -318,7 +313,6 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn tick(&mut self) -> Result<Next> {
-        self.renew().await?;
         self.recount()?;
         match self.poll().await {
             Ok(snapshot) => {
@@ -355,6 +349,7 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn poll(&mut self) -> Result<RouteAssignment> {
+        self.renew().await?;
         let service = self
             .accepted
             .as_ref()
@@ -402,27 +397,24 @@ impl<'a> ServiceProxy<'a> {
             .accepted
             .as_ref()
             .ok_or_else(|| Error::internal("proxy has no accepted route"))?;
-        for config in &snapshot.ingress {
-            config.install(self.root)?;
-        }
-
         let endpoints = snapshot
-            .ingress
+            .route
+            .targets
             .iter()
-            .map(|config| {
-                Ok(Endpoint {
-                    upstream: Upstream::Worker(Arc::new(Remote::create(
-                        self.root,
-                        snapshot.workload,
-                        &config.target,
-                        config.node,
-                    )?)),
-                    attempt: config.target.attempt,
-                    revision: Some(config.target.revision),
-                    ports: self.definition.ports.clone(),
-                })
+            .filter_map(|target| Some((target, snapshot.workers.get(&target.attempt)?)))
+            .map(|(target, address)| Endpoint {
+                upstream: Upstream::Worker(Arc::new(Remote::new(
+                    self.root,
+                    Caller::Proxy,
+                    snapshot.workload,
+                    target,
+                    *address,
+                ))),
+                attempt: target.attempt,
+                revision: Some(target.revision),
+                ports: self.definition.ports.clone(),
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
         if self.publications.is_none() {
             self.publications = Some(TcpPorts::serve(
                 &self.definition.ports,
@@ -433,7 +425,6 @@ impl<'a> ServiceProxy<'a> {
 
         self.routing
             .replace(Backends::create(endpoints, snapshot.route.split)?);
-        ingress::retain(self.root, snapshot.workload, &snapshot.route.targets)?;
         let ports = self
             .publications
             .as_mut()

@@ -1,6 +1,6 @@
 [package]
 name = "capsid-attachment"
-description = "Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or direct grants."
+description = "Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or directly."
 version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
@@ -24,7 +24,6 @@ capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
-capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true

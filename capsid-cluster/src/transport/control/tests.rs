@@ -7,10 +7,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_authority::Authority;
-use capsid_cluster_protocol::BindRequest;
+use capsid_cluster_protocol::{BindRequest, TokenRequest};
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, files, testing::Result};
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
@@ -26,20 +25,17 @@ use tokio_rustls::TlsConnector;
 use super::{Peer, bridge, serve};
 use crate::{
     project_api::Slot,
-    testing::{authority, enrollment},
+    testing::{Cluster, enrollment},
     transport::{Connection, Lead, Operations, listener::acceptor},
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
-    let root = tempfile::tempdir()?;
-    let directory = StateRoot::new(root.path().join("controller"));
-    files::private_directory(&directory)?;
-    let identity = authority()?;
-    let controller = Authority::isolated(&directory.controller_db())?;
-    Registry::initialize(&controller, &identity)?;
-    let mut registry = Registry::open(&controller, identity.clone())?;
+    let cluster = Cluster::create()?;
+    let directory = StateRoot::new(cluster.path());
+    let mut registry = cluster.registry()?;
+    let identity = Arc::clone(&registry.identity);
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 900_000, current)?;
+    let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), current)?;
     let key = SigningRequest::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = key.csr;
@@ -54,8 +50,11 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     )?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
+    let Cluster {
+        authority, root, ..
+    } = cluster;
     let lead = Lead {
-        leadership: controller.leadership(),
+        leadership: authority.leadership(),
         leading: AtomicBool::new(true),
         epoch: AtomicU64::new(epoch.get()),
     };
@@ -65,8 +64,8 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         clients: Arc::default(),
         refusal: None,
         root: Arc::new(directory),
-        authority: controller,
-        identity: Arc::new(identity),
+        authority,
+        identity,
         operations: Operations::default(),
         epoch,
         execution: Arc::new(OnceLock::new()),
@@ -75,6 +74,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         keyring: Default::default(),
         transport_peer: Some(Peer::new(peer_identity.peer_id())),
         certificate: None,
+        taken_in: Arc::default(),
         leading: true,
         leader: None,
         transport_protocol: Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
@@ -85,7 +85,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, connection, certificate, key) = fixture()?;
-    let acceptor = acceptor(&connection.identity)?;
+    let acceptor = acceptor(&connection.identity.info, connection.authority.signatory())?;
     let config = capsid_identity::client(
         &connection.identity.info,
         Some(Credentials {
@@ -114,7 +114,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         })
         .await?;
         Registry::open(&connection.authority, Arc::clone(&connection.identity))?
-            .revoke(certificate.member.node)?;
+            .revoke(certificate.member.node, UnixMillis::now())?;
         let mut byte = [0];
         let closed = time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));

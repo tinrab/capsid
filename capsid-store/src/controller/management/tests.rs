@@ -5,6 +5,7 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
+    cluster::Marks,
     execution::{self, Command},
     time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
@@ -568,6 +569,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
 
         let candidates = [Candidate {
             node: report.id,
+            marks: Marks::default(),
             report: report.clone(),
         }];
         assert_eq!(

@@ -8,9 +8,9 @@ use capsid_error::{Error, Result};
 use capsid_model::{NodeId, access::Principal};
 use capsid_p2p::PeerId;
 
-// Longer than a delegation's grant, so a client that received one in time can
+// Longer than a delegation's voucher, so a client that received one in time can
 // still open its stream.
-const GRANT_TTL: Duration = Duration::from_secs(120);
+const DELEGATION_TTL: Duration = Duration::from_secs(120);
 
 const MAX_DELEGATIONS: usize = 4096;
 
@@ -49,7 +49,7 @@ impl Delegations {
         now: Instant,
     ) -> Result<()> {
         let mut issued = lock(&self.issued);
-        issued.retain(|entry| now.saturating_duration_since(entry.at) < GRANT_TTL);
+        issued.retain(|entry| now.saturating_duration_since(entry.at) < DELEGATION_TTL);
         if issued.len() >= MAX_DELEGATIONS {
             return Err(Error::busy("too many open delegations; retry later"));
         }
@@ -75,7 +75,7 @@ impl Delegations {
             entry.principal == *principal
                 && entry.proxy == proxy
                 && entry.peer == peer
-                && now.saturating_duration_since(entry.at) < GRANT_TTL
+                && now.saturating_duration_since(entry.at) < DELEGATION_TTL
         }) {
             return Ok(());
         }
@@ -93,7 +93,7 @@ mod tests {
     use capsid_model::{NodeId, TokenId, access::Principal};
     use capsid_p2p::PeerId;
 
-    use super::{Delegations, GRANT_TTL};
+    use super::{DELEGATION_TTL, Delegations};
 
     #[test]
     fn test_peer_data_opens_only_to_a_live_delegation_of_the_same_caller() {
@@ -130,7 +130,7 @@ mod tests {
                 .admit_at(&Principal::Root, proxy, PeerId::random(), start)
                 .is_err()
         );
-        let later = start + GRANT_TTL + Duration::from_secs(1);
+        let later = start + DELEGATION_TTL + Duration::from_secs(1);
         assert!(
             delegations
                 .admit_at(&Principal::Root, proxy, peer, later)

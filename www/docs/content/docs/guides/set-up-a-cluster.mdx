@@ -100,7 +100,8 @@ Without it, nobody can read the cluster's secrets and encrypted volumes after yo
 
 Edit the file and run `cluster up` again.
 A host whose entry changed gets another service and a restart, during which its sandboxes keep running.
-The others stay as they are.
+If only its `labels` or `taints` changed, nothing restarts.
+Hosts whose entries didn't change stay as they are.
 
 To survive the loss of a controller, name three.
 A cluster has 1, 3, or 5, so add both at once:
@@ -119,7 +120,7 @@ address = "10.0.0.12"
 role = "controller"
 ```
 
-They join one at a time, and each gets the seal file.
+They join one at a time, and each gets the seal file, unless the file has [`seal_file = false`](/docs/reference/cluster-file#the-cluster).
 
 A host can't change its role: [remove it](#remove-a-host) first, then add it with the other one.
 If you only delete a host's entry, it stays in the cluster, and `cluster up` prints the commands that remove it.

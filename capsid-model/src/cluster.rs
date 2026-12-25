@@ -20,6 +20,15 @@ const MAX_LABEL_KEY_BYTES: usize = 63;
 
 const MAX_LABEL_VALUE_BYTES: usize = 127;
 
+// A controller's epoch counts generations in its low bits, within the era in the
+// high ones, which a restore and a rebuild begin. Every epoch of a new era is
+// above any that a worker saw before.
+pub const ERA_BITS: u32 = 32;
+
+pub fn era(controller_epoch: NonZeroU64) -> u64 {
+    controller_epoch.get() >> ERA_BITS
+}
+
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -43,6 +52,12 @@ pub struct WorkerSession {
     pub agent: AgentTag,
 
     pub controller_epoch: NonZeroU64,
+}
+
+impl WorkerSession {
+    pub fn era(&self) -> u64 {
+        era(self.controller_epoch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +151,31 @@ impl Labels {
         let mut labels = child.0.clone();
         labels.extend(self.0.clone());
         Self(labels)
+    }
+
+    // These labels with `changes` made, where `None` removes one.
+    pub fn changed(&self, changes: &BTreeMap<String, Option<String>>) -> Result<Self> {
+        let mut labels = self.0.clone();
+        for (key, value) in changes {
+            match value {
+                Some(value) => labels.insert(key.clone(), value.clone()),
+                None => labels.remove(key),
+            };
+        }
+        Self::try_from(labels)
+    }
+
+    // The changes that make these labels `wanted`.
+    fn changes_to(&self, wanted: &Self) -> BTreeMap<String, Option<String>> {
+        let gone = self.0.keys().filter(|key| wanted.get(key).is_none());
+        gone.map(|key| (key.clone(), None))
+            .chain(
+                wanted
+                    .iter()
+                    .filter(|(key, value)| self.get(key) != Some(value))
+                    .map(|(key, value)| (key.to_owned(), Some(value.to_owned()))),
+            )
+            .collect()
     }
 
     // The pairs both carry.
@@ -235,6 +275,52 @@ impl From<Labels> for BTreeMap<String, String> {
     }
 }
 
+// How cluster administrators mark a node: placement rules name its labels, and
+// only an instance that tolerates every one of its taints runs there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Marks {
+    #[serde(skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+
+    #[serde(skip_serializing_if = "Labels::is_empty")]
+    pub taints: Labels,
+}
+
+impl Marks {
+    pub fn is_empty(&self) -> bool {
+        self.labels.is_empty() && self.taints.is_empty()
+    }
+
+    pub fn changed(&self, request: &MarkRequest) -> Result<Self> {
+        Ok(Self {
+            labels: self.labels.changed(&request.labels)?,
+            taints: self.taints.changed(&request.taints)?,
+        })
+    }
+}
+
+// Labels and taints to set on a node; `None` removes one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MarkRequest {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, Option<String>>,
+
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub taints: BTreeMap<String, Option<String>>,
+}
+
+impl MarkRequest {
+    // What makes a node's `current` marks the `wanted` ones, if they differ.
+    pub fn between(current: &Marks, wanted: &Marks) -> Option<Self> {
+        (current != wanted).then(|| Self {
+            labels: current.labels.changes_to(&wanted.labels),
+            taints: current.taints.changes_to(&wanted.taints),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
@@ -274,5 +360,25 @@ mod tests {
         assert!("127.0.0.1:7000".parse::<Endpoint>().is_ok());
         assert!("192.0.2.10:7000".parse::<Endpoint>().is_err());
         assert!("10.0.0.1:0".parse::<Endpoint>().is_err());
+    }
+
+    #[test]
+    fn test_marks_change_only_what_a_request_names() -> Result {
+        let marks = |labels: &str, taints: &str| -> Result<Marks> {
+            Ok(Marks {
+                labels: labels.parse()?,
+                taints: taints.parse()?,
+            })
+        };
+        let current = marks("disk=ssd,zone=a", "pool=acme")?;
+        let wanted = marks("rack=1,zone=b", "pool=acme")?;
+        let request = MarkRequest::between(&current, &wanted).ok_or("they differ")?;
+        assert_eq!(
+            serde_json::to_value(&request)?,
+            serde_json::json!({"labels": {"disk": null, "rack": "1", "zone": "b"}})
+        );
+        assert_eq!(current.changed(&request)?, wanted);
+        assert_eq!(MarkRequest::between(&wanted, &wanted), None);
+        Ok(())
     }
 }

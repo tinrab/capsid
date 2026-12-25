@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, io, path::Path, time::Duration};
+use std::{error::Error as StdError, fmt, io, path::Path, time::Duration};
 
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
@@ -54,6 +54,15 @@ pub enum Controller {
     Local,
 
     Remote(Endpoint),
+}
+
+impl fmt::Display for Controller {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local => formatter.write_str("on this host"),
+            Self::Remote(endpoint) => write!(formatter, "at {endpoint}"),
+        }
+    }
 }
 
 impl Controller {

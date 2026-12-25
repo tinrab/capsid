@@ -4,10 +4,12 @@ use openraft::{
     StorageError,
     testing::{StoreBuilder, Suite},
 };
+use rusqlite::Connection;
+use tokio::time;
 
-use super::DatabaseStore;
+use super::{DatabaseStore, compact};
 use crate::{
-    LogStore, MemberId, Outcome, Timing, TypeConfig,
+    Error, LogStore, MemberId, Outcome, Timing, TypeConfig,
     error::storage,
     propose,
     testing::{Cluster, EXTRA, MAIN, Result, TIMING, items, wait},
@@ -208,4 +210,31 @@ fn test_opening_a_member_removes_the_copies_a_crash_left() -> Result {
     }
     assert!(other.try_exists()?);
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_change_waits_while_a_compaction_waits_for_a_reader() -> Result {
+    let cluster = Cluster::create(TIMING)?;
+    cluster.start_all(&[1]).await?;
+    cluster.leader(&[1]).await?;
+    cluster.insert(1, &items(0..3)).await?;
+    let (raft, log) = (cluster.raft(1)?, cluster.database("log", 1));
+    let databases = [cluster.database(MAIN, 1)];
+    let change = cluster.changeset(MAIN, 1, "INSERT INTO items(name) VALUES('item-3')")?;
+
+    let reader = Connection::open(&databases[0])?;
+    reader.execute_batch("BEGIN; SELECT * FROM items;")?;
+    let compaction = {
+        let (raft, log, databases) = (raft.clone(), log.clone(), databases.clone());
+        tokio::spawn(async move { compact(&raft, &log, &databases).await })
+    };
+    // By then it holds the lock that writes need.
+    time::sleep(Duration::from_millis(500)).await;
+    assert!(!compaction.is_finished());
+    assert_eq!(propose(&raft, change).await?, Outcome::Applied);
+    assert!(matches!(compaction.await?, Err(Error::JournalInUse)));
+
+    reader.execute_batch("COMMIT")?;
+    compact(&raft, &log, &databases).await?;
+    cluster.converge(&[1], &items(0..4)).await
 }

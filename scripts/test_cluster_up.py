@@ -212,20 +212,23 @@ def main():
             and json.loads(kept.read_text())["url"] == "https://capsid.suite.test"
             and changed["context_changed"],
         )
-        settled = pid(first, "capsid")
+        settled = pid(first, "capsid"), pid(second, "capsid-worker")
         w1 = w1.replace('"b"', '"c"')
         operator.write(c1, w1, head=head)
         relabeled = operator.up()
+        marked = [node.get("marks") for node in answer("cluster", "nodes")]
         report.check(
-            "a label change restarts its worker only",
-            actions(relabeled) == {"c1": [], "w1": ["restart"]}
-            and settled == pid(first, "capsid"),
+            "a label change restarts nothing",
+            actions(relabeled) == {"c1": [], "w1": ["mark"]}
+            and {"labels": {"zone": "c"}} in marked
+            and settled == (pid(first, "capsid"), pid(second, "capsid-worker")),
         )
 
         second.ssh(
-            f"sudo capsid install --ingress-endpoint {second.address}:7001 --label zone=d"
+            f"sudo capsid install --ingress-endpoint {second.address}:7001"
+            " -- --cpu-overcommit 2"
         )
-        w1 = w1.replace('"c"', '"d"')
+        w1 = f"{w1.rstrip()}\nargs = ['--cpu-overcommit', '2']\n"
         operator.write(c1, w1, head=head)
         report.check(
             "capsid install changes a worker's flags without its enrollment file",

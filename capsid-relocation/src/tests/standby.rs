@@ -1,8 +1,10 @@
 use capsid_cluster_protocol::sessions::{FRESH_MS, LIVE_MS};
+use capsid_cluster_registry::Registry;
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
     SleepCopy, Valid,
+    cluster::MarkRequest,
     drain::DrainRequest,
     project::Limit,
     relocation::{MoveRequest, State},
@@ -123,9 +125,13 @@ fn test_a_sleeper_that_asks_for_a_standby_has_one_until_it_wakes() -> Result {
 fn test_a_standby_goes_under_another_value_of_the_spread_label() -> Result {
     let mut world = World::create()?;
     let mut zoned = |node: NodeId, zone: &str| -> Result {
-        let mut report = report(node);
-        report.scheduling.as_mut().ok_or("no labels")?.labels = format!("zone={zone}").parse()?;
-        world.online(report)
+        world.online(report(node))?;
+        let request = MarkRequest {
+            labels: [("zone".to_owned(), Some(zone.to_owned()))].into(),
+            ..MarkRequest::default()
+        };
+        Registry::load(&world.core.root, &world.core.store)?.mark(node, &request)?;
+        Ok(())
     };
     let (home, beside) = (NodeId::new(), NodeId::new());
     zoned(home, "a")?;

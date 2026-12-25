@@ -3,7 +3,8 @@ use std::time::Duration;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    cluster::WorkerSession, execution::Delivery, private_network::Network, time::UnixMillis,
+    InstanceId, cluster::WorkerSession, execution::Delivery, private_network::Network,
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
@@ -26,11 +27,18 @@ pub(crate) struct Commands {
     handles: Handles,
 
     status: Status,
+
+    // What a restored leader asked to know, until it answers with something else.
+    unadopted: Option<Vec<InstanceId>>,
 }
 
 impl Commands {
     pub(crate) fn new(handles: Handles, status: Status) -> Self {
-        Self { handles, status }
+        Self {
+            handles,
+            status,
+            unadopted: None,
+        }
     }
 
     async fn receive(&self, session: WorkerSession) -> Result<Polled> {
@@ -39,6 +47,11 @@ impl Commands {
         let request = WorkerPoll {
             session,
             receipt: journal.get_execution_receipt()?,
+            inventory: self
+                .unadopted
+                .as_deref()
+                .map(|created| journal.inventory(created))
+                .transpose()?,
             volumes: journal.volume_report()?.digest,
             private_networks: networks_held(root)?,
             withdrawn_gpus: capsid_host::read_json_optional(&root.withdrawn_gpus())?
@@ -77,10 +90,6 @@ impl Commands {
             journal.stop_unknown_execution(*stray)?;
         }
 
-        if polled.resend {
-            journal.resend_observations()?;
-        }
-
         if let Some(networks) = &polled.private_networks {
             capsid_host::atomic_json(&root.private_networks(), networks)?;
         }
@@ -92,7 +101,7 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(root)?;
             calls.routes_changed();
-            shards.route(polled.session.node, &routes.routes)?;
+            shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;
         }
 
@@ -144,6 +153,12 @@ impl SessionWork<WorkerSession> for Commands {
         self.handles.signals.accepted();
         match received {
             Ok(polled) => {
+                if polled.unadopted.is_some() {
+                    self.unadopted = polled.unadopted;
+                    return;
+                }
+
+                self.unadopted = None;
                 let kept = (!polled.errors.is_empty()).then(|| polled.errors.join("; "));
                 self.status.set(Loop::Commands, kept);
                 if !polled.is_empty() && polled.commands.is_empty() {

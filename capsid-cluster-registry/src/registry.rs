@@ -1,20 +1,26 @@
-use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc, time::Duration};
 
-use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
+use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_database::records;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, present};
-use capsid_identity::{Identity, PeerDigest};
+use capsid_fault as fault;
+use capsid_host::{StateRoot, secret::Keyring};
+use capsid_identity::{CERT_TTL, Identity, PeerDigest};
 use capsid_model::{
-    ClusterId, NodeId,
+    NodeId,
     access::ApiEndpoint,
-    cluster::{Endpoint, WorkerSession},
+    cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
 use capsid_placement::node::Report;
-use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{ca, marks::DELETE_MARKS};
+
+// How long after its end a member's certificate can be renewed.
+const RENEWAL_GRACE: Duration = Duration::from_hours(7 * 24);
 
 const API_ENDPOINTS: &str =
     "SELECT node, api FROM controllers WHERE api IS NOT NULL ORDER BY member";
@@ -26,35 +32,18 @@ const CONTROLLER_ADDRESSES: &str =
 
 const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id = 1";
 
-const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity WHERE id = 1)";
-
-const INSERT_IDENTITY: &str = "INSERT INTO cluster_identity (id, cluster, ca) VALUES (1, ?1, ?2)";
-
-const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch (id, generation) VALUES (1, 0)";
-
-const INSERT_FIRST_CONTROLLER_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, 'controller')";
-
-const INSERT_FIRST_CONTROLLER: &str =
-    "INSERT INTO controllers (member, node, address) VALUES (?1, ?2, ?3)";
-
 const UPDATE_CONTROLLER_API: &str = "UPDATE controllers SET api = ?2 WHERE node = ?1";
-
-const IDENTITY_TABLE_EXISTS: &str =
-    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cluster_identity')";
-
-const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity)";
-
-const IDENTITY: &str = "SELECT cluster, ca FROM cluster_identity WHERE id = 1";
 
 // A controller leaves through its own removal, which keeps the consensus
 // group's membership.
-const REVOKE_MEMBER: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role <> 'controller'";
+const REVOKE_MEMBER: &str = "UPDATE nodes SET revoked_at = COALESCE(revoked_at, ?2)
+    WHERE id = ?1 AND role <> 'controller'";
 
 const REVOKE_CONTROLLER: &str =
-    "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role = 'controller'";
+    "UPDATE nodes SET revoked_at = ?2 WHERE id = ?1 AND role = 'controller'";
 
-const FORGET_WORKER: &str =
-    "UPDATE nodes SET revoked = 1, forgotten = 1 WHERE id = ?1 AND role = 'worker'";
+const FORGET_WORKER: &str = "UPDATE nodes SET revoked_at = COALESCE(revoked_at, ?2), forgotten = 1
+        WHERE id = ?1 AND role = 'worker'";
 
 const SET_CONTROLLER_ADDRESS: &str = "UPDATE controllers SET address = ?2 WHERE node = ?1";
 
@@ -62,12 +51,27 @@ const DELETE_PROXY_ROUTE_BY_NODE: &str = "DELETE FROM proxy_routes WHERE node = 
 
 const DELETE_CONTROLLER: &str = "DELETE FROM controllers WHERE member = ?1";
 
-const CONTROLLER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'controller'";
+const CONTROLLER_REVOKED: &str =
+    "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'controller'";
+
+const LIST_REVOKED: &str = "SELECT id, role FROM nodes WHERE revoked_at > ?1 ORDER BY id, role";
+
+// A host that was cut off in one of its roles. The host of a removed
+// controller may still be a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revoked {
+    pub node: NodeId,
+
+    pub role: Role,
+}
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
 
     pub identity: Arc<Identity>,
+
+    pub(crate) keyring: Keyring,
 }
 
 // The network API of each controller that serves one, in member order.
@@ -123,42 +127,6 @@ pub fn ensure_capacity(
 }
 
 impl Registry {
-    pub fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
-        let mut connection = ReplicatedConnection::open_registry(authority)?;
-        let existing: bool = records::exists(&connection, IDENTITY_EXISTS, [])?;
-        if !existing && !connection.leader() {
-            // A joining controller receives the identity from the leader,
-            // which needs this controller's listener running first.
-            return Ok(());
-        }
-
-        if !existing {
-            let tx = connection.write()?;
-            records::execute(
-                &tx,
-                INSERT_IDENTITY,
-                params![
-                    identity.info.id,
-                    ContentDigest::of(identity.info.ca_certificate.as_bytes())
-                ],
-            )?;
-            records::execute(&tx, INSERT_EPOCH, [])?;
-            // The bootstrapping controller is the group's first member.
-            records::execute(&tx, INSERT_FIRST_CONTROLLER_NODE, [identity.node])?;
-            records::execute(
-                &tx,
-                INSERT_FIRST_CONTROLLER,
-                params![
-                    FIRST_MEMBER,
-                    identity.node,
-                    identity.endpoint.map(|endpoint| endpoint.to_string())
-                ],
-            )?;
-            tx.commit()?;
-        }
-        Self::open(authority, identity.clone()).map(|_| ())
-    }
-
     // Records where other hosts reach this controller.
     pub fn set_endpoint(&mut self, endpoint: Endpoint) -> Result<()> {
         let tx = self.connection.write()?;
@@ -171,10 +139,14 @@ impl Registry {
     }
 
     // Records where a controller serves the network API, so that clients
-    // and followers can name it.
-    pub fn record_api(&mut self, node: NodeId, api: SocketAddr) -> Result<()> {
+    // and followers can name it, or that it doesn't.
+    pub fn record_api(&mut self, node: NodeId, api: Option<SocketAddr>) -> Result<()> {
         let tx = self.connection.write()?;
-        let changed = records::execute(&tx, UPDATE_CONTROLLER_API, params![node, api.to_string()])?;
+        let changed = records::execute(
+            &tx,
+            UPDATE_CONTROLLER_API,
+            params![node, api.map(|api| api.to_string())],
+        )?;
         if changed == 0 {
             return Err(Error::not_found(
                 "controller is not a member of this cluster",
@@ -182,18 +154,6 @@ impl Registry {
         }
 
         Ok(tx.commit()?)
-    }
-
-    pub fn initialized(root: &StateRoot) -> Result<bool> {
-        let path = registry_path(&root.controller_db());
-        if !present(&path)? {
-            return Ok(false);
-        }
-
-        let connection =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let exists: bool = records::exists(&connection, IDENTITY_TABLE_EXISTS, [])?;
-        Ok(exists && records::exists(&connection, ANY_IDENTITY, [])?)
     }
 
     pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
@@ -210,22 +170,18 @@ impl Registry {
     ) -> Result<Option<Self>> {
         let identity = identity.into();
         let connection = ReplicatedConnection::open_registry(authority)?;
-        let Some((cluster, ca)) = records::row(&connection, IDENTITY, [], |r| {
-            Ok((r.get::<_, ClusterId>(0)?, r.get::<_, ContentDigest>(1)?))
-        })?
-        else {
+        let Some((cluster, ca)) = ca::cluster(&connection)? else {
             return Ok(None);
         };
-        if cluster != identity.info.id
-            || ca != ContentDigest::of(identity.info.ca_certificate.as_bytes())
-        {
+        if cluster != identity.info.id || ca != identity.info.ca_certificate {
             return Err(Error::corrupt(
-                "cluster registry and signing identity do not match",
+                "cluster registry and cluster identity do not match",
             ));
         }
         Ok(Some(Self {
             connection,
             identity,
+            keyring: authority.keyring(),
         }))
     }
 
@@ -240,6 +196,16 @@ impl Registry {
             .transpose()
     }
 
+    pub(crate) fn certificate_ttl(&self) -> Duration {
+        let root = StateRoot::new(self.connection.directory());
+        fault::lifetime(&root, "certificate_ttl_ms", CERT_TTL)
+    }
+
+    pub(crate) fn renewal_grace(&self) -> Duration {
+        let root = StateRoot::new(self.connection.directory());
+        fault::lifetime(&root, "renewal_grace_ms", RENEWAL_GRACE)
+    }
+
     pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {
         let own = self.identity.endpoint;
         Ok(own
@@ -252,35 +218,60 @@ impl Registry {
             .collect())
     }
 
-    pub fn revoke(&mut self, node: NodeId) -> Result<()> {
+    pub fn revoke(&mut self, node: NodeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, REVOKE_MEMBER, [node])? == 0 {
+        if records::execute(&tx, REVOKE_MEMBER, params![node, now])? == 0 {
             return Err(Error::not_found("no worker or proxy has this node ID"));
         }
-        Ok(tx.commit()?)
+
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
+    }
+
+    // The nodes revoked so recently that a certificate of theirs may still be
+    // in its time.
+    pub fn list_revoked(&self, now: UnixMillis) -> Result<Vec<Revoked>> {
+        Ok(records::rows(
+            &self.connection,
+            LIST_REVOKED,
+            [now - CERT_TTL],
+            |row| {
+                Ok(Revoked {
+                    node: row.get(0)?,
+                    role: row.get(1)?,
+                })
+            },
+        )?)
     }
 
     // Revokes a worker the operator declared lost.
-    pub fn forget(&mut self, node: NodeId) -> Result<()> {
+    pub fn forget(&mut self, node: NodeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, FORGET_WORKER, [node])? == 0 {
+        if records::execute(&tx, FORGET_WORKER, params![node, now])? == 0 {
             return Err(Error::not_found("no worker has this node ID"));
         }
 
         // A forgotten worker never returns, so its proxy route would only
         // hold a place under the cluster's cap.
         records::execute(&tx, DELETE_PROXY_ROUTE_BY_NODE, [node])?;
-        Ok(tx.commit()?)
+        records::execute(&tx, DELETE_MARKS, [node])?;
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
     }
 
-    pub fn remove_controller(&mut self, member: u64) -> Result<()> {
+    pub fn remove_controller(&mut self, member: u64, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let node: Option<NodeId> = records::value(&tx, CONTROLLER_BY_MEMBER, [member])?;
         if let Some(node) = node {
             records::execute(&tx, DELETE_CONTROLLER, [member])?;
-            records::execute(&tx, REVOKE_CONTROLLER, [node])?;
+            records::execute(&tx, REVOKE_CONTROLLER, params![node, now])?;
         }
-        Ok(tx.commit()?)
+
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
     }
 
     pub fn controller_revoked(&self, node: NodeId) -> Result<bool> {

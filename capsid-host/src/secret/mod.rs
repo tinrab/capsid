@@ -24,8 +24,8 @@ use aws_lc_rs::{
 };
 use capsid_core::len_u64;
 use capsid_model::{
-    AuthorityEpoch, AuthorityId, CheckpointId, CredentialId, KmsKeyId, LedgerId, OidcId, ProjectId,
-    SecretId, SharedAddressId, VolumeKeyId,
+    AuthorityEpoch, AuthorityId, CheckpointId, ClusterId, CredentialId, KmsKeyId, LedgerId, OidcId,
+    ProjectId, SecretId, SharedAddressId, VolumeKeyId,
 };
 use rustix::{
     fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat},
@@ -92,6 +92,7 @@ enum Purpose {
     BgpPassword = 19,
     VolumeKey = 20,
     LedgerKey = 21,
+    ClusterCaKey = 22,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -194,6 +195,12 @@ impl Context {
     // the root key.
     pub fn ssh_host_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::SshHostKey, authority, key)
+    }
+
+    // The key of the cluster's own certificate authority, sealed by the root
+    // key.
+    pub fn cluster_ca_key(authority: AuthorityEpoch, cluster: ClusterId) -> Result<Self> {
+        Self::of_cluster(Purpose::ClusterCaKey, authority, cluster.as_uuid())
     }
 
     // An OpenID Connect provider's client secret, sealed by the root key.

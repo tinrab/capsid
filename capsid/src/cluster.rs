@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     net::SocketAddr,
@@ -20,7 +21,7 @@ use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{self, Revocation, SshHostKey, route},
-    cluster::{Endpoint, Labels, Role},
+    cluster::{Endpoint, Labels, MarkRequest, Marks, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::LostWorker,
 };
@@ -37,7 +38,7 @@ use crate::{
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
     cluster_up,
     output::{JsonFile, Output, Table, joined, or_dash},
-    peer, session,
+    peer, rebuild, session,
     sign_in::known_host,
     snapshot,
 };
@@ -55,6 +56,11 @@ pub(crate) enum Command {
         about = "Snapshots of the controllers' state for backups, and restores from them"
     )]
     Snapshot(snapshot::Command),
+
+    #[command(
+        about = "Make this host's stopped controller the only one of its cluster, with everything it has, when the others are gone for good"
+    )]
+    Rebuild(rebuild::RebuildArgs),
 
     #[command(
         about = "Install and configure hosts to match a cluster file, over your own ssh: install the release, start or join the cluster, and add a context for you"
@@ -110,6 +116,16 @@ pub(crate) enum DaemonCommand {
 
     #[command(about = "List the workers and proxies")]
     Nodes,
+
+    #[command(
+        about = "Set labels of a worker, which placement rules can name, or remove them; what runs there stays, except replicas of system workloads"
+    )]
+    Label(MarkArgs),
+
+    #[command(
+        about = "Set taints of a worker, so that only instances that tolerate them are placed there, or remove them; what runs there stays, except replicas of system workloads"
+    )]
+    Taint(MarkArgs),
 
     #[command(about = "Write an enrollment file with which one host may join")]
     Token(TokenArgs),
@@ -191,6 +207,13 @@ pub(crate) struct InitArgs {
         help = "The network API address to record for this controller; the daemon's `--api-listen` is used when this is absent"
     )]
     api_listen: Option<SocketAddr>,
+
+    #[arg(
+        long,
+        conflicts_with = "api_listen",
+        help = "Forget the network API address that the cluster has for this controller"
+    )]
+    no_api: bool,
 }
 
 #[derive(Args)]
@@ -208,6 +231,35 @@ pub(crate) struct TokenArgs {
         help = "How long the enrollment token stays valid, from 1s to 1h"
     )]
     ttl: Duration,
+
+    #[arg(
+        long = "label",
+        value_parser = parse::label,
+        value_name = "KEY=VALUE",
+        help = "A label for the host's worker, which placement rules can name; repeat for several"
+    )]
+    labels: Vec<(String, String)>,
+
+    #[arg(
+        long = "taint",
+        value_parser = parse::label,
+        value_name = "KEY=VALUE",
+        help = "A taint for the host's worker, which takes only instances that tolerate all of them; repeat for several"
+    )]
+    taints: Vec<(String, String)>,
+}
+
+#[derive(Args)]
+pub(crate) struct MarkArgs {
+    node: NodeId,
+
+    #[arg(
+        required = true,
+        value_parser = parse::mark,
+        value_name = "CHANGE",
+        help = "KEY=VALUE sets it, and KEY- removes it; repeat for several"
+    )]
+    changes: Vec<(String, Option<String>)>,
 }
 
 #[derive(Args)]
@@ -258,7 +310,7 @@ impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Snapshot(command) => command.scope(),
-            Self::Up(_) | Self::Down(_) => Scope::Host,
+            Self::Rebuild(_) | Self::Up(_) | Self::Down(_) => Scope::Host,
             Self::Daemon(_) => Scope::Daemon,
         }
     }
@@ -271,6 +323,7 @@ pub(crate) async fn run(
 ) -> Result<ExitCode> {
     match command {
         Command::Snapshot(command) => snapshot::run(command, target, output).await,
+        Command::Rebuild(args) => rebuild::run(args, output),
         Command::Up(args) => cluster_up::up(args, output).await,
         Command::Down(args) => cluster_up::down(args, output).await,
         Command::Daemon(command) => {
@@ -315,6 +368,20 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
             output.table(&nodes, list_nodes(&nodes))?;
             Ok(ExitCode::SUCCESS)
+        }
+        DaemonCommand::Label(MarkArgs { node, changes }) => {
+            let request = MarkRequest {
+                labels: unique(changes)?,
+                ..MarkRequest::default()
+            };
+            mark(client, node, &request, output).await
+        }
+        DaemonCommand::Taint(MarkArgs { node, changes }) => {
+            let request = MarkRequest {
+                taints: unique(changes)?,
+                ..MarkRequest::default()
+            };
+            mark(client, node, &request, output).await
         }
         DaemonCommand::Token(args) => token(client, args, output).await,
         DaemonCommand::Revoke { node } => {
@@ -440,6 +507,7 @@ async fn init(client: &Client, args: InitArgs, output: Output) -> Result<ExitCod
         libp2p,
         control_transport,
         api_listen: args.api_listen,
+        no_api: args.no_api,
     };
     let info: Info = client.post(route::CLUSTER, &request).await?;
     output.describe(&info)?;
@@ -451,11 +519,40 @@ async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitC
     let request = TokenRequest {
         role: args.role,
         ttl_ms: millis(args.ttl),
+        marks: Marks {
+            labels: Labels::from_pairs(args.labels)?,
+            taints: Labels::from_pairs(args.taints)?,
+        },
     };
     let file = JsonFile::create(&args.file)?;
     let grant: Grant = client.post(route::CLUSTER_TOKENS, &request).await?;
     file.publish(&grant)?;
     output.written("enrollment file", &args.file)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn unique(changes: Vec<(String, Option<String>)>) -> Result<BTreeMap<String, Option<String>>> {
+    let mut unique = BTreeMap::new();
+    for (key, value) in changes {
+        if unique.contains_key(&key) {
+            return Err(Error::invalid(format!("{key} is given twice")));
+        }
+
+        unique.insert(key, value);
+    }
+    Ok(unique)
+}
+
+async fn mark(
+    client: &Client,
+    node: NodeId,
+    request: &MarkRequest,
+    output: Output,
+) -> Result<ExitCode> {
+    let marks: Marks = client
+        .post(&route::cluster_node_marks(node), request)
+        .await?;
+    output.describe(&marks)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -600,13 +697,14 @@ fn list_nodes(nodes: &[Node]) -> Table {
         Table::new("NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS");
     for node in nodes {
         let report = node.report.as_ref();
-        let scheduling = report.and_then(|report| report.scheduling.as_ref());
-        let pairs = |labels: Option<&Labels>| or_dash(labels.filter(|labels| !labels.is_empty()));
+        let pairs = |labels: &Labels| or_dash((!labels.is_empty()).then(|| labels.to_string()));
         table.row(format_args!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             node.id,
             if node.lost {
                 "lost"
+            } else if node.awaited {
+                "awaited"
             } else {
                 node.availability.as_str()
             },
@@ -615,8 +713,8 @@ fn list_nodes(nodes: &[Node]) -> Table {
             or_dash(report.map(|report| report.mode)),
             or_dash(report.map(|report| report.capacity.logical_cpus)),
             or_dash(report.map(|report| checkpoint_storage(&report.capacity))),
-            pairs(scheduling.map(|scheduling| &scheduling.labels)),
-            pairs(scheduling.map(|scheduling| &scheduling.taints)),
+            pairs(&node.marks.labels),
+            pairs(&node.marks.taints),
         ));
     }
     table

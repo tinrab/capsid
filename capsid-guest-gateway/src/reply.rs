@@ -1,7 +1,8 @@
 use capsid_error::{Error, Result};
+use capsid_identity::Voucher;
 use capsid_model::{
     DurableClassId, FunctionId, NodeId, ProjectId, ScriptId, WorkloadId,
-    bucket::{Bucket, Listing, NO_HOLDERS, Object},
+    bucket::{Bucket, Listing, Object},
     ca,
     durable::SandboxCall,
     event,
@@ -147,15 +148,9 @@ pub struct Admitted {
 
     // The workers that hold the blob or are to.
     pub holders: Vec<NodeId>,
-}
 
-impl Admitted {
-    pub(crate) fn first(&self) -> Result<NodeId> {
-        self.holders
-            .first()
-            .copied()
-            .ok_or_else(|| Error::busy(NO_HOLDERS))
-    }
+    // Proves the admission to the holders; none without a cluster.
+    pub voucher: Option<Voucher>,
 }
 
 // Each kind of answer from the reply that carries it; any other reply is an

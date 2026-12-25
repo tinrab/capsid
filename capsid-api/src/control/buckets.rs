@@ -1,5 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::blobs::{self, BlobAccess};
+use capsid_identity::Voucher;
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
     bucket::{
@@ -75,8 +77,26 @@ impl Request for Remove {
 // that has them, so those next in line are asked too.
 const RANKED: usize = 2 * HOLDERS;
 
+// Vouches to the holders of a blob for this controller's host, through which
+// its API reaches them, and for `holders`, which copy the blob from each other.
+fn vouch(
+    context: &Context<'_>,
+    project: ProjectId,
+    access: BlobAccess,
+    holders: &[NodeId],
+) -> Result<Option<Voucher>> {
+    let mut bearers = holders.to_vec();
+    if let Some(node) = context.store.authority().signatory().node()
+        && !bearers.contains(&node)
+    {
+        bearers.push(node);
+    }
+    blobs::vouch(context.store, project, access, bearers, context.wall)
+}
+
 // Whether the project may write an object of these bytes, before they are
 // sent, and the workers to send them to.
+#[derive(Clone)]
 pub(crate) struct Admit {
     pub target: String,
 
@@ -91,6 +111,8 @@ pub(crate) struct Admitted {
 
     // The workers that are to hold it, then those next in line.
     pub ranked: Vec<NodeId>,
+
+    pub voucher: Option<Voucher>,
 }
 
 impl Request for Admit {
@@ -106,8 +128,13 @@ impl Request for Admit {
             context
                 .store
                 .blob_holders(bucket.project, Some(&self.digest), None, RANKED)?;
+        let access = BlobAccess::Write {
+            digest: self.digest,
+            bytes: self.bytes,
+        };
         Ok(Admitted {
             project: bucket.project,
+            voucher: vouch(&context, bucket.project, access, &ranked)?,
             ranked,
         })
     }
@@ -168,13 +195,16 @@ pub(crate) struct Head {
     pub key: String,
 }
 
-// An object, with the project and the workers that hold its blob.
+// An object, with the project and the workers that hold its blob, and the
+// voucher to read it.
 pub(crate) struct Located {
     pub project: ProjectId,
 
     pub object: Object,
 
     pub holders: Vec<NodeId>,
+
+    pub voucher: Option<Voucher>,
 }
 
 impl Request for Head {
@@ -184,11 +214,43 @@ impl Request for Head {
         let bucket = context.store.find_bucket(&self.target)?;
         let object = context.store.find_object(bucket.id, &self.key)?;
         let holders = context.store.blob_sources(bucket.project, &object.digest)?;
+        let access = BlobAccess::Read {
+            digest: object.digest.clone(),
+        };
         Ok(Located {
             project: bucket.project,
+            voucher: vouch(&context, bucket.project, access, &[])?,
             object,
             holders,
         })
+    }
+}
+
+// Another voucher for a read that goes on, while an object of the bucket still
+// holds the blob.
+#[derive(Clone)]
+pub(crate) struct ContinueRead {
+    pub target: String,
+
+    pub digest: ContentDigest,
+}
+
+impl Request for ContinueRead {
+    type Reply = Option<Voucher>;
+
+    fn run(self, context: Context<'_>) -> Result<Option<Voucher>> {
+        let bucket = context.store.find_bucket(&self.target)?;
+        if !context.store.bucket_has_blob(bucket.id, &self.digest)? {
+            return Err(Error::not_found(format!(
+                "no object of bucket {} holds blob {}",
+                bucket.name, self.digest
+            )));
+        }
+
+        let access = BlobAccess::Read {
+            digest: self.digest,
+        };
+        vouch(&context, bucket.project, access, &[])
     }
 }
 

@@ -1,8 +1,8 @@
+mod certificates;
 mod credential_recovery;
 mod direct_attachments;
 mod edge;
 mod edge_addresses;
-mod ingress;
 mod initialization;
 mod membership;
 mod p2p;
@@ -11,6 +11,7 @@ mod private_routes;
 mod proxy;
 mod proxy_routes;
 mod relay;
+mod revocation;
 mod sessions;
 mod tokens;
 

@@ -17,7 +17,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeMount,
+    EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeId, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
     cluster::Labels,
     dataset,
@@ -804,6 +804,11 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    // The volumes it mounts, in the order of its mounts.
+    pub fn volumes(&self) -> impl Iterator<Item = VolumeId> {
+        self.mounts.iter().map(|mount| mount.volume)
+    }
+
     // Checks that a restore of a checkpoint captured with `captured` may run
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and

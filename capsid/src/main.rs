@@ -56,6 +56,7 @@ mod private_network;
 mod profile;
 mod project;
 mod proxy;
+mod rebuild;
 mod recovery;
 mod registry;
 mod route;

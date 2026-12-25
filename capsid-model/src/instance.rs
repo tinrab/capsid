@@ -348,8 +348,8 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_attempt: Option<AttemptId>,
 
-    // Its last attempt ended on another worker, which it left: this one has
-    // nothing of it until it starts here.
+    // Its worker has nothing of it until it starts there: it came from another
+    // worker, or was missing after a restore.
     #[serde(default, skip_serializing_if = "is_default")]
     pub arrived: bool,
 

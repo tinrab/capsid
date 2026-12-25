@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use capsid_cluster_protocol::{AsNode, Renewal, node_role};
+use capsid_cluster_protocol::{AsNode, LateRenewal, Renewal, node_role};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present, remove_synced};
@@ -41,9 +41,15 @@ pub fn fatal(error: &Error) -> bool {
     )
 }
 
+pub(crate) fn expired(membership: &Membership) -> bool {
+    let member = &membership.certificate.member;
+    member.expires_at.reached_by(UnixMillis::now())
+}
+
 // A running node's membership. It renews the certificate an hour before expiry,
-// or sooner when an earlier renewal is still pending. An expired certificate or
-// a rejected renewal is fatal; other failures are kept in `error` and retried.
+// or sooner when an earlier renewal is still pending, and one that ended as soon
+// as a leader answers. A refused renewal is fatal; other failures are kept in
+// `error` and retried.
 pub struct Renewer {
     root: StateRoot,
 
@@ -77,28 +83,27 @@ impl Renewer {
 
     pub async fn renew(&mut self) -> Result<&Membership> {
         let expires_at = self.membership.certificate.member.expires_at;
-        let remaining = expires_at.duration_since(UnixMillis::now());
-        if remaining.is_zero() {
-            return Err(Error::denied(
-                "node certificate expired; recover credentials with the operator before restarting",
-            ));
+        let due = expires_at.duration_since(UnixMillis::now()) <= RENEWAL_MARGIN
+            || present(&self.root.renewal_pending())?;
+        if due && Instant::now() >= self.retry_at {
+            match renew_locked(&self.root, self.role).await {
+                Ok(_) => {
+                    self.membership = load_membership(&self.root, self.role)?;
+                    self.error = None;
+                }
+                Err(error) if fatal(&error) => return Err(error),
+                Err(error) => {
+                    self.error = Some(reason::of(&error));
+                    self.retry_at = Instant::now() + RENEWAL_RETRY_INTERVAL;
+                }
+            }
         }
 
-        let due = remaining <= RENEWAL_MARGIN || present(&self.root.renewal_pending())?;
-        if !due || Instant::now() < self.retry_at {
-            return Ok(&self.membership);
-        }
-
-        match renew_locked(&self.root, self.role).await {
-            Ok(_) => {
-                self.membership = load_membership(&self.root, self.role)?;
-                self.error = None;
-            }
-            Err(error) if fatal(&error) => return Err(error),
-            Err(error) => {
-                self.error = Some(reason::of(&error));
-                self.retry_at = Instant::now() + RENEWAL_RETRY_INTERVAL;
-            }
+        if expired(&self.membership) {
+            return Err(Error::busy(format!(
+                "the node's certificate ended, and no controller renewed it yet: {}",
+                self.error.as_deref().unwrap_or("none answered")
+            )));
         }
         Ok(&self.membership)
     }
@@ -141,16 +146,7 @@ pub async fn renew_locked(root: &StateRoot, role: Role) -> Result<MemberInfo> {
             key: key.key,
         })
     })?;
-    let certificate: Certificate = capsid_cluster_protocol::call(
-        root,
-        &membership.cluster,
-        Some(membership.credentials()),
-        &AsNode {
-            role: node_role(role)?,
-            request: &pending.request,
-        },
-    )
-    .await?;
+    let certificate = request(root, &membership, role, pending.request).await?;
     if certificate.member.node != membership.node()
         || certificate.member.cluster != membership.cluster.id
         || certificate.member.role != role
@@ -167,4 +163,23 @@ pub async fn renew_locked(root: &StateRoot, role: Role) -> Result<MemberInfo> {
     capsid_host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&path)?;
     Ok(result)
+}
+
+async fn request(
+    root: &StateRoot,
+    membership: &Membership,
+    role: Role,
+    renewal: Renewal,
+) -> Result<Certificate> {
+    let cluster = &membership.cluster;
+    if expired(membership) {
+        let late = LateRenewal::sign(membership, renewal, UnixMillis::now())?;
+        return capsid_cluster_protocol::call(root, cluster, None, &late).await;
+    }
+
+    let renewal = AsNode {
+        role: node_role(role)?,
+        request: &renewal,
+    };
+    capsid_cluster_protocol::call(root, cluster, Some(membership.credentials()), &renewal).await
 }

@@ -30,21 +30,31 @@ def stop_attempts(root):
             kill(saved["runtime"]["process"], signal.SIGTERM)
 
 
-def join(session, state, enrollment, *arguments, timeout=15):
-    """Join a node from `enrollment` into `state` and return its node ID."""
-    # `node join` acts on the invoking host and refuses a daemon socket.
-    joined = subprocess.run(
-        [
-            *(session.capsid, "--json", "node", "join", "--state-dir", state),
-            *("--enrollment-file", enrollment, *arguments),
-        ],
+def offline(session, *argv, expected=0, timeout=120):
+    """Run a command that acts on the host of `session` and takes no daemon socket.
+
+    Returns what it answers, or its standard error with an `expected` failure."""
+    result = subprocess.run(
+        [session.capsid, "--json", *map(str, argv)],
         capture_output=True,
         text=True,
-        check=True,
         timeout=timeout,
         env=session.environment,
     )
-    return json.loads(joined.stdout)["node"]
+    accepted = expected if isinstance(expected, frozenset) else {expected}
+    assert result.returncode in accepted, (argv, result.stdout, result.stderr)
+    return json.loads(result.stdout) if expected == 0 else result.stderr
+
+
+def join(session, state, enrollment, *arguments, timeout=15):
+    """Join a node from `enrollment` into `state` and return its node ID."""
+    joined = offline(
+        session,
+        *("node", "join", "--state-dir", state),
+        *("--enrollment-file", enrollment, *arguments),
+        timeout=timeout,
+    )
+    return joined["node"]
 
 
 def online(session, root, child, node=None):
@@ -69,7 +79,6 @@ def start_worker(
     log,
     *,
     node=None,
-    labels=(),
     ingress=True,
     cpus=None,
     namespace=None,
@@ -90,8 +99,6 @@ def start_worker(
     argv += [str(session.capsid), "worker", "--state-dir", str(root)]
     if cpus:
         argv += ["--cpu-overcommit", "1"]
-    for label in labels:
-        argv += ["--label", label]
     if ingress:
         argv += ["--ingress-endpoint", free_endpoint() if ingress is True else ingress]
     argv += [str(argument) for argument in arguments]
@@ -108,27 +115,29 @@ def start_worker(
     return child
 
 
-def join_controller(session, controller, timeout=60):
-    """Join the stopped `Controller` to the cluster of `session`, and start it."""
+def join_controller(session, controller, taints=(), *, replace=False, timeout=60):
+    """Join the stopped `Controller` to the cluster of `session`, and start it. With
+    `replace`, its host has a controller that the cluster lost."""
     grant = controller.root.parent / f"{controller.root.name}-grant.json"
-    session.command("cluster", "token", "--role", "controller", "--output", grant)
+    grant.unlink(missing_ok=True)
+    session.command(
+        *("cluster", "token", "--role", "controller", "--output", grant),
+        *(f"--taint={taint}" for taint in taints),
+    )
 
     def joined():
-        result = subprocess.run(
-            [
-                *(controller.capsid, "node", "join-controller"),
-                *("--state-dir", controller.root, "--enrollment-file", grant),
-                *("--address", controller.address, "--api-listen", controller.api),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=controller.environment,
-        )
-        # The change of membership that let the previous one in may still settle.
-        if "undergoing a configuration change" in result.stderr:
-            return False
-        assert result.returncode == 0, f"join-controller failed: {result.stderr}"
+        try:
+            offline(
+                controller,
+                *("node", "join-controller", "--state-dir", controller.root),
+                *("--enrollment-file", grant, "--address", controller.address),
+                *("--api-listen", controller.api, *(["--replace"] if replace else [])),
+            )
+        except AssertionError as error:
+            # The change of membership that let the previous one in may still settle.
+            if "undergoing a configuration change" in str(error):
+                return False
+            raise
         return True
 
     session.wait(joined, timeout, 1, description=f"{controller.root.name} to join")
@@ -203,16 +212,19 @@ class Cluster:
         """Start the daemon unless it runs, make it a controller unless it is one,
         and join and start every worker. Returns the IDs of their nodes.
 
-        `options` are those of `start_worker` for every worker, and `each` has a
-        dict of them for each worker. With `drain_controller`, the controller's
-        own worker, which has no ingress that the others reach, takes no work."""
+        `options` are the `labels` and `taints` of every worker and those of
+        `start_worker`, and `each` has a dict of them for each worker. With
+        `drain_controller`, the controller's own worker, which has no ingress that
+        the others reach, takes no work."""
         if not self.session.running:
             self.session.start()
         if not self.session.cluster_open:
             self.session.initialize_cluster()
         for index in range(len(self.workers)):
-            self.join(index)
-            self.start(index, **options, **(each[index] if each else {}))
+            own = {**options, **(each[index] if each else {})}
+            marks = {key: own.pop(key) for key in ("labels", "taints") if key in own}
+            self.join(index, **marks)
+            self.start(index, **own)
         if drain_controller:
             own = self.session.json("whoami")["controller"]
             self.session.command("cluster", "drain", own, "--timeout", "1s", "-d")
@@ -234,14 +246,22 @@ class Cluster:
         """Also observe the processes another node, such as a proxy, owns."""
         self.observers.append(NodeObserver(node))
 
-    def join(self, index, timeout=90):
+    def join(self, index, labels=(), taints=(), timeout=90):
         grant = self.report.root / f"grant-{index}.json"
-        self.session.command("cluster", "token", "--output", grant)
+        self.session.command(
+            *("cluster", "token", "--output", grant),
+            *(f"--label={label}" for label in labels),
+            *(f"--taint={taint}" for taint in taints),
+        )
         worker = self.workers[index]
         worker.node = join(self.session, worker.root, grant, timeout=timeout)
         return worker.node
 
-    def start(self, index, labels=(), **options):
+    def label(self, index, *changes):
+        """Set the labels KEY=VALUE of worker `index`, and remove those of KEY-."""
+        self.session.command("cluster", "label", self.workers[index].node, *changes)
+
+    def start(self, index, **options):
         """Start worker `index` with `start_worker` options and return its process."""
         worker = self.workers[index]
         log = self.report.directory / f"agent-{index}-{len(self.agents)}.log"
@@ -250,7 +270,6 @@ class Cluster:
             worker.root,
             log,
             node=worker.node,
-            labels=labels,
             cpus=worker.cpus,
             **{"timeout": AGENT_TIMEOUT, **options},
         )
@@ -280,9 +299,9 @@ class Cluster:
             daemon=False,
         )
 
-    def restart(self, index, labels=(), **options):
+    def restart(self, index, **options):
         self.stop(index)
-        return self.start(index, labels, **options)
+        return self.start(index, **options)
 
     def close(self):
         """Stop the workers and the controller, then every process they owned."""
@@ -324,8 +343,31 @@ class Controller(CliSession):
     def status(self):
         return self.json("cluster", "controllers")
 
+    def node(self):
+        return self.json("whoami")["controller"]
+
     def unsealed(self):
         return not self.json("keyring", "inspect")["sealed"]
+
+
+def sandbox(session, name, node, volume=False):
+    """Run a sandbox on `node`, with a file in a volume if asked for one."""
+    mounts = ()
+    if volume:
+        session.command(
+            "volume", "create", f"{name}-data", "--node", node, "--size", "32MiB"
+        )
+        mounts = ("--mount", f"volume={name}-data,target=/data")
+    session.command(
+        *("run", "-d", "--node", node, "--name", name, *mounts),
+        *("--memory-mib", "128", "--writable-mib", "32"),
+        *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
+    )
+    session.wait(lambda: session.inspect(name)["observed"]["kind"] == "running", 120)
+    if volume:
+        command = f"echo {name} > /data/name && /bin/busybox sync"
+        session.command("exec", name, "--", "/bin/busybox", "sh", "-c", command)
+    return session.inspect(name)
 
 
 class Controllers:
@@ -334,15 +376,25 @@ class Controllers:
 
     Each keeps its state in `cN` below the scratch directory and logs to `cN` in
     the report's. With `seal`, the first has a seal file, from which the others
-    unseal. `options` are those of `CliSession`. Between the constructor and
-    `up()`, a suite may still change a controller's `daemon_args`. The report
-    stops them at the end of the suite.
+    unseal. The workers beside them get `taints`. `options` are those of
+    `CliSession`. Between the constructor and `up()`, a suite may still change a
+    controller's `daemon_args`. The report stops them at the end of the suite.
     """
 
     def __init__(
-        self, report, capsid, assets, count=3, *, seal=False, daemon_args=(), **options
+        self,
+        report,
+        capsid,
+        assets,
+        count=3,
+        *,
+        seal=False,
+        taints=(),
+        daemon_args=(),
+        **options,
     ):
         self.report = report
+        self.taints = taints
         self.sessions = []
         for index in range(count):
             logs = report.directory / f"c{index}"
@@ -370,8 +422,10 @@ class Controllers:
         first, *others = self.sessions
         first.start()
         first.initialize_cluster(first.address, first.api)
+        if self.taints:
+            first.command("cluster", "taint", first.node(), *self.taints)
         for controller in others:
-            join_controller(first, controller)
+            join_controller(first, controller, self.taints)
         first.wait(
             lambda: len(first.status()["voters"]) == len(self.sessions),
             120,
@@ -407,8 +461,7 @@ class Controllers:
         servers = []
         for controller in [*self.followers(), leader]:
             controller.wait(lambda api=controller.api: listening(api), 30)
-            node = controller.json("whoami")["controller"]
-            servers += ["--server", f"{node}={controller.api}"]
+            servers += ["--server", f"{controller.node()}={controller.api}"]
         leader.command(
             *("token", "create", name, "--role", "cluster-admin", "--on", "cluster"),
             *("--credentials", path, *servers),

@@ -12,12 +12,12 @@ use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
-    blobs::{self, BlobReply, BlobStep, HolderRequest},
+    blobs::{self, BlobReply, BlobStep, Transfer},
     objects::{self, Answer},
 };
 use capsid_host::net::read_body;
 use capsid_model::{
-    Validate as _,
+    NodeId, Validate as _,
     access::ObjectKind,
     api::route,
     bucket::{
@@ -56,6 +56,22 @@ async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Buck
     state.reply(control::Remove { target }).await
 }
 
+// Asks for the voucher of a write, and for another before that one ends.
+async fn begin(state: &ApiState, admit: control::Admit) -> Result<(Vec<NodeId>, Transfer)> {
+    let control::Admitted {
+        project,
+        ranked,
+        voucher,
+    } = state.call(admit.clone()).await?;
+    let holders = state.cluster.blob_holders();
+    let state = state.clone();
+    let transfer = Transfer::new(holders, project, voucher, move || {
+        let (state, admit) = (state.clone(), admit.clone());
+        Box::pin(async move { Ok(state.call(admit).await?.voucher) })
+    });
+    Ok((ranked, transfer))
+}
+
 // Adds a piece of a blob to the worker that has the most of it and answers
 // how much of it is there; an empty piece only asks.
 async fn receive(
@@ -64,25 +80,16 @@ async fn receive(
     Query(piece): Query<Piece>,
     body: Body,
 ) -> Result<Json<u64>> {
-    let control::Admitted { project, ranked } = state
-        .call(control::Admit {
-            target,
-            digest: piece.digest.clone(),
-            bytes: piece.bytes,
-        })
-        .await?;
+    let admit = control::Admit {
+        target,
+        digest: piece.digest.clone(),
+        bytes: piece.bytes,
+    };
+    let (ranked, mut transfer) = begin(&state, admit).await?;
     capsid_host::with_deadline(PIECE_TIMEOUT, "bucket upload", async move {
         let data = read_body(body, bytes_usize(PIECE_BYTES), "a piece of an object").await?;
         let _permit = state.session(&state.uploads, "bucket upload")?;
-        let holders = state.cluster.blob_holders();
-        let (taker, _) = blobs::taker(
-            holders.as_ref(),
-            project,
-            &ranked,
-            &piece.digest,
-            piece.bytes,
-        )
-        .await?;
+        let (taker, _) = transfer.taker(&ranked, &piece.digest, piece.bytes).await?;
         let mut held = piece.offset;
         // A holder takes at most a chunk at a time.
         let mut pieces: Vec<&[u8]> = data.chunks(CHUNK_BYTES).collect();
@@ -91,17 +98,13 @@ async fn receive(
         }
 
         for data in pieces {
-            let request = HolderRequest {
-                project,
-                most: piece.bytes,
-                step: BlobStep::Receive {
-                    digest: piece.digest.clone(),
-                    bytes: piece.bytes,
-                    offset: held,
-                    data: data.to_vec(),
-                },
+            let receive = BlobStep::Receive {
+                digest: piece.digest.clone(),
+                bytes: piece.bytes,
+                offset: held,
+                data: data.to_vec(),
             };
-            let BlobReply::Held(now) = holders.step(taker, request).await? else {
+            let BlobReply::Held(now) = transfer.step(taker, piece.bytes, receive).await? else {
                 return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             held = now;
@@ -121,21 +124,13 @@ async fn put_object(
     let write = &request.write;
     // The blob spreads to its holders before the object is written.
     write.validate()?;
-    let control::Admitted { project, ranked } = state
-        .call(control::Admit {
-            target: target.clone(),
-            digest: write.digest.clone(),
-            bytes: write.bytes,
-        })
-        .await?;
-    let holders = blobs::spread(
-        state.cluster.blob_holders().as_ref(),
-        project,
-        &ranked,
-        &write.digest,
-        write.bytes,
-    )
-    .await?;
+    let admit = control::Admit {
+        target: target.clone(),
+        digest: write.digest.clone(),
+        bytes: write.bytes,
+    };
+    let (ranked, mut transfer) = begin(&state, admit).await?;
+    let holders = transfer.spread(&ranked, &write.digest, write.bytes).await?;
     state
         .reply(control::Put {
             target,
@@ -157,9 +152,10 @@ async fn get_object(
         project,
         object,
         holders,
+        voucher,
     } = state
         .call(control::Head {
-            target,
+            target: target.clone(),
             key: query.key,
         })
         .await?;
@@ -173,14 +169,16 @@ async fn get_object(
         return Ok((status, headers).into_response());
     };
 
-    let body = blobs::body(
-        state.cluster.blob_holders(),
-        project,
-        holders,
-        object.digest,
-        part.start,
-        part.end,
-    );
+    let on = control::ContinueRead {
+        target,
+        digest: object.digest.clone(),
+    };
+    let blobs = state.cluster.blob_holders();
+    let transfer = Transfer::new(blobs, project, voucher, move || {
+        let (state, on) = (state.clone(), on.clone());
+        Box::pin(async move { state.call(on).await })
+    });
+    let body = transfer.body(holders, object.digest, part.start, part.end);
     Ok((status, headers, body).into_response())
 }
 

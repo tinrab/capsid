@@ -70,8 +70,8 @@ impl Origin {
         self.member(Role::Worker, None, Some(fingerprint))
     }
 
-    pub fn proxy(&self, node: Option<NodeId>) -> Result<()> {
-        self.member(Role::Proxy, node, None)
+    pub fn proxy(&self, node: NodeId) -> Result<()> {
+        self.member(Role::Proxy, Some(node), None)
     }
 
     pub fn controller(&self) -> Result<()> {
@@ -134,7 +134,7 @@ mod tests {
                 .map(|e| e.category()),
             Some(Category::PermissionDenied)
         );
-        assert!(origin.proxy(None).is_err());
+        assert!(origin.proxy(NodeId::new()).is_err());
         assert!(origin.controller().is_err());
         Ok(())
     }
@@ -147,9 +147,8 @@ mod tests {
             .as_ref()
             .ok_or_else(|| Error::internal("missing member"))?
             .node;
-        origin.proxy(Some(node))?;
-        origin.proxy(None)?;
-        assert!(origin.proxy(Some(NodeId::new())).is_err());
+        origin.proxy(node)?;
+        assert!(origin.proxy(NodeId::new()).is_err());
         assert!(origin.worker(&PeerDigest::of(b"a")).is_err());
         assert!(origin.controller().is_err());
         Ok(())
@@ -160,7 +159,7 @@ mod tests {
         let origin = Origin(None);
         origin.controller()?;
         origin.worker(&PeerDigest::of(b"a"))?;
-        origin.proxy(Some(NodeId::new()))?;
+        origin.proxy(NodeId::new())?;
         Ok(())
     }
 }

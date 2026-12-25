@@ -22,7 +22,6 @@ pub struct WorkerContact {
     // How long the leader has gone without hearing from it, at least.
     pub silent_ms: u64,
 
-    // Its labels, as it last reported them.
     pub labels: Labels,
 
     // Other workers can connect to it, to call what it keeps; a worker that

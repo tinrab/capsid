@@ -6,8 +6,10 @@ use std::{
     time::Duration,
 };
 
+use capsid_authority::{Fenced, Peers};
 use capsid_cluster_protocol::{
-    CLUSTER_HOST, Controller, HttpError, MAX_CONTROLLER_BODY_BYTES, Route, Traffic, connect_tls,
+    CLUSTER_HOST, Controller, HttpError, MAX_CONTROLLER_BODY_BYTES, REQUEST_TIMEOUT, Route,
+    Traffic, connect_tls,
 };
 use capsid_core::{len_u64, sync, units::bytes_usize};
 use capsid_error::{Error, Result};
@@ -15,9 +17,8 @@ use capsid_host::{
     StateRoot,
     net::{self, body},
 };
-use capsid_identity::{Identity, SigningRequest};
-use capsid_model::{cluster::Role, time::UnixMillis};
-use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
+use capsid_identity::{ControllerCredentials, Identity};
+use capsid_raft::{INSTALL_TIMEOUT, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Limited};
 use hyper::{
     body::Bytes,
@@ -33,38 +34,21 @@ use crate::controllers::{controller_address, peer_info};
 
 type Sender = SendRequest<body::Body>;
 
-// Controller client certificates outlive many Raft messages; reissue one shortly
-// before it expires.
-const CREDENTIAL_REFRESH_MARGIN: Duration = Duration::from_secs(60);
-
-#[derive(Clone)]
-struct Cached {
-    expires_at: UnixMillis,
-
-    issued: capsid_identity::Issued,
-}
-
 #[derive(Clone)]
 pub struct RaftPeers(pub Arc<ControllerConnections>);
 
-impl capsid_raft::Transport for RaftPeers {
+impl Peers for RaftPeers {
     async fn call(
         &self,
-        _target: MemberId,
-        node: &BasicNode,
-        request: RaftRequest,
-    ) -> io::Result<RaftResponse> {
-        self.0
-            .raft(&node.addr, request)
-            .await
-            .map_err(Error::into_io)
+        address: &str,
+        request: Fenced<RaftRequest>,
+    ) -> io::Result<Fenced<RaftResponse>> {
+        self.0.raft(address, request).await.map_err(Error::into_io)
     }
 }
 
 pub struct ControllerConnections {
     root: StateRoot,
-
-    credentials: Mutex<Option<Cached>>,
 
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
@@ -73,16 +57,23 @@ impl ControllerConnections {
     pub fn new(root: &StateRoot) -> Self {
         Self {
             root: root.clone(),
-            credentials: Mutex::default(),
             idle: Mutex::default(),
         }
     }
 
-    pub(crate) async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
+    async fn raft(
+        &self,
+        address: &str,
+        request: Fenced<RaftRequest>,
+    ) -> Result<Fenced<RaftResponse>> {
         let address = controller_address(address)?;
         let identity = Identity::load(&self.root)?;
+        let timeout = match request.message {
+            Some(RaftRequest::InstallSnapshot(_)) => INSTALL_TIMEOUT,
+            _ => REQUEST_TIMEOUT,
+        };
         let bytes = self
-            .request(&identity, address, Route::Raft, &request)
+            .request_within(timeout, &identity, address, Route::Raft, &request)
             .await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
@@ -99,6 +90,19 @@ impl ControllerConnections {
         route: Route,
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
+        self.request_within(REQUEST_TIMEOUT, identity, address, route, body)
+            .await
+    }
+
+    // Gives the other controller `timeout` to answer.
+    async fn request_within(
+        &self,
+        timeout: Duration,
+        identity: &Identity,
+        address: SocketAddr,
+        route: Route,
+        body: &impl Serialize,
+    ) -> Result<Vec<u8>> {
         let body = Bytes::from(serde_json::to_vec(body)?);
         if len_u64(body.len()) > MAX_CONTROLLER_BODY_BYTES {
             return Err(Error::invalid("controller request exceeds its size limit"));
@@ -106,18 +110,18 @@ impl ControllerConnections {
 
         let idle = sync::lock(&self.idle).remove(&address);
         if let Some(sender) = idle
-            && let Ok(result) = exchange(sender, route, body.clone()).await
+            && let Ok(result) = exchange(sender, timeout, route, body.clone()).await
         {
             return self.finish(address, result);
         }
 
         let sender = capsid_host::with_deadline(
-            capsid_cluster_protocol::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
             "controller connection",
             self.open(identity, address),
         )
         .await??;
-        let result = exchange(sender, route, body).await?;
+        let result = exchange(sender, timeout, route, body).await?;
         self.finish(address, result)
     }
 
@@ -135,81 +139,46 @@ impl ControllerConnections {
 
     async fn open(&self, identity: &Identity, address: SocketAddr) -> Result<Sender> {
         let info = peer_info(identity, address)?;
-        let issued = self.credentials(identity)?;
+        let credentials = ControllerCredentials::load(&self.root)?;
         let stream = connect_tls(
             &self.root,
             &info,
             Controller::Remote(info.primary()?),
             Traffic::Control,
-            Some(issued.credentials()),
+            Some(credentials.member()),
             &[],
         )
         .await?;
         Ok(net::handshake(stream).await?)
     }
-
-    fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
-        let now = UnixMillis::now();
-        let mut cached = sync::lock(&self.credentials);
-        if let Some(cached) = cached.as_ref()
-            && cached.expires_at > now + CREDENTIAL_REFRESH_MARGIN
-        {
-            return Ok(cached.issued.clone());
-        }
-
-        let issued = issue(identity, now)?;
-        *cached = Some(issued.clone());
-        Ok(issued.issued)
-    }
-}
-
-fn issue(identity: &Identity, now: UnixMillis) -> Result<Cached> {
-    let key = SigningRequest::generate()?;
-    let certificate =
-        capsid_identity::sign(identity, identity.node, Role::Controller, &key.csr, now)?;
-    Ok(Cached {
-        expires_at: certificate.member.expires_at,
-        issued: capsid_identity::Issued {
-            certificate: certificate.certificate,
-            key: key.key,
-        },
-    })
-}
-
-// A client certificate for one call as the controller `identity` names.
-pub(crate) fn controller_credentials(identity: &Identity) -> Result<capsid_identity::Issued> {
-    Ok(issue(identity, UnixMillis::now())?.issued)
 }
 
 async fn exchange(
     mut sender: Sender,
+    timeout: Duration,
     route: Route,
     body: Bytes,
 ) -> Result<(Sender, StatusCode, Bytes)> {
-    capsid_host::with_deadline(
-        capsid_cluster_protocol::REQUEST_TIMEOUT,
-        "controller request",
-        async {
-            sender.ready().await.map_err(HttpError::from)?;
-            let request = Request::builder()
-                .method(route.method())
-                .uri(route.path())
-                .header(HOST, CLUSTER_HOST)
-                .header(CONTENT_TYPE, "application/json")
-                .body(body::full(body))
-                .map_err(HttpError::from)?;
-            let response = sender
-                .send_request(request)
-                .await
-                .map_err(HttpError::from)?;
-            let status = response.status();
-            let bytes = Limited::new(response.into_body(), bytes_usize(route.max_reply_bytes()))
-                .collect()
-                .await
-                .map_err(HttpError::Body)?
-                .to_bytes();
-            Ok::<_, Error>((sender, status, bytes))
-        },
-    )
+    capsid_host::with_deadline(timeout, "controller request", async {
+        sender.ready().await.map_err(HttpError::from)?;
+        let request = Request::builder()
+            .method(route.method())
+            .uri(route.path())
+            .header(HOST, CLUSTER_HOST)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body::full(body))
+            .map_err(HttpError::from)?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(HttpError::from)?;
+        let status = response.status();
+        let bytes = Limited::new(response.into_body(), bytes_usize(route.max_reply_bytes()))
+            .collect()
+            .await
+            .map_err(HttpError::Body)?
+            .to_bytes();
+        Ok::<_, Error>((sender, status, bytes))
+    })
     .await?
 }

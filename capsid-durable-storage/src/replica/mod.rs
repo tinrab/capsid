@@ -75,6 +75,11 @@
 //   majorities of one replica set meet, and a new sandbox's claim sees every
 //   commit its predecessor's majority acknowledged. A whole copy sent for a
 //   commit is fenced like the commit itself.
+// - Why a key's worker shows a voucher. A replica's routes don't say where each
+//   key's sandbox runs, and a claim at a high generation would shut the real
+//   one out. So the leader signs a voucher for the worker of each sandbox,
+//   which names the key and its generation, and a replica takes requests for
+//   one key only with it.
 // - Why a sandbox's claims are numbered. A sandbox whose commit failed claims
 //   its object again at the same generation. The failed commit may sit on one
 //   replica that the claim didn't reach, and the sandbox then writes another
@@ -92,12 +97,18 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
-use capsid_model::{DurableClassId, NodeId, cluster::majority, private_network::Fencing};
+use capsid_identity::Voucher;
+use capsid_model::{
+    DurableClassId, NodeId, ProjectId, cluster::majority, private_network::Fencing,
+};
 use capsid_protocol::durable::Commit;
 use capsid_quorum::{ClaimAnswers, Fence, Quorum, fence};
 use serde::{Deserialize, Serialize};
 
-use crate::shard::{Applied, ObjectFile, ShardStore, Version, Writer, object_name};
+use crate::{
+    seat::KeySeat,
+    shard::{Applied, ObjectFile, ShardStore, Version, Writer, object_name},
+};
 
 // One request from the owner's worker to a replica of one of its shards,
 // or, for a key-fenced shard, from the worker of a key's sandbox or the
@@ -162,6 +173,36 @@ impl Request {
             | Self::Fetch { generation, .. } => *generation,
         }
     }
+
+    // The name of the one object it is about; none for a claim of the whole
+    // shard.
+    pub(crate) fn object(&self) -> Option<String> {
+        match self {
+            Self::Claim { object, .. } => object.as_ref().map(|object| object_name(&object.key)),
+            Self::Apply { commit, .. } => Some(object_name(&commit.key)),
+            Self::Install { name, .. } | Self::Fetch { name, .. } => Some(name.clone()),
+        }
+    }
+
+    // The writer it writes an object as; none for a read, and for what only
+    // the shard's keeper sends.
+    pub(crate) fn writer(&self) -> Option<Writer> {
+        match self {
+            Self::Claim { object, .. } => object.as_ref().map(|object| object.writer),
+            Self::Apply { claim, commit, .. } => Some(Version::of(commit, *claim).writer()),
+            Self::Install { writer, .. } => *writer,
+            Self::Fetch { .. } => None,
+        }
+    }
+}
+
+// A request on its way to a replica, with the voucher for the seat of the key
+// it is about, if its worker has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub request: Request,
+
+    pub voucher: Option<Voucher>,
 }
 
 // The key whose object a key's sandbox claims, with the claim's own number.
@@ -173,15 +214,47 @@ pub struct ObjectClaim {
     pub writer: Writer,
 }
 
-// What a replica's own routes say of a shard: its generation, the worker
-// that may claim the whole shard at it, and how its writers are fenced.
+// What a replica's own routes say of a shard: its project, its generation, the
+// worker that may claim the whole shard at it, how its writers are fenced, and
+// whether it has replicas that still have to be copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Routed {
+    pub(crate) project: ProjectId,
+
     pub(crate) generation: u64,
 
     pub(crate) keeper: Option<NodeId>,
 
     pub(crate) fencing: Fencing,
+
+    pub(crate) copying: bool,
+}
+
+impl Routed {
+    // Refuses a request at the shard's generation that `from`, with `seat`, may
+    // not make.
+    //
+    // A shard fenced by its owner takes every request only from the owner's
+    // worker. In a key-fenced shard each key's sandbox writes from its own
+    // worker, which shows the key's seat for it; the keeper writes no key, and
+    // claims the whole shard only to copy it to new replicas.
+    fn check(&self, from: NodeId, request: &Request, seat: Option<&KeySeat>) -> Result<()> {
+        let keeps = self.keeper == Some(from);
+        let seated = seat.is_some_and(|seat| seat.covers(self.project, request));
+        let allowed = match (self.fencing, request) {
+            (Fencing::Shard, _) => keeps,
+            (Fencing::Key, Request::Fetch { .. }) => keeps || seated,
+            (Fencing::Key, _) if request.writer().is_some() => seated,
+            (Fencing::Key, _) => keeps && self.copying,
+        };
+        if !allowed {
+            return Err(Error::denied(format!(
+                "worker {from} neither owns the shard at generation {} nor showed a seat for its request",
+                self.generation
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,29 +290,20 @@ pub enum Reply {
     },
 }
 
-// Answers a request from worker `from` for a shard that this worker keeps,
-// as this worker's routes describe it.
-//
-// A shard fenced by its owner takes every request at its current generation
-// only from the owner's worker. A key-fenced shard takes commits, copies,
-// and claims of one object from any worker, since each key's sandbox writes
-// from its own; each object then refuses a writer older than one it
-// accepted. Only the whole-shard claim that copies the shard to new replicas
-// is the keeper's.
+// Answers a request from worker `from`, which holds `seat`, for a shard that
+// this worker keeps, as this worker's routes describe it. In a key-fenced shard
+// each object refuses a writer older than one it accepted.
 pub(crate) fn serve(
     store: &mut ShardStore,
     routed: Routed,
     from: NodeId,
     request: &Request,
+    seat: Option<&KeySeat>,
     limit_bytes: u64,
 ) -> Result<Reply> {
     let generation = request.generation();
-    let whole = matches!(request, Request::Claim { object: None, .. });
-    let kept = routed.fencing == Fencing::Shard || whole;
-    if generation == routed.generation && kept && routed.keeper != Some(from) {
-        return Err(Error::denied(format!(
-            "worker {from} does not own the shard at generation {generation}"
-        )));
+    if generation == routed.generation {
+        routed.check(from, request, seat)?;
     }
 
     match fence(store.accepted(), routed.generation, generation) {
@@ -311,19 +375,39 @@ pub(crate) fn serve(
         } => {
             if routed.fencing == Fencing::Key
                 && let Some(writer) = writer
-                && let Some(newer) = store.fence_key(name, *writer)?
             {
-                return Ok(Reply::Refused {
-                    generation: newer.generation,
-                });
+                // It would shut out every sandbox that the key has after it.
+                if copy.version.writer() > *writer {
+                    return Err(Error::denied(format!(
+                        "worker {from} sent a copy that is newer than its own claim"
+                    )));
+                }
+
+                if let Some(newer) = store.fence_key(name, *writer)? {
+                    return Ok(Reply::Refused {
+                        generation: newer.generation,
+                    });
+                }
             }
 
             store.install(name, copy, limit_bytes, routed.fencing)?;
             Reply::Installed
         }
-        Request::Fetch { name, .. } => Reply::Fetched {
-            copy: store.export(name)?,
-        },
+        Request::Fetch { name, .. } => {
+            // The sandbox before the key's newest one reads nothing more either.
+            if routed.keeper != Some(from)
+                && let Some(seat) = seat
+            {
+                let generation = store.writer(name)?.generation;
+                if generation > seat.generation {
+                    return Ok(Reply::Refused { generation });
+                }
+            }
+
+            Reply::Fetched {
+                copy: store.export(name)?,
+            }
+        }
     })
 }
 
@@ -754,6 +838,20 @@ fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
         .ok_or_else(|| Error::invalid("a replica message starts with a header line"))?;
     let header = serde_json::from_slice(&encoded[..newline])?;
     Ok((header, &encoded[newline + 1..]))
+}
+
+impl Message {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        join(&self.voucher, &self.request.encode()?)
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self> {
+        let (voucher, request) = split(encoded)?;
+        Ok(Self {
+            request: Request::decode(request)?,
+            voucher,
+        })
+    }
 }
 
 impl Request {

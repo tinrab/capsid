@@ -8,13 +8,13 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
     Sleep, SleepReason, StartupStage,
     checkpoint::{Checkpoint, CreateRequest, Purpose, State},
-    failure::WORKER_LOST,
     private_network::Sleeper,
     relocation::Relocation,
     restart::Phase,
     time::UnixMillis,
 };
 use capsid_placement::Candidate;
+use rusqlite::Connection;
 
 use crate::{
     controller::{
@@ -59,6 +59,26 @@ pub(crate) fn lifetime_ended(instance: &Instance, now: UnixMillis) -> bool {
     instance
         .lifetime_ends_at
         .is_some_and(|ends| ends.reached_by(now))
+}
+
+// Takes a sandbox out of its sleep when what it sleeps in is gone.
+pub(crate) fn forget(
+    connection: &Connection,
+    instance: &mut Instance,
+    now: UnixMillis,
+) -> Result<()> {
+    if instance.sleep.is_none() {
+        return Ok(());
+    }
+
+    checkpoints::forget_in_place(connection, instance.id)?;
+    standby::discard(connection, instance, now)?;
+    instance.sleep = None;
+    instance.restart.phase = Phase::initial(instance.spec.restart);
+    if instance.desired == DesiredState::Running {
+        instance.desired = DesiredState::Stopped;
+    }
+    Ok(())
 }
 
 impl ControllerStore {
@@ -317,20 +337,21 @@ impl ControllerStore {
         self.forget_sleep(&instance, &record, None, now)
     }
 
-    // A lost worker took the checkpoint with it, so its sandbox failed there as
-    // a running one did.
-    pub(crate) fn lose_sleep(&mut self, id: InstanceId, now: UnixMillis) -> Result<Instance> {
+    // The checkpoint went with its worker, or is missing there after a restore, so
+    // the sandbox failed as a running one would.
+    pub(crate) fn lose_sleep(
+        &mut self,
+        id: InstanceId,
+        reason: &str,
+        now: UnixMillis,
+    ) -> Result<Instance> {
         let tx = self.connection.write()?;
-        checkpoints::forget_in_place(&tx, id)?;
         let mut instance = instances::find(&tx, id)?;
-        standby::discard(&tx, &mut instance, now)?;
-        instance.sleep = None;
-        instance.desired = DesiredState::Stopped;
-        instance.restart.phase = Phase::initial(instance.spec.restart);
+        forget(&tx, &mut instance, now)?;
         instance.observed = ObservedState::Failed {
             stage: StartupStage::Application,
             category: None,
-            reason: WORKER_LOST.into(),
+            reason: reason.to_owned(),
         };
         update_instance(&tx, &instance, now)?;
         tx.commit()?;

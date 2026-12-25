@@ -1,25 +1,30 @@
 use std::{
-    fs::{self, File},
-    io::{self, BufRead, BufReader, Write},
+    fs::File,
+    io::{self, BufRead, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use capsid_authority::{read_header, restore_snapshot};
+use capsid_authority::read_header;
 use capsid_client::Client;
+use capsid_cluster::{Succeeded, SuccessionOptions};
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
     secret::{self, Context, SealingKey, Share},
 };
-use capsid_model::{api::route, snapshot::SnapshotHeader, time::UnixMillis};
-use clap::Subcommand;
+use capsid_model::{
+    NodeId, api::route, cluster::Endpoint, snapshot::SnapshotHeader, time::UnixMillis,
+};
+use clap::{Args, Subcommand};
 use serde::Serialize;
 
-use crate::{cli::Scope, output::Output, piped, session};
-
-const STAGING: &str = ".snapshot-restore";
+use crate::{
+    cli::Scope,
+    output::{Output, elapsed, or_dash},
+    piped, session,
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -38,17 +43,55 @@ pub(crate) enum HostCommand {
     Inspect { file: PathBuf },
 
     #[command(
-        about = "Build a controller from a snapshot file in a new state directory, before any daemon starts there; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
+        about = "Make this host the only controller of the cluster in a snapshot file, while no daemon runs here; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
     )]
     Restore {
         file: PathBuf,
 
-        #[arg(long, help = "The new state directory")]
+        #[arg(
+            long,
+            help = "The state directory, which may be empty, or that of another controller"
+        )]
         state_dir: StateRoot,
 
         #[arg(long, help = "The seal file that opens the snapshot")]
         seal_file: Option<PathBuf>,
+
+        #[arg(
+            long,
+            help = "Move aside the files of the controller that is there; the sandboxes and volumes of its worker stay"
+        )]
+        replace: bool,
+
+        #[command(flatten)]
+        succession: SuccessionArgs,
     },
+}
+
+// Of a controller that goes on alone, for a restore and for a rebuild.
+#[derive(Args)]
+pub(crate) struct SuccessionArgs {
+    #[arg(
+        long,
+        help = "Where other hosts reach this controller; by default the address it had, or that of the controller it replaces"
+    )]
+    endpoint: Option<Endpoint>,
+
+    #[arg(
+        long,
+        value_name = "NODE",
+        help = "A host that joined or was revoked after the state was saved and must not come back; repeat for several"
+    )]
+    revoke: Vec<NodeId>,
+}
+
+impl From<SuccessionArgs> for SuccessionOptions {
+    fn from(args: SuccessionArgs) -> Self {
+        Self {
+            endpoint: args.endpoint,
+            revoke: args.revoke,
+        }
+    }
 }
 
 impl Command {
@@ -65,6 +108,71 @@ struct Saved<'a> {
     path: &'a Path,
 
     header: SnapshotHeader,
+}
+
+#[derive(Serialize)]
+struct Restored {
+    header: SnapshotHeader,
+
+    succession: Succeeded,
+}
+
+impl Restored {
+    fn describe(&self, out: &mut impl Write) -> io::Result<()> {
+        let Self { header, succession } = self;
+        let age = elapsed(header.created_at, succession.at);
+        writeln!(
+            out,
+            "restored entry {} of cluster {}, saved {age} ago",
+            header.index, header.cluster
+        )?;
+        describe_succession(out, succession)?;
+        writeln!(
+            out,
+            "\nChanges of those {age} are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more."
+        )
+    }
+}
+
+// Who the controller is now, and what it takes to have the cluster back.
+pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
+    writeln!(
+        out,
+        "this host is controller {} as node {}, at {}",
+        succession.member,
+        succession.node,
+        or_dash(succession.endpoint)
+    )?;
+    if let Some(replaced) = &succession.replaced {
+        writeln!(out, "the files it had are in {}", replaced.display())?;
+    }
+
+    writeln!(out, "\nStart its daemon now.")?;
+    if !succession.expected.is_empty() {
+        writeln!(out, "These workers reconnect automatically:")?;
+        for node in &succession.expected {
+            writeln!(out, "  {node}")?;
+        }
+    }
+
+    if !succession.lost.is_empty() {
+        writeln!(
+            out,
+            "These hosts had controllers, and come back with `capsid node join-controller --replace`:"
+        )?;
+        for node in &succession.lost {
+            writeln!(out, "  {node}")?;
+        }
+    }
+
+    if succession.expected.is_empty() && succession.lost.is_empty() {
+        return Ok(());
+    }
+
+    writeln!(
+        out,
+        "`capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`."
+    )
 }
 
 pub(crate) async fn run(
@@ -89,8 +197,19 @@ pub(crate) async fn run(
             file,
             state_dir,
             seal_file,
+            replace,
+            succession,
         }) => {
-            restore(&file, &state_dir, seal_file.as_deref(), output)?;
+            let key = open_key(&file, seal_file.as_deref())?;
+            let (header, succession) = capsid_cluster::restore(
+                &state_dir,
+                File::open(&file)?,
+                &key,
+                replace,
+                succession.into(),
+            )?;
+            let restored = Restored { header, succession };
+            output.show(&restored, |out| restored.describe(out))?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -115,9 +234,7 @@ async fn save(client: &Client, file: &Path, output: Output) -> Result<()> {
 }
 
 fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
-    let age = UnixMillis::now()
-        .duration_since(header.created_at)
-        .as_secs();
+    let age = elapsed(header.created_at, UnixMillis::now());
     writeln!(out, "id\t{}", header.id)?;
     writeln!(out, "cluster\t{}", header.cluster)?;
     writeln!(out, "authority\t{}", header.authority)?;
@@ -128,7 +245,7 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     )?;
     writeln!(out, "entry\t{}", header.index)?;
     writeln!(out, "schema\t{}", header.schema)?;
-    writeln!(out, "age\t{age}s")?;
+    writeln!(out, "age\t{age}")?;
     let seal = if header.root_seal.is_empty() {
         "shares only"
     } else {
@@ -137,92 +254,20 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     writeln!(out, "opens with\t{seal}")
 }
 
-fn restore(
-    file: &Path,
-    state_dir: &StateRoot,
-    seal_file: Option<&Path>,
-    output: Output,
-) -> Result<()> {
-    files::private_directory(state_dir)?;
-    if state_dir.controller_db().try_exists()? || state_dir.cluster().identity().try_exists()? {
-        return Err(Error::conflict(
-            "the state directory already holds a controller; restore into an empty one",
-        ));
-    }
-
+// The root key that opens the snapshot in `file`.
+fn open_key(file: &Path, seal_file: Option<&Path>) -> Result<SealingKey> {
     let header = read_header(&mut File::open(file)?)?;
-    let root = match seal_file {
-        Some(_) if header.root_seal.is_empty() => {
-            return Err(Error::denied(
-                "the snapshot's keyring has no file seal; pipe its Shamir shares instead",
-            ));
-        }
+    match seal_file {
+        Some(_) if header.root_seal.is_empty() => Err(Error::denied(
+            "the snapshot's keyring has no file seal; pipe its Shamir shares instead",
+        )),
         Some(path) => SealingKey::load(path)?
             .open_key(Context::root(header.authority)?, &header.root_seal)
             .map_err(|error| {
                 Error::denied("the seal file does not open this snapshot").with_source(error)
-            })?,
-        None => read_shares()?,
-    };
-
-    // The files appear in the state directory only once all of them are
-    // written, so a failed restore can run again.
-    let staging = StateRoot::new(state_dir.join(STAGING));
-    if staging.try_exists()? {
-        fs::remove_dir_all(&staging)?;
+            }),
+        None => read_shares(),
     }
-
-    files::private_directory(&staging)?;
-    let restored = restore_snapshot(
-        &mut BufReader::new(File::open(file)?),
-        &staging.controller_db(),
-        &root,
-        |bytes| {
-            files::private_directory(&staging.cluster()).map_err(io::Error::other)?;
-            files::atomic_write(&staging.cluster().identity(), |out| out.write_all(bytes))
-        },
-    )
-    .map_err(Error::from)
-    .and_then(|header| {
-        place(&staging, state_dir)?;
-        Ok(header)
-    });
-    let _ = fs::remove_dir_all(&staging);
-    let header = restored?;
-    output.line(
-        &header,
-        format_args!(
-            "restored entry {} into {}; start `capsid up` there, then join other controllers",
-            header.index,
-            state_dir.display()
-        ),
-    )?;
-    Ok(())
-}
-
-// Moves the restored files from the staging directory into the state
-// directory, whose `cluster/` may already hold other files.
-fn place(staging: &StateRoot, state_dir: &StateRoot) -> Result<()> {
-    for entry in fs::read_dir(staging)? {
-        let entry = entry?;
-        if entry.file_name() == "cluster" {
-            continue;
-        }
-
-        let target = state_dir.join(entry.file_name());
-        if target.try_exists()? {
-            return Err(Error::conflict(format!(
-                "{} already exists; restore into an empty state directory",
-                target.display()
-            )));
-        }
-
-        fs::rename(entry.path(), target)?;
-    }
-
-    files::private_directory(&state_dir.cluster())?;
-    fs::rename(staging.cluster().identity(), state_dir.cluster().identity())?;
-    Ok(())
 }
 
 fn read_shares() -> Result<SealingKey> {

@@ -1,6 +1,8 @@
 use std::{path::Path, str};
 
+use capsid_authority::replaced_path;
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     ClusterId,
     cluster_file::HostRole,
@@ -41,6 +43,10 @@ pub(crate) struct Probe {
 
     // The host's membership in a cluster, by what it is there.
     pub(crate) joined: Option<HostRole>,
+
+    // It ran a controller that a restored or rebuilt cluster took the place of,
+    // so it joins again.
+    pub(crate) replaced: bool,
 
     // That cluster.
     pub(crate) cluster: Option<ClusterId>,
@@ -91,6 +97,7 @@ fn script() -> String {
     let tools: Vec<&str> = TOOLS.iter().map(|(tool, _)| *tool).collect();
     let controller = membership(HostRole::Controller);
     let worker = membership(HostRole::Worker);
+    let database = StateRoot::new(CONTROLLER_STATE).controller_db();
     format!(
         "PATH={SYSTEM_PATH}
 echo arch=$(uname -m)
@@ -102,7 +109,8 @@ for tool in {tools}; do command -v $tool >/dev/null || echo missing=$tool; done
 [ -d {RELEASES}/{VERSION} ] && echo release=
 [ -e {controller} ] && echo joined=controller && {controller_cluster}
 [ -e {worker} ] && echo joined=worker && {worker_cluster}
-[ -e {CONTROLLER_STATE}/controller.db ] && echo state=
+[ -e {database} ] && echo state=
+[ -e {replaced} ] && echo replaced=
 for unit in {CONTROLLER_UNIT} {WORKER_UNIT}; do
   systemctl is-active --quiet $unit && echo active=
   [ -e {UNITS}/$unit ] && echo unit=$(sha256sum < {UNITS}/$unit)
@@ -116,6 +124,8 @@ echo {RELEASE}
         tools = tools.join(" "),
         controller = controller.display(),
         worker = worker.display(),
+        database = database.display(),
+        replaced = replaced_path(&database).display(),
         controller_cluster = print_cluster(&controller),
         worker_cluster = print_cluster(&worker),
     )
@@ -171,11 +181,16 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
             "joined" if value == "worker" => probe.joined = Some(HostRole::Worker),
             "cluster" => probe.cluster = value.parse().ok(),
             "state" => probe.has_controller_state = true,
+            "replaced" => probe.replaced = true,
             "active" => probe.active = true,
             // `sha256sum` ends its line with the name of its input.
             "unit" => probe.unit_digest = value.split(' ').next().map(str::to_owned),
             _ => {}
         }
+    }
+
+    if probe.replaced {
+        probe.joined = None;
     }
 
     let mut problem = |lacks: bool, what: String| {

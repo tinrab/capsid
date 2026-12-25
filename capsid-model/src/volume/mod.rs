@@ -133,7 +133,8 @@ pub enum State {
 
     Removed,
 
-    // The volume's worker was declared lost; only its backups remain.
+    // Its worker was declared lost, or lacks it after a restore; only its
+    // backups remain.
     Lost,
 }
 

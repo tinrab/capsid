@@ -89,8 +89,6 @@ pub struct MemberInfo {
 pub struct Identity {
     pub info: Info,
 
-    pub ca_key: String,
-
     pub node: NodeId,
 
     // Where other hosts reach this controller; `None` until the cluster is

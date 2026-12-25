@@ -169,7 +169,7 @@ impl Drop for ManagementScope {
             .send(CloseManagement { attempt: self.id })
             .is_err()
         {
-            diagnostic::warning!("management close remains pending until grant expiry");
+            diagnostic::warning!("a copy attachment stays open until its lease ends");
         }
 
         sync::lock(&self.state.management_attachments).remove(&self.id);

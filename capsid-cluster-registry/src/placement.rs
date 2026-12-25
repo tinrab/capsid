@@ -105,6 +105,7 @@ pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result
 
             Some(Candidate {
                 node: node.id,
+                marks: node.marks,
                 report: node.report?,
             })
         })

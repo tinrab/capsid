@@ -113,11 +113,16 @@ fn test_a_second_run_changes_nothing() -> Result {
 }
 
 #[test]
-fn test_a_changed_label_restarts_only_its_host() -> Result {
+fn test_a_changed_flag_restarts_only_its_host_and_a_changed_label_none() -> Result {
     let before = file(CLUSTER)?;
     let probes = [applied(&before, "c1")?, applied(&before, "w1")?];
-    let after = file(&CLUSTER.replace("zone = \"a\"", "zone = \"b\""))?;
+    let flag = "labels = { zone = \"a\" }\nargs = [\"--cpu-overcommit\", \"2\"]";
+    let after = file(&CLUSTER.replace("labels = { zone = \"a\" }", flag))?;
     assert_eq!(actions(&after, &probes)?, [vec![], vec![Action::Restart]]);
+
+    // The leader keeps the labels, and `up` asks it for them.
+    let after = file(&CLUSTER.replace("zone = \"a\"", "zone = \"b\""))?;
+    assert_eq!(actions(&after, &probes)?, [vec![], vec![]]);
     Ok(())
 }
 
@@ -146,6 +151,25 @@ fn test_a_new_host_joins_the_cluster_that_exists() -> Result {
         actions(&file, &probes)?[2],
         [Action::CopyRelease, Action::Install, Action::Join]
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_controller_that_the_cluster_replaced_joins_it_again() -> Result {
+    let file = file(
+        &format!("{CLUSTER}{SECOND_WORKER}").replace("role = \"worker\"", "role = \"controller\""),
+    )?;
+    let mut replaced = applied(&file, "w1")?;
+    replaced.joined = None;
+    replaced.replaced = true;
+    let mut probes = [applied(&file, "c1")?, replaced, applied(&file, "w2")?];
+    assert_eq!(
+        actions(&file, &probes)?,
+        [vec![], vec![Action::Install, Action::Join], vec![]]
+    );
+
+    probes[1].cluster = Some(ClusterId::new());
+    assert!(refusal(&file, &probes).contains("w1: it belongs to another cluster than c1"));
     Ok(())
 }
 
@@ -229,7 +253,6 @@ fn test_the_probe_reads_the_cluster_of_either_membership_file() -> Result {
     };
     let controller = Identity {
         info: info.clone(),
-        ca_key: "key".to_owned(),
         node: NodeId::new(),
         endpoint: None,
     };

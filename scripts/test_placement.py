@@ -154,15 +154,7 @@ def main():
                 timeout=120,
             )
 
-        nodes = cluster.up(
-            [
-                {
-                    "labels": spec["labels"],
-                    "arguments": [f"--taint={taint}" for taint in spec["taints"]],
-                }
-                for spec in WORKERS
-            ]
-        )
+        nodes = cluster.up(WORKERS)
         listed = session.command("cluster", "nodes")
         assert "pool=x" in listed and "zone=b" in listed, listed
         session.import_image(args.layout, "base")

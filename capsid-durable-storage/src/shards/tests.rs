@@ -1,6 +1,7 @@
 use std::{fs, io::Read as _, num::NonZeroU16};
 
 use capsid_core::{Category, testing::Result};
+use capsid_identity::{CERT_TTL, Identity, Signatory, testing::certify};
 use capsid_model::{
     NodeId,
     durable::Limits,
@@ -15,9 +16,11 @@ use super::*;
 const SHARDS: u16 = 4;
 
 // Workers that reach each other's `Shards` directly, through the encoded
-// messages, unless a test took one down.
-#[derive(Default)]
+// messages, unless a test took one down, and check vouchers against the
+// cluster's CA.
 struct Network {
+    identity: Identity,
+
     workers: Mutex<BTreeMap<NodeId, Shards>>,
 
     down: Mutex<BTreeSet<NodeId>>,
@@ -29,8 +32,8 @@ struct Link {
     network: Arc<Network>,
 }
 
-impl Peers<Request, Reply> for Link {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
+impl Peers<Message, Reply> for Link {
+    fn send(&self, node: NodeId, message: Message) -> Sending<'_, Reply> {
         Box::pin(async move {
             if lock(&self.network.down).contains(&node) {
                 return Err(Error::busy(format!("worker {node} is down")));
@@ -40,9 +43,15 @@ impl Peers<Request, Reply> for Link {
                 .get(&node)
                 .cloned()
                 .ok_or_else(|| Error::not_found("no such worker"))?;
-            let (from, encoded) = (self.from, request.encode()?);
+            let (from, encoded) = (self.from, message.encode()?);
+            let cluster = self.network.identity.info.clone();
             let reply = task::spawn_blocking(move || {
-                target.serve(from, &Request::decode(&encoded)?)?.encode()
+                let Message { request, voucher } = Message::decode(&encoded)?;
+                let seat = voucher
+                    .map(|voucher| voucher.open(&cluster, Some(from), UnixMillis::now()))
+                    .transpose()?;
+                let seat = seat.map(|opened| opened.grant);
+                target.serve(from, &request, seat.as_ref())?.encode()
             })
             .await??;
             Reply::decode(&reply)
@@ -68,6 +77,11 @@ struct Fixture {
     caller: Caller,
 
     route: DurableRoute,
+
+    signatory: Signatory,
+
+    // The seats of each worker, by its index.
+    seats: Vec<(usize, Seat)>,
 }
 
 impl Fixture {
@@ -79,19 +93,45 @@ impl Fixture {
         &self.workers[0].root
     }
 
-    // Sends every worker the route, as its routes from the leader.
+    // Sends every worker the route and its seats, as its routes from the
+    // leader.
     fn route(&mut self, route: DurableRoute) -> Result {
-        for worker in &self.workers {
-            worker.shards.route(
-                worker.node,
-                &Routes {
-                    durables: vec![route.clone()],
-                    ..Routes::default()
-                },
-            )?;
+        for (index, worker) in self.workers.iter().enumerate() {
+            let seats: Vec<Seat> = self
+                .seats
+                .iter()
+                .filter(|(at, _)| *at == index)
+                .map(|(_, seat)| seat.clone())
+                .collect();
+            let vouchers = seats
+                .iter()
+                .map(|seat| Ok((seat.instance, self.voucher(worker.node, seat)?)))
+                .collect::<Result<_>>()?;
+            let routes = Routes {
+                durables: vec![route.clone()],
+                seats,
+                ..Routes::default()
+            };
+            worker.shards.route(worker.node, &routes, &vouchers)?;
         }
         self.route = route;
         Ok(())
+    }
+
+    fn voucher(&self, node: NodeId, seat: &Seat) -> Result<Voucher> {
+        let now = UnixMillis::now();
+        Ok(self
+            .signatory
+            .sign_once(KeySeat::of(seat), vec![node], now, CERT_TTL)?)
+    }
+
+    // Tells a worker that it runs the key's sandbox, in place of one it ran
+    // before.
+    fn seat(&mut self, index: usize, seat: &Seat) -> Result {
+        self.seats
+            .retain(|(at, old)| *at != index || old.key != seat.key);
+        self.seats.push((index, seat.clone()));
+        self.route(self.route.clone())
     }
 
     fn down(&self, index: usize, down: bool) {
@@ -149,11 +189,22 @@ fn key_in(shard: u16) -> Result<String> {
         .ok_or_else(|| "no key in the shard".into())
 }
 
+// A network of a new cluster, with the certificate of its controller.
+fn network() -> Result<(Arc<Network>, Signatory)> {
+    let signatory = Signatory::default();
+    let network = Network {
+        identity: certify(&signatory, UnixMillis::now())?,
+        workers: Mutex::default(),
+        down: Mutex::default(),
+    };
+    Ok((Arc::new(network), signatory))
+}
+
 // `count` workers, the first of which runs the shard's owner, and all of
 // which keep its replicas.
 fn fixture(count: usize) -> Result<Fixture> {
     let directory = tempfile::tempdir()?;
-    let network = Arc::new(Network::default());
+    let (network, signatory) = network()?;
     let mut workers = Vec::new();
     for index in 0..count {
         let root = StateRoot::new(directory.path().join(format!("worker-{index}")));
@@ -187,6 +238,7 @@ fn fixture(count: usize) -> Result<Fixture> {
         }),
         replicas: workers.iter().map(|worker| worker.node).collect(),
         previous: Vec::new(),
+        clients: Vec::new(),
         storage_mib: 1,
         call_only: false,
         fencing: Fencing::Shard,
@@ -198,6 +250,8 @@ fn fixture(count: usize) -> Result<Fixture> {
         workers,
         caller,
         route: route.clone(),
+        signatory,
+        seats: Vec::new(),
     };
     fixture.route(route)?;
     Ok(fixture)
@@ -252,7 +306,7 @@ async fn test_nothing_is_served_before_the_worker_reaches_its_controller() -> Re
         root,
         Arc::new(Link {
             from: NodeId::new(),
-            network: Arc::default(),
+            network: network()?.0,
         }),
     );
     let refused = shards.lease().err().ok_or("a lease held without contact")?;
@@ -365,6 +419,7 @@ async fn test_shards_the_worker_no_longer_keeps_lose_their_storage() -> Result {
             removed_durables: vec![route.class],
             ..Routes::default()
         },
+        &BTreeMap::new(),
     )?;
     assert!(!class.exists());
     assert!(conflict(
@@ -611,10 +666,10 @@ async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Resul
     };
     fixture.workers[1]
         .shards
-        .route(fixture.workers[1].node, &moved)?;
+        .route(fixture.workers[1].node, &moved, &BTreeMap::new())?;
     fixture.workers[2]
         .shards
-        .route(fixture.workers[2].node, &moved)?;
+        .route(fixture.workers[2].node, &moved, &BTreeMap::new())?;
     fixture.down(0, true);
     let shards = fixture.workers[1].shards.clone();
     assert_eq!(read(&shards, host, &new, &key).await?, vec![3; 4096]);
@@ -732,6 +787,7 @@ fn seat(route: &DurableRoute, key: &str, generation: u64, since: u64) -> Seat {
         port: NonZeroU16::MIN,
         serial: false,
         shard: Some(route.shard),
+        clients: Vec::new(),
         limits: Limits::default(),
     }
 }
@@ -773,9 +829,13 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
         ..fixture.route.clone()
     };
     fixture.route(route.clone())?;
-    let (third, fourth) = (&fixture.workers[2].shards, &fixture.workers[3].shards);
+    let (third, fourth) = (
+        fixture.workers[2].shards.clone(),
+        fixture.workers[3].shards.clone(),
+    );
 
     let first = seat(&route, &key, 1, 1);
+    fixture.seat(3, &first)?;
     let loaded = fourth.object(&first).await?;
     assert!(loaded.file.is_none());
     assert_eq!(loaded.sequence, 0);
@@ -799,6 +859,7 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
 
     // The second sandbox starts from the last acknowledged commit.
     let second = seat(&route, &key, 2, 1);
+    fixture.seat(2, &second)?;
     let loaded = third.object(&second).await?;
     let file = loaded.file.ok_or("the second sandbox found nothing")?;
     assert_eq!(file.version.sequence, 2);
@@ -822,11 +883,14 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
     // A key made again after its removal starts empty, past what the
     // removed one stored.
     let again = seat(&route, &key, 3, 3);
+    fixture.seat(3, &again)?;
     let loaded = fourth.object(&again).await?;
     assert!(loaded.file.is_none());
     assert_eq!(loaded.sequence, 3);
     fourth.commit_object(&again, written(&again, 4, 7)).await?;
-    let loaded = third.object(&seat(&route, &key, 4, 3)).await?;
+    let last = seat(&route, &key, 4, 3);
+    fixture.seat(2, &last)?;
+    let loaded = third.object(&last).await?;
     assert_eq!(
         loaded.file.ok_or("the new life's commit is gone")?.data,
         vec![7; 4096]
@@ -851,8 +915,9 @@ async fn test_a_commit_in_the_place_of_a_failed_one_outranks_it() -> Result {
         ..fixture.route.clone()
     };
     fixture.route(route.clone())?;
-    let worker = &fixture.workers[3].shards;
+    let worker = fixture.workers[3].shards.clone();
     let sandbox = seat(&route, &key, 1, 1);
+    fixture.seat(3, &sandbox)?;
     worker.object(&sandbox).await?;
     worker
         .commit_object(&sandbox, written(&sandbox, 1, 1))
@@ -895,8 +960,161 @@ async fn test_a_commit_in_the_place_of_a_failed_one_outranks_it() -> Result {
     // One of the two that answer is the replica that took the failed one.
     fixture.down(0, true);
     let next = seat(&route, &key, 2, 1);
+    fixture.seat(3, &next)?;
     let loaded = fixture.workers[3].shards.object(&next).await?;
     let file = loaded.file.ok_or("the next sandbox found nothing")?;
     assert_eq!(file.data, vec![3; 4096]);
+    Ok(())
+}
+
+// What a worker that was taken over can try on a key-fenced shard: a claim, a
+// commit, and a read of a key whose sandbox isn't there.
+#[tokio::test]
+async fn test_only_the_worker_of_a_keys_seat_reaches_its_object() -> Result {
+    let mut fixture = fixture(4)?;
+    let key = key_in(1)?;
+    let route = DurableRoute {
+        owner: None,
+        replicas: fixture.workers[..3]
+            .iter()
+            .map(|worker| worker.node)
+            .collect(),
+        fencing: Fencing::Key,
+        ..fixture.route.clone()
+    };
+    fixture.route(route.clone())?;
+    let (first, second) = (seat(&route, &key, 1, 1), seat(&route, &key, 2, 1));
+    fixture.seat(3, &first)?;
+    let (replica, sender) = (&fixture.workers[1], &fixture.workers[3]);
+    sender.shards.object(&first).await?;
+    sender
+        .shards
+        .commit_object(&first, written(&first, 1, 1))
+        .await?;
+
+    let claim = |generation| Request::Claim {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        object: Some(ObjectClaim {
+            key: key.clone(),
+            writer: Writer {
+                generation,
+                claim: 1,
+            },
+        }),
+    };
+    let apply = Request::Apply {
+        generation: route.generation,
+        claim: u64::MAX,
+        base: None,
+        commit: Arc::new(written(&first, 2, 9)),
+    };
+    let fetch = Request::Fetch {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        name: object_name(&key),
+    };
+    let ask = |request: &Request, seat: Option<&KeySeat>| {
+        replica.shards.serve(sender.node, request, seat)
+    };
+    let denied = |request: &Request, seat: Option<&KeySeat>| {
+        ask(request, seat).is_err_and(|error| error.category() == Category::PermissionDenied)
+    };
+    let own = KeySeat::of(&first);
+    let Reply::Fetched { copy: Some(file) } = ask(&fetch, Some(&own))? else {
+        return Err("the replica has no copy of the key's object".into());
+    };
+    let others = [
+        KeySeat {
+            key: "another".to_owned(),
+            ..own.clone()
+        },
+        KeySeat {
+            project: ProjectId::new(),
+            ..own.clone()
+        },
+        KeySeat {
+            class: DurableClassId::new(),
+            ..own.clone()
+        },
+    ];
+    for request in [&claim(1), &apply, &fetch] {
+        assert!(denied(request, None));
+        for other in &others {
+            assert!(denied(request, Some(other)));
+        }
+    }
+
+    // Its own seat is no way to a newer generation of the key.
+    assert!(denied(&claim(2), Some(&own)));
+    let install = |writer, version| Request::Install {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        name: object_name(&key),
+        writer,
+        copy: Arc::new(ObjectFile {
+            version,
+            ..file.clone()
+        }),
+    };
+    let newer = Version {
+        generation: 2,
+        ..file.version
+    };
+    assert!(denied(
+        &install(Some(file.version.writer()), newer),
+        Some(&own)
+    ));
+
+    // The keeper copies the shard only to a new replica, and there is none.
+    let keeper = fixture.workers[0].node;
+    let whole = Request::Claim {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        object: None,
+    };
+    for request in [&whole, &install(None, newer)] {
+        let refused = replica.shards.serve(keeper, request, None);
+        assert!(refused.is_err_and(|error| error.category() == Category::PermissionDenied));
+    }
+
+    // Once the key moved, its old seat reads nothing either.
+    assert!(matches!(
+        ask(&fetch, Some(&own))?,
+        Reply::Fetched { copy: Some(_) }
+    ));
+    ask(&claim(2), Some(&KeySeat::of(&second)))?;
+    for request in [&claim(1), &fetch] {
+        assert_eq!(ask(request, Some(&own))?, Reply::Refused { generation: 2 });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_calls_come_only_from_workers_that_bind_the_class() -> Result {
+    let mut fixture = fixture(1)?;
+    let (client, stranger, key) = (NodeId::new(), NodeId::new(), key_in(1)?);
+    let route = DurableRoute {
+        clients: vec![client],
+        ..fixture.route.clone()
+    };
+    let call = call(&route, &key);
+    // Before the owner's routes name it, the caller is told to try again.
+    let refused = |result: Result<(), Error>| result.is_err_and(|error| error.is_busy());
+    assert!(refused(fixture.shards().check_caller(client, &call)));
+    fixture.route(route.clone())?;
+    fixture.shards().check_caller(client, &call)?;
+    assert!(refused(fixture.shards().check_caller(stranger, &call)));
+
+    let seat = Seat {
+        clients: vec![client],
+        ..seat(&route, &key, 1, 1)
+    };
+    check_client(client, seat.class, &seat.clients)?;
+    assert!(refused(check_client(stranger, seat.class, &seat.clients)));
     Ok(())
 }

@@ -16,7 +16,7 @@ use clap::Subcommand;
 use crate::{
     cli::parse,
     conversion::to_u32,
-    output::{Output, Table, joined, or_dash, span},
+    output::{Output, Table, elapsed, joined, or_dash, span},
 };
 
 #[derive(Subcommand)]
@@ -117,8 +117,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     .iter()
                     .map(|operation| operation.as_str());
                 let last = or_dash(hook.last_failure.as_ref().map(|failure| {
-                    let ago = now.duration_since(failure.at).as_secs();
-                    format!("{ago}s ago: {}", failure.reason)
+                    format!("{} ago: {}", elapsed(failure.at, now), failure.reason)
                 }));
                 table.project_row(
                     hook.project,

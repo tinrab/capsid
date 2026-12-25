@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     num::NonZeroU64,
 };
@@ -9,7 +10,7 @@ use capsid_model::{
     Attempt, AttemptId, CheckpointId, ClusterId, DesiredState, InstanceId, Name, NodeId,
     ObservedState, OperationId, PendingReason, ProjectId, RequestId, StartupStage, VolumeId,
     VolumeMount, WorkspaceAttachmentId,
-    cluster::Role,
+    cluster::{ERA_BITS, Role, WorkerSession},
     execution::Observation,
     logs::RetainedLog,
     time::{BootId, UnixMillis},
@@ -611,11 +612,8 @@ fn test_an_instance_comes_back_to_a_worker_only_after_that_removed_it() -> Resul
     Ok(())
 }
 
-#[test]
-fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
-    let mut f = Fixture::create()?;
-    let session = f.delivery.session;
-    let mut volume = Volume {
+fn created_volume(session: WorkerSession) -> Result<Volume> {
+    Ok(Volume {
         created_by: None,
         worker: session.node,
         source: Some(Source::Checkpoint {
@@ -641,7 +639,14 @@ fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
             runtime: Default::default(),
         },
         state: volume::State::Creating,
-    };
+    })
+}
+
+#[test]
+fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
+    let mut f = Fixture::create()?;
+    let session = f.delivery.session;
+    let mut volume = created_volume(session)?;
     let mut catalogue = Snapshot {
         protocol: versions::CLUSTER_PROTOCOL,
         cluster: session.cluster,
@@ -672,6 +677,73 @@ fn test_orders_of_an_attempt_are_taken_after_its_volume_left() -> Result {
 }
 
 #[test]
+fn test_a_worker_keeps_the_volumes_that_restored_controllers_do_not_know() -> Result {
+    let mut f = Fixture::create()?;
+    let mut session = f.delivery.session;
+    let volumes = vec![created_volume(session)?, created_volume(session)?];
+    let mut catalogue = Snapshot {
+        protocol: versions::CLUSTER_PROTOCOL,
+        cluster: session.cluster,
+        node: session.node,
+        volumes: volumes.clone(),
+    };
+    f.journal.accept_volumes(session, &catalogue)?;
+    for volume in &volumes {
+        f.journal
+            .observe_worker_volume(volume.id, volume::State::Ready)?;
+    }
+
+    // The same controllers can't forget a volume.
+    catalogue.volumes.truncate(1);
+    catalogue.volumes[0].state = volume::State::Ready;
+    assert!(f.journal.accept_volumes(session, &catalogue).is_err());
+
+    for (era, known) in [(1, 1), (2, 2)] {
+        session.controller_epoch = NonZeroU64::new(era << ERA_BITS).ok_or("zero")?;
+        f.journal
+            .accept_controller_epoch(session.controller_epoch)?;
+        catalogue.volumes = volumes[..known].to_vec();
+        for volume in &mut catalogue.volumes {
+            volume.state = volume::State::Ready;
+        }
+
+        f.journal.accept_volumes(session, &catalogue)?;
+        assert_eq!(f.journal.list_worker_volumes()?.len(), known);
+        assert_eq!(f.journal.list_held_volumes()?.len(), 2);
+        assert_eq!(f.journal.volume_report()?.volumes.len(), known);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_an_inventory_names_what_a_worker_has_and_what_it_removed() -> Result {
+    let mut f = Fixture::create()?;
+    accept_execution(&mut f.journal, &f.delivery)?;
+    let instance = f.delivery.command.instance.clone();
+    let inventory = f.journal.inventory(&[instance.id])?;
+    assert_eq!(inventory.instances.len(), 1);
+    assert_eq!(inventory.instances[0].instance, instance.id);
+    assert_eq!(inventory.instances[0].attempt, instance.attempt);
+    assert_eq!(
+        inventory.instances[0].attempts,
+        BTreeSet::from([instance.attempt])
+    );
+    assert_eq!(inventory.removed, []);
+
+    let mut removal = f.delivery.clone();
+    removal.command.sequence = next(removal.command.sequence)?;
+    removal.command.instance.desired = DesiredState::Absent;
+    accept_execution(&mut f.journal, &removal)?;
+    f.journal
+        .observe_execution(instance.id, instance.attempt, ObservedState::Removed)?;
+    let inventory = f.journal.inventory(&[instance.id, InstanceId::new()])?;
+    assert!(inventory.instances.is_empty());
+    assert_eq!(inventory.removed, [instance.id]);
+    assert_eq!(f.journal.inventory(&[])?.removed, []);
+    Ok(())
+}
+
+#[test]
 fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() -> Result {
     let f = Fixture::create()?;
     let mut old = f.delivery.command.instance.clone();
@@ -685,6 +757,10 @@ fn test_a_stopped_instance_takes_a_restored_volume_but_a_running_one_does_not() 
     old.desired = DesiredState::Running;
     assert!(!remapped(&old, &incoming));
     old.desired = DesiredState::Stopped;
+    assert!(remapped(&old, &incoming));
+    // Restored controllers that know only the volume from before stop it.
+    old.desired = DesiredState::Running;
+    incoming.desired = DesiredState::Stopped;
     assert!(remapped(&old, &incoming));
     incoming.spec.mounts[0].target = "/other".into();
     assert!(!remapped(&old, &incoming));

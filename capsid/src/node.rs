@@ -181,15 +181,16 @@ pub(crate) enum HostCommand {
             help = "Where this controller's daemon will serve the network API; it is stored with the membership, and the daemon listens there unless its own `--api-listen` names another address"
         )]
         api_listen: Option<SocketAddr>,
+
+        #[arg(
+            long,
+            help = "Move aside the files of the controller that is here, for one that the cluster lost or removed; the sandboxes and volumes of its worker stay"
+        )]
+        replace: bool,
     },
 
     #[command(flatten)]
     Membership(membership::Command),
-}
-
-#[derive(Serialize)]
-struct Joined {
-    member: u64,
 }
 
 impl Command {
@@ -371,17 +372,19 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
             enrollment_file,
             address,
             api_listen,
+            replace,
         } => {
-            let member = cluster::join_controller(
+            let joined = cluster::join_controller(
                 &state.state_dir,
                 &private_read(&enrollment_file)?,
                 address,
                 api_listen,
+                replace,
             )
             .await?;
             output.line(
-                &Joined { member },
-                format_args!("joined as controller member {member}"),
+                &joined,
+                format_args!("joined as controller {}", joined.member),
             )?;
         }
         HostCommand::Membership(command) => {

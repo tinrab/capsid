@@ -2,12 +2,11 @@
 """Lose a worker for good and bring its sandbox, service, and job back on another."""
 
 import json
-import subprocess
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from cluster_fixture import Cluster
+from cluster_fixture import Cluster, offline
 from committed_image import commit
 
 
@@ -55,7 +54,8 @@ def main():
         session.start()
         session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(2)]
-        cluster.start(0, ["pool=compute"])
+        cluster.label(0, "pool=compute")
+        cluster.start(0)
         session.import_image(args.layout, "base")
 
         # On the first worker: a sandbox and a service that each write to a
@@ -143,7 +143,8 @@ def main():
             "-d",
         )
         session.wait(lambda: cluster.serving_on(nodes[0], "batch"), timeout=120)
-        cluster.start(1, ["pool=compute"])
+        cluster.label(1, "pool=compute")
+        cluster.start(1)
         report.check(
             "a worker runs a sandbox and a service with volumes that have backups, and a job"
         )
@@ -228,24 +229,10 @@ def main():
         assert workload("batch")["instance"]["worker"] == nodes[1], result
         report.check("a running job retries on the other worker and finishes")
 
-        returned = cluster.start(0, ["pool=compute"], expect_online=False)
+        returned = cluster.start(0, expect_online=False)
         returned.wait(timeout=60)
-        status = json.loads(
-            subprocess.run(
-                [
-                    str(session.capsid),
-                    "--json",
-                    "node",
-                    "status",
-                    "--state-dir",
-                    str(cluster.workers[0].root),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-                env=session.environment,
-            ).stdout
+        status = offline(
+            session, "node", "status", "--state-dir", cluster.workers[0].root
         )
         assert "forgotten" in json.dumps(status), status
         assert not any(
@@ -257,7 +244,7 @@ def main():
         state = cluster.workers[0].root
         journal = (state / "worker.db").read_bytes()
         (state / "recovery.json").write_text("{}\n")
-        fenced = cluster.start(0, ["pool=compute"], expect_online=False)
+        fenced = cluster.start(0, expect_online=False)
         assert fenced.wait(timeout=60) in FAILURE
         log = report.directory / f"agent-0-{len(cluster.agents) - 1}.log"
         assert "state recovery is incomplete" in log.read_text()

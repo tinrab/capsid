@@ -78,6 +78,15 @@ impl WorkerJournal {
     pub fn node_id(&self) -> Result<NodeId> {
         find_identity(&self.connection)
     }
+
+    pub fn role(&self) -> Result<Role> {
+        find_role(&self.connection)
+    }
+
+    // The cluster that this host belongs to, with the digest of its CA.
+    pub fn cluster(&self) -> Result<Option<(ClusterId, ContentDigest)>> {
+        get_cluster(&self.connection)
+    }
 }
 
 pub fn check_worker_cluster(

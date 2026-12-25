@@ -32,6 +32,8 @@ const DELETE_SUPERSEDED_INTERVALS: &str = "
 
 const CLOSE_INTERVALS_OF_WORKER: &str = "UPDATE usage_intervals SET closed = 1 WHERE node = ?1";
 
+const CLOSE_INTERVAL_OF_ATTEMPT: &str = "UPDATE usage_intervals SET closed = 1 WHERE attempt = ?1";
+
 // What one attempt holds of its worker, and up to when the buckets have it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,5 +153,11 @@ pub(crate) fn advance(
 // A forgotten worker reports nothing more; what it vouched for stays billed.
 pub(crate) fn forget_worker(connection: &Connection, node: NodeId) -> Result<()> {
     records::execute(connection, CLOSE_INTERVALS_OF_WORKER, [node])?;
+    Ok(())
+}
+
+// The same for an attempt that its worker no longer has.
+pub(crate) fn forget_attempt(connection: &Connection, attempt: AttemptId) -> Result<()> {
+    records::execute(connection, CLOSE_INTERVAL_OF_ATTEMPT, [attempt])?;
     Ok(())
 }
