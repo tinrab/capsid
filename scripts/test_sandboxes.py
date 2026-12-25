@@ -71,12 +71,31 @@ def userfaultfd() -> bool:
     )
 
 
-SERVE = """import pathlib, socket
-server = socket.create_server(("", 7000))
-while True:
-    connection, _ = server.accept()
-    connection.sendall(pathlib.Path("/work/state").read_bytes())
-    connection.close()
+SERVE = """import pathlib, socketserver
+class State(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(pathlib.Path("/work/state").read_bytes())
+        self.rfile.read()
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+Server(("", 7000), State).serve_forever()
+"""
+
+# Holds what a copy of its process must not keep: a page marked with
+# MADV_WIPEONFORK, as a random generator does, and an open connection.
+HOLD = """import mmap, pathlib, socket
+page = mmap.mmap(-1, 4096, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+page.madvise(18)
+page[0] = 1
+connection = socket.create_connection(("db", 7000))
+connection.recv(100)
+held = pathlib.Path("/root/held")
+held.write_text("holding")
+try:
+    ended = connection.recv(1)
+except OSError as error:
+    ended = type(error).__name__
+held.write_text(f"{page[0]} {ended}")
 """
 
 # Counts in memory only, and writes each number to the volume.
@@ -769,8 +788,20 @@ def forks_with_a_volume(report, session, cli, image):
     wait_until(
         lambda: call_db(stored) == "captured\n", 60, 1, description="the service"
     )
+    stored.fs.write("hold.py", HOLD)
+    stored.exec("sh", "-c", "setsid python3 hold.py </dev/null >/dev/null 2>&1 &")
+
+    def held(sandbox):
+        return sandbox.exec("cat", "held").text
+
+    wait_until(lambda: held(stored) == "holding", 60, 1, description="the connection")
     saved = stored.checkpoint()
     copies = saved.fork(2)
+    report.check(
+        "a program sees in a copy that its page was wiped and its connection ended",
+        [held(copy) for copy in copies] == ["0 ConnectionAbortedError"] * 2
+        and held(stored) == "holding",
+    )
     report.check(
         "a fork has its source's volume and reads its dataset",
         all(

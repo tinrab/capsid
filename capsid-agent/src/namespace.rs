@@ -10,8 +10,8 @@ use capsid_core::thread::JoinExt as _;
 use capsid_guest::{Error, Result};
 use nix::sched::{CloneFlags, unshare};
 use rustix::{
-    mount::{MountPropagationFlags, UnmountFlags, mount_change, unmount},
-    process::{chdir, pivot_root},
+    mount::{MountPropagationFlags, mount_change, mount_move},
+    process::{chdir, chroot},
 };
 
 use crate::platform;
@@ -28,8 +28,8 @@ pub(crate) fn application() -> Option<BorrowedFd<'static>> {
 
 // Makes the namespace, whose root is the application's. A chroot would hide
 // the rest as well, but the kernel refuses user namespaces inside one. What
-// the agent mounts below the application's root later arrives there too, with
-// the flags it has at that moment; a remount doesn't.
+// either side mounts below the application's root later arrives at the other
+// too, with the flags it has at that moment; a remount doesn't.
 pub(crate) fn create() -> Result<()> {
     mount_change(
         platform::application_root(),
@@ -51,13 +51,10 @@ pub(crate) fn create() -> Result<()> {
 fn enter_new() -> Result<File> {
     unshare(CloneFlags::CLONE_NEWNS).map_err(io::Error::from)?;
     let namespace = File::open(OWN_NAMESPACE)?;
+    // Over the old root, as an initramfs hands over to a system. `pivot_root`
+    // takes no root whose mounts are shared.
     chdir(platform::application_root())?;
-    pivot_root(".", ".")?;
-    // Letting go of the old root must not unmount it for the agent.
-    mount_change(
-        ".",
-        MountPropagationFlags::DOWNSTREAM | MountPropagationFlags::REC,
-    )?;
-    unmount(".", UnmountFlags::DETACH)?;
+    mount_move(".", "/")?;
+    chroot(".")?;
     Ok(namespace)
 }

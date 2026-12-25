@@ -1,6 +1,9 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    IgnoreNotFound as _,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result};
 use rustix::{
     fd::OwnedFd,
@@ -95,7 +98,7 @@ fn list(
         while let Some(message) = Message::first(rest)? {
             match message.kind {
                 MESSAGE_DONE => return Ok(found),
-                MESSAGE_ERROR => return Err(acknowledged(&message)?.into()),
+                MESSAGE_ERROR => return acknowledged(&message).map(|()| found),
                 _ => found.push(array(message.body, REPLY_IDENTITY)?),
             }
 
@@ -110,12 +113,9 @@ fn end(socket: &OwnedFd, family: AddressFamily, protocol: u8, identity: &Identit
     send(socket, DESTROY_SOCKET, REQUEST | ACKNOWLEDGE, &body)?;
     let reply = receive(socket)?;
     let message = Message::first(&reply)?.ok_or_else(malformed)?;
-    match acknowledged(&message)? {
-        // It may have ended by itself.
-        Errno::NOENT => Ok(()),
-        error if error.raw_os_error() == 0 => Ok(()),
-        error => Err(error.into()),
-    }
+    // It may have ended by itself.
+    acknowledged(&message).ignore_not_found()?;
+    Ok(())
 }
 
 fn request(
@@ -181,11 +181,13 @@ impl<'a> Message<'a> {
     }
 }
 
-// The error number that a message of that kind carries, which is zero for a
-// success.
-fn acknowledged(message: &Message<'_>) -> Result<Errno> {
-    let number = i32::from_ne_bytes(array(message.body, 0)?);
-    Ok(Errno::from_raw_os_error(-number))
+// The outcome that a message of that kind carries: zero, or a negated error
+// number.
+fn acknowledged(message: &Message<'_>) -> Result<()> {
+    match i32::from_ne_bytes(array(message.body, 0)?) {
+        0 => Ok(()),
+        number => Err(Errno::from_raw_os_error(-number).into()),
+    }
 }
 
 fn leads_outside(family: AddressFamily, identity: &Identity) -> Result<bool> {
