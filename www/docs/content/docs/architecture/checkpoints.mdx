@@ -169,8 +169,7 @@ A checkpoint therefore records these facts about its host, and restores only on 
 - the CPU model and its features;
 - the version of the host's kernel;
 - the exact Firecracker binary;
-- whether the worker is [jailed or confined](/docs/architecture/runtimes#firecracker);
-- the user that the worker's daemon runs as.
+- whether the worker is [jailed or confined](/docs/architecture/runtimes#firecracker).
 
 In a cluster of different machines, few workers may match.
 After an upgrade of the kernel or of Firecracker, a host can't restore its older checkpoints.

@@ -2,6 +2,7 @@
 
 export const GUEST_SOCKET = "/run/capsid/capsid.sock";
 export const REQUEST_HEADER = "x-capsid-request-id";
+export const TCP_PROTOCOL = "capsid-tcp-v1";
 export const MAX_FILE_PIECE_BYTES = 1048576;
 export const MAX_PAYLOAD_BYTES = 1048576;
 export const MAX_PAYLOAD_PARTS = 100;

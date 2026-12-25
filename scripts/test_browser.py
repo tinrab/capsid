@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Drive browsers in sandboxes through the Python SDK, on a site of the suite's own.
+
+A person opens the screen of a sleeping browser through the edge and signs in
+there; copies of the browser and a later one with the same profile are signed in
+too; a policy keeps a browser on one host; and a secret goes only into pages of
+its host.
+"""
+
+import http.client
+import json
+import struct
+import urllib.parse
+import zlib
+
+import browser_site
+from acceptance_arguments import BROWSER_IMAGE, suite_parser
+from acceptance_http import follow, free_endpoint, unused_port
+from acceptance_network import reenter_namespace
+from acceptance_report import digest
+from acceptance_suite import suite
+from acceptance_websocket import Refused, WebSocket
+from browser_site import COLOR, OTHER, PASSWORD, SHOP
+from cli_session import CliSession, seal_key
+from local_internet import DNS, WEB, World
+
+import capsid
+
+SCREENS = "screens.apps.example"
+SECRET = 'hunter2 "quoted"'
+RETURN_KEY = 0xFF0D
+
+# Where the middle of the password field is on the screen.
+FIELD = """
+const field = await page.locator('[name=password]').boundingBox();
+const window_ = await page.evaluate(() => [
+  screenX + (outerWidth - innerWidth) / 2, screenY + outerHeight - innerHeight]);
+return [window_[0] + field.x + field.width / 2, window_[1] + field.y + field.height / 2];
+"""
+
+
+class Screen:
+    """A VNC client on the WebSocket of a screen's page, as far as a person's
+    clicks and typing need one."""
+
+    def __init__(self, port, name, cookie):
+        headers = {
+            "Host": SCREENS,
+            "Origin": f"http://{SCREENS}",
+            "Cookie": cookie,
+        }
+        self.socket = WebSocket(port, f"/{name}", headers, timeout=90)
+        self.received = b""
+        assert self.read(12).startswith(b"RFB 003.")
+        self.socket.send(b"RFB 003.008\n")
+        assert 1 in self.read(self.read(1)[0])
+        self.socket.send(b"\x01")
+        assert self.read(4) == bytes(4)
+        self.socket.send(b"\x01")
+        self.size = struct.unpack("!HH", self.read(4))
+
+    def read(self, length):
+        while len(self.received) < length:
+            self.received += self.socket.receive()
+        data, self.received = self.received[:length], self.received[length:]
+        return data
+
+    def click(self, x, y):
+        for buttons in (0, 1, 0):
+            self.socket.send(struct.pack("!BBHH", 5, buttons, round(x), round(y)))
+
+    def type(self, text):
+        for key in [*map(ord, text), RETURN_KEY]:
+            for down in (1, 0):
+                self.socket.send(struct.pack("!BBxxI", 4, down, key))
+
+
+def pixels(png):
+    """The size of an RGB PNG, and a function that gives the color at a point."""
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    chunks, at = {}, 8
+    while at < len(png):
+        length, kind = struct.unpack_from("!I4s", png, at)
+        data = png[at + 8 : at + 8 + length]
+        chunks[kind] = chunks.get(kind, b"") + data
+        at += length + 12
+    width, height, depth, color = struct.unpack_from("!IIBB", chunks[b"IHDR"])
+    assert (depth, color) == (8, 2)
+    packed, stride = zlib.decompress(chunks[b"IDAT"]), width * 3
+    rows, above = [], bytearray(stride)
+    for start in range(0, len(packed), stride + 1):
+        kind, row = packed[start], bytearray(packed[start + 1 : start + 1 + stride])
+        for index in range(stride):
+            left = row[index - 3] if index > 2 else 0
+            corner = above[index - 3] if index > 2 else 0
+            up = above[index]
+            estimate = left + up - corner
+            paeth = min((left, up, corner), key=lambda value: abs(estimate - value))
+            added = (0, left, up, (left + up) // 2, paeth)[kind]
+            row[index] = (row[index] + added) & 0xFF
+        rows.append(row)
+        above = row
+    return (width, height), lambda x, y: tuple(rows[y][x * 3 : x * 3 + 3])
+
+
+def screens(report, session, edge, browser):
+    """What a program draws shows on the screen, and a person's typing arrives
+    in the program, through the edge and from sleep."""
+    shot = report.directory / "screen.png"
+    session.command("screen", browser.name, "--shot", shot)
+    size, color = pixels(shot.read_bytes())
+    report.check(
+        "a screenshot shows what the browser drew",
+        size == (1280, 800) and color(size[0] // 2, size[1] * 3 // 4) == COLOR,
+    )
+
+    x, y = browser.run(FIELD).value
+    page = f"http://{SCREENS}/{browser.name}"
+    session.command(
+        *("route", "put", "screens", "--screens", "--access", "people"),
+        *("--host", SCREENS),
+    )
+
+    def answered():
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=10)
+        try:
+            client.request("GET", f"/{browser.name}", headers={"Host": SCREENS})
+            return client.getresponse().status
+        finally:
+            client.close()
+
+    session.wait(lambda: answered() == 401, 30)
+    session.command("sleep", browser.name)
+    session.wait(
+        lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
+    )
+    try:
+        Screen(edge, browser.name, "")
+        refused = None
+    except Refused as error:
+        refused = error.status
+    report.check(
+        "without a pass nobody reaches a screen, and it sleeps on",
+        refused == 401
+        and session.inspect(browser.name)["observed"]["kind"] == "stopped",
+    )
+
+    link = session.command("open", "--print", page).strip()
+    screen = Screen(edge, browser.name, follow(link)[2])
+    screen.click(x, y)
+    focused = "return page.evaluate(() => document.activeElement.tagName)"
+    session.wait(lambda: browser.run(focused).value == "INPUT", 30)
+    screen.type(PASSWORD)
+    session.wait(lambda: title(browser) == "Signed in", 30)
+    screen.socket.close()
+    report.check(
+        "a person with a pass wakes the browser and signs in on its screen",
+        screen.size == size
+        # A wake that failed would have booted another browser.
+        and session.inspect(browser.name).get("sleep_error") is None,
+    )
+
+
+def title(browser):
+    return browser.run("return 0").title
+
+
+def copies(report, browser):
+    """Both copies are signed in, and don't see what the other does."""
+    forks = browser.fork(2)
+    try:
+        for number, fork in enumerate(forks):
+            fork.run(
+                f"await page.goto({json.dumps(SHOP)});"
+                f"await page.evaluate(() => {{ localStorage.note = 'copy {number}'; }});"
+            )
+        notes = [
+            fork.run("return page.evaluate(() => localStorage.note)")
+            for fork in (*forks, browser)
+        ]
+    finally:
+        for fork in forks:
+            fork.remove()
+    report.check(
+        "two copies of the browser are signed in and go their own ways",
+        [note.title for note in notes] == ["Signed in"] * 3
+        and [note.value for note in notes] == ["copy 0", "copy 1", None],
+    )
+
+
+def secrets(report, browser):
+    refused = []
+    browser.run("await context.clearCookies(); await page.reload();")
+    try:
+        browser.fill("[name=password]", "PASSWORD")
+    except capsid.Conflict as error:
+        refused.append(str(error))
+    left = browser.run("return page.locator('[name=password]').inputValue()").value
+    # A page of the secret's host, without a server for it.
+    browser.run(
+        "await context.route('http://localhost/**', (route) =>"
+        " route.fulfill({ contentType: 'text/html', body: '<input>' }));"
+        "await page.goto('http://localhost/');"
+    )
+    browser.fill("input", "PASSWORD")
+    read = "const value = await page.locator('input').inputValue();"
+    typed = browser.run(f"{read} console.log(value); return [value, value.length];")
+    report["secret"] = {"refused": refused, "left": left, "typed": typed}
+    report.check(
+        "a secret is typed only on its host, and results name it instead",
+        len(refused) == 1
+        and left == ""
+        and typed.value == ["[PASSWORD]", len(SECRET)]
+        and typed.log == ["[PASSWORD]"],
+    )
+
+
+def policy(report, session, start):
+    host = urllib.parse.urlsplit(SHOP).hostname
+    path = report.root / "shop.json"
+    path.write_text(
+        json.dumps(
+            {
+                "kind": "policy",
+                "spec": {
+                    "permissions": [
+                        {
+                            "destination": {"host": host, "port": 80},
+                            "operation": "http",
+                        }
+                    ],
+                    "limits": {
+                        "concurrent": 32,
+                        "requests": 1000,
+                        "bytes": 1 << 30,
+                        "lifetime_ms": 600_000,
+                        "idle_ms": 60_000,
+                    },
+                },
+            }
+        )
+    )
+    session.command("egress", "put", "shop", "--file", path)
+    with start("fenced", egress_policy="shop") as browser:
+        reached = title(browser)
+        # The gateway answers for the host that the policy leaves out.
+        answered = browser.run(
+            f"return (await page.goto({json.dumps(OTHER)})).status()"
+        ).value
+        report["fenced"] = {"reached": reached, "answered": answered}
+        report.check(
+            "a policy with one host keeps the browser on it",
+            reached == "Sign in" and answered == 403,
+        )
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", image=BROWSER_IMAGE).parse_args()
+    reenter_namespace()
+    with suite(args, image_sha256=digest(args.image)) as report:
+        internet = World(DNS, WEB)
+        report.defer(internet.close)
+        internet.serve(report.directory / "site.log", browser_site.__file__)
+        edge = unused_port()
+        seal = seal_key(args.capsid, report.root / "seal.key")
+        session = CliSession(
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            daemon_args=(
+                *("--edge", f"127.0.0.1:{edge}", "--api-listen", free_endpoint()),
+                *("--dns-upstream", DNS, "--seal-file", seal),
+            ),
+            default_egress=None,
+        )
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
+        session.start()
+        session.import_image(args.image, "browser")
+        session.command("secret", "put", "shop-password", input=SECRET)
+        cli = capsid.Cli(binary=str(args.capsid), socket=session.socket_path)
+
+        def start(name, **options):
+            return capsid.Browser.start(SHOP, name=name, cli=cli, **options)
+
+        secret = {"PASSWORD": "shop-password@localhost"}
+        with start("one", profile="ana", secrets=secret) as browser:
+            screens(report, session, edge, browser)
+            copies(report, browser)
+        with start("two", profile="ana", secrets=secret) as browser:
+            report["kept"] = title(browser)
+            report.check(
+                "a new browser with the profile is still signed in",
+                report["kept"] == "Signed in",
+            )
+            secrets(report, browser)
+        policy(report, session, start)
+        report.succeed()
+
+
+if __name__ == "__main__":
+    main()

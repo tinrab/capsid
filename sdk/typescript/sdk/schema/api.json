@@ -2031,15 +2031,9 @@
         },
         "kernel": {
           "type": "string"
-        },
-        "uid": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
-        "uid",
         "architecture",
         "kernel",
         "cpu_digest",

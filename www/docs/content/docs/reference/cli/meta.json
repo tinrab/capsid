@@ -3,6 +3,7 @@
   "pages": [
     "sandboxes",
     "files",
+    "browsers",
     "images",
     "storage",
     "services",

@@ -65,7 +65,7 @@ impl Check {
 
     pub(crate) fn status(&self, root: &ApplicationRoot) -> Status {
         match self {
-            Self::File { path } => Status::file(root.ready_file(path)),
+            Self::File { path } => Status::file(root.exists(path)),
             Self::Port(monitor) => monitor.status(),
             Self::Command(command) => command.status.clone(),
         }

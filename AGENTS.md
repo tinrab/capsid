@@ -98,6 +98,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
   Its attachments stay open through the capture of a VM and close in a restored one.
+  In a restored VM, `credentials::renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
   In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
@@ -242,6 +243,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   What a host answers is untrusted, and never becomes part of a command.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
+  `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, and `client.mjs`, which `exec` runs as root to pass on code and to type secrets into pages of their host.
+  The TypeScript SDK makes the same launch itself, so the two change together.
   `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
   `mcp/remote.rs` hands the same tools to the daemon, which serves them over HTTP with the client of each request.
 

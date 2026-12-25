@@ -10,7 +10,7 @@ use capsid_host::net;
 use capsid_model::{Instance, RequestId, api::ExecSessionRequest};
 use capsid_protocol::{
     ExecOverrides, ExitOutcome,
-    session::{self, Event, Input},
+    session::{self, CHUNK, Event, Input},
 };
 use serde::Serialize;
 use tokio::{
@@ -29,7 +29,7 @@ pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 const TERM_GRACE: Duration = Duration::from_secs(10);
 
 // What a model gets of each stream: the end, where errors and results are.
-const KEPT_BYTES: usize = bytes_usize(64 * KIB);
+pub(crate) const KEPT_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,
@@ -40,7 +40,13 @@ pub(crate) struct Command {
 
     pub(crate) env: Vec<String>,
 
+    // All of the command's standard input; it has none without.
+    pub(crate) stdin: Option<Vec<u8>>,
+
     pub(crate) timeout: Duration,
+
+    // How much to keep of the end of each stream.
+    pub(crate) keep: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,17 +71,26 @@ pub(crate) struct Finished {
 }
 
 // The last bytes of one output stream.
-#[derive(Default)]
 pub(crate) struct Tail {
+    keep: usize,
+
     bytes: Vec<u8>,
 
     dropped: u64,
 }
 
 impl Tail {
+    pub(crate) fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            bytes: Vec::new(),
+            dropped: 0,
+        }
+    }
+
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
-        let over = self.bytes.len().saturating_sub(KEPT_BYTES);
+        let over = self.bytes.len().saturating_sub(self.keep);
         if over > 0 {
             self.bytes.drain(..over);
             self.dropped += len_u64(over);
@@ -108,7 +123,7 @@ pub(crate) async fn run(
         argv: command.argv,
         overrides,
         options: session::Options {
-            stdin: false,
+            stdin: command.stdin.is_some(),
             tty: false,
         },
         initial_size: None,
@@ -116,8 +131,17 @@ pub(crate) async fn run(
     exec::start(client, instance.id, &session).await?;
     let stream = exec::open(client, instance.id, instance.attempt, request, 0).await?;
     let (mut reader, mut writer) = split(stream);
-    let mut stdout = Tail::default();
-    let mut stderr = Tail::default();
+    if let Some(stdin) = command.stdin {
+        for chunk in stdin.chunks(CHUNK) {
+            let bytes = chunk.to_vec();
+            net::write_frame(&mut writer, &Input::Data { bytes }).await?;
+        }
+
+        net::write_frame(&mut writer, &Input::Eof).await?;
+    }
+
+    let mut stdout = Tail::new(command.keep);
+    let mut stderr = Tail::new(command.keep);
     let mut deadline = Instant::now() + command.timeout;
     let mut timed_out = false;
     let mut seen = 0;

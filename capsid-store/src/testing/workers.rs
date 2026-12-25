@@ -15,7 +15,6 @@ use crate::ControllerStore;
 
 pub fn compatibility() -> Compatibility {
     Compatibility {
-        uid: 1000,
         architecture: "x86_64".into(),
         kernel: "6.1".into(),
         cpu_digest: ContentDigest::of(b"cpu"),
@@ -284,7 +283,9 @@ fn settle_checkpoints(store: &mut ControllerStore) -> Result {
         };
         let settled = match record.state {
             State::Captured => record.keep_running || ended,
-            State::Restoring { .. } => instance.observed_ready() || failed.is_some(),
+            State::Restoring { .. } => {
+                matches!(instance.observed, ObservedState::Running { .. }) || failed.is_some()
+            }
             _ => false,
         };
         if settled {

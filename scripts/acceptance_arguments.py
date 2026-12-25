@@ -31,6 +31,7 @@ APP_READINESS = ("--readiness-file", "/ready")
 PYTHON_LAYOUT = REPO / "fixtures/oci/python"
 LEDGER_IMAGE = REPO / "fixtures/oci/ledger.oci.tar"
 CRAWLER_IMAGE = REPO / "fixtures/oci/crawler.oci.tar"
+BROWSER_IMAGE = REPO / "fixtures/oci/browser.oci.tar"
 DATABASE_IMAGE = REPO / "fixtures/oci/database.oci.tar"
 S3_CLIENTS = REPO / "fixtures/s3-clients"
 SSHFS = REPO / "fixtures/workspace-sshfs/prepared.json"

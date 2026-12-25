@@ -19,6 +19,7 @@ from typing import Any, Self
 from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
 from capsid.errors import CapsidError, Internal, NotFound, TimedOut
+from capsid.forward import Forward
 from capsid.guest import _milliseconds, _segment
 from capsid.host import Cli, cli_failure
 
@@ -291,7 +292,8 @@ class Checkpoint:
             *placement,
             timeout=START_TIMEOUT,
         )
-        forks = [Sandbox(self.cli, name, self.source.workdir) for name in names]
+        source = self.source
+        forks = [type(source)(self.cli, name, source.workdir) for name in names]
         for fork in forks:
             fork._wait_running()
         return forks
@@ -498,6 +500,14 @@ class Sandbox:
             "exec", "-d", "--request-id", process.request, *flags, "--", *argv
         )
         return process
+
+    def forward(self, port: int) -> Forward:
+        """An address of this machine that leads to a port in the sandbox.
+
+        The program has to listen on the sandbox's loopback address. Close the
+        `Forward`, or use it in a `with` block.
+        """
+        return Forward(self.cli.client(), self.name, port)
 
     def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""

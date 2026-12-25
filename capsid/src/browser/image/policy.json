@@ -1,0 +1,8 @@
+{
+  "BrowserSignin": 0,
+  "DefaultBrowserSettingEnabled": false,
+  "DownloadDirectory": "/home/browser/Downloads",
+  "MetricsReportingEnabled": false,
+  "PasswordManagerEnabled": false,
+  "PromptForDownloadLocation": false
+}

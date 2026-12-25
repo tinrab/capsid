@@ -1,3 +1,4 @@
+pub(crate) mod command;
 mod copy;
 pub(crate) mod create;
 pub(crate) mod exec;

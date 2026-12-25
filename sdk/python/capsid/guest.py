@@ -25,6 +25,7 @@ are needed.
 import base64
 import contextlib
 import http.client
+import io
 import json
 import os
 import socket
@@ -198,6 +199,26 @@ class Client:
             connection.close()
             raise
         return response
+
+    @contextlib.contextmanager
+    def upgrade(
+        self, path: str, protocol: str
+    ) -> Iterator[tuple[socket.socket, io.BufferedReader]]:
+        """Switch a connection to `protocol`; yields the socket to write to, and
+        what to read from."""
+        connection = self._connection()
+        try:
+            with _unbroken():
+                headers = {"connection": "upgrade", "upgrade": protocol}
+                connection.request("GET", self.prefix + path, headers=headers)
+                response = connection.getresponse()
+            if response.status != http.HTTPStatus.SWITCHING_PROTOCOLS:
+                raise from_body(response.read(), response.status)
+            connection.sock.settimeout(None)
+            # The reader may hold bytes that came with the answer.
+            yield connection.sock, response.fp
+        finally:
+            connection.close()
 
 
 _default: Client | None = None

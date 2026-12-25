@@ -1,0 +1,59 @@
+#!/bin/sh
+# Runs the screen, a window manager, Chromium, and the driver behind `capsid
+# browser run`, all as the user `browser`, and starts each again when it ends.
+# The arguments are the pages that Chromium opens first.
+set -eu
+export DISPLAY=:1 HOME=/home/browser
+
+# A stop signals the whole process group of this script. In sessions of their
+# own, the programs outlive the signal, so that Chromium, which gets it from the
+# trap below, can still write what its processes hold.
+as_browser() {
+  exec setsid setpriv --reuid browser --regid browser --init-groups -- "$@"
+}
+
+keep() {
+  while :; do
+    ("$@") || true
+    sleep 1
+  done
+}
+
+screen() {
+  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+  as_browser Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -geometry 1280x800 -depth 24
+}
+
+# Chromium takes nothing after `--` for an option of its own.
+chromium() {
+  # A Chromium that was killed, maybe in another sandbox, still holds the
+  # profile.
+  rm -f "$HOME"/profile/Singleton*
+  as_browser chromium \
+    --user-data-dir="$HOME/profile" --remote-debugging-port=9222 \
+    --no-first-run --no-default-browser-check --hide-crash-restore-bubble \
+    --disable-background-networking --password-store=basic --start-maximized $restore -- "$@"
+}
+
+install -d -m 0700 -o browser -g browser /run/browser
+install -d -m 1777 /tmp/.X11-unix
+keep screen &
+until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
+keep as_browser openbox &
+keep as_browser node /opt/browser/driver.mjs "$@" &
+
+# Chromium writes the last logins to the profile when it is interrupted, not when
+# it is terminated, so a stop interrupts it and waits.
+stopping=
+restore=
+[ $# -gt 0 ] || set -- about:blank
+trap 'stopping=1; kill -INT "$browser"' TERM
+while [ -z "$stopping" ]; do
+  chromium "$@" &
+  browser=$!
+  wait "$browser" || true
+  restore=--restore-last-session
+  set --
+  [ -n "$stopping" ] || sleep 1
+done
+wait "$browser" || true

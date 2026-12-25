@@ -1,4 +1,3 @@
-mod exec;
 mod input;
 pub(crate) mod remote;
 
@@ -33,7 +32,12 @@ use tokio::{runtime::Handle, task};
 use crate::{
     checkpoint::{self, Until},
     cli::parse,
-    instance::{self, Change, create::RunArgs, files::Files},
+    instance::{
+        self, Change,
+        command::{self, Finished, KEPT_BYTES},
+        create::RunArgs,
+        files::Files,
+    },
     output::Output,
     version::VERSION,
 };
@@ -471,14 +475,14 @@ impl Call {
             .collect())
     }
 
-    async fn exec(&self, input: input::Exec) -> Result<exec::Finished> {
+    async fn exec(&self, input: input::Exec) -> Result<Finished> {
         let timeout = input
             .timeout_ms
-            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_millis);
-        if timeout.is_zero() || timeout > exec::MAX_TIMEOUT {
+            .map_or(command::DEFAULT_TIMEOUT, Duration::from_millis);
+        if timeout.is_zero() || timeout > command::MAX_TIMEOUT {
             return Err(Error::invalid(format!(
                 "timeout_ms is from 1 to {}",
-                millis(exec::MAX_TIMEOUT)
+                millis(command::MAX_TIMEOUT)
             )));
         }
 
@@ -486,14 +490,16 @@ impl Call {
             .client
             .post_empty(&route::instance_wake(&input.sandbox))
             .await?;
-        let command = exec::Command {
+        let command = command::Command {
             argv: input.command,
             workdir: input.workdir,
             user: input.user,
             env: input.env,
+            stdin: None,
             timeout,
+            keep: KEPT_BYTES,
         };
-        exec::run(&self.client, &instance, command).await
+        command::run(&self.client, &instance, command).await
     }
 
     async fn inspect(&self, input: input::Sandbox) -> Result<Value> {

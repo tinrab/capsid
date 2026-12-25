@@ -433,7 +433,6 @@ export type Compatibility = {
   cpu_digest: string;
   firecracker: Artifact;
   kernel: string;
-  uid: number;
 };
 
 export type Completion = {

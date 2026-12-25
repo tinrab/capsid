@@ -1,0 +1,151 @@
+---
+title: Keep a browser signed in
+description: Keep a browser's logins in a profile, let an agent type passwords and one-time codes that it can't read, and limit the sites it can reach.
+---
+
+In this guide, you keep the sign-ins of a browser in a profile, so that the browsers you start later are signed in too.
+You also store a password that an agent can type but doesn't see, and allow the browser only the hosts that its task needs.
+
+`shop.example.com` stands for the site that you sign in to.
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- 10 GiB of free disk on the host.
+
+## Keep a profile
+
+```sh
+capsid browser start buyer https://shop.example.com --profile shopping
+```
+
+`--profile` names a volume, which Capsid creates the first time.
+It holds Chromium's profile: cookies, the storage of sites, and the history.
+
+Sign in on the screen with `capsid screen buyer`, and then remove the browser:
+
+```sh
+capsid stop buyer
+capsid rm buyer
+```
+
+The profile stays, so the next browser with it is signed in:
+
+```sh
+capsid browser start buyer https://shop.example.com --profile shopping
+```
+
+A profile keeps what Chromium keeps when you quit it on your own computer.
+Some sites sign you in only until the browser quits, unless you tick a box such as "Stay signed in".
+Browsers that [sleep](/docs/guides/let-idle-sandboxes-sleep) don't quit, so they keep those sign-ins too.
+
+One browser at a time can use a profile.
+For several at once, [copy a running browser](/docs/guides/run-a-browser-for-an-agent#copy-the-browser).
+
+<Callout type="warn">
+  Whoever can start a sandbox with the volume `shopping` has your sign-ins. Give an agent its own
+  account on the site if the site allows it.
+</Callout>
+
+## Let the agent type a password
+
+Store the password as a secret, and say where the browser may type it:
+
+```sh
+printf '%s' 'PASSWORD' | capsid secret put shop-password
+capsid stop buyer && capsid rm buyer
+capsid browser start buyer https://shop.example.com/login \
+  --profile shopping \
+  --secret PASSWORD=shop-password@shop.example.com
+```
+
+Now the password has the name `PASSWORD` in this browser.
+Type it by that name into a field:
+
+```sh
+capsid browser run buyer --code 'await page.locator("input[name=email]").fill("ana@example.com")'
+capsid browser fill buyer 'input[type=password]' PASSWORD
+capsid browser run buyer --code 'await page.keyboard.press("Enter")'
+```
+
+`fill` types the password only if the field is on an HTTPS page of `shop.example.com`.
+On any other page, it fails and says why:
+
+```txt
+capsid: PASSWORD is only for https://shop.example.com, and the field is on https://shop.example.net/login
+```
+
+If the output of a later `run` contains the password, Capsid prints `[PASSWORD]` in its place.
+
+### Sign in with a one-time code
+
+Sites that ask for a code from an authenticator app show a QR code once, when you set it up.
+Store the address in that QR code, which starts with `otpauth://totp/`, as a second secret, and add `--secret CODE=shop-code@shop.example.com`.
+`capsid browser fill buyer 'input[name=code]' CODE` then types the current code.
+
+### What this protects, and what it doesn't
+
+The model never gets the password, and a page on another host can't trick it into typing the password there.
+The code of `capsid browser run` can still read a field after the password was typed into it, and can send it somewhere in another form.
+If that matters, sign in on the screen yourself, and limit the hosts that the browser can reach.
+
+## Limit the sites
+
+By default, a browser reaches the whole public internet.
+Write a policy with only the hosts that the site needs:
+
+```json title="shop.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": [
+      { "destination": { "host": "shop.example.com", "port": 443 }, "operation": "connect" },
+      { "destination": { "host": "static.shop.example.com", "port": 443 }, "operation": "connect" }
+    ],
+    "limits": {
+      "concurrent": 32,
+      "requests": 100000,
+      "bytes": 10737418240,
+      "lifetime_ms": 3600000,
+      "idle_ms": 60000
+    }
+  }
+}
+```
+
+```sh
+capsid egress put shop --file shop.json
+capsid stop buyer && capsid rm buyer
+capsid browser start buyer https://shop.example.com \
+  --profile shopping \
+  --secret PASSWORD=shop-password@shop.example.com \
+  --egress-policy shop
+```
+
+Most sites load files from several hosts, so a page can look broken until you list them all.
+This prints the hosts that a page asks for, from a browser without a policy:
+
+```sh
+capsid browser run reader --code '
+  const hosts = new Set();
+  page.on("request", (request) => hosts.add(new URL(request.url()).host));
+  await page.goto("https://shop.example.com", { waitUntil: "networkidle" });
+  return [...hosts];
+'
+```
+
+## Clean up
+
+```sh
+capsid stop buyer && capsid rm buyer
+capsid volume rm shopping
+capsid egress rm shop
+capsid secret rm shop-password
+rm shop.json
+```
+
+## Next
+
+- [Browser](/docs/reference/browser): profiles, secrets, and the limits.
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): how a policy works, and API keys that stay outside.
+- [Pass secrets to a sandbox](/docs/guides/pass-secrets): how to change a secret, and who can use it.

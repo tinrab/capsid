@@ -3,7 +3,7 @@ use std::{env::consts::ARCH, fs, path::Path};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, outer_uid};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
     checkpoint::{self, Artifact, Compatibility, Manifest},
@@ -179,7 +179,6 @@ pub fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Compatibility {
-        uid: outer_uid()?,
         architecture: ARCH.into(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()

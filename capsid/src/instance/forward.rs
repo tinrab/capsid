@@ -102,6 +102,16 @@ pub(crate) async fn serve(
         "forwarding {} -> {destination}",
         listener.local_addr()?
     ));
+    relay(listener, destination, connect).await
+}
+
+// Relays each connection that `listener` takes to what `connect` opens for
+// it, until Ctrl-C.
+pub(crate) async fn relay(
+    listener: TcpListener,
+    destination: &str,
+    connect: impl AsyncFn() -> Result<Attachment>,
+) -> Result<()> {
     listen(listener, destination, async |mut stream| {
         let mut remote = connect().await?;
         io::copy_bidirectional(&mut stream, &mut remote).await?;

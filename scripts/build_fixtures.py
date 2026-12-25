@@ -181,7 +181,7 @@ def fixtures():
         return Fixture(
             f"{name}-image",
             output,
-            lambda: {"tree": tree_digest(REPO / "examples" / source, *sdks)},
+            lambda: {"tree": tree_digest(REPO / source, *sdks)},
             lambda staging: run(["just", f"build-{name}-image", staging]),
         )
 
@@ -262,16 +262,17 @@ def fixtures():
         fetched("llama", LLAMA, large=True),
         workspace("workspace", "--image"),
         workspace("workspace-sshfs", "--sshfs"),
-        image("ledger", "ledgers", REPO / "sdk/python"),
+        image("ledger", "examples/ledgers", REPO / "sdk/python"),
         image(
             "database",
-            "databases",
+            "examples/databases",
             REPO / "sdk/python",
             REPO / "sdk/typescript/sdk/src",
             REPO / "sdk/typescript/sdk/package.json",
         ),
-        image("crawler", "crawler"),
-        image("batch", "batch"),
+        image("crawler", "examples/crawler"),
+        image("batch", "examples/batch"),
+        image("browser", "capsid/src/browser/image"),
         Fixture(
             "models",
             FIXTURES / "models",

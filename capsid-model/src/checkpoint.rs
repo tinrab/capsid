@@ -20,8 +20,6 @@ pub struct Artifact {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Compatibility {
-    pub uid: u32,
-
     pub architecture: String,
 
     pub kernel: String,

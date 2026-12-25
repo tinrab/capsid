@@ -127,9 +127,9 @@ def answer(query):
     return header + question + (record if found else b"")
 
 
-def serve():
+def serve(handler=Site):
     # The server looks up the name of a given address, which nobody here answers.
-    web = http.server.ThreadingHTTPServer(("0.0.0.0", 80), Site)
+    web = http.server.ThreadingHTTPServer(("0.0.0.0", 80), handler)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as names:
         names.bind((DNS, 53))

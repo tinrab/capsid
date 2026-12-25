@@ -2,6 +2,7 @@
 
 from capsid.app import App
 from capsid.authority import CertificateAuthority, Issued
+from capsid.browser import Browser, BrowserError, BrowserResult
 from capsid.bucket import Bucket, buckets
 from capsid.bundle import BundleError
 from capsid.call import Call
@@ -23,6 +24,7 @@ from capsid.errors import (
     Unauthenticated,
     Unsupported,
 )
+from capsid.forward import Forward
 from capsid.function import Function
 from capsid.guest import (
     Child,
@@ -69,6 +71,9 @@ __all__ = [
     "Alarm",
     "App",
     "Appended",
+    "Browser",
+    "BrowserError",
+    "BrowserResult",
     "Bucket",
     "BundleError",
     "Busy",
@@ -88,6 +93,7 @@ __all__ = [
     "DurableClass",
     "Entry",
     "ExecError",
+    "Forward",
     "Function",
     "Image",
     "Internal",

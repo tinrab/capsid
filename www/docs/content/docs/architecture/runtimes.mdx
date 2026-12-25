@@ -50,7 +50,7 @@ The daemon's files belong to that same user, though, while `nobody` owns none of
 For code you don't trust, run the worker's daemon as root, so that its VMs are jailed.
 
 In both modes, Firecracker keeps its own seccomp filters.
-A checkpoint restores only on a worker in the same mode whose daemon runs as the same user; [What a checkpoint has to match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match) has the full list.
+A checkpoint restores only on a worker in the same mode; [What a checkpoint has to match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match) has the full list.
 
 ### The disks of a VM
 

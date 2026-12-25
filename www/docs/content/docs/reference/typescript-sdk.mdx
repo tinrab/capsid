@@ -46,6 +46,8 @@ In `@capsidjs/sdk` and `@capsidjs/testing`, durations are in seconds, except in 
 | `Sandbox`, `CreateOptions`, `ExecOptions`, `ExecResult`                                                                                                                                                             | [Sandboxes](#sandboxes)                           |
 | `Process`, `Session`, `Output`                                                                                                                                                                                      | [Processes and sessions](#processes-and-sessions) |
 | `Files`                                                                                                                                                                                                             | [Files](#files)                                   |
+| `Browser`, `BrowserOptions`, `BrowserSecret`, `BrowserResult`, `BrowserError`                                                                                                                                       | [Browsers](#browsers)                             |
+| `Forward`                                                                                                                                                                                                           | [Ports](#ports)                                   |
 | `Checkpoint`                                                                                                                                                                                                        | [Checkpoints](#checkpoints)                       |
 | `RemoteFunction`, `Call`, `CallError`, `CallEnd`                                                                                                                                                                    | [Functions](#functions)                           |
 | `Objects`, `EventsOptions`                                                                                                                                                                                          | [Objects and events](#objects-and-events)         |
@@ -149,6 +151,7 @@ A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 | `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                      |
 | `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops |
 | `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                              |
+| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                        |
 | `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                            |
 | `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record              |
 | `stop()`                            | Stops the sandbox, and keeps its files                                                                                 |
@@ -211,6 +214,65 @@ for await (const output of session.events()) {
 }
 client.close();
 ```
+
+## Ports
+
+`sandbox.forward(port)` listens on a free port of `127.0.0.1` and relays each connection to `port` on the sandbox's loopback.
+
+```ts
+const web = await sandbox.forward(8000);
+console.log(web.address); // such as 127.0.0.1:41233
+web.close();
+```
+
+`close()` also closes the open connections.
+A connection wakes a sandbox that sleeps, and an open one keeps the sandbox awake.
+
+## Browsers
+
+A `Browser` is a sandbox with Chromium, from the image that `capsid browser build` makes.
+[Browser](/docs/reference/browser) has the rules for its code, profiles, and secrets.
+
+```ts
+import { writeFile } from 'node:fs/promises';
+import { Client } from '@capsidjs/sdk';
+
+const client = await Client.connect();
+const browser = await client.startBrowser('https://example.com', { profile: 'research' });
+const { value } = await browser.run<string>('return page.title()');
+console.log(value);
+await writeFile('page.png', await browser.screenshot());
+await browser.remove();
+client.close();
+```
+
+`client.startBrowser(url, options)` starts a browser, and returns it once the page has loaded.
+`client.browser(name)` returns a `Browser` by name, without checking that it exists.
+
+| Option of `BrowserOptions` | Default          | Meaning                                                                                                   |
+| -------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `name`                     | `browser-…`      | The sandbox's name                                                                                        |
+| `profile`                  | none             | A volume that keeps cookies and logins, created if it's missing                                           |
+| `secrets`                  | none             | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
+| `egress`                   | `'public'`       | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
+| `sleepAfter`               | 600 (10 minutes) | Idle seconds before the browser sleeps                                                                    |
+| `cpus`                     | 2                | Virtual CPUs                                                                                              |
+| `memoryMib`                | 2,048            | Memory in MiB                                                                                             |
+| `writableMib`              | 4,096            | Disk space for changed files, in MiB                                                                      |
+| `image`                    | `'browser'`      | The image                                                                                                 |
+| `spec`                     | none             | Any other field of the run, as for `createSandbox`                                                        |
+
+A `Browser` has everything that a [`Sandbox`](#sandboxes) has, `fork` returns browsers, and it also has these methods:
+
+| Method                     | Meaning                                                                                                                                   |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(code, { timeout })`   | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`               |
+| `fill(selector, secret)`   | Types a secret into a field, or throws `Conflict` if the field is on another host                                                         |
+| `screenshot({ fullPage })` | Returns the page in front as a PNG in a `Buffer`                                                                                          |
+| `cdpUrl()`                 | Returns an address on this machine for tools that speak the DevTools protocol, such as `connectOverCDP`. It stays open until `disconnect` |
+| `disconnect()`             | Closes the address of `cdpUrl`                                                                                                            |
+
+Code that fails throws `BrowserError`, a `Conflict` whose `result` has what the code logged before.
 
 ## Files
 

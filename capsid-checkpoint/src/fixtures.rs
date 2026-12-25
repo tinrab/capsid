@@ -46,7 +46,6 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         source_attempt: AttemptId::new(),
         spec: spec("source"),
         compatibility: Compatibility {
-            uid: 0,
             architecture: "x86_64".into(),
             kernel: "6.1".into(),
             cpu_digest: ContentDigest::of(b"cpu"),

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Conflict, failure, Internal, NotFound, TimedOut, Unsupported } from './errors.ts';
+import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
   Creation,
@@ -50,7 +51,7 @@ const ATTACH_INTERVAL = 0.05;
 const LOG_WAIT = 2;
 
 // Polls `probe` until it returns a value, for at most `timeout` seconds.
-async function until<T>(
+export async function until<T>(
   timeout: number,
   what: string,
   probe: () => Promise<T | undefined>,
@@ -81,6 +82,28 @@ async function waitOperation(
     }
     return operation.state.kind === 'complete' ? operation : undefined;
   });
+}
+
+// Starts a run and returns once its instance was launched.
+export async function launch(transport: Transport, run: RunSpec): Promise<void> {
+  const requestId = randomUUID();
+  let reply = await transport.call<RunResponse>('POST', '/runs', {
+    body: { request_id: requestId, run },
+  });
+  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async () => {
+    if ('instance' in reply) {
+      return reply;
+    }
+    if (reply.state.kind === 'failed') {
+      throw new Internal(reply.state.reason);
+    }
+    if (reply.state.kind === 'cancelled') {
+      throw new Internal(`the run of ${run.name} was cancelled`);
+    }
+    reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
+    return undefined;
+  });
+  await waitOperation(transport, creation.operation.id, START_TIMEOUT);
 }
 
 export interface CreateOptions {
@@ -409,7 +432,7 @@ export class Checkpoint {
 
 // A long-lived sandbox, by name or ID.
 export class Sandbox {
-  private readonly transport: Transport;
+  protected readonly transport: Transport;
 
   readonly name: string;
 
@@ -450,24 +473,7 @@ export class Sandbox {
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
     };
-    const requestId = randomUUID();
-    let reply = await transport.call<RunResponse>('POST', '/runs', {
-      body: { request_id: requestId, run },
-    });
-    const creation = await until(START_TIMEOUT, `the run of ${name}`, async () => {
-      if ('instance' in reply) {
-        return reply;
-      }
-      if (reply.state.kind === 'failed') {
-        throw new Internal(reply.state.reason);
-      }
-      if (reply.state.kind === 'cancelled') {
-        throw new Internal(`the run of ${name} was cancelled`);
-      }
-      reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
-      return undefined;
-    });
-    await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+    await launch(transport, run);
     const sandbox = new Sandbox(transport, name);
     await sandbox.waitRunning();
     return sandbox;
@@ -553,6 +559,12 @@ export class Sandbox {
   async shell(argv: string[], options: ExecOptions = {}): Promise<Session> {
     const started = await this.spawn(argv, { ...options, stdin: true });
     return started.attach();
+  }
+
+  // An address of this machine that leads to a port in the sandbox, where a
+  // program has to listen on the loopback address. Close it when done.
+  forward(port: number): Promise<Forward> {
+    return Forward.listen(this.transport, this.route(`/tcp/${port}`));
   }
 
   private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {

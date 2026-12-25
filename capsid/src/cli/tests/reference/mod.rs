@@ -101,6 +101,15 @@ fn difference(file: &str, kept: &str, text: &str) -> Option<String> {
 fn pages() -> Result<BTreeMap<String, String>> {
     let mut root = Cli::command();
     root.build();
+    for command in root.get_subcommands() {
+        let name = command.get_name();
+        let listed = GROUPS.iter().any(|group| group.commands.contains(&name));
+        assert!(
+            listed || name == "help" || command.is_hide_set(),
+            "`capsid {name}` belongs to no group in groups.rs"
+        );
+    }
+
     let mut pages = BTreeMap::from([
         ("index.mdx".to_owned(), index(&root)?),
         ("meta.json".to_owned(), meta()?),

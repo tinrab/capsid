@@ -121,6 +121,7 @@ fn test_a_restore_that_fails_boots_the_sandbox_afresh() -> Result {
     record.state = State::Ready;
     record.last_error = Some("the memory file is gone".to_owned());
     store.observe_checkpoint(&record, NOW)?;
+    store.advance_sleep(NOW, Instant::now())?;
     store.observe_instance(
         waking.id,
         waking.attempt,

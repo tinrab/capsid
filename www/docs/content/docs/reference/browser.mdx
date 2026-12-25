@@ -1,0 +1,134 @@
+---
+title: Browser
+description: The sandboxes of capsid browser, with their image, ports, and files, what code in them can use, and how profiles and secrets work.
+---
+
+`capsid browser` starts Chromium in a sandbox and drives it.
+Both SDKs do the same with [`capsid.Browser`](/docs/reference/python-sandboxes#browsers) and [`client.startBrowser`](/docs/reference/typescript-sdk#browsers).
+
+```sh
+capsid browser build
+capsid browser start shopper https://example.com --profile shopping
+capsid browser run shopper --code 'return page.title()'
+capsid browser connect shopper
+```
+
+| Command                                                  | Meaning                                                                                         |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| [`build`](/docs/reference/cli/browsers#capsid-browser)   | Builds the image `browser` in the project                                                       |
+| [`start`](/docs/reference/cli/browsers#capsid-browser)   | Starts a browser, and returns once its page has loaded, or 10 seconds after the browser started |
+| [`connect`](/docs/reference/cli/browsers#capsid-browser) | Forwards a port of your machine to the DevTools protocol until Ctrl+C                           |
+| [`run`](/docs/reference/cli/browsers#capsid-browser)     | Runs [Playwright code](#code) in the sandbox                                                    |
+| [`fill`](/docs/reference/cli/browsers#capsid-browser)    | Types a [secret](#secrets) into a field                                                         |
+
+A browser is an instance like any other.
+It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes.
+
+## The image
+
+`capsid browser build` builds the image from files in the `capsid` program, in a sandbox of the project.
+It has Chromium from Debian 13, TigerVNC, the window manager openbox, fonts for most scripts, Node, and `playwright-core`.
+Nothing updates it, so build it again to get a newer Chromium.
+Browsers that run keep the image they started with.
+
+A project below can start browsers from the image if you [share it](/docs/reference/cli/images).
+
+| In the sandbox            | What it is                                                     |
+| ------------------------- | -------------------------------------------------------------- |
+| Port 5900                 | The screen, 1280 × 800, over VNC. It accepts only the loopback |
+| Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback     |
+| `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume        |
+| `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`      |
+
+Chromium runs as the user `browser` with its own sandbox on, and starts again with the same tabs if it dies.
+
+**Rules**
+
+- The network can't reach either port.
+  `capsid screen`, `capsid browser connect`, and [routes to screens](/docs/reference/route#screens) connect to them from inside the sandbox.
+- Chromium's password manager and its sign-in are off.
+
+## Code
+
+`capsid browser run` takes JavaScript from `--code` or standard input and runs it as the body of an async function in Node, in the sandbox.
+The code has these names:
+
+| Name      | Value                                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------ |
+| `page`    | The tab in front, a Playwright [`Page`](https://playwright.dev/docs/api/class-page)                    |
+| `context` | The [`BrowserContext`](https://playwright.dev/docs/api/class-browsercontext) with all tabs and cookies |
+| `browser` | The [`Browser`](https://playwright.dev/docs/api/class-browser)                                         |
+| `state`   | An object that keeps what you put in it for the next `run`                                             |
+| `console` | Writes to the `log` of the answer                                                                      |
+
+The command prints one JSON object:
+
+| Field   | Meaning                                                |
+| ------- | ------------------------------------------------------ |
+| `value` | What the code returned, as JSON, or `null`             |
+| `log`   | A list with one text for each call of `console`        |
+| `error` | Why the code failed. The field is missing if it didn't |
+| `url`   | The address of the tab in front after the code ran     |
+| `title` | The title of that tab                                  |
+
+It exits with 1 if the code failed.
+
+**Rules**
+
+- Code can take 1 minute, or up to 10 minutes with `--timeout`.
+- Code that waits past its time gets an error, but what it started can still be running.
+  Code that computes without a pause is stopped 5 seconds later, and `state` is empty afterwards.
+- A Playwright action gives up after 10 seconds, unless it has its own `timeout`.
+- `state` is kept while the browser sleeps, and each fork has a copy of it.
+- Code runs as the user `browser`, so it can read the profile and can't read the files of the secrets.
+
+## Profiles
+
+`--profile NAME` mounts the volume `NAME` as Chromium's profile.
+If the project has no such volume, `start` creates one of 4 GiB.
+
+**Rules**
+
+- One browser at a time can mount a profile.
+- A profile keeps cookies with an expiry date, the storage of sites, history, and settings.
+  It doesn't keep session cookies, which end when Chromium quits.
+- `capsid stop` lets Chromium write its last changes.
+  If a host fails, up to the last 30 seconds of cookies are lost.
+- `capsid rm` keeps the profile, and `capsid volume rm` removes it.
+- A fork of a browser gets its own copy of the volume.
+
+## Secrets
+
+`--secret NAME=SECRET@HOST` gives a browser a [secret](/docs/guides/pass-secrets) of the project under `NAME`, for the pages of `HOST`.
+`capsid browser fill BROWSER SELECTOR NAME` types it into the first field that matches the [Playwright selector](https://playwright.dev/docs/locators), in the page or in a frame of it.
+
+**Rules**
+
+- The field has to be in a frame with an `https` address on exactly that host.
+  A secret for `example.com` doesn't work on `www.example.com`.
+- For tests, `HOST` can be `localhost`, over `http` too.
+- If no field matches, `fill` waits up to 10 seconds.
+- A secret that starts with `otpauth://totp/` is typed as its current one-time code.
+- Answers of `run` have `[NAME]` in place of the value of a secret, and of a one-time code and its key.
+  A value in another form, such as in Base64, isn't replaced.
+
+[Keep a browser signed in](/docs/guides/keep-a-browser-signed-in#what-this-protects-and-what-it-doesnt) says what this protects against.
+
+## Access
+
+| Command                                 | Needs                                                                        |
+| --------------------------------------- | ---------------------------------------------------------------------------- |
+| `capsid browser build`                  | What [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) needs   |
+| `capsid browser start`                  | What `capsid run` needs, and `volume.write` for a profile that doesn't exist |
+| `capsid browser connect`, `run`, `fill` | `instance.exec` on the browser                                               |
+
+[Roles](/docs/reference/roles) lists the actions of each role.
+
+## Limits
+
+| What                        | Limit                                                 |
+| --------------------------- | ----------------------------------------------------- |
+| The time for code           | 10 minutes                                            |
+| The answer of code, as JSON | 256 KiB                                               |
+| The text in `log`           | 65,536 characters                                     |
+| Defaults of a browser       | 2 vCPUs, 2 GiB of memory, and 4 GiB for changed files |

@@ -54,7 +54,8 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
                 ));
             }
             match &instance.observed {
-                _ if instance.observed_ready() => {
+                // A program that never gets ready must not hold the sandbox.
+                ObservedState::Running { .. } => {
                     next.state = State::Ready;
                     next.last_error = None;
                 }
@@ -63,8 +64,7 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
                     next.state = State::Ready;
                 }
                 ObservedState::Stopped { .. } => {
-                    next.last_error =
-                        Some("restore attempt stopped before application readiness".into());
+                    next.last_error = Some("the sandbox stopped before it ran again".into());
                     next.state = State::Ready;
                 }
                 _ => {}

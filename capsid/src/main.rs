@@ -2,6 +2,7 @@ mod access;
 mod activity;
 mod address;
 mod api;
+mod browser;
 mod bucket;
 mod build;
 mod bundle;

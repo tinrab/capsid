@@ -192,6 +192,27 @@ Forward a local port to a port in the guest until Ctrl-C.
 capsid forward [OPTIONS] <TARGET> <PORTS>
 ```
 
+## capsid screen
+
+Show and control the screen of a sandbox in your browser until Ctrl-C.
+
+```txt
+capsid screen [OPTIONS] <TARGET>
+```
+
+| Argument | Default  | Meaning                                                         |
+| -------- | -------- | --------------------------------------------------------------- |
+| `TARGET` | required | A sandbox with a VNC server on port 5900; it wakes if it sleeps |
+
+| Option        | Meaning                                                          |
+| ------------- | ---------------------------------------------------------------- |
+| `--shot FILE` | Write what the screen shows to a PNG file, and exit              |
+| `--print`     | Only print the page's address, which works on this machine alone |
+
+**Rules**
+
+- `--shot` can't be used with `--print`.
+
 ## capsid start
 
 Start a stopped instance, or wake a sleeping one.
