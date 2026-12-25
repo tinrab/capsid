@@ -241,6 +241,10 @@ impl Client {
         self
     }
 
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
     pub fn lists_all_projects(&self) -> bool {
         self.project.as_deref() == Some(api::ALL_PROJECTS)
     }

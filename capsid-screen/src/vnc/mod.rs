@@ -1,6 +1,6 @@
 mod keys;
 
-use std::{io, time::Duration};
+use std::{io, ops::Range, time::Duration};
 
 use capsid_core::units::MIB;
 use capsid_host::{Error, Result};
@@ -75,6 +75,39 @@ pub struct Frame {
 }
 
 impl Frame {
+    // The picture at a size no larger than its own, each pixel the average of
+    // those it stands for.
+    pub fn scaled(self, width: u16, height: u16) -> Self {
+        if (width, height) == (self.width, self.height) {
+            return self;
+        }
+
+        let columns = spans(self.width, width);
+        let mut rgb = Vec::with_capacity(usize::from(width) * usize::from(height) * 3);
+        for rows in spans(self.height, height) {
+            for columns in &columns {
+                rgb.extend(self.average(rows.clone(), columns.clone()));
+            }
+        }
+        Self { width, height, rgb }
+    }
+
+    fn average(&self, rows: Range<usize>, columns: Range<usize>) -> [u8; 3] {
+        let count = rows.len() * columns.len();
+        let mut sums = [0; 3];
+        for row in rows {
+            let line = row * usize::from(self.width);
+            let pixels = &self.rgb[(line + columns.start) * 3..(line + columns.end) * 3];
+            for pixel in pixels.as_chunks::<3>().0 {
+                for (sum, value) in sums.iter_mut().zip(pixel) {
+                    *sum += usize::from(*value);
+                }
+            }
+        }
+        // An average of bytes is one.
+        sums.map(|sum| u8::try_from(sum / count).unwrap_or_default())
+    }
+
     pub fn png(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         let mut encoder = Encoder::new(&mut bytes, self.width.into(), self.height.into());
@@ -86,6 +119,14 @@ impl Frame {
             .map_err(|error| Error::internal("a picture was not encoded").with_source(error))?;
         Ok(bytes)
     }
+}
+
+// The pixels of an edge that each pixel of its smaller copy stands for.
+fn spans(edge: u16, scaled: u16) -> Vec<Range<usize>> {
+    let (edge, scaled) = (usize::from(edge), usize::from(scaled));
+    (0..scaled)
+        .map(|at| at * edge / scaled..(at + 1) * edge / scaled)
+        .collect()
 }
 
 // A client of the VNC server at the other end of `stream`, which a sandbox
@@ -169,6 +210,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Screen<S> {
             Ok(()) => Error::denied("the sandbox's VNC server refused the connection"),
             Err(error) => error,
         }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.width, self.height)
     }
 
     // What the screen shows now, all of it.

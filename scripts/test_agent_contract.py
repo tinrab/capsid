@@ -18,15 +18,12 @@ leader and back.
 
 import base64
 import json
-import os
-import selectors
-import subprocess
-import time
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession
 from manifest import write_manifest
+from mcp_client import Mcp
 from node_observer import NodeObserver
 
 
@@ -49,73 +46,10 @@ def idle(session, name):
     )
 
 
-class Mcp:
-    """A client of `capsid mcp` over its standard input and output."""
-
-    def __init__(self, session, log):
-        self.process = session.spawn(
-            "mcp", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
-        )
-        self.selector = selectors.DefaultSelector()
-        self.selector.register(self.process.stdout, selectors.EVENT_READ)
-        self.buffer = b""
-        self.last_id = 0
-
-    def send(self, message):
-        self.process.stdin.write(json.dumps(message).encode() + b"\n")
-        self.process.stdin.flush()
-
-    def line(self, deadline):
-        while b"\n" not in self.buffer:
-            if not self.selector.select(max(deadline - time.monotonic(), 0)):
-                raise TimeoutError("capsid mcp did not answer")
-            chunk = os.read(self.process.stdout.fileno(), 65536)
-            if not chunk:
-                raise EOFError("capsid mcp exited")
-            self.buffer += chunk
-        line, self.buffer = self.buffer.split(b"\n", 1)
-        return json.loads(line)
-
-    def request(self, method, params, timeout=300):
-        self.last_id += 1
-        self.send(
-            {"jsonrpc": "2.0", "id": self.last_id, "method": method, "params": params}
-        )
-        deadline = time.monotonic() + timeout
-        while True:
-            message = self.line(deadline)
-            if message.get("id") == self.last_id:
-                assert "error" not in message, message
-                return message["result"]
-
-    def call(self, tool, /, **arguments):
-        """A tool's answer, and whether it is a failure."""
-        result = self.request("tools/call", {"name": tool, "arguments": arguments})
-        [content] = result["content"]
-        return json.loads(content["text"]), result.get("isError", False)
-
-    def answer(self, tool, /, **arguments):
-        value, failed = self.call(tool, **arguments)
-        assert not failed, (tool, value)
-        return value
-
-    def close(self):
-        self.process.stdin.close()
-        self.process.wait(timeout=30)
-
-
 def mcp_session(report, mcp):
-    initialized = mcp.request(
-        "initialize",
-        {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "acceptance", "version": "0"},
-        },
-    )
+    initialized = mcp.initialize()
     assert initialized["serverInfo"]["name"] == "capsid", initialized
     assert "sandbox_run" in initialized["instructions"], initialized
-    mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     tools = {tool["name"]: tool for tool in mcp.request("tools/list", {})["tools"]}
     assert {"sandbox_run", "sandbox_exec", "fs_read", "checkpoint_fork"} <= set(tools)
     report.check("MCP lists its tools")

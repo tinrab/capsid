@@ -27,6 +27,7 @@ pub(crate) fn tools() -> Arc<dyn Mcp> {
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .disable_allowed_hosts();
-    let service = StreamableHttpService::new(|| Ok(Tools { client: None }), Arc::default(), config);
+    let tools = Tools::default();
+    let service = StreamableHttpService::new(move || Ok(tools.clone()), Arc::default(), config);
     Arc::new(Remote(service))
 }

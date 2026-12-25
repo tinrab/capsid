@@ -4,7 +4,8 @@
 A person opens the screen of a sleeping browser through the edge and signs in
 there; copies of the browser and a later one with the same profile are signed in
 too; a policy keeps a browser on one host; and a secret goes only into pages of
-its host.
+its host. An agent drives a browser over MCP, by code and by its screen, once
+whoever connected it gave it a network.
 """
 
 import http.client
@@ -23,6 +24,7 @@ from acceptance_websocket import Refused, WebSocket
 from browser_site import COLOR, OTHER, PASSWORD, SHOP
 from cli_session import CliSession, seal_key
 from local_internet import DNS, WEB, World
+from mcp_client import Mcp
 
 import capsid
 
@@ -254,6 +256,67 @@ def policy(report, session, start):
         )
 
 
+def agent(report, session):
+    log = (report.directory / "mcp.log").open("wb")
+    report.defer(log.close)
+    offline = Mcp(session, log)
+    report.defer(offline.process.kill)
+    offline.initialize()
+    refusal, failed = offline.call("browser_start", name="helper", url=SHOP)
+    offline.close()
+    report.check(
+        "over MCP a browser needs a network that the model can't take",
+        failed and refusal["failure"] == "permission_denied",
+    )
+
+    secret = "PASSWORD=shop-password@localhost"
+    mcp = Mcp(session, log, "--egress", "public", "--secret", secret)
+    report.defer(mcp.process.kill)
+    mcp.initialize()
+    started = mcp.answer("browser_start", name="helper", url=SHOP)
+    looked, picture = mcp.picture(
+        "browser_run",
+        sandbox="helper",
+        code="return page.locator('body').ariaSnapshot()",
+        screenshot=True,
+    )
+    size, color = pixels(picture)
+    report["mcp"] = {"started": started, "looked": looked}
+    report.check(
+        "over MCP an agent starts a browser and sees its page",
+        started["screen"].startswith(f"http://{SCREENS}")
+        and started["screen"].endswith("/helper")
+        and started["secrets"] == [{"name": "PASSWORD", "host": "localhost"}]
+        and "textbox" in looked["value"]
+        and color(size[0] // 2, size[1] * 3 // 4) == COLOR,
+    )
+
+    x, y = mcp.answer("browser_run", sandbox="helper", code=FIELD)["value"]
+    mcp.picture(
+        "screen_act",
+        sandbox="helper",
+        actions=[
+            {"kind": "click", "x": round(x), "y": round(y)},
+            {"kind": "type", "text": PASSWORD},
+            {"kind": "press", "keys": "Enter"},
+        ],
+    )
+    signed_in = mcp.answer(
+        "browser_run",
+        sandbox="helper",
+        code="await page.waitForFunction(() => document.title === 'Signed in');",
+    )
+    _, picture = mcp.picture("screen_shot", sandbox="helper")
+    size, color = pixels(picture)
+    report.check(
+        "over MCP an agent signs in with the screen's mouse and keyboard",
+        signed_in["title"] == "Signed in"
+        and color(size[0] // 2, size[1] * 3 // 4) != COLOR,
+    )
+    mcp.answer("sandbox_remove", sandbox="helper")
+    mcp.close()
+
+
 def main():
     args = suite_parser(__doc__, "capsid", "assets", image=BROWSER_IMAGE).parse_args()
     reenter_namespace()
@@ -296,6 +359,7 @@ def main():
             )
             secrets(report, browser)
         policy(report, session, start)
+        agent(report, session)
         report.succeed()
 
 

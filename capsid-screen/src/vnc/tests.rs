@@ -55,3 +55,15 @@ async fn test_a_server_paints_only_a_screen_of_a_bounded_size() -> Result {
     assert!(screen.picture().await.is_err());
     Ok(())
 }
+
+#[test]
+fn test_a_scaled_picture_averages_what_it_leaves_out() {
+    let frame = Frame {
+        width: 3,
+        height: 2,
+        rgb: [[0, 10, 20], [2, 30, 40], [4, 50, 60]].repeat(2).concat(),
+    };
+    let scaled = frame.scaled(2, 1);
+    assert_eq!((scaled.width, scaled.height), (2, 1));
+    assert_eq!(scaled.rgb, [0, 10, 20, 3, 40, 50]);
+}

@@ -404,9 +404,9 @@ pub(crate) enum DaemonCommands {
     Api,
 
     #[command(
-        about = "Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent"
+        about = "Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input and output, for an agent"
     )]
-    Mcp,
+    Mcp(mcp::Settings),
 
     #[command(
         about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
@@ -486,7 +486,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
-            Self::Mcp => mcp::run(client).await,
+            Self::Mcp(settings) => mcp::run(client, settings).await,
             Self::Top(args) => top::run(args, client, output).await,
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,

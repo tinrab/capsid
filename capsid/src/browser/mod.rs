@@ -24,7 +24,7 @@ use crate::{
     output::{self, Output},
 };
 
-pub(crate) use crate::browser::driver::{fill, run as run_code};
+pub(crate) use crate::browser::driver::{Answer, fill, run as run_code};
 
 // Where Chromium listens for the DevTools protocol, in the sandbox and by
 // default here too.

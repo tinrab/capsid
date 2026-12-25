@@ -245,7 +245,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
   `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, and `client.mjs`, which `exec` runs as root to pass on code and to type secrets into pages of their host.
   The TypeScript SDK makes the same launch itself, so the two change together.
-  `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
+  `capsid mcp`, in `mcp/`, serves sandboxes, browsers, screens, files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
+  `mcp/settings.rs` has what the person who connects an agent decides for it, the network and the secrets of sandboxes, from the options or from the query of the server's URL; no tool takes these from the model.
   `mcp/remote.rs` hands the same tools to the daemon, which serves them over HTTP with the client of each request.
 
 ### Other directories

@@ -270,6 +270,141 @@ pub(crate) struct CheckpointFork {
     pub(crate) request_id: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Browser {
+    #[schemars(description = "A name for the browser's sandbox")]
+    pub(crate) name: String,
+
+    #[schemars(description = "The page to open")]
+    pub(crate) url: Option<String>,
+
+    #[schemars(
+        description = "The volume that keeps cookies, sign-ins, and history for later browsers, and which one browser at a time can use; made if it's missing. Without it they go with the browser"
+    )]
+    pub(crate) profile: Option<String>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Code {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(
+        description = "JavaScript that gets Playwright's `page` (the tab in front), `context`, and `browser`, `state`, an object that is kept between calls, and `console`; it may `await`, and what it `return`s is the result's value"
+    )]
+    pub(crate) code: String,
+
+    #[schemars(
+        description = "Milliseconds that the code may take; 60000 by default, at most 600000"
+    )]
+    pub(crate) timeout_ms: Option<u64>,
+
+    #[serde(default)]
+    #[schemars(description = "Also return a picture of the screen after the code ran")]
+    pub(crate) screenshot: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Fill {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = "A Playwright selector of the field, such as input[type=password]")]
+    pub(crate) selector: String,
+
+    #[schemars(description = "The secret's name, one of those that browser_start returned")]
+    pub(crate) secret: String,
+}
+
+named_enum! {
+    #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+    pub(crate) enum Button {
+        #[default]
+        Left = "left",
+        Middle = "middle",
+        Right = "right",
+    }
+}
+
+impl From<Button> for capsid_screen::Button {
+    fn from(button: Button) -> Self {
+        match button {
+            Button::Left => Self::Left,
+            Button::Middle => Self::Middle,
+            Button::Right => Self::Right,
+        }
+    }
+}
+
+named_enum! {
+    #[derive(Clone, Copy, Deserialize, JsonSchema)]
+    pub(crate) enum Direction {
+        Up = "up",
+        Down = "down",
+        Left = "left",
+        Right = "right",
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    #[schemars(description = "Click at a pixel of the last picture")]
+    Click {
+        x: u16,
+
+        y: u16,
+
+        #[serde(default)]
+        button: Button,
+
+        #[schemars(description = "2 for a double click, 3 for a triple click")]
+        count: Option<u8>,
+    },
+
+    #[schemars(description = "Move the pointer without a click")]
+    Move { x: u16, y: u16 },
+
+    #[schemars(description = "Type text where the focus is")]
+    Type { text: String },
+
+    #[schemars(description = "Press keys together")]
+    Press {
+        #[schemars(description = "Such as Enter, ctrl+a, or alt+F4")]
+        keys: String,
+    },
+
+    #[schemars(description = "Turn the wheel over a pixel of the last picture")]
+    Scroll {
+        x: u16,
+
+        y: u16,
+
+        direction: Direction,
+
+        #[schemars(description = "Steps of the wheel, from 1 to 50; 3 by default")]
+        steps: Option<u8>,
+    },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Act {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(
+        description = "What to do, in this order; at most 32. A place is in pixels of the last picture of the screen, from its top left corner"
+    )]
+    pub(crate) actions: Vec<Action>,
+}
+
 const SANDBOX: &str = "The sandbox's name or ID";
 
 const CHECKPOINT: &str = "The checkpoint's name or ID";

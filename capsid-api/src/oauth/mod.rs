@@ -245,8 +245,9 @@ async fn authorize(
     }
 }
 
-// The project of a resource such as https://capsid.example/v1/mcp/web,
-// whose providers the person may sign in through besides the cluster's.
+// The project of a resource such as https://capsid.example/v1/mcp/web, with
+// or without the settings of its tools in a query, whose providers the person
+// may sign in through besides the cluster's.
 async fn resource_project(
     state: &ApiState,
     issuer: &str,
@@ -255,7 +256,8 @@ async fn resource_project(
     let named = resource
         .strip_prefix(issuer)
         .and_then(|path| path.strip_prefix(route::MCP))
-        .and_then(|rest| rest.strip_prefix('/'));
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|rest| rest.split('?').next());
     let Some(named) = named else {
         return Ok(None);
     };

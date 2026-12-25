@@ -283,7 +283,7 @@ pub(crate) struct RunArgs {
         conflicts_with = "egress",
         help = "The egress policy of the instance, by name or ID:REVISION"
     )]
-    egress_policy: Option<String>,
+    pub(crate) egress_policy: Option<String>,
 
     #[arg(
         short = 'd',

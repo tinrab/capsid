@@ -103,10 +103,10 @@ pub(crate) struct StartArgs {
 pub(crate) struct Secret {
     binding: SecretBinding,
 
-    host: String,
+    pub(crate) host: String,
 }
 
-fn secret(value: &str) -> Result<(String, Secret)> {
+pub(crate) fn secret(value: &str) -> Result<(String, Secret)> {
     let (name, secret) = parse::pair(value, "--secret", "NAME=SECRET@HOST")?;
     let (binding, host) = secret
         .rsplit_once('@')
