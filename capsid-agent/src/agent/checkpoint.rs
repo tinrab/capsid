@@ -8,12 +8,16 @@ use capsid_protocol::{
     checkpoint::{Action, Phase, Status},
     guest::LifecycleEventKind,
 };
-use rustix::time::{self, ClockId, Timespec};
+use rustix::{
+    fs::sync,
+    time::{self, ClockId, Timespec},
+};
 
 use crate::{
     agent::{Agent, MainProcess},
     barrier::Barrier,
     platform,
+    renewal::renew,
 };
 
 const URANDOM: &str = "/dev/urandom";
@@ -48,9 +52,14 @@ impl Agent {
             Action::Prepare {
                 checkpoint,
                 announced,
+                flush,
             } => {
                 self.check_envelope(envelope)?;
-                self.prepare_checkpoint(checkpoint, announced)
+                let status = self.prepare_checkpoint(checkpoint, announced)?;
+                if flush {
+                    sync();
+                }
+                Ok(status)
             }
             Action::Resume { checkpoint } => {
                 self.check_envelope(envelope)?;
@@ -108,6 +117,7 @@ impl Agent {
                 .write(true)
                 .open(URANDOM)?
                 .write_all(entropy)?;
+            renew();
         }
 
         // A fork, or a sandbox restored from a boot snapshot that others

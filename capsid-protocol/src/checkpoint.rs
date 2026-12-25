@@ -13,6 +13,10 @@ pub enum Action {
         // Whether the guest's programs are told. They aren't of a save, which
         // would otherwise fill the events they read.
         announced: bool,
+
+        // Whether what the programs wrote reaches the disks, for a guest that
+        // may boot from them instead of its memory.
+        flush: bool,
     },
 
     // A restored guest keeps the clock of its capture until the host sets it.

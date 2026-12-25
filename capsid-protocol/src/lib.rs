@@ -55,7 +55,7 @@ pub use process::{
     ProcessSettings, Signal, TcpProbe, Timing, is_environment_name, validate_process_input,
 };
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 // The journal a workspace's guest keeps on its volume.
 pub const WORKSPACE_JOURNAL: u32 = 1;

@@ -36,6 +36,9 @@ const RUNTIME: &str = "/run/capsid-workspaces";
 
 const TREE: &str = "/run/capsid-workspaces/tree";
 
+// The same directories read-only, as the application sees them.
+const VIEW: &str = "/run/capsid-workspaces/view";
+
 const SESSIONS: &str = "/run/capsid-workspaces/sessions";
 
 const ROOT_DESCRIPTORS: &str = "/proc/1/fd/";

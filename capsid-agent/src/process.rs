@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    ffi::{CStr, CString},
+    ffi::CString,
     io::{self, Read},
     mem,
-    os::unix::process::CommandExt,
+    os::{fd::BorrowedFd, unix::process::CommandExt},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -21,14 +21,15 @@ use capsid_protocol::{
 };
 use nix::{sys::signal, unistd};
 use rustix::{
-    process::{Pid, Signal, chdir, chroot, kill_process_group},
+    process::{Pid, Signal, chdir, kill_process_group},
     thread::{
-        CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
-        set_thread_gid, set_thread_groups, set_thread_uid,
+        CapabilitySet, LinkNameSpaceType, capabilities, move_into_link_name_space,
+        remove_capability_from_bounding_set, set_capabilities, set_thread_gid, set_thread_groups,
+        set_thread_uid,
     },
 };
 
-use crate::{conversion::to_usize, identity::Identity, platform};
+use crate::{conversion::to_usize, identity::Identity, namespace, platform};
 
 const CAPTURE_BUFFER_BYTES: usize = bytes_usize(4 * KIB);
 
@@ -226,10 +227,10 @@ pub(crate) fn command(argv: &[String]) -> Command {
     command
 }
 
-// What a child needs to enter the application root as the launch identity,
-// prepared before fork so that `enter` neither allocates nor locks.
+// What a child needs to enter the application's namespace as the launch
+// identity, prepared before fork so that `enter` neither allocates nor locks.
 pub(crate) struct Confinement {
-    root: &'static CStr,
+    namespace: Option<BorrowedFd<'static>>,
 
     identity: Identity,
 
@@ -254,7 +255,7 @@ impl Confinement {
         }
 
         Ok(Self {
-            root: platform::application_root_c(),
+            namespace: namespace::application(),
             identity: context.identity.clone(),
             switch: !host,
             drop_admin: platform::current() == Platform::Gvisor,
@@ -276,8 +277,14 @@ impl Confinement {
             set_capabilities(None, sets)?;
         }
 
-        chroot(self.root)?;
-        chdir(c"/")?;
+        // It also moves the child to the root of that namespace.
+        match self.namespace {
+            Some(namespace) => {
+                move_into_link_name_space(namespace, Some(LinkNameSpaceType::Mount))?;
+            }
+            None => chdir(c"/")?,
+        }
+
         if self.switch {
             // The forked child has one thread, so its credentials are the
             // process's.
@@ -302,7 +309,7 @@ pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) 
 
 #[expect(
     unsafe_code,
-    reason = "pre_exec changes the child root, credentials, and directory with allocation-free syscall wrappers"
+    reason = "pre_exec changes the child namespace, credentials, and directory with allocation-free syscall wrappers"
 )]
 pub(crate) fn spawn(
     argv: &[String],

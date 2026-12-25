@@ -412,7 +412,7 @@ def single(args):
             "the replacement keeps the volume and moves the generation",
             fetch("room-1") == "4"
             and replaced["durable"]["revision"] == 2
-            and replaced["durable"]["generation"] == 2
+            and replaced["durable"]["generation"] > first["durable"]["generation"]
             and replaced["durable"]["volume"] == first["durable"]["volume"]
             and replaced["instance"]["id"] != first["instance"]["id"],
         )

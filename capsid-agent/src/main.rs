@@ -14,9 +14,11 @@ mod identity;
 mod layer;
 mod lifecycle;
 mod local_api;
+mod namespace;
 mod pause;
 mod platform;
 mod process;
+mod renewal;
 mod sessions;
 mod storage;
 mod tree;
@@ -75,6 +77,10 @@ fn run() -> Result<()> {
 
     raise_file_limit()?;
     let boot = platform::boot()?;
+    if boot.platform == Platform::Vm {
+        namespace::create()?;
+    }
+
     let transport = Transport::for_platform(boot.platform);
     let root = ApplicationRoot::open(platform::application_root())?;
     // Docker provides the resolver configuration, and the host runtime copies

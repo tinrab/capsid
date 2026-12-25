@@ -164,8 +164,7 @@ pub fn stage(
     let sources = inspect_sources(root, config)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
-    let announced = intent.purpose != Purpose::Save;
-    let status = prepare(config, vm, intent.id, announced, gate)?;
+    let status = prepare(config, vm, intent, gate)?;
     confirm_quiesced(config, &status, intent.id)?;
     pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
     let mounted: Vec<_> = (0..config.spec.mounts.len())
@@ -314,21 +313,20 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
     Ok(stage)
 }
 
-// Asks the guest to stop its applications at a barrier for `checkpoint`, and to
-// tell them first if it is `announced`.
-pub fn prepare(
+// Asks the guest to stop its applications at the capture's barrier.
+fn prepare(
     config: &SupervisorConfig,
     vm: &Path,
-    checkpoint: CheckpointId,
-    announced: bool,
+    intent: &CaptureIntent,
     gate: &Gate,
 ) -> Result<Status> {
     guest(
         config,
         &Channel::in_directory(vm),
         Action::Prepare {
-            checkpoint,
-            announced,
+            checkpoint: intent.id,
+            announced: intent.purpose != Purpose::Save,
+            flush: intent.purpose.in_place(),
         },
         gate,
     )
