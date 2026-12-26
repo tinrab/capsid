@@ -15,7 +15,7 @@ pub mod testing;
 
 pub use artifact::{Artifact, ArtifactError};
 pub(crate) use channel::reset_channel;
-pub use channel::{Channel, DeadlineStream, attached, check_channel, label};
+pub use channel::{Channel, DeadlineStream, attached, check_channel, label, was_cut};
 pub use drivers::{DockerDriver, Drivers, GuestAssets};
 pub use error::{Error, Result};
 pub(crate) use launch::boot_config;

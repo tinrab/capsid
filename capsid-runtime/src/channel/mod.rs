@@ -218,12 +218,7 @@ impl Channel {
             let result = self.request_timeout(attempt, id, action.clone(), left);
             let captured = match &result {
                 Ok(_) => false,
-                Err(Error::Io(error)) => matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::UnexpectedEof
-                ),
+                Err(Error::Io(error)) => was_cut(error),
                 Err(error) => error.is_busy(),
             };
             if !captured || left <= CAPTURED_INTERVAL {
@@ -272,6 +267,15 @@ impl Channel {
             result => Ok(result),
         }
     }
+}
+
+// Whether a request lost its connection, which a VM that runs on from a
+// snapshot cuts.
+pub fn was_cut(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+    )
 }
 
 // A guest can put a link to any socket of the host in its channel. This holds

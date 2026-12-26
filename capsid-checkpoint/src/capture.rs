@@ -33,7 +33,7 @@ use capsid_runtime::{
         self, API_SOCKET, CHECKPOINT_STAGE, LentMemory, PRIVATE_DISK, SNAPSHOT_MACHINE,
         SNAPSHOT_MEMORY,
     },
-    label,
+    label, was_cut,
 };
 use capsid_transfer::{MANIFEST, inspect_artifact, modified, open_file};
 
@@ -46,6 +46,9 @@ use crate::{
 };
 
 const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
+
+// How soon a guest that cut a request is asked again.
+const CUT_INTERVAL: Duration = Duration::from_millis(50);
 
 const RESERVE_SLACK_BYTES: u64 = 2 * MIB;
 
@@ -412,16 +415,28 @@ pub fn release(
     gate: &Gate,
 ) -> Result<()> {
     gate.release()?;
-    let status = guest(
-        config,
-        &Channel::in_directory(vm),
-        Action::Cancel {
-            checkpoint,
-            captured,
-        },
-        gate,
-    )?;
-    if status.phase != Phase::Running {
+    let cancel = Action::Cancel {
+        checkpoint,
+        captured,
+    };
+    end_barrier(config, &Channel::in_directory(vm), &cancel, gate)
+}
+
+// Asks the guest to let its applications run on. Its VM may just run on from a
+// snapshot and cut this connection too, so a request that is cut is made again.
+pub(crate) fn end_barrier(
+    config: &SupervisorConfig,
+    channel: &Channel,
+    action: &Action,
+    gate: &Gate,
+) -> Result<()> {
+    let ended = capsid_core::poll_until(BARRIER_TIMEOUT, CUT_INTERVAL, || {
+        match guest(config, channel, action.clone(), gate) {
+            Err(Error::Io(error)) if was_cut(&error) => Ok(None),
+            answered => answered.map(Some),
+        }
+    })?;
+    if ended.is_none_or(|status| status.phase != Phase::Running) {
         return Err(Error::invalid(
             "guest did not confirm the release of its checkpoint barrier",
         ));

@@ -364,13 +364,7 @@ pub fn rebind(
         Error::invalid("restored guest did not bind to the accepted new attempt"),
     )?;
 
-    let status = capture::guest(config, channel, Action::Resume { checkpoint }, gate)?;
-    if status.phase != Phase::Running {
-        return Err(Error::invalid(
-            "restored guest did not release its application barrier",
-        ));
-    }
-    Ok(())
+    capture::end_barrier(config, channel, &Action::Resume { checkpoint }, gate)
 }
 
 fn realtime_ns() -> Result<u64> {
