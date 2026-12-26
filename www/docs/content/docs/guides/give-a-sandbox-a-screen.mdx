@@ -129,8 +129,9 @@ An app makes such a link for each visitor with `sandbox.link('view', { embed: [o
 ```sh
 capsid route rm screens
 capsid stop studio && capsid rm studio
-capsid image rm blender
 ```
+
+The image `blender` stays until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next
 

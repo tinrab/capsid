@@ -1,0 +1,50 @@
+# browser-use in the sandbox of its browser, with a task and the JSON Schema of
+# the answer. The guide "Run a browser agent as a job" in the documentation makes
+# the image and the policy. Then:
+#
+#   capsid deploy agent.toml --egress-policy browser-agent
+name = "front-page"
+kind = "job"
+image = "browser-agent"
+entrypoint = "/opt/agent/bin/python"
+argv = [
+    "/opt/agent.py",
+    "Open https://news.ycombinator.com and give the three stories with the most points on the front page.",
+    """
+    {
+      "type": "object",
+      "properties": {
+        "stories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "points": { "type": "integer" },
+              "url": { "type": "string" }
+            },
+            "required": ["title", "points", "url"]
+          }
+        }
+      },
+      "required": ["stories"]
+    }
+    """,
+]
+user = "browser"
+environment = { HOME = "/home/browser", ANONYMIZED_TELEMETRY = "false", BROWSER_USE_UPDATE_CHECK = "false" }
+screen = true
+
+[[sidecars]]
+name = "browser"
+argv = ["sh", "/opt/browser/start"]
+user = "root"
+readiness = { kind = "file", path = "/run/browser/driver.sock" }
+
+[resources]
+vcpus = 2
+memory_mib = 3072
+writable_mib = 4096
+
+[job]
+timeout_ms = 1800000

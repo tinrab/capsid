@@ -133,7 +133,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   Its `call` module says how long the daemon may take to answer each route.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
-- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
+- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials, the customer's own proxy that a policy names in `via`, and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
 - `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
 - `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port, which for someone who may only watch drops their input in `viewing`.
@@ -243,7 +243,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   What a host answers is untrusted, and never becomes part of a command.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
-  `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, `client.mjs`, which `exec` runs as root to pass on code and to type secrets into pages of their host.
+  `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, `client.mjs`, which `exec` runs as root to pass on code and to type secrets into pages of their host, `relay.mjs`, which gives the DevTools protocol one address for links, and `start`, which keeps them all running and records the screen.
   The TypeScript SDK makes the same launch itself, so the two change together.
   `capsid mcp`, in `mcp/`, serves sandboxes, browsers, screens, files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
   `mcp/settings.rs` has what the person who connects an agent decides for it, the network and the secrets of sandboxes, from the options or from the query of the server's URL; no tool takes these from the model.
@@ -252,7 +252,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, a chat model, a batch of embeddings, and a provider with customers.
+- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.

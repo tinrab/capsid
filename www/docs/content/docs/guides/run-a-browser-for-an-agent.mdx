@@ -134,6 +134,8 @@ wss://screens.acme.example/reader/devtools?link=…
 Pass it to browser-use as `cdp_url`, to Playwright's `connectOverCDP`, to Puppeteer as `browserWSEndpoint`, or to Playwright MCP as `--cdp-endpoint`.
 It wakes the browser if that sleeps, and keeps it awake while the program is connected.
 
+The agent can also run next to the browser, in the same sandbox: see [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job).
+
 ## Sign in for the agent
 
 Open the sign-in page, and then the screen:
@@ -205,9 +207,10 @@ capsid checkpoint rm signed-in
 for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
-capsid image rm browser
 rm -r agent.py recordings
 ```
+
+The image `browser` stays until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next
 
