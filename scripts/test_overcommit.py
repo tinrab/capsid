@@ -224,8 +224,10 @@ def forks(report, sandboxes):
         any(sandboxes.asleep(name) for name in names)
         and all(sandboxes.running(name) or sandboxes.asleep(name) for name in names),
     )
+    # Stopped ones would keep the disk that the next sandboxes need.
     for name in names:
         sandboxes.session.command("stop", name)
+        sandboxes.session.command("rm", name)
 
 
 def start_large(sandboxes):
