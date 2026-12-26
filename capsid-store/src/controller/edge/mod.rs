@@ -14,8 +14,8 @@ use capsid_model::{
     cluster::Labels,
     durable::{ClassState, DurableClass},
     edge::{
-        self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, MAX_SCREENS,
-        Replicas, Route, RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
+        self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Replicas,
+        Route, RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
     },
     event::{Detail, Kind as EventKind},
     function::Function,
@@ -47,6 +47,9 @@ use crate::{
 };
 
 pub use self::passes::{OPEN_ROUTE, Opener};
+
+// Of one project, in a route to its screens.
+const MAX_SCREENS: usize = 256;
 
 const LIST_ROUTES: &str = concat!(
     "

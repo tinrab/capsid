@@ -1,7 +1,7 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     ApiKeyId, InstanceSpec, Name, ProjectId, RequestId, SCREEN_PORT, Valid,
-    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec},
+    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec, Target},
     profile::{PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
@@ -237,7 +237,7 @@ fn test_a_route_to_screens_shows_only_sandboxes_of_its_project_with_a_screen() -
     }
 
     let mut screens = spec(Some("a.example"), "/")?.into_inner();
-    screens.target = serde_json::from_value(serde_json::json!({"kind": "screens"}))?;
+    screens.target = Target::Screens;
     put(&mut store, acme, "screens", Valid::create(screens)?)??;
     let table = store.edge_table(NOW)?;
     let Destination::Screens { sandboxes } = &table.routes[0].to else {

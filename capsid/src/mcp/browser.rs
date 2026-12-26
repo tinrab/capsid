@@ -56,16 +56,16 @@ impl Call {
         }
 
         let request_id = request_id(input.request_id.as_deref())?;
-        let line = StartLine::try_parse_from(start_line(input, request_id)).map_err(|error| {
-            Error::invalid("the browser's settings are invalid").with_source(error)
-        })?;
-        let args = StartArgs {
-            egress: self.settings.egress,
-            egress_policy: self.settings.egress_policy.clone(),
-            secrets: self.settings.secrets.clone(),
-            ..line.start
-        };
-        let browser = browser::start::start(&self.client, args, QUIET).await?;
+        let mut line =
+            StartLine::try_parse_from(start_line(input, request_id)).map_err(|error| {
+                Error::invalid("the browser's settings are invalid").with_source(error)
+            })?;
+        line.start.egress = self.settings.egress;
+        line.start
+            .egress_policy
+            .clone_from(&self.settings.egress_policy);
+        line.start.secrets.clone_from(&self.settings.secrets);
+        let browser = browser::start::start(&self.client, line.start, QUIET).await?;
         let name = browser.spec.name;
         let secrets = self.settings.secrets.iter().map(|(name, secret)| Offered {
             name: name.clone(),

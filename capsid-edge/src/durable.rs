@@ -11,18 +11,9 @@ use crate::{
     admission::Admission,
     attempts::Attempts,
     refusal::Refusal,
+    request::below,
     upstream::{Connected, Upstream},
 };
-
-// What `path` has after the path of the route and a slash.
-pub(crate) fn below<'a>(route_path: &str, path: &'a str) -> Option<&'a str> {
-    let rest = if route_path == "/" {
-        path
-    } else {
-        path.strip_prefix(route_path)?
-    };
-    rest.strip_prefix('/')
-}
 
 // The key of the durable a request to `path` reaches through a route at
 // `route_path`: the first path segment below it, or the value of the header

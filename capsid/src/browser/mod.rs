@@ -28,7 +28,7 @@ pub(crate) use crate::browser::driver::{Answer, fill, run as run_code};
 
 // Where Chromium listens for the DevTools protocol, in the sandbox and by
 // default here too.
-const DEVTOOLS_PORT: NonZeroU16 = NonZeroU16::new(9222).unwrap();
+const DEVTOOLS_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(9221);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {

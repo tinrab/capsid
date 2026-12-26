@@ -8,7 +8,11 @@ use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_client::Client;
-use capsid_core::{ErrorReport as _, len_u64, millis, uuid::Uuid};
+use capsid_core::{
+    ErrorReport as _, len_u64, millis,
+    units::{KIB, bytes_usize},
+    uuid::Uuid,
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
@@ -37,7 +41,7 @@ use crate::{
     cli::parse,
     instance::{
         self, Change,
-        command::{self, Finished, KEPT_BYTES},
+        command::{self, Finished},
         create::RunArgs,
         files::Files,
     },
@@ -67,6 +71,10 @@ its tabs and sign-ins too. Where a page asks for a sign-in, a code, or a CAPTCHA
 person to do it on the screen: first tell them where it is, which browser_start returned as \
 `screen`, then wait with page.waitForURL, with `timeout: 0` there and a long timeout_ms. \
 Never ask for a password in the conversation.";
+
+// What a model gets of each stream of a command: the end, where errors and
+// results are.
+const KEPT_BYTES: usize = bytes_usize(64 * KIB);
 
 // Pictures taken at once, each up to 25 MB until it is encoded; others wait.
 const MAX_PICTURES: usize = 8;
@@ -944,11 +952,7 @@ fn fork_names(source: &str, count: Option<u16>, request: RequestId) -> Result<Ve
 }
 
 fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
-    let mut line = vec![
-        "--detach".to_owned(),
-        "--request-id".to_owned(),
-        request_id.to_string(),
-    ];
+    let mut line = vec!["--detach".to_owned(), format!("--request-id={request_id}")];
     let options = [
         ("--name", input.name),
         ("--entrypoint", input.entrypoint),
@@ -962,17 +966,11 @@ fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
         ),
     ];
     for (flag, value) in options {
-        if let Some(value) = value {
-            line.extend([flag.to_owned(), value]);
-        }
+        line.extend(value.map(|value| format!("{flag}={value}")));
     }
 
-    for pair in input.env {
-        line.extend(["--env".to_owned(), pair]);
-    }
-
-    line.push(input.image);
-    line.push("--".to_owned());
+    line.extend(input.env.iter().map(|pair| format!("--env={pair}")));
+    line.extend([input.image, "--".to_owned()]);
     line.extend(input.command);
     line
 }

@@ -15,8 +15,10 @@ use rustix::{
     process::{Gid, Uid},
 };
 
-use super::{CHECKPOINT_STAGE, SNAPSHOT_MEMORY, guest_path};
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    firecracker::{CHECKPOINT_STAGE, SNAPSHOT_MEMORY, guest_path},
+};
 
 // Room for the machine state beside the guest's memory.
 const MACHINE_BYTES: u64 = 64 * MIB;

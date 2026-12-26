@@ -41,20 +41,20 @@ const START_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Args)]
 pub(crate) struct StartArgs {
     #[arg(help = "A name for the browser's sandbox")]
-    pub(crate) name: Name,
+    name: Name,
 
     #[arg(help = "The page to open")]
-    pub(crate) url: Option<String>,
+    url: Option<String>,
 
     #[arg(long, default_value = NAME, help = "The browser's image, from `capsid browser build`")]
-    pub(crate) image: String,
+    image: String,
 
     #[arg(
         long,
         value_name = "VOLUME",
         help = "Keep cookies, logins, and history in this volume, which one browser at a time mounts; Capsid creates it if it's missing"
     )]
-    pub(crate) profile: Option<Name>,
+    profile: Option<Name>,
 
     #[arg(
         long = "secret",
@@ -80,23 +80,23 @@ pub(crate) struct StartArgs {
         default_value = "10m",
         help = "Sleep after this long with nobody connected and no code running"
     )]
-    pub(crate) sleep_after: Duration,
+    sleep_after: Duration,
 
     #[arg(long, default_value_t = 2, help = "The browser's virtual CPUs")]
-    pub(crate) cpus: u8,
+    cpus: u8,
 
     #[arg(long, default_value_t = 2048, help = "The browser's memory")]
-    pub(crate) memory_mib: u32,
+    memory_mib: u32,
 
     #[arg(
         long,
         default_value_t = 4096,
         help = "The size of the disk that takes the browser's writes"
     )]
-    pub(crate) writable_mib: u32,
+    writable_mib: u32,
 
     #[command(flatten)]
-    pub(crate) request: RequestArgs,
+    request: RequestArgs,
 }
 
 #[derive(Clone)]

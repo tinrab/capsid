@@ -117,6 +117,12 @@ fn speaks_http(protocol: &HeaderValue) -> bool {
     })
 }
 
+// What `path` has after the path of the route and a slash.
+pub(crate) fn below<'a>(route_path: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(route_path.trim_end_matches('/'))?
+        .strip_prefix('/')
+}
+
 async fn handle(
     context: &Context,
     client: Client,

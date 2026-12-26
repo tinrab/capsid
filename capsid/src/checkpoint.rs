@@ -238,6 +238,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
 pub(crate) enum Until {
     // Forks can start beside the source, while the checkpoint is being sealed.
     Forkable,
+
     // It is stored, and good for anything.
     Ready,
 }

@@ -132,7 +132,7 @@ pub fn restore_candidates(
     manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
     let copying = checkpoint.copy.as_ref().map(|copy| copy.node);
-    let sealing = matches!(checkpoint.state, State::Sealing);
+    let sealing = checkpoint.state == State::Sealing;
     // A worker that has the files, or has begun to copy them, needs no more room
     // for them.
     Ok(placement_candidates(root, store)?

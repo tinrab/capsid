@@ -228,12 +228,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Screen<S> {
             height: self.height,
             rgb: vec![0; pixels * 3],
         };
+        let mut request = vec![3, 0, 0, 0, 0, 0];
+        request.extend(self.width.to_be_bytes());
+        request.extend(self.height.to_be_bytes());
         // A server may send the picture in several updates.
         let mut painted = 0;
         while painted < pixels {
-            let mut request = vec![3, 0, 0, 0, 0, 0];
-            request.extend(self.width.to_be_bytes());
-            request.extend(self.height.to_be_bytes());
             self.send(&request).await?;
             painted += self.update(&mut frame).await?;
         }
@@ -387,7 +387,7 @@ async fn answered<T>(asked: impl Future<Output = Result<T>>) -> Result<T> {
 }
 
 fn malformed() -> Error {
-    Error::invalid("the sandbox's VNC server sent something else than it may")
+    Error::invalid("the sandbox's VNC server broke the protocol")
 }
 
 #[cfg(test)]

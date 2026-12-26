@@ -174,18 +174,17 @@ pub(crate) struct PutArgs {
 
 impl TargetFlags {
     fn target(self, port: Option<NonZeroU16>, key_header: Option<String>) -> Result<Target> {
-        let of = |port: Option<NonZeroU16>| {
-            port.ok_or_else(|| Error::invalid("--service and --sandbox need a --port"))
-        };
+        let given_port =
+            || port.ok_or_else(|| Error::invalid("--service and --sandbox need a --port"));
         let target = if let Some(service) = self.service {
             Target::Service {
                 service,
-                port: of(port)?,
+                port: given_port()?,
             }
         } else if let Some(sandbox) = self.sandbox {
             Target::Sandbox {
                 sandbox,
-                port: of(port)?,
+                port: given_port()?,
             }
         } else if port.is_some() {
             return Err(Error::invalid("--port goes with --service or --sandbox"));

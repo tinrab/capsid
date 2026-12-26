@@ -1,10 +1,7 @@
 use std::time::Duration;
 
 use capsid_client::Client;
-use capsid_core::{
-    len_u64,
-    units::{KIB, bytes_usize},
-};
+use capsid_core::len_u64;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{Instance, RequestId, api::ExecSessionRequest};
@@ -27,9 +24,6 @@ pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 // How long a command has to exit after SIGTERM; one that ignores it is left
 // running, and the call returns without its exit.
 const TERM_GRACE: Duration = Duration::from_secs(10);
-
-// What a model gets of each stream: the end, where errors and results are.
-pub(crate) const KEPT_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,
@@ -71,7 +65,7 @@ pub(crate) struct Finished {
 }
 
 // The last bytes of one output stream.
-pub(crate) struct Tail {
+struct Tail {
     keep: usize,
 
     bytes: Vec<u8>,
@@ -80,7 +74,7 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
-    pub(crate) fn new(keep: usize) -> Self {
+    fn new(keep: usize) -> Self {
         Self {
             keep,
             bytes: Vec::new(),
@@ -88,7 +82,7 @@ impl Tail {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
+    fn push(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
         let over = self.bytes.len().saturating_sub(self.keep);
         if over > 0 {
@@ -97,7 +91,7 @@ impl Tail {
         }
     }
 
-    pub(crate) fn text(&self) -> String {
+    fn text(&self) -> String {
         String::from_utf8_lossy(&self.bytes).into_owned()
     }
 }

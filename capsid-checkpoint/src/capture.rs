@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,7 +20,7 @@ use capsid_host::{
 };
 use capsid_model::{
     CheckpointId, ProcessIdentity, RuntimeMode,
-    checkpoint::{Artifact, Manifest, Purpose, SealedFiles},
+    checkpoint::{Artifact, Manifest, Modified, Purpose, SealedFiles},
     versions,
 };
 use capsid_protocol::{
@@ -169,33 +169,18 @@ pub fn stage(
     let status = prepare(config, vm, intent, gate)?;
     confirm_quiesced(config, &status, intent.id)?;
     pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
-    let mounted: Vec<_> = (0..config.spec.mounts.len())
-        .map(firecracker::volume_disk)
-        .collect();
-    // The guest stays paused, so its disks hold still while they are cloned.
-    // An in-place checkpoint seals its private disk where it is and leaves its
-    // volumes there.
     let mut files = vec![
         (snapshot.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
         (snapshot.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
     ];
+    let mounted = (0..config.spec.mounts.len()).map(firecracker::volume_disk);
     if intent.purpose.in_place() {
         files.push((disk, PRIVATE_DISK.to_owned()));
-        for name in &mounted {
-            // The guest's memory expects the volume as it is now, so that has to
-            // last as long as the checkpoint.
-            let volume = vm.join(name);
-            open_file(&volume)?.sync_all()?;
-            manifest.left_volumes.push(modified(&volume)?);
-        }
+        manifest.left_volumes = leave_volumes(vm, mounted)?;
     } else {
-        let mut disks = vec![(disk, PRIVATE_DISK.to_owned())];
-        disks.extend(mounted.into_iter().map(|name| (vm.join(&name), name)));
-        for (source, name) in disks {
-            let clone = stage.join(&name);
-            capsid_host::clone_private(&source, &clone, None)?;
-            files.push((clone, name));
-        }
+        let volumes = mounted.map(|name| (vm.join(&name), name));
+        let disks = iter::once((disk, PRIVATE_DISK.to_owned())).chain(volumes);
+        files.extend(clone_disks(&stage, disks)?);
     }
 
     // What the checkpoint keeps is staged, so a sandbox that goes on can run
@@ -322,6 +307,32 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
         capsid_host::chown_nobody(&stage)?;
     }
     Ok(stage)
+}
+
+// An in-place checkpoint leaves its volumes where they are. The guest's memory
+// expects them as they are now, so that has to last as long as the checkpoint.
+fn leave_volumes(vm: &Path, names: impl Iterator<Item = String>) -> Result<Vec<Modified>> {
+    names
+        .map(|name| {
+            let volume = vm.join(name);
+            open_file(&volume)?.sync_all()?;
+            modified(&volume)
+        })
+        .collect()
+}
+
+// Clones disks into `stage`. The guest stays paused, so they hold still.
+fn clone_disks(
+    stage: &Path,
+    disks: impl Iterator<Item = (PathBuf, String)>,
+) -> Result<Vec<(PathBuf, String)>> {
+    disks
+        .map(|(source, name)| {
+            let clone = stage.join(&name);
+            capsid_host::clone_private(&source, &clone, None)?;
+            Ok((clone, name))
+        })
+        .collect()
 }
 
 // Memory of the host for the snapshot, which would keep the guest paused for

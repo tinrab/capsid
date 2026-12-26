@@ -98,7 +98,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
   Its attachments stay open through the capture of a VM and close in a restored one.
-  In a restored VM, `credentials::renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
+  In a VM, programs run in a mount namespace of their own, which `namespace` makes.
+  In a restored VM, `renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
   In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
@@ -135,7 +136,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
 - `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
-
 - `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port.
   The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
 

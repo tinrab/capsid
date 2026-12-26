@@ -61,9 +61,6 @@ const MAX_CONCURRENCY: u32 = 1024;
 
 const MAX_BODY_MIB: u32 = 1024;
 
-// Of one project, in a route to its screens.
-pub const MAX_SCREENS: usize = 256;
-
 const MAX_REQUESTS_PER_MINUTE: u32 = 1_000_000;
 
 named_enum! {
