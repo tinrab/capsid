@@ -8,13 +8,17 @@ use capsid_model::{
     gpu::Kinds,
     placement::Priority,
     profile::{self, Ceiling, Terms},
+    project::EgressMode,
     standby::Standby,
     workload::Template,
 };
 use capsid_placement::Candidate;
 use rusqlite::Connection;
 
-use crate::controller::projects::{quota, terms, terms_for, usage};
+use crate::controller::{
+    egress,
+    projects::{quota, terms, terms_for, usage},
+};
 
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
@@ -113,7 +117,19 @@ pub(crate) fn check<'a>(
     project: ProjectId,
     shape: impl Into<Shape<'a>>,
 ) -> Result<()> {
-    allows(&terms_for(connection, project, home)?, &shape.into())
+    let terms = terms_for(connection, project, home)?;
+    let shape = shape.into();
+    allows(&terms, &shape)?;
+    if terms.policy().egress != EgressMode::Public
+        && egress::reaches_any_host(connection, *shape.egress)?
+    {
+        return Err(refuse(
+            &terms,
+            "does not allow egress to any host",
+            "--egress public",
+        ));
+    }
+    Ok(())
 }
 
 fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
@@ -232,7 +248,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
 
     if !policy.egress.allows(shape.egress) {
         let (kind, mode) = match shape.egress {
-            EgressPolicy::Public => ("public", "public"),
+            EgressPolicy::Public | EgressPolicy::Brokered(_) => ("public", "public"),
             _ => ("policy", "policies"),
         };
         return Err(refuse(

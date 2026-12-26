@@ -13,15 +13,16 @@ pub(crate) fn limits() -> Limits {
 }
 
 #[test]
-fn test_permissions_are_exact_and_operation_specific() -> Result {
+fn test_permissions_cover_only_what_they_name() -> Result {
     let destination = Destination::authority("example.com:443", None)?;
     let permission = Permission {
-        destination: destination.clone(),
+        destination: destination.clone().into(),
         operation: Operation::Connect,
     };
     let mut policy = Policy {
         brokers: Default::default(),
-        permissions: vec![permission.clone()],
+        permissions: Permissions::Only(vec![permission.clone()]),
+        via: None,
         limits: limits(),
     };
     policy.validate()?;
@@ -31,7 +32,25 @@ fn test_permissions_are_exact_and_operation_specific() -> Result {
         &Destination::authority("sub.example.com:443", None)?,
         Operation::Connect
     ));
-    policy.permissions.push(permission);
+
+    policy.permissions = serde_json::from_value(serde_json::json!([
+        {"destination": {"host": "*.example.com", "port": 443}, "operation": "connect"}
+    ]))?;
+    for (authority, covered) in [
+        ("sub.example.com:443", true),
+        ("example.com:443", false),
+        ("badexample.com:443", false),
+        ("sub.example.com:80", false),
+    ] {
+        let destination = Destination::authority(authority, None)?;
+        assert_eq!(
+            policy.permits(&destination, Operation::Connect),
+            covered,
+            "{authority}"
+        );
+    }
+
+    policy.permissions = Permissions::Only(vec![permission.clone(), permission]);
     assert!(policy.validate().is_err());
     Ok(())
 }

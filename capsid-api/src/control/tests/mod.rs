@@ -25,7 +25,7 @@ use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Entry as EgressEntry, Limits, Operation,
-    Permission as EgressPermission, Policy, RemoveRequest,
+    Permission as EgressPermission, Permissions, Policy, RemoveRequest,
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
@@ -244,10 +244,11 @@ fn instance_request() -> InstanceRequest {
 fn policy() -> Result<Definition> {
     Ok(Definition::Policy(Policy {
         brokers: Default::default(),
-        permissions: vec![EgressPermission {
-            destination: Destination::authority("example.com:443", None)?,
+        permissions: Permissions::Only(vec![EgressPermission {
+            destination: Destination::authority("example.com:443", None)?.into(),
             operation: Operation::Connect,
-        }],
+        }]),
+        via: None,
         limits: Limits {
             concurrent: 2,
             requests: 10,

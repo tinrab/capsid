@@ -34,8 +34,8 @@ An **egress policy** lists the hosts that a sandbox may reach:
 }
 ```
 
-- `host` is an exact name on the internet.
-  Wildcards, IP addresses, and names that lead to a private address don't work.
+- `host` is a name on the internet, and `*.example.com` covers every name below `example.com`.
+  IP addresses, and names that lead to a private address, don't work.
 - `operation` is `connect` for HTTPS and `http` for plain HTTP.
 - `limits` apply to the whole sandbox until it restarts: here 1,000 connections and 1 GiB in total.
   Each connection closes after 2 minutes without data (`idle_ms`), and after an hour (`lifetime_ms`) at the latest.

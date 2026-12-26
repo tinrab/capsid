@@ -2,7 +2,9 @@ use std::fs;
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_egress::access::{BrokerRoute, Destination, Limits, Operation, Permission, Policy};
+use capsid_egress::access::{
+    BrokerRoute, Destination, Limits, Operation, Permission, Permissions, Policy,
+};
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressId, EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
@@ -17,10 +19,11 @@ use crate::{controller::egress::*, testing, testing::new_instance};
 fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {
         brokers: Default::default(),
-        permissions: vec![Permission {
-            destination: Destination::authority(host, None)?,
+        permissions: Permissions::Only(vec![Permission {
+            destination: Destination::authority(host, None)?.into(),
             operation: Operation::Connect,
-        }],
+        }]),
+        via: None,
         limits: Limits {
             concurrent: 2,
             requests: 10,

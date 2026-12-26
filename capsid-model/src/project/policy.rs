@@ -27,8 +27,9 @@ impl EgressMode {
     pub fn allows(self, egress: &EgressPolicy) -> bool {
         match egress {
             EgressPolicy::None => true,
-            EgressPolicy::Restricted(_) | EgressPolicy::Brokered(_) => self != Self::None,
-            EgressPolicy::Public => self == Self::Public,
+            EgressPolicy::Restricted(_) => self != Self::None,
+            // Apart from its broker routes, brokered egress is public.
+            EgressPolicy::Public | EgressPolicy::Brokered(_) => self == Self::Public,
         }
     }
 }

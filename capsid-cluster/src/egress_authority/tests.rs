@@ -44,10 +44,11 @@ impl Fixture {
             "agent",
             None,
             Valid::create(access::Definition::Policy(access::Policy {
-                permissions: vec![access::Permission {
-                    destination: access::Destination::authority("example.com:443", None)?,
+                permissions: access::Permissions::Only(vec![access::Permission {
+                    destination: access::Destination::authority("example.com:443", None)?.into(),
                     operation: access::Operation::Connect,
-                }],
+                }]),
+                via: None,
                 brokers: Default::default(),
                 limits: access::Limits {
                     concurrent: 2,

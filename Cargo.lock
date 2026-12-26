@@ -1327,6 +1327,7 @@ dependencies = [
 name = "capsid-egress"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "capsid-client",
  "capsid-core",
  "capsid-host",

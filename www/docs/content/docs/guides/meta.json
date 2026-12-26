@@ -26,6 +26,7 @@
     "connect-an-agent-over-mcp",
     "run-a-browser-for-an-agent",
     "keep-a-browser-signed-in",
+    "browse-through-a-proxy",
     "crawl-with-a-browser-swarm",
     "set-up-a-development-environment",
     "work-in-a-development-box",

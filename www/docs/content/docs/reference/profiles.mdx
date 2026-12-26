@@ -227,6 +227,7 @@ The policy is what a project may do.
 
 - Capsid checks the policy when you create, change, or start something.
   A running instance keeps what it has, and a restart doesn't check again.
+- With `--egress policies`, instances can't use a policy whose `permissions` are `"any"`, or any policy as `brokered:NAME`, since both reach the whole internet.
 - `--network-speed` applies to each instance from its next start.
 - `--placement` can be repeated, and `--clear-placement` removes all labels.
 - `--destination` can be repeated up to 16 times, and `--clear-destinations` removes them all.

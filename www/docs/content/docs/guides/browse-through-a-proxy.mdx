@@ -1,0 +1,106 @@
+---
+title: Browse through a proxy
+description: Send a browser's traffic through a proxy that you rent or run, so that sites see its address, and keep the proxy's password out of the sandbox.
+---
+
+Sites see the address of the host that a browser runs on.
+Some show other prices or another language to visitors from another country, and some turn away addresses of data centers.
+In this guide, you start a browser whose connections all go through an HTTP proxy, such as one that you rent with addresses in Germany.
+
+A proxy changes only the address.
+A site can still see that a program drives the browser, and Capsid does nothing to hide it.
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- An HTTP proxy on the public internet, with a name and a password.
+  Here it is `proxy.example.net` on port 8080, and the name is `ana`.
+- `jq` on your machine.
+
+## Store the password
+
+```sh
+printf '%s' 'PASSWORD' | capsid secret put proxy-password --json | jq -c .reference
+```
+
+```txt
+{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
+```
+
+## Write the policy
+
+An [egress policy](/docs/reference/egress#a-proxy-of-your-own) names the proxy in `via`.
+Put your secret's ID in place of `SECRET_ID`:
+
+```json title="germany.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": "any",
+    "via": {
+      "proxy": { "host": "proxy.example.net", "port": 8080 },
+      "login": {
+        "username": "ana",
+        "secret": { "id": "SECRET_ID", "revision": 1 }
+      }
+    },
+    "limits": {
+      "concurrent": 64,
+      "requests": 1000000,
+      "bytes": 10737418240,
+      "lifetime_ms": 3600000,
+      "idle_ms": 120000
+    }
+  }
+}
+```
+
+`"any"` lets the browser open every site.
+To keep it on a few, [list their hosts](/docs/guides/keep-a-browser-signed-in#limit-the-sites) instead.
+
+```sh
+capsid egress put germany --file germany.json
+```
+
+## Start the browser
+
+The time zone and the language of the browser should fit the country, because sites can read both:
+
+```sh
+capsid browser start visitor https://example.com \
+  --egress-policy germany --timezone Europe/Berlin --language de-DE
+```
+
+Every connection of this sandbox goes through the proxy.
+Capsid logs in to the proxy on the host, so neither the browser nor the agent's code can read the password.
+
+If the proxy refuses, the browser shows `ERR_TUNNEL_CONNECTION_FAILED` for a page over HTTPS.
+In most cases the name or the password is wrong.
+
+## Keep one address for each browser
+
+Companies that rent proxies often give each visitor another address for every connection.
+To keep one, they take a word for the session in the name, for example `ana-session-WORD`.
+
+Write `{instance}` where the word goes, and Capsid puts the sandbox's ID there:
+
+```json
+"username": "ana-country-de-session-{instance}"
+```
+
+Each browser with this policy then has an address of its own, and keeps it for as long as the company allows.
+The company's documentation says how its names are built.
+
+## Clean up
+
+```sh
+capsid stop visitor && capsid rm visitor
+capsid egress rm "$(capsid egress inspect germany --json | jq -r '.reference | "\(.id):\(.revision)"')"
+capsid secret rm proxy-password
+rm germany.json
+```
+
+## Next
+
+- [Egress](/docs/reference/egress#a-proxy-of-your-own): the fields and rules of `via`.
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): `capsid mcp --egress-policy germany` gives the policy to every sandbox that an agent starts.

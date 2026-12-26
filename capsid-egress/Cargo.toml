@@ -13,6 +13,7 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
+base64.workspace = true
 capsid-client.workspace = true
 capsid-core.workspace = true
 capsid-host.workspace = true

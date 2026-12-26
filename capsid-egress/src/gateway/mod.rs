@@ -102,7 +102,7 @@ pub trait Authority: Send + Sync + 'static {
     fn credential(&self, _operation: RequestId) -> impl Future<Output = Result<Value>> + Send {
         async {
             Err(Error::unsupported(
-                "broker credential authority unavailable",
+                "upstream credential authority unavailable",
             ))
         }
     }

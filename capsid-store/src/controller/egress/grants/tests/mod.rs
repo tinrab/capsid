@@ -5,7 +5,7 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_egress::{
-    access::{BrokerRoute, Destination, Operation},
+    access::{BrokerRoute, Destination, Login, Operation, Via},
     grants::{Issue, OperationState, Outcome},
 };
 use capsid_host::StateRoot;
@@ -316,6 +316,14 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         b"fixture-key",
         UnixMillis::now(),
     )?;
+    let proxy = store.put_secret(
+        RequestId::new(),
+        &key,
+        "proxy",
+        None,
+        b"proxy-password",
+        UnixMillis::now(),
+    )?;
     let route = store.put_egress(
         RequestId::new(),
         "provider-route",
@@ -344,6 +352,14 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         unreachable!()
     };
     policy.brokers.insert("api".into(), route.reference);
+    policy.via = Some(Via {
+        proxy: Destination::authority("proxy.example.com:8080", None)?,
+        tls: false,
+        login: Some(Login {
+            username: "ana".to_owned(),
+            secret: proxy.reference,
+        }),
+    });
     let selected = store.put_egress(
         RequestId::new(),
         "with-api",
@@ -384,6 +400,20 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         store.reserve_egress_operation(id, &handle, denied, UnixMillis::from_ms(1000)),
         Err(ref error) if error.category() == Category::PermissionDenied
     ));
+    // Each operation gets the credential of where it goes, and no other.
+    let page = RequestId::new();
+    let target = Target::Proxy {
+        destination: Destination::authority("example.com:443", None)?,
+        operation: Operation::Connect,
+    };
+    store.reserve_egress_operation(page, &handle, target, UnixMillis::from_ms(1000))?;
+    assert_eq!(
+        store
+            .resolve_egress_credential(&handle, page, &key, UnixMillis::from_ms(1000))?
+            .expose(),
+        b"proxy-password"
+    );
+    store.close_egress_operation(page, &handle, Outcome::Cancelled)?;
     let allowed = Target::Broker {
         route: "api".into(),
         method: "POST".into(),
@@ -455,11 +485,15 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     assert_eq!(
         usage.usage,
         Usage {
-            requests: 1,
+            requests: 2,
             bytes: 5,
             active: 0
         }
     );
-    assert_eq!(usage.brokers["api"], usage.usage);
+    let route = Usage {
+        requests: 1,
+        ..usage.usage
+    };
+    assert_eq!(usage.brokers["api"], route);
     Ok(())
 }

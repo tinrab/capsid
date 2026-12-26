@@ -3,9 +3,9 @@
 
 A person opens the screen of a sleeping browser through the edge and signs in
 there; copies of the browser and a later one with the same profile are signed in
-too; a policy keeps a browser on one host; and a secret goes only into pages of
-its host. An agent drives a browser over MCP, by code and by its screen, once
-whoever connected it gave it a network.
+too; a policy keeps a browser on one host, or behind a proxy; and a secret goes
+only into pages of its host. An agent drives a browser over MCP, by code and by
+its screen, once whoever connected it gave it a network.
 """
 
 import http.client
@@ -21,9 +21,16 @@ from acceptance_network import reenter_namespace
 from acceptance_report import digest
 from acceptance_suite import suite
 from acceptance_websocket import Refused, WebSocket
-from browser_site import COLOR, OTHER, PASSWORD, SHOP
+from browser_site import (
+    COLOR,
+    OTHER,
+    PASSWORD,
+    PROXY_PASSWORD,
+    PROXY_PORT,
+    SHOP,
+)
 from cli_session import CliSession, seal_key
-from local_internet import DNS, WEB, World
+from local_internet import DNS, PROXY, WEB, World
 from mcp_client import Mcp
 
 import capsid
@@ -237,32 +244,23 @@ def secrets(report, browser):
     )
 
 
+def put_policy(report, session, name, **spec):
+    path = report.root / f"{name}.json"
+    limits = {
+        "concurrent": 32,
+        "requests": 1000,
+        "bytes": 1 << 30,
+        "lifetime_ms": 600_000,
+        "idle_ms": 60_000,
+    }
+    path.write_text(json.dumps({"kind": "policy", "spec": {**spec, "limits": limits}}))
+    session.command("egress", "put", name, "--file", path)
+
+
 def policy(report, session, start):
     host = urllib.parse.urlsplit(SHOP).hostname
-    path = report.root / "shop.json"
-    path.write_text(
-        json.dumps(
-            {
-                "kind": "policy",
-                "spec": {
-                    "permissions": [
-                        {
-                            "destination": {"host": host, "port": 80},
-                            "operation": "http",
-                        }
-                    ],
-                    "limits": {
-                        "concurrent": 32,
-                        "requests": 1000,
-                        "bytes": 1 << 30,
-                        "lifetime_ms": 600_000,
-                        "idle_ms": 60_000,
-                    },
-                },
-            }
-        )
-    )
-    session.command("egress", "put", "shop", "--file", path)
+    shop = {"destination": {"host": host, "port": 80}, "operation": "http"}
+    put_policy(report, session, "shop", permissions=[shop])
     with start("fenced", egress_policy="shop") as browser:
         reached = title(browser)
         # The gateway answers for the host that the policy leaves out.
@@ -274,6 +272,56 @@ def policy(report, session, start):
             "a policy with one host keeps the browser on it",
             reached == "Sign in" and answered == 403,
         )
+
+
+def proxied(report, session, start):
+    """All of a browser's connections come from its proxy, whose password no
+    program in the sandbox sees."""
+    for name, password in (("proxy", PROXY_PASSWORD), ("wrong", "wrong")):
+        secret = session.json("secret", "put", name, input=password)["reference"]
+        put_policy(
+            *(report, session, name),
+            permissions="any",
+            via={
+                "proxy": {"host": "proxy.capsid.test", "port": PROXY_PORT},
+                "login": {"username": "ana-{instance}", "secret": secret},
+            },
+        )
+
+    # A WebSocket needs a tunnel, and a page over HTTP none.
+    visit = """
+      const visitor = await (await page.goto(url + 'visitor')).text();
+      const opened = await page.evaluate((socket) => new Promise((done) => {
+        const connection = new WebSocket(socket);
+        connection.onclose = () => done(false);
+        connection.onopen = () => done(true);
+      }), url.replace('http', 'ws') + 'echo');
+      return [visitor, opened];
+    """
+    with start("abroad", egress_policy="proxy") as browser:
+        identity = session.inspect("abroad")["id"].replace("-", "")
+        visitor, tunneled = browser.run(
+            f"const url = {json.dumps(OTHER)};{visit}"
+        ).value
+        held = session.command("exec", "abroad", "--", "env")
+    with start("refused", egress_policy="wrong") as browser:
+        answer = browser.run(
+            f"const answer = await page.goto({json.dumps(OTHER)});"
+            "return [answer.status(), answer.headers()];"
+        ).value
+    report["proxied"] = {"visitor": visitor, "refused": answer}
+    report.check(
+        "a browser's connections come from its proxy, without the password inside",
+        visitor == f"{PROXY} ana-{identity}"
+        and tunneled
+        and PROXY_PASSWORD not in held,
+    )
+    report.check(
+        "a proxy that refuses the password is named, and its answer kept back",
+        answer[0] == 502
+        and answer[1]["x-capsid-egress-error"] == "proxy_refused"
+        and "secret realm" not in str(answer),
+    )
 
 
 def agent(report, session):
@@ -341,7 +389,7 @@ def main():
     args = suite_parser(__doc__, "capsid", "assets", image=BROWSER_IMAGE).parse_args()
     reenter_namespace()
     with suite(args, image_sha256=digest(args.image)) as report:
-        internet = World(DNS, WEB)
+        internet = World(DNS, WEB, PROXY)
         report.defer(internet.close)
         internet.serve(report.directory / "site.log", browser_site.__file__)
         edge = unused_port()
@@ -380,6 +428,7 @@ def main():
             )
             secrets(report, browser)
         policy(report, session, start)
+        proxied(report, session, start)
         agent(report, session)
         report.succeed()
 

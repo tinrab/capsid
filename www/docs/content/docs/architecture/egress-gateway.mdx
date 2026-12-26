@@ -78,6 +78,19 @@ A broker keeps a key from being stolen, but a program in the guest can still use
 That's why a route has limits of its own.
 Routes don't support WebSockets or other upgraded connections.
 
+## A proxy of the project
+
+A policy can send its traffic through an HTTP proxy that the project runs or rents, for example to visit sites from another country.
+Capsid's proxy then connects there instead of to the site, and sends the `CONNECT` request with the login.
+It asks the controller for the password for each connection, as for the key of a broker route, so the password doesn't enter the guest either.
+
+In this case the other proxy looks up the names of sites.
+Capsid checks the address of that proxy, and not the addresses of the sites.
+If the proxy refuses, the guest gets status 502 and the word `proxy_refused`, without the proxy's own answer, which could name the account.
+
+A guest under an allowlist can only reach Capsid's proxy, so no program in it can go around either of them.
+That includes a browser's WebRTC, which would otherwise show a site the host's address.
+
 ## In a cluster
 
 The proxy runs on the worker, beside the instance, and the leader may be on another host.

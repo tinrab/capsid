@@ -10,7 +10,7 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
 use crate::{
-    access::BrokerRoute,
+    access::{BrokerRoute, Hostname},
     error::{Error, Result},
     grants::MAX_CREDENTIAL_BYTES,
 };
@@ -19,7 +19,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn connector() -> Result<TlsConnector> {
     let mut config = capsid_identity::public_client().map_err(|error| {
-        Error::failure(error.category(), "broker TLS configuration failed").with_source(error)
+        Error::failure(error.category(), "upstream TLS configuration failed").with_source(error)
     })?;
     config.enable_early_data = false;
     config.resumption = Resumption::disabled();
@@ -28,14 +28,14 @@ pub(crate) fn connector() -> Result<TlsConnector> {
 
 pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     connector: &TlsConnector,
-    route: &BrokerRoute,
+    host: &Hostname,
     stream: S,
 ) -> Result<TlsStream<S>> {
-    let name = ServerName::try_from(route.upstream.host.as_str().to_owned())
-        .map_err(|error| Error::invalid("invalid broker TLS identity").with_source(error))?;
+    let name = ServerName::try_from(host.as_str().to_owned())
+        .map_err(|error| Error::invalid("invalid upstream TLS identity").with_source(error))?;
     capsid_host::with_deadline(
         HANDSHAKE_TIMEOUT,
-        "broker TLS handshake",
+        "upstream TLS handshake",
         connector.connect(name, stream),
     )
     .await?
@@ -43,7 +43,7 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         if find::<Failure>(&error).is_some() {
             return Error::from(error);
         }
-        Error::internal("broker TLS verification failed").with_source(error)
+        Error::internal("upstream TLS verification failed").with_source(error)
     })
 }
 
