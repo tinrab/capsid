@@ -1,5 +1,5 @@
 use capsid_core::{is_default, named_enum};
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, checkpoint::Notice};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -233,6 +233,10 @@ named_enum! {
         // The same, for idleness alone: a guest that is busy again by then
         // refuses the capture.
         Idle = "idle",
+        // Its sandbox gives its memory to others on a worker that is short of
+        // it: an idle one, which also refuses if it is busy again, and a busy one.
+        Pressure = "pressure",
+        Displaced = "displaced",
         // It takes its sandbox to another worker.
         Move = "move",
         // Its sandbox runs on, and goes on from it elsewhere if its worker is
@@ -245,7 +249,25 @@ impl Purpose {
     // Whether the sandbox stops in it, to go on from it before it runs again.
     // It leaves the volumes where they are.
     pub fn in_place(self) -> bool {
-        matches!(self, Self::Sleep | Self::Idle | Self::Move)
+        match self {
+            Self::Sleep | Self::Idle | Self::Pressure | Self::Displaced | Self::Move => true,
+            Self::Kept | Self::Save => false,
+        }
+    }
+
+    // Whether a guest that is busy refuses it.
+    pub fn for_idleness(self) -> bool {
+        matches!(self, Self::Idle | Self::Pressure)
+    }
+
+    // What the guest's programs hear before they stop; one that goes on at once
+    // tells them nothing.
+    pub fn notice(self) -> Option<Notice> {
+        match self {
+            Self::Save => None,
+            Self::Pressure | Self::Displaced => Some(Notice::ForMemory),
+            Self::Kept | Self::Sleep | Self::Idle | Self::Move => Some(Notice::Plain),
+        }
     }
 }
 

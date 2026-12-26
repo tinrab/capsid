@@ -2,11 +2,13 @@
 """Fit more sandboxes on a host than their sizes would allow.
 
 The suite starts a disposable daemon that may use 6 GiB and promise it four
-times. Sandboxes that reserve less than their size start although their sizes
-add up to more than that. One that takes memory fast gets it while there is
-some. When the others want theirs too, some stand still and `inspect` says so,
-nothing is killed, and a sandbox that reserves all of its memory gets all of it.
-Once one is stopped, the others go on with their memory whole.
+times. Six sandboxes start whose sizes add up to twice that, and one that
+reserves all of its memory. When two of them want theirs, those that nobody uses
+fall asleep to make room; an `exec` wakes one, and the others wake once there is
+room again. Two that are both busy and don't fit beside each other take turns,
+with their memory whole.
+
+With `--cluster`, one of two such busy sandboxes moves to a second worker.
 """
 
 import subprocess
@@ -14,39 +16,61 @@ import subprocess
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession, details
+from cluster_fixture import Cluster
+
+MEMORY = ("--memory", "6144MiB", "--memory-overcommit", 4)
 
 MEMORY_MIB = 6144
 
-SIZE_MIB = 1536
+SIZE_MIB = 2048
 
 RESERVE_MIB = 512
 
 FULL_MIB = 1024
 
-TAKEN_MIB = 1150
+CROWD = ("one", "two", "three", "four", "five", "six")
 
-RESERVING = ("one", "two", "three", "four")
+# What two of the crowd take, and what the full one does.
+TAKEN_MIB, FULL_TAKEN_MIB = 1700, 700
 
-# Takes as many MiB as it is told, checks that they are what it wrote, and keeps
-# them.
-TAKE = """
-import os, sys, time, zlib
-MIB = 1 << 20
+LARGE_MIB = 4096
+
+# Two of these don't fit beside each other.
+LARGE_TAKEN_MIB = 2800
+
+LARGE = ("left", "right")
+
+# Takes as many MiB as it is told, then checks and rewrites them for good, which
+# keeps it busy.
+WORK = """
+import os, random, sys, time, zlib
+MIB, COUNT = 1 << 20, int(sys.argv[1])
 piece = os.urandom(MIB)
-taken = []
-for number in range(int(sys.argv[1])):
+taken, sums = [], []
+for number in range(COUNT):
     taken.append(number.to_bytes(4, "big") + piece[4:])
-for number, memory in enumerate(taken):
-    if memory != number.to_bytes(4, "big") + piece[4:]:
-        sys.exit("the memory changed")
+    sums.append(zlib.crc32(taken[-1]))
 open("/root/taken", "w").close()
-time.sleep(1 << 20)
+rounds = 0
+while True:
+    for number in random.sample(range(COUNT), 50):
+        if zlib.crc32(taken[number]) != sums[number]:
+            open("/root/torn", "a").write(f"piece {number}\\n")
+        taken[number] = os.urandom(8) + taken[number][8:]
+        sums[number] = zlib.crc32(taken[number])
+    rounds += 1
+    with open("/root/rounds", "w") as file:
+        file.write(str(rounds))
+    time.sleep(0.05)
 """
 
-TAKE_TIMEOUT = 60
+WAIT_TIMEOUT = 90
 
-# One that comes to a stand meanwhile answers no more.
+# One that stands still meanwhile answers no more.
 EXEC_TIMEOUT = 10
+
+# Each of two busy sandboxes gets a minute at a time.
+TURNS_TIMEOUT = 360
 
 
 class Sandboxes:
@@ -59,98 +83,205 @@ class Sandboxes:
             *("run", "-d", "--name", name, "--memory-mib", size, "-w", "/root"),
             *(*options, self.image, "--", "sleep", "infinity"),
         )
-        self.session.command("fs", "write", name, "/root/take.py", input=TAKE)
+        self.session.command("fs", "write", name, "/root/work.py", input=WORK)
 
-    def take(self, name, mib):
+    def work(self, name, mib):
         self.session.command(
             *("exec", name, "--", "sh", "-c"),
-            f"setsid python3 /root/take.py {mib} </dev/null >/root/log 2>&1 &",
+            f"setsid python3 /root/work.py {mib} </dev/null >/root/log 2>&1 &",
         )
 
-    def taken(self, name):
-        """Whether it has what it asked for; one that stands still can't say."""
-        if self.stalled(name):
+    def inspect(self, name):
+        return self.session.inspect(name)
+
+    def running(self, name):
+        return self.inspect(name)["observed"]["kind"] == "running"
+
+    def asleep(self, name):
+        """Why it sleeps, or None."""
+        instance = self.inspect(name)
+        stopped = instance["observed"]["kind"] == "stopped"
+        return (
+            instance["sleep"]["reason"] if instance.get("sleep") and stopped else None
+        )
+
+    def has(self, name, path):
+        """Whether it has a file; one that sleeps or stands still isn't asked."""
+        instance = self.inspect(name)
+        if instance["observed"]["kind"] != "running" or instance.get("stalled_since"):
             return False
         found = self.session.execute(
-            *("exec", name, "--", "test", "-e", "/root/taken"),
+            *("exec", name, "--", "test", "-e", path),
             expected=None,
             timeout=EXEC_TIMEOUT,
         )
         return found.returncode == 0
 
-    def wait_taken(self, names):
-        self.session.wait(
-            lambda: all(self.taken(name) for name in names),
-            TAKE_TIMEOUT,
+    def wait(self, predicate, timeout, description):
+        return self.session.wait(
+            predicate,
+            timeout,
             0.5,
             ignored=(subprocess.TimeoutExpired,),
-            description=f"the memory of {', '.join(names)}",
+            description=description,
         )
 
-    def stalled(self, name):
-        return self.session.inspect(name).get("stalled_since") is not None
+    def wait_taken(self, *names):
+        for name in names:
+            self.wait(
+                lambda name=name: self.has(name, "/root/taken"),
+                WAIT_TIMEOUT,
+                f"the memory of {name}",
+            )
 
-    def running(self, name):
-        return self.session.inspect(name)["observed"]["kind"] == "running"
+    def sound(self, name):
+        """Whether its memory is whole and its program goes on."""
+        self.session.command(
+            *("exec", name, "--", "sh", "-c"),
+            "test ! -e /root/torn && before=$(cat /root/rounds) && sleep 3"
+            " && test $(cat /root/rounds) -gt $before",
+        )
+        return True
+
+
+def crowd(report, sandboxes):
+    """Idle sandboxes make room for busy ones and come back."""
+    for name in CROWD:
+        sandboxes.start(name, SIZE_MIB, "--memory-reserve-mib", RESERVE_MIB)
+    sandboxes.start("full", FULL_MIB)
+    everyone = (*CROWD, "full")
+    report.check(
+        "sandboxes start whose sizes add up to more than the memory",
+        len(CROWD) * SIZE_MIB + FULL_MIB > MEMORY_MIB
+        and all(sandboxes.running(name) for name in everyone),
+    )
+
+    working = ("one", "two")
+    for name in working:
+        sandboxes.work(name, TAKEN_MIB)
+    sandboxes.wait_taken(*working)
+    asleep = [name for name in CROWD if sandboxes.asleep(name)]
+    report["asleep"] = asleep
+    report["top"] = sandboxes.session.json("top")["workers"]
+    report.check(
+        "idle ones fall asleep when others need their memory",
+        asleep
+        and not set(asleep) & set(working)
+        and all(sandboxes.asleep(name) == "pressure" for name in asleep)
+        and "pressure"
+        in {
+            detail["reason"]
+            for detail in details(sandboxes.session.json("events"), "asleep")
+        },
+    )
+
+    sandboxes.work("full", FULL_TAKEN_MIB)
+    sandboxes.wait_taken("full")
+    report.check(
+        "a sandbox that reserves all of its memory gets it and never sleeps",
+        sandboxes.running("full"),
+    )
+
+    sandboxes.session.command("exec", asleep[0], "--", "true")
+    report.check("exec wakes one of them", sandboxes.running(asleep[0]))
+
+    report.check(
+        "those who work have their memory whole",
+        all(sandboxes.sound(name) for name in (*working, "full")),
+    )
+    for name in (*working, "full"):
+        sandboxes.session.command("stop", name)
+    rest = [name for name in CROWD if name not in working]
+    sandboxes.wait(
+        lambda: all(sandboxes.running(name) for name in rest),
+        WAIT_TIMEOUT,
+        "those that slept",
+    )
+    report.check("the others wake once there is room", True)
+    for name in rest:
+        sandboxes.session.command("stop", name)
+
+
+def start_large(sandboxes):
+    for name in LARGE:
+        sandboxes.start(name, LARGE_MIB, "--memory-reserve-mib", RESERVE_MIB)
+
+
+def turns(report, sandboxes):
+    """Two busy sandboxes that don't fit beside each other take turns."""
+    start_large(sandboxes)
+    for name in LARGE:
+        sandboxes.work(name, LARGE_TAKEN_MIB)
+
+    def displaced():
+        events = sandboxes.session.json("events")
+        return {
+            event["name"]
+            for event in events
+            if {"kind": "asleep", "reason": "displaced"} in event.get("details", [])
+        }
+
+    sandboxes.wait(
+        lambda: displaced() == set(LARGE),
+        TURNS_TIMEOUT,
+        "a turn of each busy sandbox",
+    )
+    for name in LARGE:
+        sandboxes.wait(
+            lambda name=name: (
+                sandboxes.has(name, "/root/taken") and sandboxes.sound(name)
+            ),
+            TURNS_TIMEOUT,
+            f"a turn of {name}",
+        )
+    report.check("two that are both busy take turns with their memory whole", True)
+
+
+def cluster(report, session, image):
+    """A busy sandbox goes on where there is room."""
+    workers = Cluster(report, session, 2, cpus=2)
+    session.initialize_cluster()
+    nodes = [workers.join(index) for index in range(2)]
+    workers.start(0, arguments=MEMORY)
+    sandboxes = Sandboxes(session, image)
+    start_large(sandboxes)
+    workers.start(1, arguments=MEMORY)
+    for name in LARGE:
+        sandboxes.work(name, LARGE_TAKEN_MIB)
+    sandboxes.wait(
+        lambda: {sandboxes.inspect(name)["worker"] for name in LARGE} == set(nodes),
+        TURNS_TIMEOUT,
+        "a move to the other worker",
+    )
+    sandboxes.wait_taken(*LARGE)
+    report["moves"] = session.json("moves")
+    report.check(
+        "one of two busy sandboxes moves to a worker with room",
+        all(sandboxes.sound(name) for name in LARGE),
+    )
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
     with suite(args, image=args.image) as report:
         session = CliSession(
             args.capsid,
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=("--memory", f"{MEMORY_MIB}MiB", "--memory-overcommit", 4),
+            daemon_args=() if args.cluster else MEMORY,
+            worker=not args.cluster,
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
         session.command("pull", args.image, timeout=900)
-        sandboxes = Sandboxes(session, args.image)
-
-        for name in RESERVING:
-            sandboxes.start(name, SIZE_MIB, "--memory-reserve-mib", RESERVE_MIB)
-        sandboxes.start("full", FULL_MIB)
-        report.check(
-            "sandboxes start whose sizes add up to more than the memory",
-            len(RESERVING) * SIZE_MIB + FULL_MIB > MEMORY_MIB
-            and all(sandboxes.running(name) for name in (*RESERVING, "full")),
-        )
-
-        sandboxes.take("one", TAKEN_MIB)
-        sandboxes.wait_taken(["one"])
-        report.check("one of them gets more than it reserved", True)
-
-        for name in ("two", "three", "four"):
-            sandboxes.take(name, TAKEN_MIB)
-        session.wait(
-            lambda: any(sandboxes.stalled(name) for name in RESERVING),
-            TAKE_TIMEOUT,
-            0.2,
-            description="a sandbox that stands still",
-        )
-        sandboxes.take("full", 700)
-        sandboxes.wait_taken(["full"])
-        report.check(
-            "a sandbox that reserves all of its memory gets it while others stand still",
-            any(sandboxes.stalled(name) for name in RESERVING),
-        )
-        report["top"] = session.json("top")["workers"]
-        report.check(
-            "nothing is killed",
-            all(sandboxes.running(name) for name in (*RESERVING, "full")),
-        )
-
-        session.command("stop", "one")
-        session.command("stop", "full")
-        sandboxes.wait_taken(["two", "three", "four"])
-        events = session.json("events")
-        report.check(
-            "they go on with their memory whole once others stop",
-            details(events, "stalled") and details(events, "resumed"),
-        )
+        if args.cluster:
+            cluster(report, session, args.image)
+        else:
+            sandboxes = Sandboxes(session, args.image)
+            crowd(report, sandboxes)
+            turns(report, sandboxes)
         report.succeed()
 
 

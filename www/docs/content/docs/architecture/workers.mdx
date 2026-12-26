@@ -57,11 +57,14 @@ A VM that comes near what it has gets more while there is some, and one that gav
 The worker sets the grant as `MemoryHigh` of the VM's systemd service.
 All grants and reserves together never exceed the worker's memory, so the kernel has no reason to kill anything, and an instance that reserves all of its memory doesn't notice the others.
 
-A tenth of the memory, but at least 512 MiB and at most 1 GiB, is never granted.
+A tenth of the memory, but at least 512 MiB and at most 1 GiB, is kept for VMs that fall asleep or stop, which need a little more to do so.
 
 When the memory runs out, a VM that wants more stands still at its limit.
 Nothing in it runs until the worker has memory for it, not even the guest agent, so `capsid exec` waits too.
 `capsid ps` shows such an instance as `stalled`, and `capsid events` when it stalled and when it could continue.
+
+A worker that runs short first asks its idle VMs to drop the files they have cached, each at most once a minute.
+What it still lacks it reports to the leader, which [makes room](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory).
 
 An instance that reserves less has to be able to sleep.
 So the worker also needs room for a checkpoint of all that its instances may use beyond their reserves.

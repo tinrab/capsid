@@ -286,6 +286,7 @@ pub(crate) fn select(
         avoid,
         workload: subject.workload,
         storage_node: inputs.storage_node,
+        waking: None,
         nodes: allowed,
         since: queue.since(request).unwrap_or(now),
         refusal: Refusal::new(Vec::new()),
@@ -587,12 +588,91 @@ pub(crate) fn admit_restart(
     placement::score(&prepared.inputs, &request).map_err(StoreError::unplaced)
 }
 
+// Who a sleeping sandbox wakes for.
+pub(crate) struct Waking {
+    pub(crate) request: RequestId,
+
+    pub(crate) class: Class,
+
+    pub(crate) since: UnixMillis,
+
+    // What the sandboxes on its worker lack already.
+    pub(crate) missing_mib: u64,
+}
+
+// What a sleeping sandbox waits for if it can't wake on its own worker now.
+pub(crate) fn admit_wake(
+    connection: &Connection,
+    instance: &Instance,
+    waking: Waking,
+    candidates: &[Candidate],
+    now: UnixMillis,
+) -> Result<Option<Waiting>> {
+    let subject = Subject::again(instance, now);
+    let demand = Demand {
+        filled_mib: filled_mib(connection, instance)?.saturating_add(waking.missing_mib),
+        ..Demand::from(&instance.spec)
+    };
+    let own = candidates
+        .iter()
+        .filter(|candidate| candidate.node == instance.worker);
+    let Prepared {
+        inputs,
+        tolerate,
+        avoid,
+        demand,
+    } = subject.prepare(connection, demand, &instance.spec.mounts, own)?;
+    let request = subject.request(&demand, &tolerate, &avoid);
+    let Err(refusal) = placement::score(&inputs, &request) else {
+        return Ok(None);
+    };
+    Ok(Some(Waiting {
+        request: waking.request,
+        project: instance.project,
+        path: path_ids(connection, instance.project)?,
+        purpose: Purpose {
+            kind: Kind::Wake,
+            name: instance.spec.name.to_string(),
+            class: waking.class,
+        },
+        demand,
+        rules: instance.spec.placement.clone(),
+        tolerate,
+        avoid,
+        workload: instance.publisher,
+        storage_node: inputs.storage_node,
+        waking: Some(instance.id),
+        nodes: BTreeSet::from([instance.worker]),
+        since: waking.since,
+        refusal,
+    }))
+}
+
+// The state of `candidates` for all who wait.
+pub(crate) fn survey<'a>(
+    connection: &Connection,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+    now: UnixMillis,
+) -> Result<Inputs<'a>> {
+    let subject = Subject {
+        project: ProjectId::DEFAULT,
+        request: None,
+        workload: None,
+        restarting: None,
+        rules: &Rules::default(),
+        now,
+    };
+    gather(connection, &subject, &[], candidates)
+}
+
 // The worker among `candidates`, none of them its own, that an instance moves
 // to with copies of its volumes, whatever worker it is pinned to. One that stays
-// asleep there needs only disk.
+// asleep there needs only disk, and one that runs has `held_mib` beyond what it
+// reserves.
 pub(crate) fn admit_move(
     connection: &Connection,
     instance: &Instance,
+    held_mib: u64,
     volumes_mib: u64,
     awake: bool,
     candidates: &[Candidate],
@@ -602,7 +682,7 @@ pub(crate) fn admit_move(
     let mut demand = Demand {
         volumes_mib,
         dormant: !awake,
-        filled_mib: filled_mib(connection, instance)?,
+        filled_mib: filled_mib(connection, instance)?.max(held_mib),
         ..Demand::from(&instance.spec)
     };
     if !awake {
@@ -716,6 +796,7 @@ pub(crate) fn preview(
                     gpu_kind: taken.gpu.clone(),
                     ..demand.clone()
                 },
+                granted_mib: 0,
                 standing: Standing::Fixed,
             });
         }
@@ -795,6 +876,7 @@ fn gather<'a>(
                 gpu_kind: instance.gpu_kind.clone(),
                 ..Demand::from(&instance.spec)
             },
+            granted_mib: 0,
         });
     }
 
@@ -826,6 +908,7 @@ fn gather<'a>(
             workload: None,
             budget: None,
             demand: hold.demand,
+            granted_mib: 0,
             standing: Standing::Held,
         });
     }

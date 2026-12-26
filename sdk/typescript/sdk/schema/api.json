@@ -2539,6 +2539,23 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "asleep",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/SleepReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "stalled",
               "type": "string"
             }
@@ -6763,13 +6780,17 @@
       "oneOf": [
         {
           "properties": {
+            "for_memory": {
+              "type": "boolean"
+            },
             "kind": {
               "const": "sleeping",
               "type": "string"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "for_memory"
           ],
           "type": "object"
         },
@@ -8901,6 +8922,8 @@
         "kept",
         "sleep",
         "idle",
+        "pressure",
+        "displaced",
         "move",
         "save"
       ],
@@ -12007,6 +12030,8 @@
       "enum": [
         "idle",
         "requested",
+        "pressure",
+        "displaced",
         "moving"
       ],
       "type": "string"

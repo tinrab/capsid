@@ -12,8 +12,8 @@ use capsid_core::{
     procfs::{self, GroupMemory},
     units::MIB,
 };
-use capsid_error::Result;
-use capsid_host::systemd::Units;
+use capsid_error::{Error, Result};
+use capsid_host::{AttemptDir, StateRoot, systemd::Units};
 use capsid_model::{AttemptId, load::Shortage, time::UnixMillis};
 use capsid_placement::reservation::Reservations;
 
@@ -32,8 +32,34 @@ const STALL_GRACE: Duration = Duration::from_secs(3);
 
 const STALL_NOTICE_DELAY: Duration = Duration::from_secs(1);
 
+// A guest that nobody used for this long gives memory back before others.
+const IDLE_GRACE: Duration = Duration::from_secs(15);
+
+// How often a guest drops its page cache for others at most.
+const CACHE_INTERVAL: Duration = Duration::from_mins(1);
+
+// How long a guest takes to return what it dropped, which it reports to the VMM
+// every 2 s.
+const CACHE_GRACE: Duration = Duration::from_secs(3);
+
+// A guest with less beyond its reserve keeps its page cache.
+const MIN_CACHE_MIB: u64 = 64;
+
+// What a guest that falls asleep or stops gets beyond what it had, since it
+// can't do either while it stands still.
+const LAST_STEPS_MIB: u64 = 256;
+
 // What a guest gets beyond what it uses.
 const SPARE_MIB: u64 = 256;
+
+// The memory that attempts may have beyond what they reserved.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GrantRoom {
+    pub(crate) shared_mib: u64,
+
+    // Only for those that leave.
+    pub(crate) relief_mib: u64,
+}
 
 // The memory of an attempt that reserved less than its size, with what runs
 // beside its guest.
@@ -46,6 +72,9 @@ pub struct Grant {
     pub granted_mib: u64,
 
     pub used_mib: u64,
+
+    // What the host wrote to its swap for want of room.
+    swapped_mib: u64,
 
     // Since when it stands still for want of memory.
     pub stalled_since: Option<UnixMillis>,
@@ -63,6 +92,17 @@ pub struct Grant {
     slowed_at: Option<Instant>,
 
     fills_until: Option<Instant>,
+
+    tracked_at: Instant,
+
+    // Nobody used it of late.
+    idle: bool,
+
+    // What it had when it began to fall asleep or to stop, while it does.
+    leaves_with_mib: Option<u64>,
+
+    // When it was last asked to drop its page cache.
+    asked_at: Option<Instant>,
 }
 
 impl Grant {
@@ -73,12 +113,17 @@ impl Grant {
             size_mib,
             granted_mib: granted_mib.clamp(memory.memory_mib, size_mib),
             used_mib: 0,
+            swapped_mib: 0,
             stalled_since: None,
             missing_mib: 0,
             live: false,
             slowed: 0,
             slowed_at: None,
             fills_until: None,
+            tracked_at: Instant::now(),
+            idle: false,
+            leaves_with_mib: None,
+            asked_at: None,
         }
     }
 
@@ -106,6 +151,12 @@ impl Grant {
         self.used_mib.saturating_sub(self.reserved_mib)
     }
 
+    // What the guest holds. What it lost to the swap, it lost for want of room,
+    // so that is no reason to give it less.
+    fn held_mib(&self) -> u64 {
+        self.used_mib.saturating_add(self.swapped_mib)
+    }
+
     // `None` before its unit is there, and once it is gone.
     fn observe(&mut self, memory: Option<GroupMemory>) {
         self.live = memory.is_some();
@@ -113,11 +164,24 @@ impl Grant {
             return;
         };
         self.used_mib = memory.used_bytes().div_ceil(MIB);
+        self.swapped_mib = memory.swapped_bytes.div_ceil(MIB);
         if memory.slowed > self.slowed {
             self.slowed_at = Some(Instant::now());
         }
 
         self.slowed = memory.slowed;
+    }
+
+    // Whether it is used, and whether it is about to leave.
+    fn follow(&mut self, directory: &AttemptDir) -> Result<()> {
+        let busy: Option<UnixMillis> =
+            capsid_host::read_json(&directory.busy()).ignore_not_found()?;
+        self.idle = self.tracked_at.elapsed() >= IDLE_GRACE
+            && busy.is_none_or(|at| UnixMillis::now().duration_since(at) >= IDLE_GRACE);
+        let leaves =
+            directory.checkpoint_intent().try_exists()? || directory.stop().try_exists()?;
+        self.leaves_with_mib = leaves.then(|| self.leaves_with_mib.unwrap_or(self.granted_mib));
+        Ok(())
     }
 
     fn fills(&self) -> bool {
@@ -131,8 +195,12 @@ impl Grant {
             return self.granted_mib;
         }
 
+        if let Some(mib) = self.leaves_with_mib {
+            return mib;
+        }
+
         let wanted = self
-            .used_mib
+            .held_mib()
             .saturating_add(SPARE_MIB)
             .clamp(self.reserved_mib, self.size_mib);
         let near = wanted.saturating_sub(SPARE_MIB / 2)..=wanted.saturating_add(SPARE_MIB);
@@ -148,7 +216,30 @@ impl Grant {
         if self.fills() || !self.live {
             return self.granted_mib;
         }
-        self.granted_mib.min(self.used_mib).max(self.reserved_mib)
+
+        if let Some(mib) = self.leaves_with_mib {
+            return mib;
+        }
+        self.granted_mib.min(self.held_mib()).max(self.reserved_mib)
+    }
+
+    // Whether others should make room for it. An idle guest does with what it
+    // has, unless it stands still.
+    fn lacks(&self) -> bool {
+        self.missing_mib > 0 && (!self.idle || self.stalled_since.is_some())
+    }
+
+    fn asked_within(&self, time: Duration) -> bool {
+        self.asked_at.is_some_and(|asked| asked.elapsed() < time)
+    }
+
+    // Whether its page cache may be worth something to others.
+    fn has_cache(&self) -> bool {
+        self.live
+            && self.leaves_with_mib.is_none()
+            && self.stalled_since.is_none()
+            && self.taken_mib() >= MIN_CACHE_MIB
+            && !self.asked_within(CACHE_INTERVAL)
     }
 
     fn settle(&mut self) {
@@ -166,11 +257,25 @@ impl Grant {
     }
 }
 
-// A stall that ends sooner isn't worth telling of.
-pub(crate) fn shortage(grants: &BTreeMap<AttemptId, Grant>) -> Shortage {
+// What the attempts lack, beside `starting_mib` that others need to start. A
+// stall that ends sooner isn't worth telling of, and nobody has to make room
+// while idle guests still give theirs back.
+pub(crate) fn shortage(grants: &BTreeMap<AttemptId, Grant>, starting_mib: u64) -> Shortage {
     let now = UnixMillis::now();
+    let returning = grants
+        .values()
+        .any(|grant| grant.idle && grant.asked_within(CACHE_GRACE));
+    let missing_mib = if returning {
+        0
+    } else {
+        grants
+            .values()
+            .filter(|grant| grant.lacks())
+            .map(|grant| grant.missing_mib)
+            .fold(starting_mib, u64::saturating_add)
+    };
     Shortage {
-        missing_mib: grants.values().map(|grant| grant.missing_mib).sum(),
+        missing_mib,
         stalled: grants
             .iter()
             .filter_map(|(attempt, grant)| {
@@ -209,6 +314,48 @@ fn share_out(grants: &BTreeMap<AttemptId, Grant>, room_mib: u64) -> BTreeMap<Att
     shares
 }
 
+// Adds what guests need to leave to their shares, out of `relief_mib`, which no
+// other gets.
+fn relieve(
+    grants: &BTreeMap<AttemptId, Grant>,
+    shares: &mut BTreeMap<AttemptId, u64>,
+    relief_mib: u64,
+) {
+    let mut left = relief_mib;
+    for (attempt, share) in shares {
+        if let Some(grant) = grants.get(attempt)
+            && grant.live
+            && let Some(mib) = grant.leaves_with_mib
+        {
+            let given = LAST_STEPS_MIB
+                .min(left)
+                .min(grant.size_mib.saturating_sub(mib));
+            left -= given;
+            *share += given;
+        }
+    }
+}
+
+// Asks guests to drop their page cache while others lack memory: the idle ones
+// first, and the others only once those have nothing left.
+fn reclaim_cache(root: &StateRoot, grants: &mut BTreeMap<AttemptId, Grant>) -> Result<()> {
+    if !grants.values().any(Grant::lacks)
+        || grants.values().any(|grant| grant.asked_within(CACHE_GRACE))
+    {
+        return Ok(());
+    }
+
+    let idle = grants.values().any(|grant| grant.has_cache() && grant.idle);
+    for (attempt, grant) in grants
+        .iter_mut()
+        .filter(|(_, grant)| grant.has_cache() && grant.idle == idle)
+    {
+        capsid_host::atomic_json(&root.attempt(*attempt).drop_cache(), &true)?;
+        grant.asked_at = Some(Instant::now());
+    }
+    Ok(())
+}
+
 // Gives memory to the attempts that reserved less than their size and takes it
 // back, from a thread of its own, since the worker's may wait for a launch. It
 // ends once the returned sender is gone.
@@ -217,8 +364,9 @@ pub(crate) fn start(units: Units, budget: HostBudget) -> mpsc::Sender<()> {
     thread::spawn(move || {
         let mut failures = RepeatedBy::default();
         while ended.recv_timeout(REVIEW_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
-            if let Err(error) = budget.review_grants(|grants, room_mib| {
-                review(&units, grants, room_mib, &mut failures);
+            if let Err(error) = budget.review_grants(|root, grants, room| {
+                review(&units, root, grants, room, &mut failures);
+                reclaim_cache(root, grants)
             }) {
                 diagnostic::error!("memory grants: {}", error.report());
             }
@@ -229,24 +377,27 @@ pub(crate) fn start(units: Units, budget: HostBudget) -> mpsc::Sender<()> {
 
 fn review(
     units: &Units,
+    root: &StateRoot,
     grants: &mut BTreeMap<AttemptId, Grant>,
-    room_mib: u64,
+    room: GrantRoom,
     failures: &mut RepeatedBy<AttemptId>,
 ) {
     failures.retain(|attempt| grants.contains_key(attempt));
     for (attempt, grant) in grants.iter_mut() {
-        let observed = procfs::cgroup_memory(&units.cgroup_directory(*attempt)).ignore_not_found();
-        let failure = match observed {
-            Ok(memory) => {
+        let observed = procfs::cgroup_memory(&units.cgroup_directory(*attempt))
+            .ignore_not_found()
+            .map_err(Error::from)
+            .and_then(|memory| {
                 grant.observe(memory);
-                None
-            }
-            Err(error) => Some(error.report().to_string()),
-        };
+                grant.follow(&root.attempt(*attempt))
+            });
+        let failure = observed.err().map(|error| error.report().to_string());
         failures.update(*attempt, "the memory of a sandbox's unit", failure);
     }
 
-    let mut changes: Vec<_> = share_out(grants, room_mib)
+    let mut shares = share_out(grants, room.shared_mib);
+    relieve(grants, &mut shares, room.relief_mib);
+    let mut changes: Vec<_> = shares
         .into_iter()
         .filter(|(attempt, share)| {
             grants

@@ -166,6 +166,28 @@ A sleeping sandbox holds disk on its worker, and no memory or CPU.
 A wake asks for room again, first on the worker it slept on, then on the others that can [restore its memory](/docs/architecture/moving-and-sleeping#sleep) under its placement rules.
 A [standby](/docs/architecture/moving-and-sleeping#standbys) is placed like a move of the sleeping sandbox, and prefers another value of the `spread` label.
 
+## When a worker runs out of memory
+
+A worker with a [memory overcommit](/docs/architecture/workers#promising-memory-more-than-once) may have promised more memory than it has.
+When its sandboxes want more than there is, the leader puts some of those that reserve less than their size to sleep:
+
+1. **Idle ones**, the one that nobody used for longest first.
+   A sandbox counts as idle after 15 seconds without [use](/docs/reference/sleep-and-standby#what-counts-as-idle).
+   Without `sleep_after_ms`, it must also use less than a tenth of a CPU, because it may work without being called.
+2. **Busy ones**, only if another stands still for want of memory, or can't start.
+   The lowest priority goes first, then the one with the most memory beyond its reserve.
+   If another worker has room for it, a busy sandbox [moves](/docs/architecture/moving-and-sleeping#move) there and doesn't sleep.
+
+A busy sandbox never makes room for one with a lower priority, and after a wake it keeps its place for a minute.
+So two that don't fit beside each other take turns.
+A sandbox that reserves all of its memory is never put to sleep for others.
+
+Idle sandboxes also make room for an instance that waits to start, or to wake, and would fit without them.
+
+A sandbox that was busy wakes as soon as there is room, before `batch` work, and `capsid pending` lists it as `wake`.
+One that was idle wakes when it's used.
+If it has no `sleep_after_ms`, it also wakes once memory is free, without a call, after everything else that waits.
+
 ## Where the code is
 
 | Crate               | What it holds                                                                |

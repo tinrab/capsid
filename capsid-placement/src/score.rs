@@ -173,7 +173,7 @@ pub struct Request<'a> {
 }
 
 impl Request<'_> {
-    fn allows(&self, node: &Node<'_>) -> bool {
+    pub(crate) fn allows(&self, node: &Node<'_>) -> bool {
         self.nodes
             .is_none_or(|nodes| nodes.contains(&node.candidate.node))
     }
@@ -222,6 +222,10 @@ pub struct Resident {
 
     pub demand: Demand,
 
+    // What it has beyond the memory that it reserved, where somebody asked
+    // whether its sleep makes room.
+    pub granted_mib: u64,
+
     pub standing: Standing,
 }
 
@@ -268,7 +272,7 @@ pub struct Preemption {
 // How a worker ranks once the hard rules accept it. Ranks compare field by
 // field in this order, and the lowest wins.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Rank {
+pub(crate) struct Rank {
     // The place of the worker's kind of GPU in the request's order.
     gpu_preference: usize,
 
@@ -462,7 +466,7 @@ pub fn reserve(
 
 // The rank of a worker that may take the request once `excluded` stop, or
 // why it may not.
-fn evaluate(
+pub(crate) fn evaluate(
     inputs: &Inputs<'_>,
     node: &Node<'_>,
     request: &Request<'_>,
@@ -1019,8 +1023,10 @@ fn load(
             },
     };
     let mut held = Usage::default();
-    // What the worker reports as available lacks the memory of those that stop.
+    // What the worker reports as available lacks the memory of those that stop,
+    // and what it reports as granted has it.
     let mut freed_mib = 0_u64;
+    let mut returned_mib = 0_u64;
     for resident in &inputs.residents {
         if resident.worker != node.candidate.node {
             continue;
@@ -1028,6 +1034,7 @@ fn load(
 
         if resident.id.is_some_and(|id| excluded.contains(&id)) {
             freed_mib = freed_mib.saturating_add(memory(&resident.demand).memory_mib);
+            returned_mib = returned_mib.saturating_add(resident.granted_mib);
             continue;
         }
 
@@ -1049,7 +1056,9 @@ fn load(
     room.available_mib = room
         .available_mib
         .saturating_add(freed_mib)
+        .saturating_add(returned_mib)
         .min(room.memory_mib);
+    room.granted_mib = room.granted_mib.saturating_sub(returned_mib);
     let room = room.with_grant(if demand.dormant { 0 } else { demand.filled_mib });
     let short = |usage: &Usage| {
         if usage.active > ACTIVE_CAPACITY {

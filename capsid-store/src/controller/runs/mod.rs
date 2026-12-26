@@ -490,7 +490,8 @@ impl ControllerStore {
                         refused,
                     } = *unplaced;
                     if let Some(entry) = refused.entry {
-                        waiting.refused(entry, refused.shares);
+                        waiting.measured(refused.shares);
+                        waiting.refused(entry);
                     }
 
                     if let Some(preemption) = &refused.preemption {

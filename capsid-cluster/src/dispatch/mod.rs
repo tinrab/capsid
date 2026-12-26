@@ -903,6 +903,10 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         }
 
         let (commits, wall, now) = (store.commits(), now, Instant::now());
+        if let Some(shortage) = &changes.shortage {
+            commits.loads().record_shortage(node, shortage.clone(), now);
+        }
+
         if let Some(busy) = &changes.busy {
             commits.loads().record_busy(busy, wall, now);
         }

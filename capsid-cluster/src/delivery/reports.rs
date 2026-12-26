@@ -225,7 +225,7 @@ impl Reports {
             let taken = drained.insert(Drained::take(shards.keys()));
             changes.durables.clone_from(&taken.durables);
             changes.alarms.clone_from(&taken.alarms);
-            changes.busy = busy(root, &instances)?;
+            changes.busy = busy(root, &instances, &self.handles.shortage.borrow())?;
         }
 
         if changes == Changes::default() {
@@ -368,21 +368,24 @@ impl SessionWork<WorkerSession> for Reports {
 }
 
 // The running sandboxes here that may sleep, with when each was last busy;
-// None when there are none.
+// None when there are none. One that stands still can't say that it is.
 fn busy(
     root: &StateRoot,
     instances: &[Instance],
+    shortage: &Shortage,
 ) -> Result<Option<BTreeMap<AttemptId, Option<UnixMillis>>>> {
     let mut busy = BTreeMap::new();
     for instance in instances {
-        if instance.spec.sleep_after_ms.is_none()
-            || !matches!(instance.observed, ObservedState::Running { .. })
+        if !instance.spec.may_sleep() || !matches!(instance.observed, ObservedState::Running { .. })
         {
             continue;
         }
 
-        let at: Option<UnixMillis> =
-            capsid_host::read_json(&root.attempt(instance.attempt).busy()).ignore_not_found()?;
+        let at = if shortage.stalled.contains_key(&instance.attempt) {
+            Some(UnixMillis::now())
+        } else {
+            capsid_host::read_json(&root.attempt(instance.attempt).busy()).ignore_not_found()?
+        };
         busy.insert(instance.attempt, at);
     }
     Ok((!busy.is_empty()).then_some(busy))

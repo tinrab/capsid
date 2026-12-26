@@ -8,6 +8,7 @@ use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation, OperationKind, RequestId,
     Sleep, SleepReason, StartupStage,
     checkpoint::{Checkpoint, CreateRequest, Purpose, State},
+    placement::Class,
     private_network::Sleeper,
     relocation::Relocation,
     restart::Phase,
@@ -20,9 +21,10 @@ use crate::{
     controller::{
         ControllerStore, checkpoints,
         instances::{self, find_operation_for_request, get_operation_for_request, update_instance},
-        placement,
+        placement::{self, Waking},
         projects::quota,
         relocations,
+        waiting::Waiting,
     },
     scope::Scope,
 };
@@ -43,6 +45,15 @@ pub enum Wake {
 
     // The restore's operation, once it is asked for.
     Waking(Option<Operation>),
+}
+
+// A sandbox at rest that can't wake on its own worker now.
+#[derive(Debug)]
+pub struct Displaced {
+    pub reason: String,
+
+    // Its place in the queue, if it waits for room there.
+    entry: Option<Waiting>,
 }
 
 // The request that wakes a sandbox from the checkpoint it sleeps in, the
@@ -110,7 +121,6 @@ impl ControllerStore {
             )));
         }
 
-        // A move's checkpoint is gone once it has landed.
         if reason != SleepReason::Moving {
             if relocations::under_way(&tx, id)?.is_some() {
                 return Err(StoreError::busy(format!(
@@ -119,12 +129,16 @@ impl ControllerStore {
                 )));
             }
 
-            quota::admit(
-                &tx,
-                self.home,
-                instance.project,
-                &quota::capture_estimate(&instance.spec, &[]),
-            )?;
+            // One that has to sleep for others can't choose to do without the
+            // checkpoint.
+            if !reason.for_memory() {
+                quota::admit(
+                    &tx,
+                    self.home,
+                    instance.project,
+                    &quota::capture_estimate(&instance.spec, &[]),
+                )?;
+            }
         }
 
         let record = checkpoints::insert(
@@ -141,6 +155,8 @@ impl ControllerStore {
             match reason {
                 SleepReason::Idle => Purpose::Idle,
                 SleepReason::Requested => Purpose::Sleep,
+                SleepReason::Pressure => Purpose::Pressure,
+                SleepReason::Displaced => Purpose::Displaced,
                 SleepReason::Moving => Purpose::Move,
             },
             now,
@@ -208,6 +224,7 @@ impl ControllerStore {
             return Ok(Wake::Waking(Some(operation)));
         }
 
+        self.waiting.forget(request);
         self.explain_sleep(id, None, now)?;
         let operation = get_operation_for_request(&self.connection, request)?;
         Ok(Wake::Waking(operation))
@@ -216,15 +233,18 @@ impl ControllerStore {
     // Why a sandbox at rest in its checkpoint can't wake on its own worker now,
     // if it can't.
     pub fn displaced(
-        &self,
+        &mut self,
         instance: &Instance,
-        now: UnixMillis,
+        class: Class,
         candidates: &[Candidate],
-    ) -> Result<Option<String>> {
-        let resting = checkpoints::resumable(&self.connection, instance)?
-            .is_some_and(|record| matches!(record.state, State::Ready));
-        if !resting
-            || lifetime_ended(instance, now)
+        now: UnixMillis,
+    ) -> Result<Option<Displaced>> {
+        let Some(record) = checkpoints::resumable(&self.connection, instance)?
+            .filter(|record| matches!(record.state, State::Ready))
+        else {
+            return Ok(None);
+        };
+        if lifetime_ended(instance, now)
             || relocations::under_way(&self.connection, instance.id)?.is_some()
         {
             return Ok(None);
@@ -233,12 +253,51 @@ impl ControllerStore {
         self.admit_wake(instance)?;
         let worker = instance.worker;
         if !candidates.iter().any(|candidate| candidate.node == worker) {
-            return Ok(Some(format!("worker {worker} can't be reached")));
+            return Ok(Some(Displaced {
+                reason: format!("worker {worker} can't be reached"),
+                entry: None,
+            }));
         }
 
-        let admission = placement::admit_node(&self.connection, worker)
-            .and_then(|()| placement::admit_restart(&self.connection, instance, candidates, now));
-        Ok(placement::refusal(admission)?.map(|error| error.report().to_string()))
+        let admission = placement::admit_node(&self.connection, worker);
+        if let Some(refusal) = placement::refusal(admission)? {
+            return Ok(Some(Displaced {
+                reason: refusal.report().to_string(),
+                entry: None,
+            }));
+        }
+
+        let request = wake_request(&record);
+        let waited = match &instance.sleep {
+            Some(sleep) if sleep.reason == SleepReason::Displaced => Some(sleep.since),
+            _ => self.waiting.since(request),
+        };
+        let waking = Waking {
+            request,
+            class,
+            since: waited.unwrap_or(now),
+            missing_mib: self
+                .commits()
+                .loads()
+                .shortage(worker, Instant::now())
+                .missing_mib,
+        };
+        // It may find room elsewhere now.
+        self.waiting.forget(request);
+        let entry = placement::admit_wake(&self.connection, instance, waking, candidates, now)?;
+        Ok(entry.map(|entry| Displaced {
+            reason: StoreError::unplaced(entry.refusal.clone())
+                .report()
+                .to_string(),
+            entry: Some(entry),
+        }))
+    }
+
+    // Queues a sandbox that finds no room elsewhere either.
+    pub fn await_room(&mut self, displaced: Displaced) {
+        if let Some(entry) = displaced.entry {
+            self.waiting.refused(entry);
+        }
     }
 
     // Whether the project has quota for the sandbox to run.
@@ -409,9 +468,19 @@ impl ControllerStore {
             return Ok(());
         }
 
+        self.send_to_sleep(instance, SleepReason::Idle, now)
+    }
+
+    // Puts a sandbox to sleep that didn't ask for it.
+    pub(crate) fn send_to_sleep(
+        &mut self,
+        instance: &Instance,
+        reason: SleepReason,
+        now: UnixMillis,
+    ) -> Result<()> {
         let request = RequestId::internal();
-        if let Err(error) = self.sleep_instance(instance.id, request, SleepReason::Idle, now) {
-            loads.touch(instance.attempt, now);
+        if let Err(error) = self.sleep_instance(instance.id, request, reason, now) {
+            self.commits().loads().touch(instance.attempt, now);
             // One that only has to wait for something else isn't failing.
             if !error.is_busy() {
                 self.explain_sleep(instance.id, Some(error.report().to_string()), now)?;
@@ -440,12 +509,10 @@ impl ControllerStore {
 
         match &record.state {
             State::Deleted => self.end_sleep(instance.id, None, now),
-            State::Failed { busy: true, .. } => {
-                let commits = self.commits();
-                commits.loads().touch(instance.attempt, now);
-                self.end_sleep(instance.id, None, now)
+            State::Failed { error, busy, .. } => {
+                self.commits().loads().touch(instance.attempt, now);
+                self.end_sleep(instance.id, (!busy).then(|| error.clone()), now)
             }
-            State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone()), now),
             State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
                 Some(error) if instance.desired == DesiredState::Stopped => {
                     // What the restore left must end before the boot.

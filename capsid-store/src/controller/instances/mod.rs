@@ -174,12 +174,22 @@ impl events::Evented for Instance {
             });
         }
 
+        if let Some(sleep) = &after.sleep
+            && before.is_some_and(|before| before.sleep.is_none())
+        {
+            details.push(Detail::Asleep {
+                reason: sleep.reason,
+            });
+        }
+
         match (
             before.and_then(|before| before.stalled_since),
             after.stalled_since,
         ) {
             (None, Some(_)) => details.push(Detail::Stalled),
-            (Some(stalled_since), None) => details.push(Detail::Resumed { stalled_since }),
+            (Some(stalled_since), None) if after.sleep.is_none() => {
+                details.push(Detail::Resumed { stalled_since });
+            }
             _ => {}
         }
 
@@ -682,6 +692,14 @@ impl ControllerStore {
             && !settles_any(&self.connection, id, attempt, &observation)?
         {
             return Ok(true);
+        }
+
+        // Its memory is free only now, after a capture that may have taken long.
+        if observation.ended()
+            && instance.asleep()
+            && let Some(sleep) = &mut instance.sleep
+        {
+            sleep.since = now;
         }
 
         instance.desired = desired;

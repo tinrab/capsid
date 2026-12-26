@@ -140,14 +140,14 @@ The guest agent answers the first two of these routes in the sandbox.
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
 
-| Kind       | When                                                                                                                 |
-| ---------- | -------------------------------------------------------------------------------------------------------------------- |
-| `sleeping` | The sandbox is about to be captured, because it falls asleep, is checkpointed, or moves                              |
-| `woke`     | The sandbox resumed after a capture. `slept_ms` is how long it was captured, by the host's clock                     |
-| `forked`   | The sandbox is a fork that started from a checkpoint                                                                 |
-| `resumed`  | A checkpoint was taken, and the sandbox kept running                                                                 |
-| `restored` | The sandbox returned to its [last save](/docs/guides/survive-the-loss-of-a-host). `lost_ms` is how old that save was |
-| `stopping` | Capsid is going to stop the sandbox, for the `reason`, at `deadline_at` at the latest                                |
+| Kind       | When                                                                                                                                                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sleeping` | The sandbox is about to be captured, because it falls asleep, is checkpointed, or moves. `for_memory` is `true` if it sleeps because its worker [ran out of memory](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory) |
+| `woke`     | The sandbox resumed after a capture. `slept_ms` is how long it was captured, by the host's clock                                                                                                                                    |
+| `forked`   | The sandbox is a fork that started from a checkpoint                                                                                                                                                                                |
+| `resumed`  | A checkpoint was taken, and the sandbox kept running                                                                                                                                                                                |
+| `restored` | The sandbox returned to its [last save](/docs/guides/survive-the-loss-of-a-host). `lost_ms` is how old that save was                                                                                                                |
+| `stopping` | Capsid is going to stop the sandbox, for the `reason`, at `deadline_at` at the latest                                                                                                                                               |
 
 The agent keeps the newest 64 events.
 Saves of a sandbox with `--standby always` cause no events.

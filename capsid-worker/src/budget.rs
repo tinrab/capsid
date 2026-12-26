@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use capsid_checkpoint::ledger;
@@ -20,7 +21,10 @@ use capsid_p2p::MemoryReservation;
 use capsid_placement::reservation::{Reservations, Room};
 use tokio::sync::watch;
 
-use crate::grants::{self, Grant};
+use crate::grants::{self, Grant, GrantRoom};
+
+// A worker tries again to start an attempt that found no room within this.
+const REFUSED_TTL: Duration = Duration::from_secs(5);
 
 // Who a reservation belongs to: the worker, for its instances, volumes, and
 // file management, or the controller beside it, for image builds, registry
@@ -43,6 +47,15 @@ struct Shares {
 
     // What the instances that reserved less than their size have now.
     grants: BTreeMap<AttemptId, Grant>,
+
+    // The attempts that found too little memory to start.
+    refused: BTreeMap<AttemptId, Refused>,
+}
+
+struct Refused {
+    needed_mib: u64,
+
+    at: Instant,
 }
 
 impl Shares {
@@ -118,6 +131,7 @@ impl HostBudget {
                 controller: Some(Reservations::default()),
                 peer_network: None,
                 grants: BTreeMap::new(),
+                refused: BTreeMap::new(),
             })),
             uploads: UploadBudget::default(),
             shortage: watch::Sender::default(),
@@ -192,11 +206,10 @@ impl HostBudget {
         Ok(())
     }
 
-    // Lets `review` change the grants, with the memory that all of them may have
-    // beyond what they reserved. Nothing is admitted meanwhile.
+    // Lets `review` change the grants. Nothing is admitted meanwhile.
     pub(crate) fn review_grants(
         &self,
-        review: impl FnOnce(&mut BTreeMap<AttemptId, Grant>, u64),
+        review: impl FnOnce(&StateRoot, &mut BTreeMap<AttemptId, Grant>, GrantRoom) -> Result<()>,
     ) -> Result<()> {
         let mut shares = sync::lock(&self.shares);
         if shares.grants.is_empty() {
@@ -212,6 +225,14 @@ impl HostBudget {
             .map_or(room.memory_mib, |(worker, beside)| {
                 (worker + beside).memory_mib
             });
+        shares
+            .refused
+            .retain(|_, refused| refused.at.elapsed() < REFUSED_TTL);
+        let starting: u64 = shares
+            .refused
+            .values()
+            .map(|refused| refused.needed_mib)
+            .sum();
         let headroom = room.headroom_mib();
         let unpromised = room
             .memory_mib
@@ -220,8 +241,18 @@ impl HostBudget {
         // Others on this host may use what Capsid hasn't promised.
         let taken: u64 = shares.grants.values().map(Grant::taken_mib).sum();
         let unused = taken.saturating_add(room.available_mib.saturating_sub(headroom));
-        review(&mut shares.grants, unpromised.min(unused));
-        self.publish_shortage(grants::shortage(&shares.grants));
+        let shared = unpromised.min(unused);
+        let free = shared.saturating_sub(shares.granted_mib());
+        // Those that run get no more before the others could start.
+        let room = GrantRoom {
+            shared_mib: shared.saturating_sub(starting),
+            relief_mib: headroom,
+        };
+        review(&self.root, &mut shares.grants, room)?;
+        self.publish_shortage(grants::shortage(
+            &shares.grants,
+            starting.saturating_sub(free),
+        ));
         Ok(())
     }
 
@@ -254,27 +285,57 @@ impl HostBudget {
     // Adds `needed` to what `share` holds now, if the host has room for both.
     // The lock keeps the two owners from taking the same room.
     pub fn admit(&self, share: Share, held: Reservations, needed: Reservations) -> Result<()> {
-        self.admit_filled(share, held, needed, None)
+        self.admit_beside(&mut sync::lock(&self.shares), share, held, needed, 0)
     }
 
-    // The same for an attempt that needs some memory at once beyond what it
-    // reserves, which it is granted then.
-    pub(crate) fn admit_filled(
+    // The same for an attempt of the worker, which may need `filled_mib` at once
+    // beyond what it reserves, and is granted that.
+    pub(crate) fn admit_attempt(
         &self,
+        attempt: AttemptId,
+        held: Reservations,
+        needed: Reservations,
+        filled_mib: u64,
+    ) -> Result<()> {
+        let mut shares = sync::lock(&self.shares);
+        let admitted = self.admit_beside(&mut shares, Share::Worker, held, needed, filled_mib);
+        match &admitted {
+            Ok(()) => {
+                shares.refused.remove(&attempt);
+                if filled_mib > 0 {
+                    shares
+                        .grants
+                        .insert(attempt, Grant::starting(needed, filled_mib));
+                }
+            }
+            Err(error) if error.pending() == Some(PendingReason::MemoryCapacity) => {
+                shares.refused.insert(
+                    attempt,
+                    Refused {
+                        needed_mib: needed.memory_mib.saturating_add(filled_mib),
+                        at: Instant::now(),
+                    },
+                );
+            }
+            Err(_) => {}
+        }
+        admitted
+    }
+
+    fn admit_beside(
+        &self,
+        shares: &mut Shares,
         share: Share,
         held: Reservations,
         needed: Reservations,
-        filled: Option<(AttemptId, u64)>,
+        filled_mib: u64,
     ) -> Result<()> {
-        let mut shares = sync::lock(&self.shares);
         let total = shares
             .beside(share)
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?
             + self.uploads.reservations()
             + held;
-        let room = self
-            .room_beside(&shares)?
-            .with_grant(filled.map_or(0, |(_, mib)| mib));
+        let room = self.room_beside(shares)?.with_grant(filled_mib);
         match room.shortage(total + needed, needed) {
             Some(Resource::Disk) => return Err(Error::from(PendingReason::DiskCapacity)),
             Some(_) => return Err(Error::from(PendingReason::MemoryCapacity)),
@@ -287,9 +348,6 @@ impl HostBudget {
         }
 
         *shares.share(share) = Some(held + needed);
-        if let Some((attempt, mib)) = filled {
-            shares.grants.insert(attempt, Grant::starting(needed, mib));
-        }
         Ok(())
     }
 

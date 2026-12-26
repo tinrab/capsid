@@ -10,9 +10,9 @@ pub enum Action {
     Prepare {
         checkpoint: CheckpointId,
 
-        // Whether the guest's programs are told. They aren't of a save, which
+        // What the guest's programs are told. They hear nothing of a save, which
         // would otherwise fill the events they read.
-        announced: bool,
+        notice: Option<Notice>,
 
         // Whether what the programs wrote reaches the disks, for a guest that
         // may boot from them instead of its memory.
@@ -54,6 +54,16 @@ pub enum Action {
 
         captured: bool,
     },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Notice {
+        Plain = "plain",
+        // The sandbox makes room for others, since its host is short of memory.
+        ForMemory = "for_memory",
+    }
 }
 
 named_enum! {

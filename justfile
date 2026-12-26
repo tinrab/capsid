@@ -164,7 +164,7 @@ test-durables *args:
 test-sleep *args:
     {{ python }} scripts/test_sleep.py "$@"
 
-# Run more sandboxes than a host has memory for: grants beyond what they reserve, stalls, and what they leave alone.
+# Run more sandboxes than a host has memory for: idle ones sleep for others, busy ones take turns, and with `--cluster` one moves to another worker.
 [positional-arguments]
 test-overcommit *args:
     {{ python }} scripts/test_overcommit.py "$@"

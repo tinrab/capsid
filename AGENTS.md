@@ -143,7 +143,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Storage and errors
 
 - `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
-- `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, the instances a preemption would stop, and the worker to keep free for what waited long.
+- `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, the instances a preemption would stop, in `relief` the sandboxes that sleep so that others get memory, and the worker to keep free for what waited long.
 - `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report, with when each sandbox that may sleep was last busy and when each worker last had the current table.
   Its `succession` module makes the authority of a new era from a snapshot or from the database of a controller that survived, and `fence` keeps the controllers of an earlier era out.
 - `capsid-image-catalog`: the image, pull, and prune databases.
@@ -156,6 +156,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `faults` module keeps the faults a project injects: it marks an instance's for its worker, gives workers the partitions and delays of private calls and the faults of ledger replicas in their routes, moves a ledger for `ledger-move`, and ends each at its time.
   Its `sleep` module puts a sandbox idle for its `sleep_after_ms` to sleep in an in-place checkpoint, wakes it with one restore however many calls ask, and ends the sleep once the restore settles; `sleep::standby` keeps the copies of it on a second worker.
+  Its `pressure` module finds the sandboxes that make room on workers that promised their memory more than once.
   Its `saves` module takes the saves of sandboxes with `standby = "always"`, names the attempts whose leases a heartbeat renews, and in `takeover` hands a sandbox whose worker is gone to the one that has its save.
   Its `relocations` module hands an instance to another worker under its own ID, with the copies of its volumes from `volumes::spares`, and `dispatch::departures` keeps what the worker it left still has to remove.
   Its `ledgers::keys` keeps each ledger's data key, sealed by its project's key, which the leader gives only to the workers that keep its replicas.
@@ -214,14 +215,14 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### The worker
 
-- `capsid-worker`: admission against the host's capacity, launch through VM supervisors, reconciliation, the instance feed, file management, and in `sleeping_ports` the published ports of sandboxes that sleep, also of those that moved here asleep, whose connections it holds until they wake.
+- `capsid-worker`: admission against the host's capacity, in `grants` the memory that sandboxes get beyond their reserve, launch through VM supervisors, reconciliation, the instance feed, file management, and in `sleeping_ports` the published ports of sandboxes that sleep, also of those that moved here asleep, whose connections it holds until they wake.
 
 ### Controllers
 
 - `capsid-controller`: the control actor's request framework: `Core`, the `Context` it lends to requests with the instance helpers the domains share, `Channel`, `ExecutionHandle`, and the waiters for pool claims, with no domain logic.
 - `capsid-recovery`: state directory checks after a restart and the inventory a lost worker left behind.
 - `capsid-job`: jobs, job groups, and `capsid run` requests.
-- `capsid-relocation`: checkpoint capture, automatic restarts, the steps of sandbox moves, in `wake` the wakes of sleeping sandboxes, on another worker if their own can't run them, in `standby` the choice of the worker that keeps a sleeper's standby, and in `saves` the sweep that saves running sandboxes and takes them over.
+- `capsid-relocation`: checkpoint capture, automatic restarts, the steps of sandbox moves, in `wake` the wakes of sleeping sandboxes, on another worker if their own can't run them, in `standby` the choice of the worker that keeps a sleeper's standby, in `saves` the sweep that saves running sandboxes and takes them over, and in `pressure` the sleeps and moves that make room on a worker short of memory, with the wakes that follow.
 - `capsid-workload`: workloads, sandbox pools, and deployed functions: revisions, rolling updates, autoscaling, the sandboxes that take calls, service publication, and in `wake` the sleeping sandboxes that callers wait for.
 - `capsid-workspace-host`: the host side of shared workspaces: storage, mounts, data streams, and their gateway.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, uses of KMS keys, certificates of project authorities, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, with the `Holders` trait in `blobs` through which writes and reads reach the workers that hold a blob under the leader's voucher, and the gateway each worker runs.

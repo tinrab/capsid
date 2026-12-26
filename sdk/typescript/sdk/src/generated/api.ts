@@ -556,6 +556,9 @@ export type Detail = {
   kind: "restored";
   taken_at: number;
 } | {
+  kind: "asleep";
+  reason: SleepReason;
+} | {
   kind: "stalled";
 } | {
   kind: "resumed";
@@ -1373,6 +1376,7 @@ export type Lifecycle = {
 
 export type LifecycleEvent = {
   sequence: number;
+  for_memory: boolean;
   kind: "sleeping";
 } | {
   sequence: number;
@@ -1818,7 +1822,7 @@ export type PublicationTarget = {
 
 export type PullPolicy = "missing" | "never";
 
-export type Purpose = "kept" | "sleep" | "idle" | "move" | "save";
+export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "save";
 
 export type PutFinalizerRequest = {
   held: boolean;
@@ -2463,7 +2467,7 @@ export type SleepCopy = {
   whole_since?: number | null;
 };
 
-export type SleepReason = "idle" | "requested" | "moving";
+export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving";
 
 export type SnapshotObject = {
   bucket: string;

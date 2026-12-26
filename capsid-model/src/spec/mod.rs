@@ -853,6 +853,12 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    // Whether it may fall asleep on its own: when nobody uses it, or when its
+    // worker runs out of memory.
+    pub fn may_sleep(&self) -> bool {
+        self.sleep_after_ms.is_some() || self.resources.memory_reserve_mib.is_some()
+    }
+
     // The volumes it mounts, in the order of its mounts.
     pub fn volumes(&self) -> impl Iterator<Item = VolumeId> {
         self.mounts.iter().map(|mount| mount.volume)

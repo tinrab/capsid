@@ -437,7 +437,7 @@ fn prepare(
         &Channel::in_directory(vm),
         Action::Prepare {
             checkpoint: intent.id,
-            announced: intent.purpose != Purpose::Save,
+            notice: intent.purpose.notice(),
             flush: intent.purpose.in_place(),
             drop_cache,
         },

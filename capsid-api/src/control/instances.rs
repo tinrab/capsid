@@ -15,7 +15,7 @@ use capsid_model::{
     OperationKind, RequestId, SleepReason, Valid,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
-    placement::Pending,
+    placement::{Class, Pending},
     run::{RunIntent, RunResponse},
 };
 use capsid_placement::node::Capability;
@@ -302,7 +302,7 @@ impl Request for Wake {
             return Ok(instance);
         }
 
-        wake(&mut context, instance.id)?;
+        wake(&mut context, instance.id, Class::Urgent)?;
         Ok(context.store.find_instance(instance.id)?)
     }
 }
@@ -443,7 +443,7 @@ pub(crate) fn start(
     }
 
     if instance.sleep.is_some() {
-        match wake(context, instance.id)? {
+        match wake(context, instance.id, Class::Urgent)? {
             Woken::Waking(Some(operation)) => return Ok(StartReply::Accepted { operation }),
             Woken::Waking(None) => {
                 return Ok(StartReply::Waiting {

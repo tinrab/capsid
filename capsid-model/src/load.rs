@@ -108,7 +108,7 @@ pub struct Usage {
 }
 
 // What the sandboxes on a worker lack that reserved less memory than their
-// size.
+// size, and those that wait there to start.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shortage {

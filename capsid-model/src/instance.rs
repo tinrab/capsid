@@ -244,8 +244,20 @@ named_enum! {
     pub enum SleepReason {
         Idle = "idle",
         Requested = "requested",
+        // It made room on a worker that was short of memory while nobody used
+        // it.
+        Pressure = "pressure",
+        // The same while it was busy, so the leader wakes it once there is room.
+        Displaced = "displaced",
         // It sleeps only while a move takes it to another worker.
         Moving = "moving",
+    }
+}
+
+impl SleepReason {
+    // Whether its worker needed the memory.
+    pub fn for_memory(self) -> bool {
+        matches!(self, Self::Pressure | Self::Displaced)
     }
 }
 
@@ -458,7 +470,7 @@ impl Instance {
                 self.observed,
                 ObservedState::Pending { .. } | ObservedState::Running { .. }
             );
-        self.sleep.is_some() || self.spec.sleep_after_ms.is_some() && starting
+        self.sleep.is_some() || self.spec.may_sleep() && starting
     }
 
     pub fn is_running(&self) -> bool {

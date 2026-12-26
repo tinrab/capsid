@@ -17,6 +17,7 @@ use capsid_host::{BootTime, StateRoot, boot_time};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, NodeId, RequestId, SleepReason, Valid, VolumeMount,
     failure::GRACE_MS,
+    placement::Class,
     relocation::{MoveRequest, State},
     standby::STANDBY_AFTER_MS,
     time::UnixMillis,
@@ -252,7 +253,7 @@ impl World {
 
     fn wake(&mut self, id: InstanceId) -> Result<Instance> {
         self.heartbeat()?;
-        wake(&mut self.context()?, id)?;
+        wake(&mut self.context()?, id, Class::Urgent)?;
         self.find(id)
     }
 

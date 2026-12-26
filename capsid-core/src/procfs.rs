@@ -15,6 +15,7 @@ use rustix::{
 use uuid::Uuid;
 
 use crate::{
+    IgnoreNotFound as _,
     error::{Category, Failure},
     units::{KIB, MIB, SECOND_MS},
 };
@@ -185,6 +186,9 @@ pub struct GroupMemory {
     // Files that no process has mapped and that are on the disk as they are.
     droppable_bytes: u64,
 
+    // Written to the host's swap alone.
+    pub swapped_bytes: u64,
+
     // How often the group was slowed for being over its soft limit.
     pub slowed: u64,
 }
@@ -203,6 +207,12 @@ pub fn cgroup_memory(group: &Path) -> io::Result<GroupMemory> {
     let bytes = |field| statistic(&stat, field, NAME);
     // Shared memory counts as files, and as mapped ones.
     let mapped = bytes("file_mapped")?.max(bytes("shmem")?);
+    // A kernel without swap has no such file.
+    let swapped_bytes: u64 = fs::read_to_string(group.join("memory.swap.current"))
+        .ignore_not_found()?
+        .map(|text| number(text.trim(), NAME))
+        .transpose()?
+        .unwrap_or_default();
     Ok(GroupMemory {
         held_bytes: number(
             fs::read_to_string(group.join("memory.current"))?.trim(),
@@ -212,6 +222,7 @@ pub fn cgroup_memory(group: &Path) -> io::Result<GroupMemory> {
             .saturating_sub(mapped)
             .saturating_sub(bytes("file_dirty")?)
             .saturating_sub(bytes("file_writeback")?),
+        swapped_bytes: swapped_bytes.saturating_sub(bytes("swapcached")?),
         slowed: statistic(&events, "high", NAME)?,
     })
 }

@@ -5,7 +5,7 @@ use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
     boot::Platform,
-    checkpoint::{Action, Phase, Status},
+    checkpoint::{Action, Notice, Phase, Status},
     guest::LifecycleEventKind,
 };
 use rustix::{
@@ -23,6 +23,8 @@ use crate::{
 const URANDOM: &str = "/dev/urandom";
 
 const DROP_CACHES: &str = "/proc/sys/vm/drop_caches";
+
+const COMPACT_MEMORY: &str = "/proc/sys/vm/compact_memory";
 
 const PAGES_AND_INODES: &str = "3";
 
@@ -55,18 +57,18 @@ impl Agent {
             }
             Action::Prepare {
                 checkpoint,
-                announced,
+                notice,
                 flush,
-                drop_cache,
+                drop_cache: drops_cache,
             } => {
                 self.check_envelope(envelope)?;
-                let mut status = self.prepare_checkpoint(checkpoint, announced)?;
-                if flush || drop_cache {
+                let mut status = self.prepare_checkpoint(checkpoint, notice)?;
+                if flush || drops_cache {
                     sync();
                 }
 
-                if drop_cache {
-                    fs::write(DROP_CACHES, PAGES_AND_INODES)?;
+                if drops_cache {
+                    drop_cache()?;
                     status.free_mib = Some(procfs::meminfo()?.free_mib);
                 }
                 Ok(status)
@@ -158,9 +160,13 @@ impl Agent {
         Ok(status)
     }
 
-    fn prepare_checkpoint(&mut self, checkpoint: CheckpointId, announced: bool) -> Result<Status> {
+    fn prepare_checkpoint(
+        &mut self,
+        checkpoint: CheckpointId,
+        notice: Option<Notice>,
+    ) -> Result<Status> {
         if self.checkpoint.is_none() {
-            self.begin_checkpoint(checkpoint, announced)?;
+            self.begin_checkpoint(checkpoint, notice)?;
         }
 
         let barrier = self
@@ -190,7 +196,7 @@ impl Agent {
         Ok(barrier.status().clone())
     }
 
-    fn begin_checkpoint(&mut self, checkpoint: CheckpointId, announced: bool) -> Result<()> {
+    fn begin_checkpoint(&mut self, checkpoint: CheckpointId, notice: Option<Notice>) -> Result<()> {
         if self
             .checkpoint_receipt
             .as_ref()
@@ -213,10 +219,10 @@ impl Agent {
             checkpoint,
             self.attempt,
             before_launch,
-            announced,
+            notice.is_some(),
         ));
-        if announced && !before_launch {
-            self.wakefulness.notify_sleeping();
+        if let Some(notice) = notice.filter(|_| !before_launch) {
+            self.wakefulness.notify_sleeping(notice);
         }
         Ok(())
     }
@@ -249,6 +255,18 @@ impl Agent {
         self.checkpoint_receipt = Some(status.clone());
         Ok(status)
     }
+}
+
+// Only what is on the disk already goes.
+fn drop_cache() -> Result<()> {
+    Ok(fs::write(DROP_CACHES, PAGES_AND_INODES)?)
+}
+
+// Gives the page cache's memory back to the host. The balloon reports only
+// whole blocks of 2 MiB, and the cache is scattered over many.
+pub(crate) fn return_cache() -> Result<()> {
+    drop_cache()?;
+    Ok(fs::write(COMPACT_MEMORY, "1")?)
 }
 
 fn set_realtime(realtime_ns: u64) -> Result<()> {

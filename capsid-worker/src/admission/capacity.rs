@@ -226,14 +226,14 @@ impl Worker {
             Some(source) if self.budget.overcommits() => self.filled_mib(instance, source)?,
             _ => 0,
         };
-        self.budget.admit_filled(
-            Share::Worker,
+        self.budget.admit_attempt(
+            instance.attempt,
             self.holding(reserved)?,
             Reservations {
                 disk_bytes: mib(disk_mib),
                 ..reserved_memory(&instance.spec)?
             },
-            (filled > 0).then_some((instance.attempt, filled)),
+            filled,
         )
     }
 

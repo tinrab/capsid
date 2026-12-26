@@ -33,7 +33,7 @@ A development environment takes the fields in the `[dev]` table of its [`capsid.
 
 **Rules**
 
-- Without `sleep_after_ms`, a sandbox sleeps only when `capsid sleep` asks for it.
+- Without `sleep_after_ms`, a sandbox sleeps only when `capsid sleep` asks for it, or when it reserves less memory than its size and its worker [runs out](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory).
 - `standby = "asleep"` copies the sandbox while it sleeps.
   `always` does too, and also saves it while it runs.
 - `standby_every_ms` needs `standby = "always"`.
@@ -195,7 +195,7 @@ A second worker keeps the newest one, with the same requirements as above.
 | ------------------------------- | --------------------------------------------------------------------------------- |
 | `sleep.checkpoint`              | The checkpoint that holds its memory                                              |
 | `sleep.since`                   | When it fell asleep, in milliseconds since the Unix epoch                         |
-| `sleep.reason`                  | `idle`, `requested` by `capsid sleep`, or `moving` to another worker              |
+| `sleep.reason`                  | One of the [reasons](#reasons) below                                              |
 | `sleep.standby.node`            | The worker that keeps the copy                                                    |
 | `sleep.standby.volumes`         | The copies of its volumes there                                                   |
 | `sleep.standby.whole_since`     | Since when all of the copy is there. It's used only from then on                  |
@@ -208,6 +208,17 @@ A second worker keeps the newest one, with the same requirements as above.
 | `saves.resuming`                | `true` while it's put back to `latest`                                            |
 | `saves.restored`                | The checkpoint it last continued from                                             |
 
+### Reasons
+
+| `sleep.reason` | Why it sleeps                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `idle`         | Nobody used it for `sleep_after_ms`                                                                         |
+| `requested`    | `capsid sleep` asked for it                                                                                 |
+| `moving`       | It moves to another worker                                                                                  |
+| `pressure`     | It was idle, and others needed its [memory](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory) |
+| `displaced`    | It was busy, and others needed its memory. It wakes automatically once there is room                        |
+
+`capsid events` has an entry with the reason when a sandbox begins to fall asleep.
 `capsid moves` lists a sandbox that continued on its second worker, with `save` and its age under `RESTORED FROM`.
 A program in the sandbox gets [events](/docs/reference/guest-api#sleep-and-wake) when it wakes and when it returned to a save.
 
