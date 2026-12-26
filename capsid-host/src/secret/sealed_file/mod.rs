@@ -142,8 +142,8 @@ pub fn seal_file(
         source,
         target,
         layout,
-        earlier: &entries,
-        unchanged,
+        entries: &entries,
+        earlier,
         next: AtomicU64::new(0),
     };
     let changed = thread::scope(|scope| {
@@ -185,9 +185,9 @@ struct Sealing<'a> {
     layout: Layout,
 
     // What the slots of `target` hold.
-    earlier: &'a [Entry],
+    entries: &'a [Entry],
 
-    unchanged: Option<&'a Block>,
+    earlier: Option<Earlier<'a>>,
 
     next: AtomicU64,
 }
@@ -222,10 +222,10 @@ impl Sealing<'_> {
         sealer: &mut PieceSealer<'_>,
         plain: &mut [u8],
     ) -> Result<Option<Entry>> {
-        let earlier = &self.earlier[to_usize(index, "sealed piece")?];
+        let earlier = &self.entries[to_usize(index, "sealed piece")?];
         let plain = &mut plain[..to_usize(self.layout.piece_bytes(index), "sealed piece")?];
         let holds_data = self.read(index, plain)?;
-        if holds_data && !self.complete(index, earlier, plain)? {
+        if holds_data && !self.complete(index, plain)? {
             return Ok(None);
         }
 
@@ -266,10 +266,15 @@ impl Sealing<'_> {
         Ok(true)
     }
 
-    // Puts the blocks that the source leaves out into `plain`, from the slot that
-    // still holds the earlier piece. Returns whether there are others.
-    fn complete(&self, index: u64, earlier: &Entry, plain: &mut [u8]) -> Result<bool> {
-        let Some(unchanged) = self.unchanged else {
+    // Puts the blocks that the source leaves out into `plain`, from the earlier
+    // file. Returns whether there are others.
+    fn complete(&self, index: u64, plain: &mut [u8]) -> Result<bool> {
+        let Some(Earlier {
+            header,
+            file,
+            unchanged: Some(unchanged),
+        }) = self.earlier
+        else {
             return Ok(true);
         };
         let (blocks, _) = plain.as_chunks::<BLOCK_LEN>();
@@ -282,8 +287,9 @@ impl Sealing<'_> {
             return Ok(false);
         }
 
-        let opened = if earlier.holds_data() {
-            open_slot(self.key, self.target, self.layout, index, earlier)?
+        let entry = &header.entries[to_usize(index, "sealed piece")?];
+        let opened = if entry.holds_data() {
+            open_slot(&header.key, file, header.layout, index, entry)?
         } else {
             Zeroizing::new(vec![0; plain.len()])
         };

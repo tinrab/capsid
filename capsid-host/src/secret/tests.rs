@@ -10,6 +10,7 @@ use capsid_core::testing;
 use tempfile::TempDir;
 
 use super::*;
+use crate::files::create_private;
 
 fn authority(id: u128) -> AuthorityEpoch {
     AuthorityEpoch::from_uuid(Uuid::from_u128(id))
@@ -192,7 +193,7 @@ fn scratch_file(path: &Path) -> io::Result<File> {
 fn sealed_copy(source: &File, earlier: Option<Earlier<'_>>) -> Result<(TempDir, PathBuf)> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("sealed");
-    let target = scratch_file(&path)?;
+    let target = create_private(&path)?;
     seal_file(&key()?, file_binding(), source, &target, earlier)?;
     Ok((directory, path))
 }

@@ -65,6 +65,7 @@ class Saved:
         self.name = name
         self.id = self.inspect()["id"]
         self.identity = self.identify()
+        self.failures = set()
 
     def inspect(self):
         return self.session.json("inspect", self.name)
@@ -102,7 +103,10 @@ class Saved:
 
         def taken():
             record = self.inspect()
-            latest = record.get("saves", {}).get("latest")
+            saves = record.get("saves", {})
+            if "error" in saves:
+                self.failures.add(saves["error"])
+            latest = saves.get("latest")
             if not latest or latest["node"] == record["worker"]:
                 return None
             return latest if latest["taken_at"] > (after or 0) else None
@@ -174,6 +178,8 @@ def killed(report, session, workers, counter):
     before = counter.count()
     # A save on its way to the standby may have been taken before that count.
     save = counter.save(time.time() * 1000)
+    report["save_failures"] = sorted(counter.failures)
+    report.check("a save of only what changed succeeds", not counter.failures)
     session.wait(
         lambda: counter.count() > before + 100, 60, 0.2, description="counting on"
     )
