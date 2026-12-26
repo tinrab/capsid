@@ -63,6 +63,11 @@ impl Shares {
         self.grants.values().map(Grant::beyond_mib).sum()
     }
 
+    // What everything on this host holds, but for uploads.
+    fn reserved(&self) -> Option<Reservations> {
+        Some(self.worker? + self.beside(Share::Worker)?)
+    }
+
     fn share(&mut self, share: Share) -> &mut Option<Reservations> {
         match share {
             Share::Worker => &mut self.worker,
@@ -183,10 +188,6 @@ impl HostBudget {
         shares.grants.get(&attempt).map(|grant| grant.granted_mib)
     }
 
-    pub fn grants(&self) -> BTreeMap<AttemptId, Grant> {
-        sync::lock(&self.shares).grants.clone()
-    }
-
     // Keeps the grants of `bursting` alone. `found` makes one for an attempt
     // that has none yet.
     pub(crate) fn track_grants(
@@ -220,11 +221,8 @@ impl HostBudget {
         let room = self.room_beside(&shares)?;
         // While what is reserved can't be read, nobody gets more.
         let reserved = shares
-            .worker
-            .zip(shares.beside(Share::Worker))
-            .map_or(room.memory_mib, |(worker, beside)| {
-                (worker + beside).memory_mib
-            });
+            .reserved()
+            .map_or(room.memory_mib, |reserved| reserved.memory_mib);
         shares
             .refused
             .retain(|_, refused| refused.at.elapsed() < REFUSED_TTL);
@@ -243,12 +241,15 @@ impl HostBudget {
         let unused = taken.saturating_add(room.available_mib.saturating_sub(headroom));
         let shared = unpromised.min(unused);
         let free = shared.saturating_sub(shares.granted_mib());
-        // Those that run get no more before the others could start.
-        let room = GrantRoom {
-            shared_mib: shared.saturating_sub(starting),
-            relief_mib: headroom,
-        };
-        review(&self.root, &mut shares.grants, room)?;
+        review(
+            &self.root,
+            &mut shares.grants,
+            GrantRoom {
+                // Those that run get no more before the others could start.
+                shared_mib: shared.saturating_sub(starting),
+                relief_mib: headroom,
+            },
+        )?;
         self.publish_shortage(grants::shortage(
             &shares.grants,
             starting.saturating_sub(free),
@@ -271,10 +272,8 @@ impl HostBudget {
 
     // The memory that everything on this host reserves.
     pub(crate) fn reserved_mib(&self) -> u64 {
-        let shares = sync::lock(&self.shares);
-        let worker = shares.worker.unwrap_or_default();
-        let beside = shares.beside(Share::Worker).unwrap_or_default();
-        (worker + beside).memory_mib
+        let reserved = sync::lock(&self.shares).reserved();
+        reserved.unwrap_or_default().memory_mib
     }
 
     // What everything on this host but `share` holds.

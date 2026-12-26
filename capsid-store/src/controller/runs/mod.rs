@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, mem};
+use std::mem;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -628,7 +628,6 @@ impl Creator {
             project,
             request,
             spec: &spec,
-            allowed: BTreeSet::new(),
             queued,
         };
         let choice = match place(connection, queue, incoming, placement, now)? {
@@ -820,7 +819,7 @@ fn record_creation(
 fn place(
     connection: &Connection,
     queue: &Queue,
-    mut incoming: Incoming<'_>,
+    incoming: Incoming<'_>,
     placement: Placement<'_>,
     now: UnixMillis,
 ) -> Result<Placed> {
@@ -830,12 +829,12 @@ fn place(
         (None, Some(node)) => Choice { node, gpu: None },
         (candidates, _) => {
             let candidates = candidates.unwrap_or_default();
-            incoming.allowed = policy::placement(connection, incoming.project, candidates, target)?
+            let allowed = policy::placement(connection, incoming.project, candidates, target)?
                 .into_iter()
                 .map(|candidate| candidate.node)
                 .filter(|node| target.is_none_or(|target| *node == target))
                 .collect();
-            match placement::select(connection, queue, incoming, candidates, now)? {
+            match placement::select(connection, queue, incoming, allowed, candidates, now)? {
                 Placed::Worker(choice) => choice,
                 Placed::Refused(mut refused) => {
                     // A worker named outright is not one to make room on.

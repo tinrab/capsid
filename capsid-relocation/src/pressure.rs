@@ -17,10 +17,10 @@ const REST_MS: u64 = 30 * SECOND_MS;
 // it, and wakes who had to leave once there is some.
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     let candidates = placement_candidates(context.root, context.store)?;
-    let yielding = context
+    let leaving = context
         .store
         .yielding(&candidates, context.wall, context.now)?;
-    for yielding in yielding {
+    for yielding in leaving {
         let made = make_room(context, &yielding);
         context
             .failures

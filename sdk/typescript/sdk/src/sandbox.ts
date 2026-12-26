@@ -510,16 +510,16 @@ export class Checkpoint {
   private async forkGradually(names: string[]): Promise<Sandbox[]> {
     const requestId = randomUUID();
     const started: Creation[] = [];
-    let waiting = names;
+    const waiting = [...names];
     while (waiting.length > 0) {
       const refused: string[] = [];
-      for (const name of waiting.slice()) {
-        if (refused.length === FORKS_IN_LINE) {
+      while (refused.length < FORKS_IN_LINE) {
+        const name = waiting.shift();
+        if (name === undefined) {
           break;
         }
         try {
           started.push(...(await this.request([name], requestId, true)));
-          waiting = waiting.filter((other) => other !== name);
         } catch (error) {
           if (!(error instanceof Busy)) {
             throw error;
@@ -527,6 +527,7 @@ export class Checkpoint {
           refused.push(name);
         }
       }
+      waiting.unshift(...refused);
       if (waiting.length > 0) {
         await sleep(FORK_INTERVAL);
       }

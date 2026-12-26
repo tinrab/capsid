@@ -239,10 +239,12 @@ pub(crate) fn leave_for_room(context: &mut Context<'_>, instance: &Instance) -> 
     let placed = context
         .store
         .place_relocation(instance, None, true, &candidates, context.wall);
-    match placed {
-        Ok(_) => {}
-        Err(error) if error.is_infrastructure() => return Err(error.into()),
-        Err(_) => return Ok(false),
+    if let Err(error) = placed {
+        return if error.is_infrastructure() {
+            Err(error.into())
+        } else {
+            Ok(false)
+        };
     }
 
     let record = context.store.create_relocation(instance.id, None)?;

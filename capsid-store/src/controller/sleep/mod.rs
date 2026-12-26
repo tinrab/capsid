@@ -121,24 +121,22 @@ impl ControllerStore {
             )));
         }
 
-        if reason != SleepReason::Moving {
-            if relocations::under_way(&tx, id)?.is_some() {
-                return Err(StoreError::busy(format!(
-                    "sandbox {} is moving to another worker",
-                    instance.spec.name
-                )));
-            }
+        if reason != SleepReason::Moving && relocations::under_way(&tx, id)?.is_some() {
+            return Err(StoreError::busy(format!(
+                "sandbox {} is moving to another worker",
+                instance.spec.name
+            )));
+        }
 
-            // One that has to sleep for others can't choose to do without the
-            // checkpoint.
-            if !reason.for_memory() {
-                quota::admit(
-                    &tx,
-                    self.home,
-                    instance.project,
-                    &quota::capture_estimate(&instance.spec, &[]),
-                )?;
-            }
+        // A move's checkpoint is gone once it has landed, and one that has to
+        // sleep for others can't choose to do without.
+        if matches!(reason, SleepReason::Idle | SleepReason::Requested) {
+            quota::admit(
+                &tx,
+                self.home,
+                instance.project,
+                &quota::capture_estimate(&instance.spec, &[]),
+            )?;
         }
 
         let record = checkpoints::insert(

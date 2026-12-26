@@ -68,6 +68,9 @@ struct Leaving {
 
     freed_mib: u64,
 
+    // What of that it had beyond its reserve.
+    granted_mib: u64,
+
     // Its worker may not have reported yet that the memory is free.
     asleep: bool,
 }
@@ -84,6 +87,9 @@ struct Reserving {
     givers: BTreeMap<NodeId, Vec<Giver>>,
 
     leaving: BTreeMap<InstanceId, Leaving>,
+
+    // Those of `leaving` that still have to be told.
+    yielding: Vec<Yielding>,
 }
 
 impl Reserving {
@@ -99,15 +105,16 @@ impl Reserving {
             .values()
             .flatten()
             .map(|giver| (giver.id, giver.granted_mib))
-            .chain(self.leaving.iter().filter_map(|(id, leaving)| {
-                let reserved = self.instances.get(id)?.spec.resources.reserved_memory_mib();
-                Some((*id, leaving.freed_mib.saturating_sub(reserved.into())))
-            }))
+            .chain(
+                self.leaving
+                    .iter()
+                    .map(|(id, leaving)| (*id, leaving.granted_mib)),
+            )
             .collect()
     }
 
     // Takes those of `sleepers` that may leave `node` now.
-    fn send(&mut self, node: NodeId, sleepers: Vec<InstanceId>, yielding: &mut Vec<Yielding>) {
+    fn send(&mut self, node: NodeId, sleepers: Vec<InstanceId>) {
         let room = MAX_LEAVING.saturating_sub(self.leaving(node).count());
         let givers = self.givers.entry(node).or_default();
         for id in sleepers.into_iter().take(room) {
@@ -120,17 +127,19 @@ impl Reserving {
                 Leaving {
                     node,
                     freed_mib: giver.freed_mib(),
+                    granted_mib: giver.granted_mib,
                     asleep: false,
                 },
             );
-            yielding.extend(self.instances.get(&id).map(|instance| Yielding {
-                instance: instance.clone(),
-                reason: if giver.idle_since.is_some() {
-                    SleepReason::Pressure
-                } else {
-                    SleepReason::Displaced
-                },
-            }));
+            self.yielding
+                .extend(self.instances.get(&id).map(|instance| Yielding {
+                    instance: instance.clone(),
+                    reason: if giver.idle_since.is_some() {
+                        SleepReason::Pressure
+                    } else {
+                        SleepReason::Displaced
+                    },
+                }));
         }
     }
 }
@@ -198,7 +207,6 @@ impl ControllerStore {
         }
 
         let mut reserving = self.reserving(&shortages, now, instant)?;
-        let mut yielding = Vec::new();
         for (&node, shortage) in &shortages {
             let freed: u64 = reserving
                 .leaving(node)
@@ -210,12 +218,12 @@ impl ControllerStore {
             {
                 let starting = reserving.starting.get(&node).copied();
                 let sleepers = relief::give_way(givers, missing_mib, starting);
-                reserving.send(node, sleepers, &mut yielding);
+                reserving.send(node, sleepers);
             }
         }
 
-        self.make_room(&waiting, &mut reserving, &overcommitted, now, &mut yielding)?;
-        Ok(yielding)
+        self.make_room(&waiting, &mut reserving, &overcommitted, now)?;
+        Ok(reserving.yielding)
     }
 
     fn reserving(
@@ -260,6 +268,7 @@ impl ControllerStore {
                     Leaving {
                         node,
                         freed_mib: reserved_mib + granted_mib,
+                        granted_mib,
                         asleep: instance.observed.ended(),
                     },
                 );
@@ -307,7 +316,6 @@ impl ControllerStore {
         reserving: &mut Reserving,
         overcommitted: &[&Candidate],
         now: UnixMillis,
-        yielding: &mut Vec<Yielding>,
     ) -> Result<()> {
         if waiting.is_empty() || reserving.givers.is_empty() {
             return Ok(());
@@ -334,7 +342,7 @@ impl ControllerStore {
             else {
                 continue;
             };
-            reserving.send(relief.node, relief.sleepers, yielding);
+            reserving.send(relief.node, relief.sleepers);
             // The next one needs room beside it.
             inputs.residents.push(Resident {
                 id: None,

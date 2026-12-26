@@ -27,7 +27,7 @@ capsid top --once
 Compare `MEMORY MIB`, the sizes of all sandboxes, with `MEMORY USED`.
 If they use a third of their sizes at the busiest time, an overcommit of 2 leaves some room for a day with more work.
 
-Forks of one checkpoint share memory, and `MEMORY USED` counts what they share once for each of them, so they use less than it shows.
+Forks of one checkpoint share memory, and `MEMORY USED` divides what they share among them, so the sum is what they take together.
 
 ## Allow the overcommit
 

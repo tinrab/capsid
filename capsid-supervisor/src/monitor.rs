@@ -1,6 +1,5 @@
 use std::{
     fs,
-    io::ErrorKind,
     ops::ControlFlow,
     path::Path,
     thread::{self, JoinHandle},
@@ -426,21 +425,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(())
     }
 
-    // Has the guest drop its page cache when the worker needs the memory; it asks
-    // again if the guest doesn't hear it.
+    // Has the guest drop its page cache when the worker needs the memory, which
+    // asks again if the guest doesn't hear it.
     fn drop_cache(&self, limit: Option<Instant>) -> Result<()> {
         if !matches!(self.observed(), ObservedState::Running { .. }) {
             return Ok(());
         }
 
-        match fs::remove_file(self.attempt.directory.drop_cache()) {
-            Ok(()) => {
-                let _ = self.request(limit, label::DROP_CACHE, GuestAction::DropCache);
-                Ok(())
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+        let asked = fs::remove_file(self.attempt.directory.drop_cache()).ignore_not_found()?;
+        if asked.is_some() {
+            let _ = self.request(limit, label::DROP_CACHE, GuestAction::DropCache);
         }
+        Ok(())
     }
 
     // Tells the guest once of a stop that waits for its answer; a guest that

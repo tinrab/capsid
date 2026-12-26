@@ -87,7 +87,8 @@ class Browser(Sandbox):
         directories here with unpacked Chromium extensions. `record` keeps videos
         of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
         (seconds) idle the browser sleeps until its next use. `page_cache`,
-        `track_changes`, and `memory_reserve_mib` are those of `Sandbox.create`.
+        `track_changes`, and `memory_reserve_mib` are those of `Sandbox.create`,
+        with a reserve of 1024 by default, or all of less.
         """
         cli = cli or Cli.default()
         name = name or f"browser-{uuid.uuid4().hex[:12]}"

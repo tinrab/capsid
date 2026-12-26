@@ -411,10 +411,11 @@ class Sandbox:
         with `track_changes` a checkpoint that it runs on from pauses it for less
         time. On a worker that promises its memory more than once, it has
         `memory_reserve_mib` for sure, and the rest while there is some; it may
-        sleep to make room for others. With `screen`, its image has a VNC server on port 5900, which a
-        route with screens shows. It runs on a worker that has every label of
-        `labels`, or on `node`. `gpu` takes kinds and a number, as in
-        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        sleep to make room for others. With `screen`, its image has a VNC server
+        on port 5900, which a route with screens shows. It runs on a worker that
+        has every label of `labels`, or on `node`. `gpu` takes kinds and a
+        number, as in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default
+        `runtime`.
         `datasets` maps directories to datasets, and `volumes` maps directories
         to the project's volumes by name. On the private `network`, it provides
         the `provide` services and calls the `allow` ones, each as

@@ -254,13 +254,6 @@ named_enum! {
     }
 }
 
-impl SleepReason {
-    // Whether its worker needed the memory.
-    pub fn for_memory(self) -> bool {
-        matches!(self, Self::Pressure | Self::Displaced)
-    }
-}
-
 // A sandbox asleep in an in-place checkpoint, which its next use restores.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

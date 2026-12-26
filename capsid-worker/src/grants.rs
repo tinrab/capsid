@@ -63,24 +63,23 @@ pub(crate) struct GrantRoom {
 
 // The memory of an attempt that reserved less than its size, with what runs
 // beside its guest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Grant {
-    pub reserved_mib: u64,
+pub(crate) struct Grant {
+    reserved_mib: u64,
 
-    pub size_mib: u64,
+    size_mib: u64,
 
-    pub granted_mib: u64,
+    pub(crate) granted_mib: u64,
 
-    pub used_mib: u64,
+    used_mib: u64,
 
     // What the host wrote to its swap for want of room.
     swapped_mib: u64,
 
     // Since when it stands still for want of memory.
-    pub stalled_since: Option<UnixMillis>,
+    stalled_since: Option<UnixMillis>,
 
     // What it would get beyond that if there were room for all.
-    pub missing_mib: u64,
+    missing_mib: u64,
 
     // Whether its unit is there, whose limit can change.
     live: bool,

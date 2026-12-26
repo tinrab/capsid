@@ -62,7 +62,6 @@ pub use crate::{
     admission::reserved_memory,
     budget::{HostBudget, MemoryOptions, Share, UploadAllocation},
     feed::InstanceFeed,
-    grants::Grant,
     launch::validate_image,
     retention::admit_metadata,
     sleeping_ports::Sleepers,
@@ -442,7 +441,6 @@ impl Worker {
             _ => None,
         };
         let worker = Self {
-            _grants: grants,
             private_socket,
             egress,
             budget,
@@ -469,6 +467,7 @@ impl Worker {
             compatibility: OnceLock::new(),
             gpus,
             sleeping_ports: SleepingPorts::default(),
+            _grants: grants,
         };
         worker.publish_reservations()?;
         Ok(worker)

@@ -59,16 +59,16 @@ impl Agent {
                 checkpoint,
                 notice,
                 flush,
-                drop_cache: drops_cache,
+                drop_cache,
             } => {
                 self.check_envelope(envelope)?;
                 let mut status = self.prepare_checkpoint(checkpoint, notice)?;
-                if flush || drops_cache {
+                if flush || drop_cache {
                     sync();
                 }
 
-                if drops_cache {
-                    drop_cache()?;
+                if drop_cache {
+                    drop_caches()?;
                     status.free_mib = Some(procfs::meminfo()?.free_mib);
                 }
                 Ok(status)
@@ -258,14 +258,14 @@ impl Agent {
 }
 
 // Only what is on the disk already goes.
-fn drop_cache() -> Result<()> {
+fn drop_caches() -> Result<()> {
     Ok(fs::write(DROP_CACHES, PAGES_AND_INODES)?)
 }
 
 // Gives the page cache's memory back to the host. The balloon reports only
 // whole blocks of 2 MiB, and the cache is scattered over many.
 pub(crate) fn return_cache() -> Result<()> {
-    drop_cache()?;
+    drop_caches()?;
     Ok(fs::write(COMPACT_MEMORY, "1")?)
 }
 

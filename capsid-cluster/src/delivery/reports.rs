@@ -166,14 +166,11 @@ impl Reports {
     // What sandboxes lack of memory, if the leader should hear of it now.
     fn shortage(&self) -> Option<Shortage> {
         let shortage = self.handles.shortage.borrow().clone();
-        let due = match &self.shortage {
-            Some((sent, at)) => {
-                shortage.stalled != sent.stalled
-                    || (shortage.missing_mib == 0) != (sent.missing_mib == 0)
-                    || shortage != Shortage::default() && at.elapsed() >= SHORTAGE_INTERVAL
-            }
-            None => true,
-        };
+        let due = self.shortage.as_ref().is_none_or(|(sent, at)| {
+            shortage.stalled != sent.stalled
+                || (shortage.missing_mib == 0) != (sent.missing_mib == 0)
+                || shortage != Shortage::default() && at.elapsed() >= SHORTAGE_INTERVAL
+        });
         due.then_some(shortage)
     }
 

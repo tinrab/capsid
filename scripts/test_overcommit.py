@@ -19,9 +19,9 @@ from acceptance_suite import suite
 from cli_session import CliSession, details
 from cluster_fixture import Cluster
 
-MEMORY = ("--memory", "6144MiB", "--memory-overcommit", 4)
-
 MEMORY_MIB = 6144
+
+MEMORY = ("--memory", f"{MEMORY_MIB}MiB", "--memory-overcommit", 4)
 
 SIZE_MIB = 2048
 
@@ -106,10 +106,9 @@ class Sandboxes:
     def asleep(self, name):
         """Why it sleeps, or None."""
         instance = self.inspect(name)
-        stopped = instance["observed"]["kind"] == "stopped"
-        return (
-            instance["sleep"]["reason"] if instance.get("sleep") and stopped else None
-        )
+        if instance.get("sleep") and instance["observed"]["kind"] == "stopped":
+            return instance["sleep"]["reason"]
+        return None
 
     def has(self, name, path):
         """Whether it has a file; one that sleeps or stands still isn't asked."""
@@ -198,12 +197,14 @@ def crowd(report, sandboxes):
     for name in (*working, "full"):
         sandboxes.session.command("stop", name)
     rest = [name for name in CROWD if name not in working]
-    sandboxes.wait(
-        lambda: all(sandboxes.running(name) for name in rest),
-        WAIT_TIMEOUT,
-        "those that slept",
+    report.check(
+        "the others wake once there is room",
+        sandboxes.wait(
+            lambda: all(sandboxes.running(name) for name in rest),
+            WAIT_TIMEOUT,
+            "those that slept",
+        ),
     )
-    report.check("the others wake once there is room", True)
     for name in rest:
         sandboxes.session.command("stop", name)
 
@@ -254,15 +255,19 @@ def turns(report, sandboxes):
         TURNS_TIMEOUT,
         "a turn of each busy sandbox",
     )
-    for name in LARGE:
-        sandboxes.wait(
-            lambda name=name: (
-                sandboxes.has(name, "/root/taken") and sandboxes.sound(name)
-            ),
-            TURNS_TIMEOUT,
-            f"a turn of {name}",
-        )
-    report.check("two that are both busy take turns with their memory whole", True)
+    report.check(
+        "two that are both busy take turns with their memory whole",
+        all(
+            sandboxes.wait(
+                lambda name=name: (
+                    sandboxes.has(name, "/root/taken") and sandboxes.sound(name)
+                ),
+                TURNS_TIMEOUT,
+                f"a turn of {name}",
+            )
+            for name in LARGE
+        ),
+    )
 
 
 def cluster(report, session, image):
