@@ -4,7 +4,7 @@ import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
 import type { RunSpec } from './generated/api.ts';
 import { segment } from './route.ts';
-import { attachment, launch, Sandbox, until } from './sandbox.ts';
+import { attachment, type ForkOptions, launch, Sandbox, until } from './sandbox.ts';
 import { milliseconds } from './time.ts';
 import type { Transport } from './transport.ts';
 
@@ -275,8 +275,8 @@ export class Browser extends Sandbox {
     }
   }
 
-  override async fork(names: string[]): Promise<Browser[]> {
-    const forks = await super.fork(names);
+  override async fork(names: string[], options: ForkOptions = {}): Promise<Browser[]> {
+    const forks = await super.fork(names, options);
     return forks.map((fork) => new Browser(this.transport, fork.name));
   }
 

@@ -28,6 +28,7 @@ export { Call, type CallEnd, CallError, RemoteFunction } from './functions.ts';
 export type * from './generated/api.ts';
 export {
   type CaptureOptions,
+  type ForkOptions,
   Checkpoint,
   type CreateOptions,
   type ExecOptions,

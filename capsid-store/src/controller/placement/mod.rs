@@ -232,6 +232,8 @@ pub(crate) struct Incoming<'a> {
     pub(crate) spec: &'a InstanceSpec,
 
     pub(crate) allowed: BTreeSet<NodeId>,
+
+    pub(crate) queued: bool,
 }
 
 // The worker for a new instance, with room left for what goes
@@ -249,6 +251,7 @@ pub(crate) fn select(
         request,
         spec,
         allowed,
+        queued,
     } = incoming;
     let subject = Subject {
         project,
@@ -270,7 +273,7 @@ pub(crate) fn select(
     }
 
     let purpose = waiting::purpose(connection, request, &spec.name, now)?;
-    let waits = purpose.is_some();
+    let waits = queued || purpose.is_some();
     let mut entry = Waiting {
         request,
         project,
@@ -358,6 +361,7 @@ pub(crate) fn select_worker(
         request,
         spec,
         allowed: candidates.iter().map(|candidate| candidate.node).collect(),
+        queued: false,
     };
     match select(
         connection,

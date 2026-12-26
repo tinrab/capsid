@@ -430,6 +430,11 @@ pub struct ForkRequest {
     // by name or ID; without one, they join the source's as callers only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+
+    // A single fork that finds no room keeps a place in line, and idle
+    // sandboxes may sleep for it, while its request is repeated.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub queued: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

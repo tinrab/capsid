@@ -155,7 +155,7 @@ A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 | `logs({ offset, wait })`                       | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                                                                                                |
 | `follow({ offset })`                           | Yields the main process's output as text, until the process stops                                                                                                                               |
 | `checkpoint({ name, keepRunning, pageCache })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops                                                                          |
-| `fork(names)`                                  | Starts a copy of the running sandbox for each name, and returns them once they're running                                                                                                       |
+| `fork(names, { gradually })`                   | Starts a copy of the running sandbox for each name, and returns them once they're running                                                                                                       |
 | `link(kind, { ttl, embed })`                   | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'`. The `Link` has `url`, `id`, `expiresAt`, and `remove()`, which ends it |
 | `forward(port)`                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                 |
 | `inspect()`                                    | Returns the sandbox's record, an `Instance`                                                                                                                                                     |
@@ -314,14 +314,14 @@ A `Checkpoint` has the memory, processes, and files of a sandbox at one moment.
 Only Firecracker sandboxes have [checkpoints](/docs/concepts/checkpoints).
 `client.checkpoint(id)` returns one by its ID, and `client.checkpoints()` yields the record of each one in the project.
 
-| Name          | Meaning                                                                                                                       |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `id`          | The checkpoint's ID                                                                                                           |
-| `fork(names)` | Starts a sandbox from the checkpoint for each name, and returns them once they're running. If one doesn't start, none is left |
-| `restore()`   | Returns the sandbox that the checkpoint was taken from to it, and runs it from there                                          |
-| `export()`    | Copies the checkpoint to the controllers, so it outlives its worker                                                           |
-| `inspect()`   | Returns the checkpoint's record                                                                                               |
-| `remove()`    | Removes the checkpoint, and returns once it's gone. Sandboxes that started from it keep running                               |
+| Name                         | Meaning                                                                                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                         | The checkpoint's ID                                                                                                                                                                                                                                                |
+| `fork(names, { gradually })` | Starts a sandbox from the checkpoint for each name, and returns them once they're running. If one doesn't start, none is left. With `gradually: true`, those that have room start, the others follow as sandboxes stop or sleep, and if one fails, the others stay |
+| `restore()`                  | Returns the sandbox that the checkpoint was taken from to it, and runs it from there                                                                                                                                                                               |
+| `export()`                   | Copies the checkpoint to the controllers, so it outlives its worker                                                                                                                                                                                                |
+| `inspect()`                  | Returns the checkpoint's record                                                                                                                                                                                                                                    |
+| `remove()`                   | Removes the checkpoint, and returns once it's gone. Sandboxes that started from it keep running                                                                                                                                                                    |
 
 ## Functions
 

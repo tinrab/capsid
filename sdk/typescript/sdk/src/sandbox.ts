@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  Busy,
   Conflict,
   failure,
   Internal,
@@ -45,6 +46,12 @@ const START_TIMEOUT = 300;
 const STOP_TIMEOUT = 60;
 
 const CHECKPOINT_TIMEOUT = 300;
+
+// How many forks that found no room ask for it, and how often: the daemon
+// forgets a fork's place in line once it isn't asked for anymore.
+const FORKS_IN_LINE = 4;
+
+const FORK_INTERVAL = 1;
 
 const POLL_INTERVAL = 0.2;
 
@@ -447,6 +454,12 @@ export class Link {
   }
 }
 
+export interface ForkOptions {
+  // Starts the forks that have room, and the others as sandboxes stop or sleep;
+  // when one fails, the others stay.
+  gradually?: boolean;
+}
+
 // A checkpoint of a sandbox, to fork new sandboxes from or restore it to.
 export class Checkpoint {
   private readonly transport: Transport;
@@ -466,11 +479,13 @@ export class Checkpoint {
     return this.transport.call('GET', this.route());
   }
 
-  // New sandboxes from the checkpoint, running once this returns.
-  async fork(names: string[]): Promise<Sandbox[]> {
-    const created = await this.transport.call<Creation[]>('POST', this.route('/fork'), {
-      body: { request_id: randomUUID(), names },
-    });
+  // New sandboxes from the checkpoint. All of them run once this returns, or
+  // none is left, unless they start `gradually`.
+  async fork(names: string[], options: ForkOptions = {}): Promise<Sandbox[]> {
+    if (options.gradually) {
+      return this.forkGradually(names);
+    }
+    const created = await this.request(names, randomUUID());
     const sandboxes = created.map((creation) => new Sandbox(this.transport, creation.instance.id));
     try {
       for (const creation of created) {
@@ -484,6 +499,48 @@ export class Checkpoint {
       throw error;
     }
     return sandboxes;
+  }
+
+  private request(names: string[], requestId: string, queued = false): Promise<Creation[]> {
+    return this.transport.call('POST', this.route('/fork'), {
+      body: { request_id: requestId, names, queued },
+    });
+  }
+
+  private async forkGradually(names: string[]): Promise<Sandbox[]> {
+    const requestId = randomUUID();
+    const started: Creation[] = [];
+    let waiting = names;
+    while (waiting.length > 0) {
+      const refused: string[] = [];
+      for (const name of waiting.slice()) {
+        if (refused.length === FORKS_IN_LINE) {
+          break;
+        }
+        try {
+          started.push(...(await this.request([name], requestId, true)));
+          waiting = waiting.filter((other) => other !== name);
+        } catch (error) {
+          if (!(error instanceof Busy)) {
+            throw error;
+          }
+          refused.push(name);
+        }
+      }
+      if (waiting.length > 0) {
+        await sleep(FORK_INTERVAL);
+      }
+    }
+    // Every one of them settles before the first failure is thrown.
+    const settled = await Promise.allSettled(
+      started.map(({ operation }) => waitOperation(this.transport, operation.id, START_TIMEOUT)),
+    );
+    for (const outcome of settled) {
+      if (outcome.status === 'rejected') {
+        throw outcome.reason;
+      }
+    }
+    return started.map(({ instance }) => new Sandbox(this.transport, instance.id));
   }
 
   // Restores the sandbox it came from to this checkpoint.
@@ -740,11 +797,11 @@ export class Sandbox {
 
   // New sandboxes from a checkpoint of this one, which goes on running; the
   // checkpoint goes once they run.
-  async fork(names: string[]): Promise<Sandbox[]> {
+  async fork(names: string[], options: ForkOptions = {}): Promise<Sandbox[]> {
     // The forks start beside the sandbox, which they can before the files are sealed.
     const checkpoint = await this.capture({}, ['creating', 'captured']);
     try {
-      return await checkpoint.fork(names);
+      return await checkpoint.fork(names, options);
     } finally {
       await checkpoint.remove();
     }

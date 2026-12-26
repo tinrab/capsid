@@ -57,21 +57,21 @@ You can attach from another process than the one that created the sandbox.
 
 ## Methods of a sandbox
 
-| Method                                                         | Meaning                                                                                                                                                                                          |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `exec(*argv, ...)`                                             | Runs a command, waits for it, and returns its [`Process`](#processes)                                                                                                                            |
-| `spawn(*argv, ...)`                                            | Starts a command, and returns its `Process` at once                                                                                                                                              |
-| `upload(local, remote)`                                        | Copies a file or directory into the sandbox                                                                                                                                                      |
-| `download(remote, local)`                                      | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                                                                                  |
-| `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                                                                                              |
-| `checkpoint(name=None, keep_running=True, page_cache=None)`    | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops                                                                 |
-| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                                                                                              |
-| `link(kind, ttl, embed)`                                       | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`. The `Link` has `url`, `id`, `expires_at`, and `remove()`, which ends it |
-| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                  |
-| `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                                                                                   |
-| `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                                                                                    |
-| `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                                                                                           |
-| `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                                                                                 |
+| Method                                                                          | Meaning                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exec(*argv, ...)`                                                              | Runs a command, waits for it, and returns its [`Process`](#processes)                                                                                                                            |
+| `spawn(*argv, ...)`                                                             | Starts a command, and returns its `Process` at once                                                                                                                                              |
+| `upload(local, remote)`                                                         | Copies a file or directory into the sandbox                                                                                                                                                      |
+| `download(remote, local)`                                                       | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                                                                                  |
+| `commit(name)`                                                                  | Saves the sandbox's changed files as an image, and returns its name                                                                                                                              |
+| `checkpoint(name=None, keep_running=True, page_cache=None)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops                                                                 |
+| `fork(n=1, names=None, node=None, spread=False, network=None, gradually=False)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                                                                                              |
+| `link(kind, ttl, embed)`                                                        | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`. The `Link` has `url`, `id`, `expires_at`, and `remove()`, which ends it |
+| `forward(port)`                                                                 | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                  |
+| `move(node=None)`                                                               | Moves the sandbox to another node, with its memory and volumes                                                                                                                                   |
+| `inspect()`                                                                     | Returns the sandbox's record, as a dictionary                                                                                                                                                    |
+| `stop()`                                                                        | Stops the sandbox, and keeps its files                                                                                                                                                           |
+| `remove()`                                                                      | Stops the sandbox, and removes it with its files                                                                                                                                                 |
 
 A sandbox has the attributes `name`, `workdir`, and [`fs`](#files).
 
@@ -157,21 +157,22 @@ with Sandbox.create("docker.io/library/python:3.13-slim") as box:
     checkpoint.remove()
 ```
 
-| Name                                                           | Meaning                                                                                   |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `id`, `source`                                                 | The checkpoint's ID, and the `Sandbox` it was taken from                                  |
-| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` sandboxes from the checkpoint, and returns them in a list once they're running |
-| `restore()`                                                    | Returns the source to the checkpoint, and runs it from there                              |
-| `export()`                                                     | Copies the checkpoint to the controllers, so it outlives its worker                       |
-| `remove()`                                                     | Removes the checkpoint. Sandboxes that started from it keep running                       |
+| Name                                                                            | Meaning                                                                                   |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `id`, `source`                                                                  | The checkpoint's ID, and the `Sandbox` it was taken from                                  |
+| `fork(n=1, names=None, node=None, spread=False, network=None, gradually=False)` | Starts `n` sandboxes from the checkpoint, and returns them in a list once they're running |
+| `restore()`                                                                     | Returns the source to the checkpoint, and runs it from there                              |
+| `export()`                                                                      | Copies the checkpoint to the controllers, so it outlives its worker                       |
+| `remove()`                                                                      | Removes the checkpoint. Sandboxes that started from it keep running                       |
 
-| Argument of `fork` | Default                   | Meaning                                                       |
-| ------------------ | ------------------------- | ------------------------------------------------------------- |
-| `n`                | 1                         | How many forks to start. If one doesn't start, none is left   |
-| `names`            | made up from the source's | A name for each fork                                          |
-| `node`             | the checkpoint's          | The node to start the forks on                                |
-| `spread`           | `False`                   | Place the forks on any worker that can restore the checkpoint |
-| `network`          | none                      | A private network that the forks join instead of the source's |
+| Argument of `fork` | Default                   | Meaning                                                                                                  |
+| ------------------ | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `n`                | 1                         | How many forks to start. If one doesn't start, none is left                                              |
+| `names`            | made up from the source's | A name for each fork                                                                                     |
+| `node`             | the checkpoint's          | The node to start the forks on                                                                           |
+| `spread`           | `False`                   | Place the forks on any worker that can restore the checkpoint                                            |
+| `network`          | none                      | A private network that the forks join instead of the source's                                            |
+| `gradually`        | `False`                   | Start the forks that have room, and the others as sandboxes stop or sleep. If one fails, the others stay |
 
 By default, forks start on the checkpoint's worker, where they share its memory.
 

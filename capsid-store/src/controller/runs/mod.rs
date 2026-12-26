@@ -1,4 +1,4 @@
-use std::mem;
+use std::{collections::BTreeSet, mem};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -138,6 +138,9 @@ pub struct NewInstance<'a> {
 
     pub project: Option<ProjectId>,
 
+    // Whether it waits in line for room though nothing else keeps its place.
+    pub queued: bool,
+
     pub now: UnixMillis,
 }
 
@@ -152,6 +155,7 @@ impl<'a> NewInstance<'a> {
             claims: Vec::new(),
             replaces: None,
             project: None,
+            queued: false,
             now,
         }
     }
@@ -168,6 +172,11 @@ impl<'a> NewInstance<'a> {
 
     pub fn fork(mut self, checkpoint: CheckpointId) -> Self {
         self.fork = Some(checkpoint);
+        self
+    }
+
+    pub fn queued(mut self, queued: bool) -> Self {
+        self.queued = queued;
         self
     }
 
@@ -580,6 +589,7 @@ impl Creator {
             claims,
             replaces,
             project,
+            queued,
             now,
         } = new;
         let scope = self.scope;
@@ -614,7 +624,14 @@ impl Creator {
         // A fork's volumes are made from the checkpoint on the worker it lands
         // on, so the volumes its mounts name don't pin it, and may be gone.
         let source_mounts = fork.map(|_| mem::take(&mut spec.mounts));
-        let choice = match place(connection, queue, project, request, &spec, placement, now)? {
+        let incoming = Incoming {
+            project,
+            request,
+            spec: &spec,
+            allowed: BTreeSet::new(),
+            queued,
+        };
+        let choice = match place(connection, queue, incoming, placement, now)? {
             Placed::Worker(choice) => choice,
             Placed::Refused(mut refused) => {
                 if replaces.is_some() {
@@ -803,29 +820,21 @@ fn record_creation(
 fn place(
     connection: &Connection,
     queue: &Queue,
-    project: ProjectId,
-    request: RequestId,
-    spec: &InstanceSpec,
+    mut incoming: Incoming<'_>,
     placement: Placement<'_>,
     now: UnixMillis,
 ) -> Result<Placed> {
-    let target = placement.target().or(spec.placement.node);
+    let target = placement.target().or(incoming.spec.placement.node);
     let choice = match (placement.candidates(), target) {
         // Its worker chooses the kind of GPU.
         (None, Some(node)) => Choice { node, gpu: None },
         (candidates, _) => {
             let candidates = candidates.unwrap_or_default();
-            let allowed = policy::placement(connection, project, candidates, target)?
+            incoming.allowed = policy::placement(connection, incoming.project, candidates, target)?
                 .into_iter()
                 .map(|candidate| candidate.node)
                 .filter(|node| target.is_none_or(|target| *node == target))
                 .collect();
-            let incoming = Incoming {
-                project,
-                request,
-                spec,
-                allowed,
-            };
             match placement::select(connection, queue, incoming, candidates, now)? {
                 Placed::Worker(choice) => choice,
                 Placed::Refused(mut refused) => {

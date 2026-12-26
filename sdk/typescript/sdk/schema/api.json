@@ -4027,6 +4027,9 @@
             }
           ]
         },
+        "queued": {
+          "type": "boolean"
+        },
         "request_id": {
           "$ref": "#/$defs/RequestId"
         }

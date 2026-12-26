@@ -836,6 +836,7 @@ export type ForkRequest = {
   names: string[];
   network?: string | null;
   placement?: Rules | null;
+  queued?: boolean;
   request_id: RequestId;
 };
 

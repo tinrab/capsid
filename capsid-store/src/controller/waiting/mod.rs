@@ -456,8 +456,8 @@ impl Queue {
     }
 }
 
-// What the request starts. A caller that gets its refusal at once, such as a
-// fork, has none and doesn't wait.
+// What the request starts. A caller that gets its refusal at once, such as one
+// that forks, has none.
 pub(crate) fn purpose(
     connection: &Connection,
     request: RequestId,

@@ -5,8 +5,9 @@ The suite starts a disposable daemon that may use 6 GiB and promise it four
 times. Six sandboxes start whose sizes add up to twice that, and one that
 reserves all of its memory. When two of them want theirs, those that nobody uses
 fall asleep to make room; an `exec` wakes one, and the others wake once there is
-room again. Two that are both busy and don't fit beside each other take turns,
-with their memory whole.
+room again. More forks than fit start one after another, while earlier ones fall
+asleep. Two that are both busy and don't fit beside each other take turns, with
+their memory whole.
 
 With `--cluster`, one of two such busy sandboxes moves to a second worker.
 """
@@ -68,6 +69,11 @@ WAIT_TIMEOUT = 90
 
 # One that stands still meanwhile answers no more.
 EXEC_TIMEOUT = 10
+
+# More than fit at once with what each of them reserves.
+FORKS = 14
+
+FORKS_TIMEOUT = 300
 
 # Each of two busy sandboxes gets a minute at a time.
 TURNS_TIMEOUT = 360
@@ -202,6 +208,26 @@ def crowd(report, sandboxes):
         sandboxes.session.command("stop", name)
 
 
+def forks(report, sandboxes):
+    """More forks start than fit, as earlier ones fall asleep."""
+    sandboxes.start("origin", SIZE_MIB, "--memory-reserve-mib", RESERVE_MIB)
+    sandboxes.session.command("checkpoint", "create", "origin", "--name", "start")
+    forked = sandboxes.session.execute(
+        *("checkpoint", "fork", "start", "--name", "fork"),
+        *("--count", FORKS, "--gradually"),
+        timeout=FORKS_TIMEOUT,
+    )
+    report["forks"] = forked.stderr.splitlines()
+    names = [f"fork-{number + 1}" for number in range(FORKS)]
+    report.check(
+        "forks start that don't fit at once",
+        any(sandboxes.asleep(name) for name in names)
+        and all(sandboxes.running(name) or sandboxes.asleep(name) for name in names),
+    )
+    for name in names:
+        sandboxes.session.command("stop", name)
+
+
 def start_large(sandboxes):
     for name in LARGE:
         sandboxes.start(name, LARGE_MIB, "--memory-reserve-mib", RESERVE_MIB)
@@ -281,6 +307,7 @@ def main():
         else:
             sandboxes = Sandboxes(session, args.image)
             crowd(report, sandboxes)
+            forks(report, sandboxes)
             turns(report, sandboxes)
         report.succeed()
 

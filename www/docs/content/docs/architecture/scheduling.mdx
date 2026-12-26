@@ -72,11 +72,11 @@ The leader keeps the waiting requests in memory, so a new leader knows them afte
 
 There are three classes, and an earlier one goes first:
 
-| Class    | What's in it                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------- |
-| `urgent` | A `capsid run`, function calls and pools that somebody waits for, and a service below its minimum |
-| `batch`  | Jobs, other function calls, warm sandboxes, and the replicas that autoscaling adds on top         |
-| `spare`  | Sandboxes that refill a pool                                                                      |
+| Class    | What's in it                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `urgent` | A `capsid run`, a fork with `--gradually`, function calls and pools that somebody waits for, and a service below its minimum |
+| `batch`  | Jobs, other function calls, warm sandboxes, and the replicas that autoscaling adds on top                                    |
+| `spare`  | Sandboxes that refill a pool                                                                                                 |
 
 Within a class, the higher priority goes first.
 Between equals, the project that uses the smaller share of the cluster goes first, and then whoever came first.

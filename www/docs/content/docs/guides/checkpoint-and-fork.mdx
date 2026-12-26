@@ -64,6 +64,17 @@ capsid checkpoint fork tally-ready --name idea --count 3
 This starts `idea-1`, `idea-2`, and `idea-3`.
 If there isn't room for all of them, or one fails to start, none is left.
 
+To start more than fit right now, add `--gradually`:
+
+```sh
+capsid checkpoint fork tally-ready --name many --count 100 --gradually
+```
+
+The forks that have room start, and the others wait in line.
+One line counts how many run, sleep, start, and wait, each time that changes.
+A waiting fork starts when a sandbox stops, or when an idle one [sleeps to make room](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory).
+If one fails, the others stay, and if you interrupt the command, the forks that started keep running.
+
 The copies start on the worker that keeps the checkpoint, where they share the memory they haven't changed.
 What one of them writes, the others don't see.
 `--anywhere` lets them start on any worker that can restore the checkpoint.
@@ -147,6 +158,7 @@ with capsid.Sandbox.create(IMAGE) as original:
 ```
 
 [Run untrusted code](/docs/guides/run-untrusted-code#run-it-from-python) installs the SDK, and the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes) has the same `fork`.
+In both, `fork` has the option `gradually`.
 
 ## Limits
 

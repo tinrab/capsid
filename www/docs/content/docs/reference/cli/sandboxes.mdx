@@ -404,16 +404,17 @@ Start new sandboxes from a checkpoint.
 capsid checkpoint fork [OPTIONS] --name <NAMES> <TARGET>
 ```
 
-| Option                    | Default  | Values    | Meaning                                                                                                                |
-| ------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which are all placed or none                                       |
-| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                        |
-| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                     |
-| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                      |
-| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                         |
-| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                          |
-| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's |
-| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                   |
+| Option                    | Default  | Values    | Meaning                                                                                                                                               |
+| ------------------------- | -------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which all start or none                                                                           |
+| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                                                       |
+| `--gradually`             | none     |           | Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted |
+| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                                                    |
+| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                                                     |
+| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                                                        |
+| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                                                         |
+| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's                                |
+| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                                                  |
 
 ### capsid checkpoint export
 

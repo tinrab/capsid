@@ -711,6 +711,7 @@ impl Call {
             names: names.clone(),
             placement: None,
             network: None,
+            queued: false,
         };
         let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
         let removed = checkpoint::discard(
@@ -892,6 +893,7 @@ impl Call {
             names: fork_names(source, input.count, request_id)?,
             placement: None,
             network: None,
+            queued: false,
         };
         let creations =
             checkpoint::start_forks(&self.client, &input.checkpoint, &request, QUIET).await?;

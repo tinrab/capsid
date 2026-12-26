@@ -46,6 +46,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     names: vec![valid_name("fork")],
                     placement: None,
                     network: None,
+                    queued: false,
                 },
             },
             &mut world.core,
