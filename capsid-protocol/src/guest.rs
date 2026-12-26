@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use capsid_core::is_default;
 use serde::Serialize;
 
 use crate::time::UnixMillis;
@@ -92,7 +93,11 @@ pub const DURABLES_PATH: &str = "/durables";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LifecycleEventKind {
     // About to be captured: it falls asleep, or a checkpoint or a move takes it.
-    Sleeping,
+    Sleeping {
+        // It makes room for others, since its host is short of memory.
+        #[serde(skip_serializing_if = "is_default")]
+        for_memory: bool,
+    },
 
     Woke {
         // How long the sandbox was captured, by the host's clock.

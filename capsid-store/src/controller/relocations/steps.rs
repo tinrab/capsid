@@ -1,5 +1,6 @@
-use std::slice;
+use std::{slice, time::Instant};
 
+use capsid_core::units::mib;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, NodeId, OperationKind, ProjectId, RequestId,
@@ -280,6 +281,17 @@ impl ControllerStore {
             }))
     }
 
+    // What a running sandbox has beyond the memory that it reserves.
+    fn held_mib(&self, instance: &Instance) -> u64 {
+        self.commits()
+            .loads()
+            .usage(instance.worker, instance.attempt, Instant::now())
+            .map_or(0, |usage| {
+                let used = mib(usage.memory_mib.into());
+                instance.spec.resources.filled_memory_mib(used)
+            })
+    }
+
     // The worker among `candidates` that a sandbox moves to, which is that of its
     // standby if it can be. One that will run there needs its memory, and one
     // that stays asleep only disk.
@@ -292,6 +304,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<NodeId> {
         let clearing = departures::clearing(&self.connection, instance.id)?;
+        let held_mib = self.held_mib(instance);
         let mut size_mib = 0;
         for mount in &instance.spec.mounts {
             size_mib += self.find_volume(mount.volume)?.spec.size_mib;
@@ -341,7 +354,15 @@ impl ControllerStore {
         // The volumes are there already.
         if let Some(candidate) = prepared {
             let candidates = slice::from_ref(candidate);
-            match placement::admit_move(&self.connection, instance, 0, awake, candidates, now) {
+            match placement::admit_move(
+                &self.connection,
+                instance,
+                held_mib,
+                0,
+                awake,
+                candidates,
+                now,
+            ) {
                 Err(error) if !error.is_infrastructure() => waiting = Some(error),
                 placed => return placed,
             }
@@ -355,6 +376,7 @@ impl ControllerStore {
                 match placement::admit_move(
                     &self.connection,
                     instance,
+                    held_mib,
                     size_mib,
                     awake,
                     candidates,
@@ -364,7 +386,15 @@ impl ControllerStore {
                     placed => return placed,
                 }
             }
-            return placement::admit_move(&self.connection, instance, size_mib, awake, &able, now);
+            return placement::admit_move(
+                &self.connection,
+                instance,
+                held_mib,
+                size_mib,
+                awake,
+                &able,
+                now,
+            );
         }
 
         Err(waiting.unwrap_or_else(|| match named {

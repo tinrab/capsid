@@ -585,6 +585,10 @@ impl Agent {
             }
             GuestAction::AckExit => self.acknowledge_exit(),
             GuestAction::Continue => self.continue_application(),
+            GuestAction::DropCache => {
+                checkpoint::return_cache()?;
+                Ok(self.state_result())
+            }
             GuestAction::StepClock { offset_ms } => {
                 clock::step(offset_ms)?;
                 Ok(self.state_result())

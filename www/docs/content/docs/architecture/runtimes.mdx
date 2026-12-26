@@ -72,7 +72,7 @@ Every VM has a **balloon** device through which the guest reports the memory it 
 Firecracker returns that memory to the host, and the guest still sees all of its memory.
 
 This changes nothing about what the instance may use.
-Capsid never inflates the balloon to take memory from the guest, the worker still reserves everything you asked for, and the guest takes memory back when it needs it.
+Capsid never inflates the balloon to take memory from the guest, the worker still counts what you [reserved](/docs/architecture/workers#promising-memory-more-than-once), and the guest takes memory back when it needs it.
 
 ## gVisor
 

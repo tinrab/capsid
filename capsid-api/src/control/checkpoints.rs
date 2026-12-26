@@ -149,12 +149,17 @@ impl Request for Fork {
             names,
             placement,
             network,
+            queued,
         } = self.request;
         range::check(
             "the number of forks in a request",
             names.len(),
             1..=MAX_FORKS,
         )?;
+        if queued && names.len() > 1 {
+            return Err(Error::invalid("a queued fork is requested alone"));
+        }
+
         let record = context.store.find_forkable_checkpoint(&self.target)?;
         let manifest = record
             .manifest
@@ -209,7 +214,9 @@ impl Request for Fork {
         Ok(context
             .store
             .create_instances(forks.into_iter().map(|(request, spec)| {
-                let new = NewInstance::new(request, spec, now).fork(record.id);
+                let new = NewInstance::new(request, spec, now)
+                    .fork(record.id)
+                    .queued(queued);
                 if placed {
                     new.scheduled(&candidates)
                 } else {

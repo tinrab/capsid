@@ -318,6 +318,9 @@ impl Validate for Spec {
         launch
             .placement
             .check_without_replicas("a function's sandboxes")?;
+        launch
+            .resources
+            .check_reserves_all("a function's sandboxes")?;
 
         if self.reuse && launch.datasets.iter().any(dataset::Mount::writes) {
             return Err(Error::invalid(

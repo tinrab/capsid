@@ -47,6 +47,7 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
         application: artifact(),
         sealed: Some(SealedFiles {
             memory: artifact(),
+            used_memory_bytes: 0,
             machine_state: artifact(),
             private_disk: artifact(),
             volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],

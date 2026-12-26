@@ -61,12 +61,12 @@ pub(crate) async fn run(args: TopArgs, client: &Client, output: Output) -> Resul
 
 fn workers(top: &Top) -> Table {
     let mut table = Table::new(
-        "WORKER\tSTATE\tSANDBOXES\tVCPUS\tCPU USED\tMEMORY MIB\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY",
+        "WORKER\tSTATE\tSANDBOXES\tVCPUS\tCPU USED\tMEMORY MIB\tRESERVED\tGRANTED\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY",
     );
     for worker in &top.workers {
         let held = &worker.held;
         table.row(format_args!(
-            "{}\t{}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}/{}\t{}",
+            "{}\t{}\t{}\t{}/{}\t{}/{}\t{}/{}\t{}/{}\t{}\t{}\t{}/{}\t{}",
             worker.node,
             if worker.online { "online" } else { "offline" },
             held.sandboxes(),
@@ -75,7 +75,10 @@ fn workers(top: &Top) -> Table {
             cpus(held),
             worker.cores,
             held.memory_mib,
+            worker.memory_sizes_mib,
+            held.memory_reserved_mib,
             worker.memory_mib,
+            worker.memory_granted_mib,
             held.used.memory_mib,
             held.gpus.count,
             worker.gpus,
@@ -88,7 +91,7 @@ fn workers(top: &Top) -> Table {
 async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
     let mut table = Table::listing(
         client,
-        "KIND\tNAME\tSTARTING\tRUNNING\tOFFLINE\tWAITING\tCALLS\tQUEUED\tCPU USED\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY\tWORKERS",
+        "KIND\tNAME\tSTARTING\tRUNNING\tSTALLED\tOFFLINE\tWAITING\tCALLS\tQUEUED\tCPU USED\tMEMORY USED\tGPUS\tGPU BUSY\tGPU MEMORY\tWORKERS",
     )
     .await?;
     for group in groups {
@@ -100,11 +103,12 @@ async fn groups(client: &Client, groups: &[Group]) -> Result<Table> {
         table.project_row(
             group.project,
             format_args!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{running}\t{queued}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{running}\t{queued}\t{}\t{}\t{}\t{}\t{}",
                 group.kind,
                 group.name,
                 held.starting,
                 held.running,
+                held.stalled,
                 group.offline,
                 group.waiting,
                 cpus(&held),

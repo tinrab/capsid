@@ -688,6 +688,7 @@ impl Services {
             sleepers.replace(table.routes.sleepers);
         }
 
+        let shortage = worker.watch_shortage();
         let worker = Enrolled::start(worker)?;
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
@@ -700,6 +701,7 @@ impl Services {
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),
                 sleepers,
+                shortage,
             },
             TransferOptions {
                 beside_controller: matches!(reach, Reach::Controller),

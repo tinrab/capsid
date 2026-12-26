@@ -12,6 +12,7 @@ use capsid_core::{
 };
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
+    checkpoint::Notice,
     guest::{
         LifecycleEvent, LifecycleEventKind, LifecyclePage, PATH_PREFIX, SELF_EVENTS_PATH,
         SELF_HOLD_PATH,
@@ -102,8 +103,10 @@ impl Wakefulness {
 
     // Records that the sandbox is about to be captured, and gives the
     // programs waiting for events a moment to hear it before they stop.
-    pub(crate) fn notify_sleeping(&self) {
-        self.record(LifecycleEventKind::Sleeping);
+    pub(crate) fn notify_sleeping(&self, notice: Notice) {
+        self.record(LifecycleEventKind::Sleeping {
+            for_memory: notice == Notice::ForMemory,
+        });
         let deadline = Instant::now() + NOTICE_TIMEOUT;
         let mut state = lock(&self.state);
         while state.waiting > 0 {

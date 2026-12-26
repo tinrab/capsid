@@ -21,7 +21,7 @@ use capsid_preparation::{
     self as preparation,
     pull::{self, AcquisitionAdmission as _},
 };
-use capsid_relocation::{self as relocation, capture, restart};
+use capsid_relocation::{self as relocation, capture, pressure, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
 use capsid_worker_journal::WorkerJournal;
@@ -319,6 +319,7 @@ impl Actor {
                 context.store.advance_sleep(context.wall, context.now),
             );
             report("waking sandboxes", wake::poll(&mut context));
+            report("sandboxes short of memory", pressure::poll(&mut context));
         }
 
         if purged.due() {
@@ -332,7 +333,13 @@ impl Actor {
 
         // Nothing starts while this host's reservations are unknown.
         if let Some(beside) = context.admission.beside_images() {
-            report("image reconciliation", context.images.reconcile(beside));
+            report(
+                "image reconciliation",
+                context
+                    .admission
+                    .room()
+                    .and_then(|room| context.images.reconcile(beside, room)),
+            );
         }
     }
 }

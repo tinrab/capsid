@@ -5,7 +5,7 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_core::{
-    procfs::{self, Memory, Processes},
+    procfs::{self, Processes},
     units::{MIB, SECOND_MS},
 };
 use capsid_error::{Error, Result};
@@ -57,12 +57,7 @@ impl UsageSampler {
         let mut usages = BTreeMap::new();
         let mut cpu_times = BTreeMap::new();
         for (attempt, runtime, process) in running {
-            // A VM is one process. The others share pages among several.
-            let counted = match runtime {
-                Runtime::Firecracker => Memory::Resident,
-                Runtime::Gvisor | Runtime::Docker | Runtime::Host => Memory::Proportional,
-            };
-            let Some(tree) = processes.tree(process.pid, process.start_ticks, counted) else {
+            let Some(tree) = processes.tree(process.pid, process.start_ticks) else {
                 continue;
             };
             // Docker's processes belong to other users, but have a group of

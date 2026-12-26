@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_membership::p2p;
 use capsid_model::PendingReason;
 use capsid_network::protection;
-use capsid_placement::reservation::{PUBLISHER_MEMORY_MIB, Reservations};
+use capsid_placement::reservation::{PUBLISHER_MEMORY_MIB, Reservations, Room};
 use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
 use capsid_worker::{HostBudget, Share, UploadAllocation};
 
@@ -43,7 +43,7 @@ impl Admission {
                 + self.acquisitions
                 + Reservations {
                     memory_mib: self.publication_memory_mib,
-                    disk_bytes: 0,
+                    ..Reservations::default()
                 },
         )
     }
@@ -64,6 +64,10 @@ impl Admission {
         self.publish();
     }
 
+    pub fn room(&self) -> Result<Room> {
+        self.budget.room()
+    }
+
     // What this host holds besides the image builds.
     pub fn beside_images(&self) -> Option<Reservations> {
         Some(
@@ -71,7 +75,7 @@ impl Admission {
                 + self.acquisitions
                 + Reservations {
                     memory_mib: self.publication_memory_mib,
-                    disk_bytes: 0,
+                    ..Reservations::default()
                 },
         )
     }
@@ -86,7 +90,7 @@ impl Admission {
     pub fn admit_publication(&self) -> Result<()> {
         self.admit(Reservations {
             memory_mib: PUBLISHER_MEMORY_MIB,
-            disk_bytes: 0,
+            ..Reservations::default()
         })
     }
 
@@ -107,7 +111,7 @@ impl Admission {
             .saturating_sub(self.budget.peer_network().map_or(0, |old| old.memory_mib));
         self.admit(Reservations {
             memory_mib: extra,
-            disk_bytes: 0,
+            ..Reservations::default()
         })?;
         let previous = self.budget.reserve_peer_network(Some(reservation))?;
         self.publish();

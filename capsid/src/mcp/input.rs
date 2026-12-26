@@ -39,6 +39,11 @@ pub(crate) struct Run {
     #[schemars(description = "Memory in MiB; 512 by default")]
     pub(crate) memory_mib: Option<u32>,
 
+    #[schemars(
+        description = "The part of the memory, in MiB, that the sandbox has for sure; all of it by default. With less, it may sleep when its host runs out"
+    )]
+    pub(crate) memory_reserve_mib: Option<u32>,
+
     #[schemars(description = "Writable disk in MiB; 2048 by default")]
     pub(crate) writable_mib: Option<u32>,
 

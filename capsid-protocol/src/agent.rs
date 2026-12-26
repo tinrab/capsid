@@ -160,6 +160,9 @@ pub enum GuestAction {
     // Lets an application go on that stopped itself after its setup.
     Continue,
 
+    // Gives the memory back that holds copies of files.
+    DropCache,
+
     // Steps the wall clock, for a fault.
     StepClock {
         offset_ms: i64,

@@ -16,7 +16,7 @@ use capsid_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::reservation::EGRESS_AUTHORITY_MEMORY_MIB;
+use crate::reservation::{EGRESS_AUTHORITY_MEMORY_MIB, Room};
 
 const MIN_SCHEDULING_OVERHEAD_MIB: u64 = 128;
 
@@ -26,6 +26,8 @@ const MAX_LOGICAL_CPUS: usize = 4096;
 pub const DEFAULT_CPU_OVERCOMMIT: NonZeroU8 = NonZeroU8::MIN.saturating_add(3);
 
 pub const MAX_CPU_OVERCOMMIT: u8 = 64;
+
+pub const MAX_MEMORY_OVERCOMMIT: u8 = 16;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -165,6 +167,12 @@ impl Report {
                 > len_u64(capacity.logical_cpus).saturating_mul(u64::from(MAX_CPU_OVERCOMMIT))
             || capacity.memory_total_mib == 0
             || capacity.memory_available_mib > capacity.memory_total_mib
+            || capacity.memory_granted_mib > capacity.memory_total_mib
+            || capacity.memory_sizes_mib < capacity.memory_total_mib
+            || capacity.memory_sizes_mib
+                > capacity
+                    .memory_total_mib
+                    .saturating_mul(u64::from(MAX_MEMORY_OVERCOMMIT))
             || capacity.storage_total_bytes == 0
             || capacity.storage_available_bytes > capacity.storage_total_bytes
             || capacity.checkpoint_free_bytes > capacity.checkpoint_total_bytes
@@ -328,7 +336,17 @@ pub struct Capacity {
     // The vCPUs it may promise, which can be more than it has.
     pub vcpus: u64,
 
+    // The memory that Capsid may use of the host's.
     pub memory_total_mib: u64,
+
+    // What the sizes of its instances may add up to, which can be more than it
+    // has while they reserve less.
+    pub memory_sizes_mib: u64,
+
+    pub memory_reserved_mib: u64,
+
+    // What its instances have now beyond the memory that they reserved.
+    pub memory_granted_mib: u64,
 
     pub memory_available_mib: u64,
 
@@ -343,4 +361,16 @@ pub struct Capacity {
 
     #[serde(default)]
     pub gpus: Vec<Gpu>,
+}
+
+impl Capacity {
+    pub fn room(&self) -> Room {
+        Room {
+            memory_mib: self.memory_total_mib,
+            sizes_mib: self.memory_sizes_mib,
+            granted_mib: self.memory_granted_mib,
+            available_mib: self.memory_available_mib,
+            checkpoint_free_bytes: self.checkpoint_free_bytes,
+        }
+    }
 }

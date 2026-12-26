@@ -77,9 +77,15 @@ impl ControllerStore {
         )?;
 
         let reserved = placement::committed(&tx, node, report)?;
-        let needed = VOLUME_PROVISIONING_MEMORY_MIB;
-        if !reserved.fits_memory(report.capacity.memory_total_mib, needed)
-            || !Reservations::default().fits_memory(report.capacity.memory_available_mib, needed)
+        let needed = Reservations {
+            memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
+            ..Reservations::default()
+        };
+        if report
+            .capacity
+            .room()
+            .shortage(reserved + needed, needed)
+            .is_some()
             || !reserved.fits_disk(report.capacity.storage_available_bytes, mib(size_mib))
         {
             return Err(StoreError::busy(

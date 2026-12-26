@@ -556,6 +556,14 @@ export type Detail = {
   kind: "restored";
   taken_at: number;
 } | {
+  kind: "asleep";
+  reason: SleepReason;
+} | {
+  kind: "stalled";
+} | {
+  kind: "resumed";
+  stalled_since: number;
+} | {
   instance: InstanceId;
   kind: "instance";
 } | {
@@ -828,6 +836,7 @@ export type ForkRequest = {
   names: string[];
   network?: string | null;
   placement?: Rules | null;
+  queued?: boolean;
   request_id: RequestId;
 };
 
@@ -1200,6 +1209,7 @@ export type Instance = {
   sleep?: Sleep | null;
   sleep_error?: string | null;
   spec: InstanceSpec;
+  stalled_since?: number | null;
   startup_workspaces?: RequiredMount[];
   worker: NodeId;
 };
@@ -1367,6 +1377,7 @@ export type Lifecycle = {
 
 export type LifecycleEvent = {
   sequence: number;
+  for_memory: boolean;
   kind: "sleeping";
 } | {
   sequence: number;
@@ -1812,7 +1823,7 @@ export type PublicationTarget = {
 
 export type PullPolicy = "missing" | "never";
 
-export type Purpose = "kept" | "sleep" | "idle" | "move" | "save";
+export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "save";
 
 export type PutFinalizerRequest = {
   held: boolean;
@@ -2046,6 +2057,7 @@ export type Resource = "instances" | "cpu" | "memory" | "disk" | "gpus";
 export type Resources = {
   gpu?: Request | null;
   memory_mib?: number;
+  memory_reserve_mib?: number | null;
   shm_mib?: number | null;
   vcpus?: number;
   writable_mib?: number;
@@ -2352,6 +2364,7 @@ export type SealedFiles = {
   machine_state: Artifact;
   memory: Artifact;
   private_disk: Artifact;
+  used_memory_bytes: number;
   volumes?: Artifact[];
 };
 
@@ -2455,7 +2468,7 @@ export type SleepCopy = {
   whole_since?: number | null;
 };
 
-export type SleepReason = "idle" | "requested" | "moving";
+export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving";
 
 export type SnapshotObject = {
   bucket: string;

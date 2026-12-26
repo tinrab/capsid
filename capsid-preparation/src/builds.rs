@@ -5,10 +5,7 @@ use std::{
 };
 
 use capsid_attempt::ProcessState;
-use capsid_core::{
-    IgnoreNotFound,
-    procfs::{self, Meminfo},
-};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{PreparationDir, StateRoot, systemd::UnitLimits};
 use capsid_model::{
@@ -16,7 +13,7 @@ use capsid_model::{
     image::{Preparation, Stage, State},
     worker::CleanupState,
 };
-use capsid_placement::reservation::Reservations;
+use capsid_placement::reservation::{Reservations, Room};
 use capsid_protocol::{ContentDigest, image::FailureCategory};
 use capsid_task::{Invocation, Placement, Task, spawn_helper};
 
@@ -74,11 +71,13 @@ impl Controller {
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
                         disk_bytes: disk_reservation(&self.root, &config)?,
+                        ..Reservations::default()
                     })
             })
     }
 
-    pub fn reconcile(&mut self, shared: Reservations) -> Result<()> {
+    // `shared` is what the host holds besides, and `room` what it has for all.
+    pub fn reconcile(&mut self, shared: Reservations, room: Room) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let jobs = self.jobs()?;
@@ -112,7 +111,7 @@ impl Controller {
             {
                 self.launch(&job)?;
             } else if matches!(job.state, State::Queued) {
-                self.start(&mut job, shared)?;
+                self.start(&mut job, shared, room)?;
             }
         }
         Ok(())
@@ -196,11 +195,12 @@ impl Controller {
         self.save(job)
     }
 
-    fn start(&mut self, job: &mut Preparation, shared: Reservations) -> Result<()> {
+    fn start(&mut self, job: &mut Preparation, shared: Reservations, room: Room) -> Result<()> {
         let builders = self.reservations()?;
         if builders.memory_mib >= u64::from(self.concurrency.0) * BUILDER_MEMORY_MIB
             || !admitted(
                 &self.root,
+                room,
                 shared,
                 builders,
                 &Config::load(&self.root, job.id)?,
@@ -234,6 +234,7 @@ impl Controller {
                 attempt: job.attempt,
                 limits: UnitLimits {
                     memory_mib: BUILDER_MEMORY_MIB,
+                    granted_mib: BUILDER_MEMORY_MIB,
                     vcpus: BUILDER_VCPUS,
                     tasks: BUILDER_TASKS,
                 },
@@ -288,23 +289,22 @@ pub(crate) fn snapshot_images(
 
 fn admitted(
     root: &StateRoot,
+    room: Room,
     shared: Reservations,
     builders: Reservations,
     config: &Config,
 ) -> Result<bool> {
-    let Meminfo {
-        total_mib: total_memory,
-        available_mib: available_memory,
-        ..
-    } = procfs::meminfo()?;
-    Ok(
-        (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)
-            && builders.fits_memory(available_memory, BUILDER_MEMORY_MIB)
-            && (shared + builders).fits_disk(
-                capsid_host::available_disk_bytes(root)?,
-                disk_reservation(root, config)?,
-            ),
-    )
+    // Builders that just started have not taken their memory yet.
+    let needed = builders
+        + Reservations {
+            memory_mib: BUILDER_MEMORY_MIB,
+            ..Reservations::default()
+        };
+    Ok(room.shortage(shared + needed, needed).is_none()
+        && (shared + builders).fits_disk(
+            capsid_host::available_disk_bytes(root)?,
+            disk_reservation(root, config)?,
+        ))
 }
 
 fn disk_reservation(root: &StateRoot, config: &Config) -> Result<u64> {

@@ -272,6 +272,7 @@ fn poll_volumes(
         worker.reserve_volumes(Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
+            ..Reservations::default()
         }));
         let result = worker
             .admit_volume(own.disk_bytes.div_ceil(MIB), &all)

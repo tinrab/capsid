@@ -72,6 +72,7 @@ class Browser(Sandbox):
         track_changes: bool = False,
         cpus: int = 2,
         memory_mib: int = 2048,
+        memory_reserve_mib: int | None = None,
         writable_mib: int = 4096,
         image: str = "browser",
         cli: Cli | None = None,
@@ -85,14 +86,17 @@ class Browser(Sandbox):
         each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are
         directories here with unpacked Chromium extensions. `record` keeps videos
         of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
-        (seconds) idle the browser sleeps until its next use. `page_cache` and
-        `track_changes` are those of `Sandbox.create`.
+        (seconds) idle the browser sleeps until its next use. `page_cache`,
+        `track_changes`, and `memory_reserve_mib` are those of `Sandbox.create`,
+        with a reserve of 1024 by default, or all of less.
         """
         cli = cli or Cli.default()
         name = name or f"browser-{uuid.uuid4().hex[:12]}"
         command: list[object] = ["browser", "start", name]
         command += ["--image", image, "--cpus", cpus, "--memory-mib", memory_mib]
         command += ["--writable-mib", writable_mib]
+        if memory_reserve_mib is not None:
+            command += ["--memory-reserve-mib", memory_reserve_mib]
         command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
         if page_cache != "auto":
             command += ["--page-cache", page_cache]

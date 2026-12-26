@@ -17,7 +17,7 @@ use capsid_model::{RuntimeMode, versions};
 use capsid_protocol::{
     CheckpointId, ContentDigest,
     boot::{RELISTEN_FILE, guest_socket},
-    checkpoint::{Action, Phase},
+    checkpoint::{Action, Notice, Phase},
     ports,
 };
 use capsid_runtime::{
@@ -153,7 +153,7 @@ pub(crate) fn freeze(
     let saved = (|| {
         let prepare = Action::Prepare {
             checkpoint,
-            announced: true,
+            notice: Some(Notice::Plain),
             flush: false,
             drop_cache: false,
         };

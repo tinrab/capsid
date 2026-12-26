@@ -320,9 +320,10 @@ def lifecycle(
     """Yield this sandbox's own lifecycle events, forever.
 
     `sleeping` comes as it is about to be captured, to sleep or for a checkpoint
-    or a move; `woke`, with `slept_ms`, after it continues from a capture;
-    `forked` in a fork; `restored`, with `lost_ms`, when it went back to its
-    last save; and `stopping`, with `reason` and `deadline_at`, when its
+    or a move, with `for_memory` if its worker ran out of memory; `woke`, with
+    `slept_ms`, after it continues from a capture; `forked` in a fork;
+    `restored`, with `lost_ms`, when it went back to its last save; and
+    `stopping`, with `reason` and `deadline_at`, when its
     workload's `handover_ms` has Capsid wait for `handed_over()` before a stop.
     Each has a `sequence`, numbered from 1 since the sandbox booted, and
     `after` resumes past one.

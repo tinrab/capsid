@@ -63,6 +63,19 @@ Copying files, `capsid forward`, SSH, and connections to its published ports wak
 A command or a copy waits up to 2 minutes for the sandbox to run.
 If its worker has no memory free, the sandbox wakes on another worker of the cluster, with its files and volumes.
 
+## Sleep only when others need the memory
+
+On a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host), a sandbox can stay awake for as long as nobody needs its memory.
+Start it with `--memory-reserve-mib` below its size:
+
+```sh
+capsid run -d --name sharer --memory-mib 1024 --memory-reserve-mib 512 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+When the worker runs out of memory, the sandboxes that sat idle longest sleep, with the reason `pressure`.
+They wake with the next command, or when memory is free again.
+
 ## Know when it slept
 
 A program in the sandbox can follow its own sleeps and wakes, for example to reconnect to a database after a long sleep.
@@ -143,6 +156,8 @@ capsid stop napper
 capsid rm napper
 capsid stop napper-2
 capsid rm napper-2
+capsid stop sharer
+capsid rm sharer
 capsid workload rm napping-web
 ```
 

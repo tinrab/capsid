@@ -69,6 +69,7 @@ pub fn reservation(root: &StateRoot, volume: &Volume) -> Result<Reservations> {
     Ok(Reservations {
         memory_mib: provisioning_memory_mib(volume),
         disk_bytes: mib(volume.spec.size_mib).saturating_sub(allocated),
+        ..Reservations::default()
     })
 }
 

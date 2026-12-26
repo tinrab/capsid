@@ -244,6 +244,11 @@ named_enum! {
     pub enum SleepReason {
         Idle = "idle",
         Requested = "requested",
+        // It made room on a worker that was short of memory while nobody used
+        // it.
+        Pressure = "pressure",
+        // The same while it was busy, so the leader wakes it once there is room.
+        Displaced = "displaced",
         // It sleeps only while a move takes it to another worker.
         Moving = "moving",
     }
@@ -375,6 +380,11 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_error: Option<String>,
 
+    // Since when it stands still, because its worker has no memory for it
+    // beyond what it reserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_since: Option<UnixMillis>,
+
     // When the current run's lifetime ends: set as an attempt is asked to
     // start, and kept through a sleep and its wake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -453,7 +463,7 @@ impl Instance {
                 self.observed,
                 ObservedState::Pending { .. } | ObservedState::Running { .. }
             );
-        self.sleep.is_some() || self.spec.sleep_after_ms.is_some() && starting
+        self.sleep.is_some() || self.spec.may_sleep() && starting
     }
 
     pub fn is_running(&self) -> bool {

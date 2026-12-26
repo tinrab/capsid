@@ -228,6 +228,42 @@ fn leave_running(
     Ok(())
 }
 
+// Moves a running sandbox whose worker is short of memory, if another worker has
+// room for all that it uses.
+pub(crate) fn leave_for_room(context: &mut Context<'_>, instance: &Instance) -> Result<bool> {
+    let candidates = capturing_candidates(context, instance)?;
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+
+    let placed = context
+        .store
+        .place_relocation(instance, None, true, &candidates, context.wall);
+    if let Err(error) = placed {
+        return if error.is_infrastructure() {
+            Err(error.into())
+        } else {
+            Ok(false)
+        };
+    }
+
+    let record = context.store.create_relocation(instance.id, None)?;
+    let mut next = Relocation {
+        wake: true,
+        ..record.clone()
+    };
+    let left = leave_running(context, &mut next, instance);
+    if let Err(error) = &left {
+        next.state = fail(next.state, error);
+    }
+
+    context.store.advance_relocation(&record, &next)?;
+    match left {
+        Err(error) if error.is_infrastructure() => Err(error),
+        left => Ok(left.is_ok()),
+    }
+}
+
 fn leave_cold(
     context: &mut Context<'_>,
     record: &mut Relocation,

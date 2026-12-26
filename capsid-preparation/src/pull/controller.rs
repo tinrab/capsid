@@ -104,6 +104,7 @@ impl Puller {
         Reservations {
             memory_mib: ACQUISITION_RESERVATION.memory_mib * len_u64(self.work.len()),
             disk_bytes: ACQUISITION_RESERVATION.disk_bytes * len_u64(self.work.len()),
+            ..Reservations::default()
         }
     }
 

@@ -55,6 +55,8 @@ HOST = [
     ("durables-cluster", "cluster", "test_durables.py", ["--cluster"]),
     ("sleep", "core", "test_sleep.py", []),
     ("sleep-cluster", "cluster", "test_sleep.py", ["--cluster"]),
+    ("overcommit", "core", "test_overcommit.py", []),
+    ("overcommit-cluster", "cluster", "test_overcommit.py", ["--cluster"]),
     ("standby", "cluster", "test_standby.py", []),
     ("wake", "core", "test_wake.py", []),
     ("ledgers", "core", "test_ledgers.py", []),

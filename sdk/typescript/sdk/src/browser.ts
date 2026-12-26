@@ -4,7 +4,7 @@ import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
 import type { RunSpec } from './generated/api.ts';
 import { segment } from './route.ts';
-import { attachment, launch, Sandbox, until } from './sandbox.ts';
+import { attachment, type ForkOptions, launch, Sandbox, until } from './sandbox.ts';
 import { milliseconds } from './time.ts';
 import type { Transport } from './transport.ts';
 
@@ -21,6 +21,9 @@ const PROFILE_DIRECTORY = '/home/browser/profile';
 const EXTENSIONS_DIRECTORY = '/opt/browser/extensions';
 
 const PROFILE_MIB = 4096;
+
+// About what a browser with one page uses.
+const RESERVE_MIB = 1024;
 
 const BROWSER_UID = 1000;
 
@@ -69,6 +72,8 @@ export interface BrowserOptions {
   sleepAfter?: number;
   cpus?: number;
   memoryMib?: number;
+  // As in the `CreateOptions` of a sandbox, 1024 by default or all of less.
+  memoryReserveMib?: number;
   writableMib?: number;
   image?: string;
   // Any other field of the run, which wins over the options above.
@@ -138,6 +143,7 @@ export class Browser extends Sandbox {
     if (options.profile !== undefined) {
       await ensureProfile(transport, options.profile);
     }
+    const memoryMib = options.memoryMib ?? 2048;
     const run: RunSpec = {
       name,
       image: options.image ?? IMAGE,
@@ -148,7 +154,8 @@ export class Browser extends Sandbox {
       readiness: { kind: 'file', path: READY_FILE },
       resources: {
         vcpus: options.cpus ?? 2,
-        memory_mib: options.memoryMib ?? 2048,
+        memory_mib: memoryMib,
+        memory_reserve_mib: options.memoryReserveMib ?? Math.min(RESERVE_MIB, memoryMib),
         writable_mib: options.writableMib ?? 4096,
       },
       egress: options.egress ?? 'public',
@@ -272,8 +279,8 @@ export class Browser extends Sandbox {
     }
   }
 
-  override async fork(names: string[]): Promise<Browser[]> {
-    const forks = await super.fork(names);
+  override async fork(names: string[], options: ForkOptions = {}): Promise<Browser[]> {
+    const forks = await super.fork(names, options);
     return forks.map((fork) => new Browser(this.transport, fork.name));
   }
 

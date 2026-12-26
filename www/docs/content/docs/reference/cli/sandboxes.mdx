@@ -68,6 +68,7 @@ capsid run [OPTIONS] <IMAGE> [-- <ARGV>...]
 | `--certificate NAME=CA:DNS[,DNS...]`                | none                   |                                           | A certificate of a project authority for the names, written under /run/capsid/certificates/NAME and renewed                                                                                                                 |
 | `--request-id REQUEST_ID`                           | none                   |                                           | Give the request this ID, which a retry repeats to have it done once                                                                                                                                                        |
 | `--memory-mib MEMORY_MIB`                           | `512`                  |                                           | The instance's memory                                                                                                                                                                                                       |
+| `--memory-reserve-mib MEMORY_RESERVE_MIB`           |                        |                                           | The memory that the instance has for sure, all of it by default. On a worker with `--memory-overcommit`, more instances fit with less; the rest comes while the worker has some, and an instance may sleep to make room     |
 | `--writable-mib WRITABLE_MIB`                       | `2048`                 |                                           | The size of the disk that takes the instance's writes                                                                                                                                                                       |
 | `--cpus CPUS`                                       | `1`                    |                                           | The instance's virtual CPUs                                                                                                                                                                                                 |
 | `--gpu KINDS[:COUNT]`                               | none                   |                                           | A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds                                                                                                 |
@@ -87,7 +88,7 @@ capsid run [OPTIONS] <IMAGE> [-- <ARGV>...]
 - `--keep` can't be used with `--rm`.
 - `--readiness-http` can't be used with `--readiness-file`.
 - `--egress` can't be used with `--egress-policy`.
-- `--rm` can't be used with `--sleep-after` or `--standby`.
+- `--rm` can't be used with `--sleep-after`, `--standby`, or `--memory-reserve-mib`.
 - `--events` takes these names: `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, `fault`.
 
 ## capsid ps
@@ -403,16 +404,17 @@ Start new sandboxes from a checkpoint.
 capsid checkpoint fork [OPTIONS] --name <NAMES> <TARGET>
 ```
 
-| Option                    | Default  | Values    | Meaning                                                                                                                |
-| ------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which are all placed or none                                       |
-| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                        |
-| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                     |
-| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                      |
-| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                         |
-| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                          |
-| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's |
-| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                   |
+| Option                    | Default  | Values    | Meaning                                                                                                                                               |
+| ------------------------- | -------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which all start or none                                                                           |
+| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                                                       |
+| `--gradually`             | none     |           | Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted |
+| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                                                    |
+| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                                                     |
+| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                                                        |
+| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                                                         |
+| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's                                |
+| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                                                  |
 
 ### capsid checkpoint export
 

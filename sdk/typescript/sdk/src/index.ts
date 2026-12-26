@@ -33,6 +33,7 @@ export {
   type ExecOptions,
   type ExecResult,
   Files,
+  type ForkOptions,
   Link,
   type PageCache,
   Process,

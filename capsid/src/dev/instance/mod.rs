@@ -268,6 +268,7 @@ async fn deploy_box(
     let mut launch = boxed.launch(start)?;
     launch.tags = tagged;
     launch.private_network = wiring.map(Wiring::of_box).transpose()?;
+    launch.resources.memory_reserve_mib = found.file.dev.memory_reserve_mib;
     let mut spec = box_spec(BOX, found, launch)?;
     spec.template.seed = seed.map(|seed| seed.checkpoint.id.to_string());
     let_sleep(found, &mut spec, output);

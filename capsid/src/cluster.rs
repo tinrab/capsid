@@ -693,13 +693,14 @@ fn controllers(status: &ControllerStatus) -> Table {
 }
 
 fn list_nodes(nodes: &[Node]) -> Table {
-    let mut table =
-        Table::new("NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS");
+    let mut table = Table::new(
+        "NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tRESERVED\tGRANTED\tCHECKPOINTS\tLABELS\tTAINTS",
+    );
     for node in nodes {
         let report = node.report.as_ref();
         let pairs = |labels: &Labels| or_dash((!labels.is_empty()).then(|| labels.to_string()));
         table.row(format_args!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             node.id,
             if node.lost {
                 "lost"
@@ -712,12 +713,21 @@ fn list_nodes(nodes: &[Node]) -> Table {
             or_dash(report.map(|report| &report.architecture)),
             or_dash(report.map(|report| report.mode)),
             or_dash(report.map(|report| report.capacity.logical_cpus)),
+            or_dash(report.map(|report| reserved_memory(&report.capacity))),
+            or_dash(report.map(|report| format!("{}MiB", report.capacity.memory_granted_mib))),
             or_dash(report.map(|report| checkpoint_storage(&report.capacity))),
             pairs(&node.marks.labels),
             pairs(&node.marks.taints),
         ));
     }
     table
+}
+
+fn reserved_memory(capacity: &Capacity) -> String {
+    format!(
+        "{}/{}MiB",
+        capacity.memory_reserved_mib, capacity.memory_total_mib
+    )
 }
 
 fn checkpoint_storage(capacity: &Capacity) -> String {

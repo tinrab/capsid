@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, InstanceId, NodeId, WorkloadId,
     error::{Error, Result},
+    time::UnixMillis,
 };
 
 // Whoever accepts connections for a service counts them, and nobody else does.
@@ -104,6 +105,17 @@ pub struct Usage {
     pub cpu_milli: u32,
 
     pub memory_mib: u32,
+}
+
+// What the sandboxes on a worker lack that reserved less memory than their
+// size, and those that wait there to start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shortage {
+    pub missing_mib: u64,
+
+    // Those that stand still until they get more, since when.
+    pub stalled: BTreeMap<AttemptId, UnixMillis>,
 }
 
 impl Load {

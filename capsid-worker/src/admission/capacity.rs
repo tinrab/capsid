@@ -1,14 +1,22 @@
+use std::collections::BTreeMap;
+
 use capsid_core::units::mib;
 use capsid_disk::allocated_bytes;
 use capsid_error::{Error, Result};
+use capsid_host::MANIFEST;
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
+    checkpoint::{Manifest, RestoreSource},
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Reservations};
+use capsid_placement::reservation::{
+    EGRESS_AUTHORITY_MEMORY_MIB, Reservations, VOLUME_PROVISIONING_MEMORY_MIB,
+};
 
-use crate::{Worker, admission::reserved_memory_mib, budget::Share, retention::admit_metadata};
+use crate::{
+    Worker, admission::reserved_memory, budget::Share, grants::Grant, retention::admit_metadata,
+};
 
 impl Worker {
     pub fn reserve_management(&mut self, reservations: Option<Reservations>) {
@@ -31,9 +39,14 @@ impl Worker {
                     } else {
                         0
                     },
-                    disk_bytes: 0,
+                    ..Reservations::default()
                 },
         )
+    }
+
+    fn holding(&self, instances: Reservations) -> Result<Reservations> {
+        self.held(instances)
+            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))
     }
 
     // Counts the worker's current reservations in the host's budget.
@@ -42,13 +55,37 @@ impl Worker {
             .journal
             .list_execution_instances()
             .map_err(Error::from)
-            .and_then(|instances| self.reservations(&instances, None));
+            .and_then(|instances| {
+                self.track_grants(&instances)?;
+                self.reservations(&instances, None)
+            });
         let held = instances
             .as_ref()
             .ok()
             .and_then(|instances| self.held(*instances));
         self.budget.set(Share::Worker, held);
         instances.map(|_| ())
+    }
+
+    // The attempts whose memory beyond what they reserve comes and goes.
+    fn track_grants(&self, instances: &[Instance]) -> Result<()> {
+        let Some(units) = &self.drivers.systemd else {
+            return Ok(());
+        };
+        if !self.budget.overcommits() {
+            return Ok(());
+        }
+
+        let mut bursting = BTreeMap::new();
+        for instance in self.reserving(instances, None)? {
+            let memory = reserved_memory(&instance.spec)?;
+            if memory.burst_mib > 0 {
+                bursting.insert(instance.attempt, memory);
+            }
+        }
+        self.budget.track_grants(&bursting, |attempt, memory| {
+            Grant::found(units, attempt, memory)
+        })
     }
 
     pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
@@ -135,9 +172,9 @@ impl Worker {
             let path = self.root.instance(instance.id).private_disk();
             let allocated = allocated_bytes(&[path])?;
             resources += Reservations {
-                memory_mib: reserved_memory_mib(&instance.spec)?,
                 disk_bytes: mib(u64::from(instance.spec.resources.writable_mib))
                     .saturating_sub(allocated),
+                ..reserved_memory(&instance.spec)?
             };
         }
         Ok(resources)
@@ -170,19 +207,51 @@ impl Worker {
         Ok(())
     }
 
-    pub fn admit(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
+    // `restore` is the checkpoint that the instance starts from.
+    pub fn admit(
+        &self,
+        instance: &Instance,
+        all: &[Instance],
+        restore: Option<&RestoreSource>,
+    ) -> Result<()> {
         admit_metadata(&self.root.worker_db())?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
-        self.admit_resources(
-            &instance.spec,
-            reserved,
-            if self.root.stored_instance(instance.id).try_exists()? {
-                0
-            } else {
-                u64::from(instance.spec.resources.writable_mib)
+        let disk_mib = if self.root.stored_instance(instance.id).try_exists()? {
+            0
+        } else {
+            u64::from(instance.spec.resources.writable_mib)
+        };
+        let filled = match restore {
+            Some(source) if self.budget.overcommits() => self.filled_mib(instance, source)?,
+            _ => 0,
+        };
+        self.budget.admit_attempt(
+            instance.attempt,
+            self.holding(reserved)?,
+            Reservations {
+                disk_bytes: mib(disk_mib),
+                ..reserved_memory(&instance.spec)?
             },
+            filled,
         )
+    }
+
+    // What the guest needs at once beyond the memory that it reserves. A fork
+    // shares its checkpoint's, so it takes memory only as it writes.
+    fn filled_mib(&self, instance: &Instance, restore: &RestoreSource) -> Result<u64> {
+        let resources = &instance.spec.resources;
+        if restore.fork || resources.memory_reserve_mib.is_none() {
+            return Ok(0);
+        }
+
+        let manifest: Option<Manifest> = capsid_host::read_json_optional(
+            &self.root.checkpoint(restore.checkpoint).join(MANIFEST),
+        )?;
+        let used = manifest
+            .and_then(|manifest| manifest.sealed)
+            .map_or(0, |sealed| sealed.used_memory_bytes);
+        Ok(resources.filled_memory_mib(used))
     }
 
     pub(crate) fn admit_management(
@@ -209,12 +278,15 @@ impl Worker {
         reserved: Reservations,
         disk_mib: u64,
     ) -> Result<()> {
-        self.admit_capacity(reserved_memory_mib(spec)?, reserved, disk_mib)
+        self.admit_capacity(reserved_memory(spec)?, reserved, disk_mib)
     }
 
     pub fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
-            reservation::VOLUME_PROVISIONING_MEMORY_MIB,
+            Reservations {
+                memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
+                ..Reservations::default()
+            },
             self.reservations(all, None)?,
             disk_mib,
         )
@@ -222,19 +294,16 @@ impl Worker {
 
     pub(crate) fn admit_capacity(
         &self,
-        needed: u64,
+        memory: Reservations,
         reserved: Reservations,
         disk_mib: u64,
     ) -> Result<()> {
-        let held = self
-            .held(reserved)
-            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
         self.budget.admit(
             Share::Worker,
-            held,
+            self.holding(reserved)?,
             Reservations {
-                memory_mib: needed,
                 disk_bytes: mib(disk_mib),
+                ..memory
             },
         )
     }

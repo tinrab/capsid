@@ -484,7 +484,7 @@ impl Worker {
             .collect();
         let gpus = match fault::admit(&self.root, instance.attempt)
             .and_then(|()| self.validate(&instance.spec, &filled))
-            .and_then(|()| self.admit(instance, all))
+            .and_then(|()| self.admit(instance, all, restore.as_ref()))
             .and_then(|()| self.assign_gpus(instance))
         {
             Ok(gpus) => gpus,

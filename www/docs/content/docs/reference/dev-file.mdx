@@ -155,17 +155,20 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 
 These fields apply to instances, and not to `capsid dev run`.
 
-| Field              | Default                | Range                                               | Meaning                                                                                                       |
-| ------------------ | ---------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `forward`          | none                   | up to 16 ports                                      | Ports of the box that get a [URL](/docs/reference/dev-commands#urls), and that `capsid dev forward` forwards  |
-| `prebuild`         | none                   | up to 32 shell commands                             | What a new box runs in its working directory at its first start                                               |
-| `import`           | none                   | up to 16 of `NETWORK/SERVICE`                       | Services of projects above that the box and the services can call                                             |
-| `sleep_after_ms`   | 1,800,000 (30 minutes) | 0, or 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the box or a service is idle before it [sleeps](/docs/reference/sleep-and-standby); 0 keeps it awake |
-| `standby`          | `"none"`               | `none`, `asleep`, `always`                          | When a second worker keeps a [copy of the box and the services](/docs/reference/sleep-and-standby)            |
-| `standby_every_ms` | 300,000 (5 minutes)    | 60,000 to 86,400,000 (1 minute to 1 day)            | How long after one save the next one starts, with `standby = "always"`                                        |
+| Field                | Default                | Range                                               | Meaning                                                                                                       |
+| -------------------- | ---------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `forward`            | none                   | up to 16 ports                                      | Ports of the box that get a [URL](/docs/reference/dev-commands#urls), and that `capsid dev forward` forwards  |
+| `prebuild`           | none                   | up to 32 shell commands                             | What a new box runs in its working directory at its first start                                               |
+| `import`             | none                   | up to 16 of `NETWORK/SERVICE`                       | Services of projects above that the box and the services can call                                             |
+| `memory_reserve_mib` | all                    | 128 to the `memory_mib` of `[environment]`          | The memory that the box has [for sure](/docs/architecture/workers#promising-memory-more-than-once)            |
+| `sleep_after_ms`     | 1,800,000 (30 minutes) | 0, or 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the box or a service is idle before it [sleeps](/docs/reference/sleep-and-standby); 0 keeps it awake |
+| `standby`            | `"none"`               | `none`, `asleep`, `always`                          | When a second worker keeps a [copy of the box and the services](/docs/reference/sleep-and-standby)            |
+| `standby_every_ms`   | 300,000 (5 minutes)    | 60,000 to 86,400,000 (1 minute to 1 day)            | How long after one save the next one starts, with `standby = "always"`                                        |
 
 **Rules**
 
+- `memory_reserve_mib` is only for the box.
+  A service has the field in its own `[resources]`.
 - A service's own `sleep_after_ms` wins over the one here, and its own `standby` over both standby fields.
 - `[dev.checkpoint]` has the fields of [`[checkpoint]`](/docs/reference/sleep-and-standby#how-checkpoints-are-made) for the box and for each service without its own.
 - A box or a service that can't sleep, or can't have a standby, runs without it, and `capsid dev up` prints why.

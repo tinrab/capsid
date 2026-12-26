@@ -16,6 +16,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     dataset::Audience,
+    gradual,
     instance::{self, Change},
     output::{Output, Table, or_dash},
     wait,
@@ -128,7 +129,7 @@ pub(crate) struct ForkArgs {
     #[arg(
         long = "name",
         required = true,
-        help = "The new sandbox's name; repeat it to start several, which are all placed or none"
+        help = "The new sandbox's name; repeat it to start several, which all start or none"
     )]
     names: Vec<Name>,
 
@@ -138,6 +139,12 @@ pub(crate) struct ForkArgs {
         help = "Start N forks, named after the one `--name` with -1 to -N added"
     )]
     count: Option<NonZeroU16>,
+
+    #[arg(
+        long,
+        help = "Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted"
+    )]
+    gradually: bool,
 
     #[command(flatten)]
     placement: PlacementArgs,
@@ -320,8 +327,13 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<()> {
         names: fork_names(args.names, args.count)?,
         placement,
         network: args.network.as_ref().map(Selector::to_string),
+        queued: args.gradually,
     };
-    let creations = start_forks(client, &args.target, &request, output).await?;
+    let creations = if args.gradually {
+        gradual::start_forks(client, &args.target, &request, output).await?
+    } else {
+        start_forks(client, &args.target, &request, output).await?
+    };
     output.show(&creations, |out| {
         for creation in &creations {
             writeln!(out, "{}", creation.instance.spec.name)?;

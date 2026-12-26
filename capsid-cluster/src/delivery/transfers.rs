@@ -1,5 +1,4 @@
 use std::{
-    array,
     collections::{BTreeSet, HashSet},
     future,
     sync::Arc,
@@ -52,9 +51,12 @@ use crate::{
 // now exported it, is noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
+// A worker often gets several forks at once, each from its own checkpoint.
+const CHECKPOINTS: usize = 4;
+
 // The kinds of transfers. Each has a lane of its own, so an upload never waits
 // for a download that waits for another worker.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Image,
     Bundle,
@@ -79,11 +81,22 @@ impl Kind {
         Self::Export,
         Self::Volume,
     ];
+
+    // How many of them run at once.
+    fn width(self) -> usize {
+        match self {
+            Self::Restore | Self::Export => CHECKPOINTS,
+            _ => 1,
+        }
+    }
 }
 
 struct Transfer {
     // The instance a download is for; it stops once the instance isn't wanted.
     wanted: Option<InstanceId>,
+
+    // The checkpoint that no other transfer of the kind takes meanwhile.
+    checkpoint: Option<CheckpointId>,
 
     work: BoxFuture<'static, Result<()>>,
 }
@@ -95,22 +108,41 @@ impl Transfer {
     ) -> Self {
         Self {
             wanted,
+            checkpoint: None,
             work: work.boxed(),
         }
     }
+
+    fn of(mut self, checkpoint: CheckpointId) -> Self {
+        self.checkpoint = Some(checkpoint);
+        self
+    }
 }
 
-// Runs the transfers of one kind, one at a time.
-#[derive(Default)]
+// Runs transfers of one kind, one at a time.
 struct Lane {
+    kind: Kind,
+
     running: JoinSet<Result<()>>,
 
     wanted: Option<InstanceId>,
+
+    checkpoint: Option<CheckpointId>,
 
     error: Option<String>,
 }
 
 impl Lane {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            running: JoinSet::new(),
+            wanted: None,
+            checkpoint: None,
+            error: None,
+        }
+    }
+
     fn idle(&self) -> bool {
         self.running.is_empty()
     }
@@ -120,6 +152,7 @@ impl Lane {
     async fn join(&mut self) {
         if let Some(result) = self.running.join_next().await {
             self.wanted = None;
+            self.checkpoint = None;
             self.error = result
                 .map_err(Error::from)
                 .flatten()
@@ -130,6 +163,7 @@ impl Lane {
 
     fn start(&mut self, transfer: Transfer) {
         self.wanted = transfer.wanted;
+        self.checkpoint = transfer.checkpoint;
         self.running.spawn(async move {
             let result = transfer.work.await;
             if result.is_err() {
@@ -142,6 +176,7 @@ impl Lane {
     async fn stop(&mut self) {
         self.running.shutdown().await;
         self.wanted = None;
+        self.checkpoint = None;
     }
 }
 
@@ -155,7 +190,7 @@ pub(crate) struct Transfers {
 
     swept: Every,
 
-    lanes: [Lane; Kind::ALL.len()],
+    lanes: Vec<Lane>,
 
     // The new version and the checkpoint tried last.
     sent: Option<Output>,
@@ -170,7 +205,10 @@ impl Transfers {
             status,
             options,
             swept: Every::new(bundle::SWEEP_INTERVAL),
-            lanes: array::from_fn(|_| Lane::default()),
+            lanes: Kind::ALL
+                .into_iter()
+                .flat_map(|kind| (0..kind.width()).map(move |_| Lane::new(kind)))
+                .collect(),
             sent: None,
             restored: None,
         }
@@ -193,6 +231,13 @@ impl Transfers {
         leader: Leader,
     ) -> Result<Option<Transfer>> {
         let root = &self.handles.root;
+        let running: BTreeSet<_> = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.kind == kind)
+            .filter_map(|lane| lane.checkpoint)
+            .collect();
+        let waits = |id: &CheckpointId| !running.contains(id);
         Ok(match kind {
             Kind::Image => missing_image(root, journal)?.map(|instance| {
                 Transfer::new(
@@ -215,7 +260,9 @@ impl Transfers {
             Kind::Output => {
                 let mut outputs = dataset::outputs(root)?;
                 outputs.retain(|output| output.wanted);
-                let output = after(&outputs, |output| Some(output) == self.sent.as_ref()).cloned();
+                let output = after(&outputs, |output| Some(output) == self.sent.as_ref())
+                    .next()
+                    .cloned();
                 self.sent.clone_from(&output);
                 output.map(|output| {
                     Transfer::new(None, async move { leader.send_output(&output).await })
@@ -225,25 +272,27 @@ impl Transfers {
             // the others.
             Kind::Restore => {
                 let missing = missing_checkpoints(root, journal)?;
-                let next = after(&missing, |(_, id)| Some(*id) == self.restored).copied();
+                let next = after(&missing, |(_, id)| Some(*id) == self.restored)
+                    .find(|(_, id)| waits(id))
+                    .copied();
                 if let Some((instance, id)) = next {
                     self.restored = Some(id);
                     let lazily = self.options.restores_lazily;
-                    Some(Transfer::new(Some(instance), async move {
-                        leader.fetch_checkpoint(id, lazily).await
-                    }))
+                    let fetch = async move { leader.fetch_checkpoint(id, lazily).await };
+                    Some(Transfer::new(Some(instance), fetch).of(id))
                 } else {
                     // A sandbox wakes sooner than another one's copy is needed.
-                    unfinished_copy(root)?.map(|id| {
-                        Transfer::new(None, async move { leader.copy_checkpoint(id).await })
+                    let next = unfinished_copies(root)?.into_iter().find(waits);
+                    next.map(|id| {
+                        let copy = async move { leader.copy_checkpoint(id).await };
+                        Transfer::new(None, copy).of(id)
                     })
                 }
             }
             Kind::Export => {
-                let next = journal.list_checkpoint_exports()?.into_iter().next();
-                next.map(|record| {
-                    Transfer::new(None, async move { leader.export(record.id).await })
-                })
+                let exports = journal.list_checkpoint_exports()?.into_iter();
+                let next = exports.map(|record| record.id).find(waits);
+                next.map(|id| Transfer::new(None, async move { leader.export(id).await }).of(id))
             }
             Kind::Volume => {
                 if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
@@ -280,13 +329,13 @@ impl Transfers {
 
     fn start_idle(&mut self, session: WorkerSession) -> Result<()> {
         let journal = WorkerJournal::open(&self.handles.root.worker_db())?;
-        for kind in Kind::ALL {
-            if !self.lanes[kind as usize].idle() {
+        for index in 0..self.lanes.len() {
+            if !self.lanes[index].idle() {
                 continue;
             }
 
-            let next = self.next(kind, &journal, self.leader(session));
-            let lane = &mut self.lanes[kind as usize];
+            let next = self.next(self.lanes[index].kind, &journal, self.leader(session));
+            let lane = &mut self.lanes[index];
             match next {
                 Ok(Some(transfer)) => lane.start(transfer),
                 Ok(None) => lane.error = None,
@@ -371,10 +420,11 @@ impl SessionWork<WorkerSession> for Transfers {
     }
 }
 
-// The one after the last that was tried, or the first one again.
-fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> Option<&T> {
+// All of them, from the one after the last that was tried.
+fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> impl Iterator<Item = &T> {
     let next = items.iter().position(tried).map_or(0, |last| last + 1);
-    items.get(next).or_else(|| items.first())
+    let (before, rest) = items.split_at(next);
+    rest.iter().chain(before)
 }
 
 fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
@@ -482,12 +532,13 @@ fn kept_copies(root: &StateRoot) -> Result<Option<Vec<CheckpointId>>> {
     Ok(copies(root)?.map(|routes| routes.into_iter().map(|route| route.checkpoint).collect()))
 }
 
-fn unfinished_copy(root: &StateRoot) -> Result<Option<CheckpointId>> {
+fn unfinished_copies(root: &StateRoot) -> Result<Vec<CheckpointId>> {
     Ok(copies(root)?
         .unwrap_or_default()
         .into_iter()
-        .find(|route| route.copy.as_ref().is_some_and(|copy| !copy.whole))
-        .map(|route| route.checkpoint))
+        .filter(|route| route.copy.as_ref().is_some_and(|copy| !copy.whole))
+        .map(|route| route.checkpoint)
+        .collect())
 }
 
 fn missing_checkpoints(

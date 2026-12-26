@@ -52,6 +52,8 @@ pub mod label {
 
     pub const STOPPING: &str = "stopping";
 
+    pub const DROP_CACHE: &str = "drop-cache";
+
     pub const STEP_CLOCK: &str = "step-clock";
 
     pub const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";

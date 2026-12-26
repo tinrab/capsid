@@ -24,6 +24,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
+    checkpoints,
     dispatch::terminated,
     drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
@@ -222,7 +223,7 @@ pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
         || failure::unavailable(connection, node)?.is_some())
 }
 
-// A new instance that waits for a worker among `allowed`.
+// A new instance that needs a worker.
 pub(crate) struct Incoming<'a> {
     pub(crate) project: ProjectId,
 
@@ -230,16 +231,18 @@ pub(crate) struct Incoming<'a> {
 
     pub(crate) spec: &'a InstanceSpec,
 
-    pub(crate) allowed: BTreeSet<NodeId>,
+    // Whether it waits in line for room though nothing else keeps its place.
+    pub(crate) queued: bool,
 }
 
-// The worker for a new instance, with room left for what goes
+// The worker among `allowed` for a new instance, with room left for what goes
 // before it. A refusal for lack of room names the instances of a lower priority
 // whose stop would make it, unless the request already holds a worker.
 pub(crate) fn select(
     connection: &Connection,
     queue: &Queue,
     incoming: Incoming<'_>,
+    allowed: BTreeSet<NodeId>,
     candidates: &[Candidate],
     now: UnixMillis,
 ) -> Result<Placed> {
@@ -247,7 +250,7 @@ pub(crate) fn select(
         project,
         request,
         spec,
-        allowed,
+        queued,
     } = incoming;
     let subject = Subject {
         project,
@@ -269,7 +272,7 @@ pub(crate) fn select(
     }
 
     let purpose = waiting::purpose(connection, request, &spec.name, now)?;
-    let waits = purpose.is_some();
+    let waits = queued || purpose.is_some();
     let mut entry = Waiting {
         request,
         project,
@@ -285,6 +288,7 @@ pub(crate) fn select(
         avoid,
         workload: subject.workload,
         storage_node: inputs.storage_node,
+        waking: None,
         nodes: allowed,
         since: queue.since(request).unwrap_or(now),
         refusal: Refusal::new(Vec::new()),
@@ -355,12 +359,13 @@ pub(crate) fn select_worker(
         project: ProjectId::DEFAULT,
         request,
         spec,
-        allowed: candidates.iter().map(|candidate| candidate.node).collect(),
+        queued: false,
     };
     match select(
         connection,
         &Queue::default(),
         incoming,
+        candidates.iter().map(|candidate| candidate.node).collect(),
         candidates,
         UnixMillis::now(),
     )? {
@@ -536,6 +541,22 @@ pub(crate) fn select_with_volumes<'a>(
         .map_err(StoreError::unplaced)
 }
 
+// What the wake of a sandbox needs at once beyond the memory it reserves.
+fn filled_mib(connection: &Connection, instance: &Instance) -> Result<u64> {
+    if instance.spec.resources.memory_reserve_mib.is_none() {
+        return Ok(0);
+    }
+
+    let Some(sleep) = &instance.sleep else {
+        return Ok(0);
+    };
+    let used = checkpoints::find(connection, sleep.checkpoint)?
+        .manifest
+        .and_then(|manifest| manifest.sealed)
+        .map_or(0, |sealed| sealed.used_memory_bytes);
+    Ok(instance.spec.resources.filled_memory_mib(used))
+}
+
 // The worker a restart runs on: the instance's own, or, when that worker was
 // declared lost, any other that has room under the rules it was placed with.
 // An instance with volumes recovers through a move instead, which restores
@@ -559,7 +580,10 @@ pub(crate) fn admit_restart(
     let subject = Subject::again(instance, now);
     let prepared = subject.prepare(
         connection,
-        Demand::from(&instance.spec),
+        Demand {
+            filled_mib: filled_mib(connection, instance)?,
+            ..Demand::from(&instance.spec)
+        },
         &instance.spec.mounts,
         candidates,
     )?;
@@ -567,12 +591,91 @@ pub(crate) fn admit_restart(
     placement::score(&prepared.inputs, &request).map_err(StoreError::unplaced)
 }
 
+// Who a sleeping sandbox wakes for.
+pub(crate) struct Waking {
+    pub(crate) request: RequestId,
+
+    pub(crate) class: Class,
+
+    pub(crate) since: UnixMillis,
+
+    // What the sandboxes on its worker lack already.
+    pub(crate) missing_mib: u64,
+}
+
+// What a sleeping sandbox waits for if it can't wake on its own worker now.
+pub(crate) fn admit_wake(
+    connection: &Connection,
+    instance: &Instance,
+    waking: Waking,
+    candidates: &[Candidate],
+    now: UnixMillis,
+) -> Result<Option<Waiting>> {
+    let subject = Subject::again(instance, now);
+    let demand = Demand {
+        filled_mib: filled_mib(connection, instance)?.saturating_add(waking.missing_mib),
+        ..Demand::from(&instance.spec)
+    };
+    let own = candidates
+        .iter()
+        .filter(|candidate| candidate.node == instance.worker);
+    let Prepared {
+        inputs,
+        tolerate,
+        avoid,
+        demand,
+    } = subject.prepare(connection, demand, &instance.spec.mounts, own)?;
+    let request = subject.request(&demand, &tolerate, &avoid);
+    let Err(refusal) = placement::score(&inputs, &request) else {
+        return Ok(None);
+    };
+    Ok(Some(Waiting {
+        request: waking.request,
+        project: instance.project,
+        path: path_ids(connection, instance.project)?,
+        purpose: Purpose {
+            kind: Kind::Wake,
+            name: instance.spec.name.to_string(),
+            class: waking.class,
+        },
+        demand,
+        rules: instance.spec.placement.clone(),
+        tolerate,
+        avoid,
+        workload: instance.publisher,
+        storage_node: inputs.storage_node,
+        waking: Some(instance.id),
+        nodes: BTreeSet::from([instance.worker]),
+        since: waking.since,
+        refusal,
+    }))
+}
+
+// The state of `candidates` for all who wait.
+pub(crate) fn survey<'a>(
+    connection: &Connection,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+    now: UnixMillis,
+) -> Result<Inputs<'a>> {
+    let subject = Subject {
+        project: ProjectId::DEFAULT,
+        request: None,
+        workload: None,
+        restarting: None,
+        rules: &Rules::default(),
+        now,
+    };
+    gather(connection, &subject, &[], candidates)
+}
+
 // The worker among `candidates`, none of them its own, that an instance moves
 // to with copies of its volumes, whatever worker it is pinned to. One that stays
-// asleep there needs only disk.
+// asleep there needs only disk, and one that runs has `held_mib` beyond what it
+// reserves.
 pub(crate) fn admit_move(
     connection: &Connection,
     instance: &Instance,
+    held_mib: u64,
     volumes_mib: u64,
     awake: bool,
     candidates: &[Candidate],
@@ -582,6 +685,7 @@ pub(crate) fn admit_move(
     let mut demand = Demand {
         volumes_mib,
         dormant: !awake,
+        filled_mib: filled_mib(connection, instance)?.max(held_mib),
         ..Demand::from(&instance.spec)
     };
     if !awake {
@@ -695,6 +799,7 @@ pub(crate) fn preview(
                     gpu_kind: taken.gpu.clone(),
                     ..demand.clone()
                 },
+                granted_mib: 0,
                 standing: Standing::Fixed,
             });
         }
@@ -774,6 +879,7 @@ fn gather<'a>(
                 gpu_kind: instance.gpu_kind.clone(),
                 ..Demand::from(&instance.spec)
             },
+            granted_mib: 0,
         });
     }
 
@@ -805,6 +911,7 @@ fn gather<'a>(
             workload: None,
             budget: None,
             demand: hold.demand,
+            granted_mib: 0,
             standing: Standing::Held,
         });
     }

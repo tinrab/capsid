@@ -174,6 +174,25 @@ impl events::Evented for Instance {
             });
         }
 
+        if let Some(sleep) = &after.sleep
+            && before.is_some_and(|before| before.sleep.is_none())
+        {
+            details.push(Detail::Asleep {
+                reason: sleep.reason,
+            });
+        }
+
+        match (
+            before.and_then(|before| before.stalled_since),
+            after.stalled_since,
+        ) {
+            (None, Some(_)) => details.push(Detail::Stalled),
+            (Some(stalled_since), None) if after.sleep.is_none() => {
+                details.push(Detail::Resumed { stalled_since });
+            }
+            _ => {}
+        }
+
         // How the application ended, once, when the instance stops or fails.
         if before.is_none_or(|before| before.observed != after.observed) {
             let reason = match &after.observed {
@@ -675,6 +694,14 @@ impl ControllerStore {
             return Ok(true);
         }
 
+        // Its memory is free only now, after a capture that may have taken long.
+        if observation.ended()
+            && instance.asleep()
+            && let Some(sleep) = &mut instance.sleep
+        {
+            sleep.since = now;
+        }
+
         instance.desired = desired;
         instance.observed = observed;
         let tx = self.connection.write()?;
@@ -1057,6 +1084,7 @@ fn begin_attempt(
 
     instance.attempt = AttemptId::new();
     instance.handover = None;
+    instance.stalled_since = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
         instance.lifetime_ends_at = lifetime_ends_at(&instance.spec, now);

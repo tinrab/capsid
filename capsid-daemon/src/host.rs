@@ -15,7 +15,9 @@ use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
 use capsid_model::RuntimeMode;
-pub use capsid_placement::node::{DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT};
+pub use capsid_placement::node::{
+    DEFAULT_CPU_OVERCOMMIT, MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT,
+};
 use capsid_preparation as preparation;
 pub use capsid_runtime::gpu::{DEFAULT_HEADROOM_PERCENT, Version};
 use capsid_runtime::{
@@ -26,6 +28,7 @@ use capsid_runtime::{
     host::Host as HostRuntime,
 };
 use capsid_worker::Host;
+pub use capsid_worker::MemoryOptions;
 
 // The instance runtimes a host offers, as its command line chose them.
 pub struct RuntimeOptions {
@@ -43,6 +46,8 @@ pub struct RuntimeOptions {
     pub egress_deny: Vec<Ipv4Addr>,
 
     pub cpu_overcommit: NonZeroU8,
+
+    pub memory: MemoryOptions,
 
     // The limit of the image cache in bytes.
     pub image_storage: Option<u64>,
@@ -129,6 +134,7 @@ impl RuntimeOptions {
                     protected_addresses: self.egress_deny,
                 },
                 cpu_overcommit: self.cpu_overcommit,
+                memory: self.memory,
                 storage: self.storage,
                 gpus: gpus(
                     self.gpu_driver_list.as_deref(),

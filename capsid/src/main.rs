@@ -27,6 +27,7 @@ mod events;
 mod exit;
 mod fault;
 mod function;
+mod gradual;
 mod home;
 mod hook;
 mod http;

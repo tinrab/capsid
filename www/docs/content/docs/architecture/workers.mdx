@@ -19,11 +19,11 @@ If another controller leads, the worker connects to that one, and its instances 
 
 Before a worker starts an attempt, it checks that the host has room for it:
 
-| Resource | What has to fit                                                                                                  | What stays free |
-| -------- | ---------------------------------------------------------------------------------------------------------------- | --------------- |
-| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.                  | nothing         |
-| Memory   | The memory of all instances, plus what their supervisors and network processes need. Memory isn't overcommitted. | 512 MiB         |
-| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk.               | 512 MiB         |
+| Resource | What has to fit                                                                                    | What stays free |
+| -------- | -------------------------------------------------------------------------------------------------- | --------------- |
+| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.    | nothing         |
+| Memory   | The memory of all instances, plus what their supervisors and network processes need.               | 512 MiB         |
+| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk. | 512 MiB         |
 
 The worker counts what you asked for, whatever your programs use.
 A host with ten idle VMs can be full.
@@ -37,6 +37,41 @@ A daemon also builds images and publishes ports.
 It shares one budget with its worker, so the two can't both use the last gigabyte.
 
 If there's no room, the attempt stays pending with a reason, and the worker tries again.
+
+### Promising memory more than once
+
+Most sandboxes use far less memory than their size.
+With `--memory-overcommit 4`, a worker takes instances whose sizes add up to four times its memory, as long as what they **reserve** fits.
+An instance reserves all of its memory unless it says less with [`memory_reserve_mib`](/docs/reference/manifest#resources).
+
+Two sums have to fit then:
+
+| Sum                                                                      | Limit                                    |
+| ------------------------------------------------------------------------ | ---------------------------------------- |
+| What all instances reserve, and what the worker granted them beyond that | The worker's memory                      |
+| The sizes of all instances                                               | The worker's memory times the overcommit |
+
+What an instance may use beyond its reserve is **granted** by the worker.
+Four times a second, the worker reads how much memory each such VM uses.
+A VM that comes near what it has gets more while there is some, and one that gave memory back loses the grant.
+The worker sets the grant as `MemoryHigh` of the VM's systemd service.
+All grants and reserves together never exceed the worker's memory, so the kernel has no reason to kill anything, and an instance that reserves all of its memory doesn't notice the others.
+
+A tenth of the memory, but at least 512 MiB and at most 1 GiB, is kept for VMs that fall asleep or stop, which need a little more to do so.
+
+When the memory runs out, a VM that wants more stands still at its limit.
+Nothing in it runs until the worker has memory for it, not even the guest agent, so `capsid exec` waits too.
+`capsid ps` shows such an instance as `stalled`, and `capsid events` when it stalled and when it could continue.
+
+A worker that runs short first asks its idle VMs to drop the files they have cached, each at most once a minute.
+What it still lacks it reports to the leader, which [makes room](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory).
+
+An instance that reserves less has to be able to sleep.
+So the worker also needs room for a checkpoint of all that its instances may use beyond their reserves.
+
+A worker without a systemd manager can't hold VMs to a grant, so it refuses to start with an overcommit.
+`--memory 24GiB` limits what Capsid uses of the host's memory, with or without an overcommit.
+[Fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host) shows how to choose one.
 
 ## One supervisor for each attempt
 

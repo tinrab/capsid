@@ -263,6 +263,7 @@ class Checkpoint:
         node: str | None = None,
         spread: bool = False,
         network: str | None = None,
+        gradually: bool = False,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this checkpoint and return them running.
 
@@ -272,6 +273,10 @@ class Checkpoint:
         sandbox on a private network calls its services there but provides
         none, unless `network` names another network for it to join in the
         source's place.
+
+        With `gradually=True`, the forks that have room start at once and the
+        others as sandboxes stop or sleep, for as long as that takes; when one
+        fails, the others stay. Some may sleep again by the time this returns.
         """
         names = list(
             names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
@@ -285,18 +290,21 @@ class Checkpoint:
             placement = ["--anywhere"]
         if network is not None:
             placement += ["--network", network]
+        if gradually:
+            placement.append("--gradually")
         self.cli.json(
             "checkpoint",
             "fork",
             self.id,
             *(flag for name in names for flag in ("--name", name)),
             *placement,
-            timeout=START_TIMEOUT,
+            timeout=None if gradually else START_TIMEOUT,
         )
         source = self.source
         forks = [type(source)(self.cli, name, source.workdir) for name in names]
-        for fork in forks:
-            fork._wait_running()
+        if not gradually:
+            for fork in forks:
+                fork._wait_running()
         return forks
 
     def export(self) -> None:
@@ -364,6 +372,7 @@ class Sandbox:
         name: str | None = None,
         cpus: int = 1,
         memory_mib: int = 512,
+        memory_reserve_mib: int | None = None,
         writable_mib: int = 1024,
         gpu: str | None = None,
         datasets: "Mapping[str, str | Dataset] | None" = None,
@@ -400,10 +409,13 @@ class Sandbox:
         resumes from there. `page_cache` (`"auto"`, `"drop"`, or `"keep"`) says
         what its checkpoints do with the files that the guest has cached, and
         with `track_changes` a checkpoint that it runs on from pauses it for less
-        time. With `screen`, its image has a VNC server on port 5900, which a
-        route with screens shows. It runs on a worker that has every label of
-        `labels`, or on `node`. `gpu` takes kinds and a number, as in
-        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        time. On a worker that promises its memory more than once, it has
+        `memory_reserve_mib` for sure, and the rest while there is some; it may
+        sleep to make room for others. With `screen`, its image has a VNC server
+        on port 5900, which a route with screens shows. It runs on a worker that
+        has every label of `labels`, or on `node`. `gpu` takes kinds and a
+        number, as in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default
+        `runtime`.
         `datasets` maps directories to datasets, and `volumes` maps directories
         to the project's volumes by name. On the private `network`, it provides
         the `provide` services and calls the `allow` ones, each as
@@ -416,6 +428,8 @@ class Sandbox:
         command += ["--request-id", request]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
+        if memory_reserve_mib is not None:
+            command += ["--memory-reserve-mib", memory_reserve_mib]
         command += ["--egress", egress]
         if runtime is None:
             runtime = "gvisor" if gpu else "firecracker"
@@ -617,12 +631,13 @@ class Sandbox:
         node: str | None = None,
         spread: bool = False,
         network: str | None = None,
+        gradually: bool = False,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
         Each fork has the processes, memory, and files this sandbox had, and
-        its own name and identity; connections do not carry over. Placement and
-        `network` follow `Checkpoint.fork`.
+        its own name and identity; connections do not carry over. The options
+        are those of `Checkpoint.fork`.
         """
         # Forks on other workers read the sealed files.
         beside = node is None and not spread
@@ -631,7 +646,12 @@ class Sandbox:
         )
         try:
             forks = checkpoint.fork(
-                n, names=names, node=node, spread=spread, network=network
+                n,
+                names=names,
+                node=node,
+                spread=spread,
+                network=network,
+                gradually=gradually,
             )
         finally:
             checkpoint.remove()

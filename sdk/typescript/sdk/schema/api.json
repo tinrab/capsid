@@ -2538,6 +2538,55 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "asleep",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/SleepReason"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "stalled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resumed",
+              "type": "string"
+            },
+            "stalled_since": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "stalled_since"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "instance": {
               "$ref": "#/$defs/InstanceId"
             },
@@ -3977,6 +4026,9 @@
               "type": "null"
             }
           ]
+        },
+        "queued": {
+          "type": "boolean"
         },
         "request_id": {
           "$ref": "#/$defs/RequestId"
@@ -5931,6 +5983,14 @@
         "spec": {
           "$ref": "#/$defs/InstanceSpec"
         },
+        "stalled_since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "startup_workspaces": {
           "items": {
             "$ref": "#/$defs/RequiredMount"
@@ -6723,13 +6783,17 @@
       "oneOf": [
         {
           "properties": {
+            "for_memory": {
+              "type": "boolean"
+            },
             "kind": {
               "const": "sleeping",
               "type": "string"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "for_memory"
           ],
           "type": "object"
         },
@@ -8861,6 +8925,8 @@
         "kept",
         "sleep",
         "idle",
+        "pressure",
+        "displaced",
         "move",
         "save"
       ],
@@ -10001,6 +10067,14 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "memory_reserve_mib": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "shm_mib": {
           "format": "uint32",
@@ -11466,6 +11540,11 @@
         "private_disk": {
           "$ref": "#/$defs/Artifact"
         },
+        "used_memory_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "volumes": {
           "items": {
             "$ref": "#/$defs/Artifact"
@@ -11475,6 +11554,7 @@
       },
       "required": [
         "memory",
+        "used_memory_bytes",
         "machine_state",
         "private_disk"
       ],
@@ -11953,6 +12033,8 @@
       "enum": [
         "idle",
         "requested",
+        "pressure",
+        "displaced",
         "moving"
       ],
       "type": "string"

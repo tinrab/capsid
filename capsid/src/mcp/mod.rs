@@ -711,6 +711,7 @@ impl Call {
             names: names.clone(),
             placement: None,
             network: None,
+            queued: false,
         };
         let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
         let removed = checkpoint::discard(
@@ -892,6 +893,7 @@ impl Call {
             names: fork_names(source, input.count, request_id)?,
             placement: None,
             network: None,
+            queued: false,
         };
         let creations =
             checkpoint::start_forks(&self.client, &input.checkpoint, &request, QUIET).await?;
@@ -977,6 +979,10 @@ fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
         ("--user", input.user),
         ("--cpus", input.cpus.map(|cpus| cpus.to_string())),
         ("--memory-mib", input.memory_mib.map(|mib| mib.to_string())),
+        (
+            "--memory-reserve-mib",
+            input.memory_reserve_mib.map(|mib| mib.to_string()),
+        ),
         (
             "--writable-mib",
             input.writable_mib.map(|mib| mib.to_string()),

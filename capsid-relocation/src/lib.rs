@@ -1,5 +1,6 @@
 pub mod capture;
 mod moves;
+pub mod pressure;
 pub mod restart;
 mod round;
 mod saves;

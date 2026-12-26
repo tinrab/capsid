@@ -7,10 +7,10 @@ use std::{
 use capsid_core::units::{MINUTE_MS, SECOND_MS};
 use capsid_database::{Result, records};
 use capsid_model::{
-    Instance, Name, NodeId, ProjectId, RequestId, WorkloadId,
+    Instance, InstanceId, Name, NodeId, ProjectId, RequestId, WorkloadId,
     cluster::Labels,
     gpu,
-    placement::{Blocked, Class, Kind, Pending, Refusal, Rejection, Rules},
+    placement::{Blocked, Class, Kind, Pending, Refusal, Rejection, Resource, Rules},
     time::UnixMillis,
     workload::{State, Workload},
 };
@@ -87,6 +87,9 @@ pub(crate) struct Waiting {
 
     pub(crate) storage_node: Option<NodeId>,
 
+    // The sandbox that wakes, unless it is a new one.
+    pub(crate) waking: Option<InstanceId>,
+
     // The workers its project and its target allow.
     pub(crate) nodes: BTreeSet<NodeId>,
 
@@ -121,7 +124,7 @@ impl Waiting {
         Request {
             demand: &self.demand,
             workload: self.workload,
-            restarting: None,
+            restarting: self.waking,
             rules: &self.rules,
             tolerate: &self.tolerate,
             avoid: &self.avoid,
@@ -139,6 +142,7 @@ impl Waiting {
             && own.priority <= others.priority
             && own.resources.vcpus >= others.resources.vcpus
             && own.resources.memory_mib >= others.resources.memory_mib
+            && own.resources.reserved_memory_mib() >= others.resources.reserved_memory_mib()
             && own.resources.writable_mib >= others.resources.writable_mib
             && own.resources.gpu == others.resources.gpu
             && own.runtime == others.runtime
@@ -154,6 +158,7 @@ impl Waiting {
             && self.nodes == other.nodes
             && self.storage_node == other.storage_node
             && self.workload == other.workload
+            && self.waking == other.waking
     }
 }
 
@@ -291,9 +296,22 @@ impl Queue {
         self.entries.get(&request).map(|seen| seen.entry.since)
     }
 
-    pub(crate) fn refused(&mut self, entry: Waiting, shares: Shares) {
-        self.entries.retain(|_, seen| seen.at.elapsed() < ENTRY_TTL);
+    // Keeps what each project uses as a placement found it.
+    pub(crate) fn measured(&mut self, shares: Shares) {
         self.shares = shares;
+    }
+
+    pub(crate) fn refused(&mut self, entry: Waiting) {
+        self.entries.retain(|_, seen| seen.at.elapsed() < ENTRY_TTL);
+        // Somebody may wait for a sandbox that its leader would wake for less.
+        if self
+            .entries
+            .get(&entry.request)
+            .is_some_and(|seen| seen.entry.purpose.class < entry.purpose.class)
+        {
+            return;
+        }
+
         self.entries.insert(
             entry.request,
             Seen {
@@ -346,6 +364,27 @@ impl Queue {
         ranked
     }
 
+    // Those that wait for the memory of some worker and matter enough for others to
+    // make room, in the order in which they get it.
+    pub(crate) fn short_of_memory(&self, now: UnixMillis) -> Vec<&Waiting> {
+        self.ranked(&self.shares, now)
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .filter(|entry| {
+                entry.purpose.class != Class::Spare
+                    && entry.refusal.workers.iter().any(|worker| {
+                        matches!(
+                            worker.rejection,
+                            Rejection::Capacity {
+                                resource: Resource::Memory
+                            }
+                        )
+                    })
+            })
+            .take(LOOK_AHEAD)
+            .collect()
+    }
+
     // Gives those ahead of `entry` the room that they would take now, so that
     // `entry` gets only what they leave or can't use.
     pub(crate) fn reserve_ahead(
@@ -382,6 +421,7 @@ impl Queue {
                         gpu_kind: choice.gpu,
                         ..ahead.demand.clone()
                     },
+                    granted_mib: 0,
                     standing: Standing::Held,
                 }),
                 Err(_) => refused.push(ahead),
@@ -416,8 +456,8 @@ impl Queue {
     }
 }
 
-// What the request starts. A caller that gets its refusal at once, such as a
-// fork, has none and doesn't wait.
+// What the request starts. A caller that gets its refusal at once, such as one
+// that forks, has none.
 pub(crate) fn purpose(
     connection: &Connection,
     request: RequestId,

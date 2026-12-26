@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{Block, SealingKey, sealed_length},
+    secret::{Block, SealedHeader, SealingKey, sealed_length},
 };
 use capsid_model::{
     CheckpointId, ProcessIdentity, RuntimeMode,
@@ -298,6 +298,9 @@ impl Staged {
         let manifest = Manifest {
             sealed: Some(SealedFiles {
                 memory: sealed(SNAPSHOT_MEMORY)?,
+                used_memory_bytes: headers
+                    .get(SNAPSHOT_MEMORY)
+                    .map_or(0, SealedHeader::data_bytes),
                 machine_state: sealed(SNAPSHOT_MACHINE)?,
                 private_disk: sealed(PRIVATE_DISK)?,
                 volumes: (0..volume_count(&manifest))
@@ -434,7 +437,7 @@ fn prepare(
         &Channel::in_directory(vm),
         Action::Prepare {
             checkpoint: intent.id,
-            announced: intent.purpose != Purpose::Save,
+            notice: intent.purpose.notice(),
             flush: intent.purpose.in_place(),
             drop_cache,
         },

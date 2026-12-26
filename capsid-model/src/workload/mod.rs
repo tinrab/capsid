@@ -251,7 +251,7 @@ impl Validate for Spec {
 
         if self.replicas > 1 && self.template.sleeps() {
             return Err(Error::invalid(
-                "sleep_after_ms and standby require a service with one replica",
+                "sleep_after_ms, standby, and memory_reserve_mib require a service with one replica",
             ));
         }
         self.template.validate()
@@ -259,8 +259,11 @@ impl Validate for Spec {
 }
 
 impl Template {
+    // Whether its replica may have to sleep.
     pub fn sleeps(&self) -> bool {
-        self.sleep_after_ms.is_some() || self.standby() != Standby::None
+        self.sleep_after_ms.is_some()
+            || self.standby() != Standby::None
+            || self.launch.resources.memory_reserve_mib.is_some()
     }
 
     pub fn standby(&self) -> Standby {
@@ -271,7 +274,7 @@ impl Template {
         policy.validate()?;
         if self.sleeps() {
             return Err(Error::invalid(
-                "a service that sleeps or has a standby can't autoscale; min_replicas = 0 stops an idle service",
+                "a service that sleeps, has a standby, or reserves less memory can't autoscale; min_replicas = 0 stops an idle service",
             ));
         }
 
@@ -498,7 +501,7 @@ impl Validate for Template {
 
         if self.sleeps() && self.kind != Kind::Service {
             return Err(Error::invalid(
-                "only a service takes sleep_after_ms and standby",
+                "only a service takes sleep_after_ms, standby, and memory_reserve_mib",
             ));
         }
 

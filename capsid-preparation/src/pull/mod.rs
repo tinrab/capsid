@@ -38,6 +38,7 @@ const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * KIB;
 // against the free disk once it is.
 pub const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
+    burst_mib: 0,
     disk_bytes: 16 * GIB,
 };
 

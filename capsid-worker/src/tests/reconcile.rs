@@ -71,7 +71,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             if terminated {
                 0
             } else {
-                reserved_memory_mib(&retained.spec)?
+                reserved_memory(&retained.spec)?.memory_mib
             }
         );
         assert_eq!(retained.attempt, instance.attempt);

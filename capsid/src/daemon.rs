@@ -12,7 +12,8 @@ use capsid_daemon::{
     daemon::{self, Exit},
     host::{
         self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
-        MAX_CPU_OVERCOMMIT, RuntimeOptions, Version, WorkerConfig,
+        MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT, MemoryOptions, RuntimeOptions, Version,
+        WorkerConfig,
     },
 };
 use capsid_edge::Listen;
@@ -61,10 +62,26 @@ pub(crate) struct RuntimeArgs {
     #[arg(
         long,
         default_value_t = DEFAULT_CPU_OVERCOMMIT,
-        value_parser = overcommit,
-        help = "How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs. Memory is never promised twice"
+        value_parser = cpu_overcommit,
+        help = "How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs"
     )]
     cpu_overcommit: NonZeroU8,
+
+    #[arg(
+        long,
+        value_name = "SIZE",
+        value_parser = size,
+        help = "How much of this host's memory instances may use, such as 24GiB; all of it by default"
+    )]
+    memory: Option<u64>,
+
+    #[arg(
+        long,
+        default_value_t = NonZeroU8::MIN,
+        value_parser = memory_overcommit,
+        help = "How many times the sizes of instances may add up to the memory, from 1 to 16. Above 1, more instances fit that reserve less than their size, and some sleep when they all want their memory at once"
+    )]
+    memory_overcommit: NonZeroU8,
 
     #[arg(
         long,
@@ -128,16 +145,20 @@ fn size(value: &str) -> Result<u64> {
         .ok_or_else(|| Error::invalid("the size is too large"))
 }
 
-fn overcommit(value: &str) -> Result<NonZeroU8> {
+fn cpu_overcommit(value: &str) -> Result<NonZeroU8> {
+    overcommit(value, MAX_CPU_OVERCOMMIT)
+}
+
+fn memory_overcommit(value: &str) -> Result<NonZeroU8> {
+    overcommit(value, MAX_MEMORY_OVERCOMMIT)
+}
+
+fn overcommit(value: &str, most: u8) -> Result<NonZeroU8> {
     value
         .parse()
         .ok()
-        .filter(|factor: &NonZeroU8| factor.get() <= MAX_CPU_OVERCOMMIT)
-        .ok_or_else(|| {
-            Error::invalid(format!(
-                "CPU overcommit is a whole number from 1 to {MAX_CPU_OVERCOMMIT}"
-            ))
-        })
+        .filter(|factor: &NonZeroU8| factor.get() <= most)
+        .ok_or_else(|| Error::invalid(format!("overcommit is a whole number from 1 to {most}")))
 }
 
 impl From<RuntimeArgs> for RuntimeOptions {
@@ -150,6 +171,10 @@ impl From<RuntimeArgs> for RuntimeOptions {
             dns_upstream: args.dns_upstream,
             egress_deny: args.egress_deny,
             cpu_overcommit: args.cpu_overcommit,
+            memory: MemoryOptions {
+                limit_bytes: args.memory,
+                overcommit: args.memory_overcommit,
+            },
             image_storage: args.image_storage,
             dataset_storage: args.dataset_storage,
             gpu_driver_list: args.gpu_driver_list,

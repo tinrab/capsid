@@ -14,7 +14,7 @@ use capsid_model::{
     cluster::WorkerSession,
     durable::{Activity, KeyAlarm},
     execution::Observation,
-    load::{Calls, Wakes},
+    load::{Calls, Shortage, Wakes},
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, reason};
@@ -57,6 +57,9 @@ const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 // often. Routes show the holder of a ledger's claim from these reports, so
 // another sandbox that waits for the holder to stop sees it within this.
 const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
+
+// How often the leader hears of a shortage that lasts.
+const SHORTAGE_INTERVAL: Duration = Duration::from_secs(1);
 
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
@@ -108,6 +111,9 @@ pub(crate) struct Reports {
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
 
+    // The shortage of memory that it last heard of, and when.
+    shortage: Option<(Shortage, Instant)>,
+
     traffic: Every,
 
     activity: Every,
@@ -125,6 +131,7 @@ impl Reports {
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
+            shortage: None,
             traffic: Every::new(TRAFFIC_INTERVAL),
             activity: Every::new(ACTIVITY_INTERVAL),
             shards: Every::new(SHARDS_INTERVAL),
@@ -156,6 +163,17 @@ impl Reports {
         Ok(due.then_some(calls))
     }
 
+    // What sandboxes lack of memory, if the leader should hear of it now.
+    fn shortage(&self) -> Option<Shortage> {
+        let shortage = self.handles.shortage.borrow().clone();
+        let due = self.shortage.as_ref().is_none_or(|(sent, at)| {
+            shortage.stalled != sent.stalled
+                || (shortage.missing_mib == 0) != (sent.missing_mib == 0)
+                || shortage != Shortage::default() && at.elapsed() >= SHORTAGE_INTERVAL
+        });
+        due.then_some(shortage)
+    }
+
     // Sends what the leader doesn't know yet, and answers whether there was any.
     async fn send(&mut self, session: WorkerSession) -> Result<bool> {
         let calls = self.calls()?;
@@ -177,6 +195,7 @@ impl Reports {
             observations: batch(reportable(root, journal.list_execution_observations()?)?)?,
             volumes: volumes.then_some(facts),
             calls,
+            shortage: self.shortage(),
             shards_settled: shards.settled(),
             ledgers_settled: ledgers.settled(),
             ..Changes::default()
@@ -203,7 +222,7 @@ impl Reports {
             let taken = drained.insert(Drained::take(shards.keys()));
             changes.durables.clone_from(&taken.durables);
             changes.alarms.clone_from(&taken.alarms);
-            changes.busy = busy(root, &instances)?;
+            changes.busy = busy(root, &instances, &self.handles.shortage.borrow())?;
         }
 
         if changes == Changes::default() {
@@ -245,6 +264,10 @@ impl Reports {
 
         if let Some(calls) = &changes.calls {
             self.sent = Some((calls.clone(), Instant::now()));
+        }
+
+        if let Some(shortage) = &changes.shortage {
+            self.shortage = Some((shortage.clone(), Instant::now()));
         }
 
         acknowledge(&mut journal, &changes.observations, &reported)?;
@@ -315,6 +338,8 @@ impl SessionWork<WorkerSession> for Reports {
         let changed = self.handles.signals.watch_changes();
         let mut calls = self.handles.calls.watch();
         let mut held = self.handles.sleepers.watch();
+        let mut shortage = self.handles.shortage.clone();
+        shortage.mark_unchanged();
         let sent = self.send(session).await;
         self.status.update(Loop::Reports, sent.as_ref().err());
         match sent {
@@ -325,6 +350,7 @@ impl SessionWork<WorkerSession> for Reports {
                     () = changed.wait() => {}
                     _ = calls.changed() => time::sleep(SETTLE_INTERVAL).await,
                     _ = held.changed() => {}
+                    _ = shortage.changed() => {}
                 }
             }
             Err(_) => time::sleep(RETRY_INTERVAL).await,
@@ -334,25 +360,29 @@ impl SessionWork<WorkerSession> for Reports {
     async fn reset(&mut self) {
         self.volumes = None;
         self.sent = None;
+        self.shortage = None;
     }
 }
 
 // The running sandboxes here that may sleep, with when each was last busy;
-// None when there are none.
+// None when there are none. One that stands still can't say that it is.
 fn busy(
     root: &StateRoot,
     instances: &[Instance],
+    shortage: &Shortage,
 ) -> Result<Option<BTreeMap<AttemptId, Option<UnixMillis>>>> {
     let mut busy = BTreeMap::new();
     for instance in instances {
-        if instance.spec.sleep_after_ms.is_none()
-            || !matches!(instance.observed, ObservedState::Running { .. })
+        if !instance.spec.may_sleep() || !matches!(instance.observed, ObservedState::Running { .. })
         {
             continue;
         }
 
-        let at: Option<UnixMillis> =
-            capsid_host::read_json(&root.attempt(instance.attempt).busy()).ignore_not_found()?;
+        let at = if shortage.stalled.contains_key(&instance.attempt) {
+            Some(UnixMillis::now())
+        } else {
+            capsid_host::read_json(&root.attempt(instance.attempt).busy()).ignore_not_found()?
+        };
         busy.insert(instance.attempt, at);
     }
     Ok((!busy.is_empty()).then_some(busy))

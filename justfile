@@ -164,6 +164,11 @@ test-durables *args:
 test-sleep *args:
     {{ python }} scripts/test_sleep.py "$@"
 
+# Run more sandboxes than a host has memory for: idle ones sleep for others, busy ones take turns, and with `--cluster` one moves to another worker.
+[positional-arguments]
+test-overcommit *args:
+    {{ python }} scripts/test_overcommit.py "$@"
+
 # Lose the hosts of running sandboxes that are saved every minute: killed, cut off for good and for seconds, and with a daemon that dies in a save; a service and a dev box are saved as well.
 [positional-arguments]
 test-standby *args:

@@ -330,6 +330,8 @@ named_enum! {
         Job = "job",
         Function = "function",
         Pool = "pool",
+        // A sandbox that sleeps.
+        Wake = "wake",
     }
 }
 

@@ -2,7 +2,7 @@ use capsid_cluster_registry::placement::{heard_from, placement_candidates};
 use capsid_controller::Context;
 use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
-use capsid_model::{Instance, InstanceId, Sleep};
+use capsid_model::{Instance, InstanceId, Sleep, placement::Class};
 use capsid_placement::Candidate;
 use capsid_protocol::reason;
 use capsid_store::{Scope, Wake};
@@ -10,8 +10,9 @@ use capsid_store::{Scope, Wake};
 use crate::moves;
 
 // Wakes a sleeping sandbox, on another worker if its own can't run it now. One
-// that no worker has room for stays asleep and says why.
-pub fn wake(context: &mut Context<'_>, id: InstanceId) -> Result<Wake> {
+// that no worker has room for stays asleep, says why, and waits for room as work
+// of `class`.
+pub fn wake(context: &mut Context<'_>, id: InstanceId, class: Class) -> Result<Wake> {
     let instance = context.store.find_instance(id)?;
     if instance.asleep() {
         let mut candidates = placement_candidates(context.root, context.store)?;
@@ -27,15 +28,16 @@ pub fn wake(context: &mut Context<'_>, id: InstanceId) -> Result<Wake> {
 
         let displaced = context
             .store
-            .displaced(&instance, context.wall, &candidates)?;
-        if let Some(reason) = displaced {
+            .displaced(&instance, class, &candidates, context.wall)?;
+        if let Some(displaced) = displaced {
             let blocked = match leave(context, &instance, &candidates) {
                 Ok(()) => None,
                 Err(error) if error.is_infrastructure() => return Err(error),
-                Err(error) => Some(reason::truncate(&format!(
-                    "{reason}; elsewhere: {}",
-                    error.report()
-                ))),
+                Err(error) => {
+                    let blocked = format!("{}; elsewhere: {}", displaced.reason, error.report());
+                    context.store.await_room(displaced);
+                    Some(reason::truncate(&blocked))
+                }
             };
             context.store.explain_sleep(id, blocked, context.wall)?;
             return Ok(Wake::Waking(None));
@@ -72,10 +74,10 @@ fn leave(context: &mut Context<'_>, instance: &Instance, candidates: &[Candidate
 
 // Wakes a sandbox that no caller of its own waits for, and keeps why it can't
 // wake where `inspect` shows it.
-pub fn wake_or_explain(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
+pub fn wake_or_explain(context: &mut Context<'_>, instance: &Instance, class: Class) -> Result<()> {
     let scope = context.store.scope();
     context.store.set_scope(Scope::Project(instance.project));
-    let woken = wake(context, instance.id);
+    let woken = wake(context, instance.id, class);
     context.store.set_scope(scope);
     match woken {
         Err(error) if error.is_infrastructure() => return Err(error),

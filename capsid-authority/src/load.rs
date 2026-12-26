@@ -8,7 +8,7 @@ use capsid_core::sync;
 use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
-    load::{Calls, Load, Reporter, Usage, Wakes},
+    load::{Calls, Load, Reporter, Shortage, Usage, Wakes},
     time::UnixMillis,
 };
 
@@ -48,10 +48,13 @@ impl Received {
 type Usages = (BTreeMap<AttemptId, Usage>, Instant);
 
 // When a sandbox that may sleep was last busy: what its worker reported, or
-// when this leader first heard of the attempt, and when it last heard.
+// when this leader first heard of the attempt, and when it last heard. `since`
+// is when it first did, or when the sandbox last failed to sleep.
 #[derive(Debug, Clone, Copy)]
 struct Busy {
     at: UnixMillis,
+
+    since: Instant,
 
     heard: Instant,
 }
@@ -72,6 +75,9 @@ pub struct Loads {
     statuses: Mutex<HashMap<WorkloadId, Status>>,
 
     busy: Mutex<HashMap<AttemptId, Busy>>,
+
+    // What the sandboxes on each worker lack of memory.
+    shortages: Mutex<HashMap<NodeId, (Shortage, Instant)>>,
 
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
@@ -175,6 +181,7 @@ impl Loads {
         for (attempt, reported) in attempts {
             let known = busy.entry(*attempt).or_insert(Busy {
                 at: wall,
+                since: at,
                 heard: at,
             });
             known.at = known.at.max(reported.unwrap_or(known.at));
@@ -186,7 +193,29 @@ impl Loads {
     pub fn touch(&self, attempt: AttemptId, wall: UnixMillis) {
         if let Some(known) = sync::lock(&self.busy).get_mut(&attempt) {
             known.at = known.at.max(wall);
+            known.since = Instant::now();
         }
+    }
+
+    // How long this leader has known `attempt` to run, or since a failed sleep.
+    pub fn awake_for(&self, attempt: AttemptId, now: Instant) -> Duration {
+        sync::lock(&self.busy)
+            .get(&attempt)
+            .map_or(Duration::ZERO, |known| {
+                now.saturating_duration_since(known.since)
+            })
+    }
+
+    pub fn record_shortage(&self, node: NodeId, shortage: Shortage, at: Instant) {
+        sync::lock(&self.shortages).insert(node, (shortage, at));
+    }
+
+    // Nothing is short on a worker that hasn't said so lately.
+    pub fn shortage(&self, node: NodeId, now: Instant) -> Shortage {
+        sync::lock(&self.shortages)
+            .get(&node)
+            .filter(|(_, at)| now.saturating_duration_since(*at) < REPORT_TTL)
+            .map_or_default(|(shortage, _)| shortage.clone())
     }
 
     // When `attempt` was last busy; None when its worker hasn't reported it
@@ -225,6 +254,7 @@ impl Loads {
         sync::lock(&self.usages).clear();
         sync::lock(&self.services).clear();
         sync::lock(&self.busy).clear();
+        sync::lock(&self.shortages).clear();
         sync::lock(&self.tables).clear();
     }
 }

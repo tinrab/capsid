@@ -23,6 +23,7 @@ fn instance_spec() -> InstanceSpec {
             memory_mib: 256,
             writable_mib: 64,
             gpu: None,
+            memory_reserve_mib: None,
             shm_mib: None,
         },
         ..testing::instance_spec()

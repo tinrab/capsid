@@ -354,6 +354,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.check_activity(limit)?;
+        self.drop_cache(limit)?;
         self.tell_handover(limit)?;
 
         if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
@@ -410,7 +411,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // Records when the guest was last busy, for a sandbox that may sleep;
     // a guest that doesn't answer is taken as idle.
     fn check_activity(&mut self, limit: Option<Instant>) -> Result<()> {
-        if self.attempt.config.spec.sleep_after_ms.is_none()
+        if !self.attempt.config.spec.may_sleep()
             || !matches!(self.observed(), ObservedState::Running { .. })
             || self.activity_checked.elapsed() < ACTIVITY_INTERVAL
         {
@@ -420,6 +421,20 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.activity_checked = Instant::now();
         if self.guest_busy(limit) {
             capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
+        }
+        Ok(())
+    }
+
+    // Has the guest drop its page cache when the worker needs the memory, which
+    // asks again if the guest doesn't hear it.
+    fn drop_cache(&self, limit: Option<Instant>) -> Result<()> {
+        if !matches!(self.observed(), ObservedState::Running { .. }) {
+            return Ok(());
+        }
+
+        let asked = fs::remove_file(self.attempt.directory.drop_cache()).ignore_not_found()?;
+        if asked.is_some() {
+            let _ = self.request(limit, label::DROP_CACHE, GuestAction::DropCache);
         }
         Ok(())
     }
@@ -561,7 +576,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         // Asked before the published ports close, since a refusal must not cost
         // the connection that caused it.
-        if intent.purpose == Purpose::Idle && self.guest_busy(None) {
+        if intent.purpose.for_idleness() && self.guest_busy(None) {
             self.record_failure(CaptureFailure {
                 busy: true,
                 ..failure(&intent, &Error::busy("the sandbox is in use again"), true)

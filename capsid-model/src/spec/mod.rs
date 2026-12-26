@@ -649,7 +649,7 @@ impl Validate for RunSpec {
             credentials: !launch.secrets.credentials.is_empty(),
             pinned: launch.placement.node.is_some(),
         }
-        .check(self.sleep_after_ms, self.standby)?;
+        .check(&launch.resources, self.sleep_after_ms, self.standby)?;
         self.standby.check(self.standby_every_ms)?;
         launch.validate()
     }
@@ -670,8 +670,16 @@ struct Sleeper {
 }
 
 impl Sleeper {
-    fn check(&self, sleep_after_ms: Option<u64>, standby: Standby) -> Result<()> {
-        if sleep_after_ms.is_none() && standby == Standby::None {
+    fn check(
+        &self,
+        resources: &Resources,
+        sleep_after_ms: Option<u64>,
+        standby: Standby,
+    ) -> Result<()> {
+        if sleep_after_ms.is_none()
+            && standby == Standby::None
+            && resources.memory_reserve_mib.is_none()
+        {
             return Ok(());
         }
 
@@ -680,13 +688,19 @@ impl Sleeper {
         }
 
         let refused = if self.runtime != Runtime::Firecracker {
-            Some("only a Firecracker sandbox can sleep or have a standby")
+            Some("only a Firecracker sandbox can sleep, have a standby, or reserve less memory")
         } else if self.auto_remove {
-            Some("a sandbox removed when it stops can't sleep or have a standby")
+            Some(
+                "a sandbox removed when it stops can't sleep, have a standby, or reserve less memory",
+            )
         } else if self.workspaces {
-            Some("a sandbox with shared workspaces can't sleep or have a standby")
+            Some(
+                "a sandbox with shared workspaces can't sleep, have a standby, or reserve less memory",
+            )
         } else if self.credentials {
-            Some("a sandbox with issued credentials can't sleep or have a standby")
+            Some(
+                "a sandbox with issued credentials can't sleep, have a standby, or reserve less memory",
+            )
         } else if standby != Standby::None && self.pinned {
             Some("a sandbox pinned to a worker can't have a standby on another one")
         } else {
@@ -839,6 +853,12 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    // Whether it may fall asleep on its own: when nobody uses it, or when its
+    // worker runs out of memory.
+    pub fn may_sleep(&self) -> bool {
+        self.sleep_after_ms.is_some() || self.resources.memory_reserve_mib.is_some()
+    }
+
     // The volumes it mounts, in the order of its mounts.
     pub fn volumes(&self) -> impl Iterator<Item = VolumeId> {
         self.mounts.iter().map(|mount| mount.volume)
@@ -849,8 +869,8 @@ impl InstanceSpec {
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
     // has its own name, placement, tags, network attachment, volumes, time to
-    // sleep after, and checkpoint settings, and its screen is an entry in the
-    // edges' table.
+    // sleep after, memory reserve, and checkpoint settings, and its screen is
+    // an entry in the edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
@@ -862,6 +882,7 @@ impl InstanceSpec {
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;
         expected.checkpoint = self.checkpoint;
+        expected.resources.memory_reserve_mib = self.resources.memory_reserve_mib;
         // A replica's identity, like its name, is its own; the restored memory
         // holds the source's.
         for name in IDENTITY {
@@ -942,7 +963,7 @@ impl Validate for InstanceSpec {
             credentials: !self.secrets.credentials.is_empty(),
             pinned: self.placement.node.is_some(),
         }
-        .check(self.sleep_after_ms, self.standby)?;
+        .check(&self.resources, self.sleep_after_ms, self.standby)?;
         self.standby.check(self.standby_every_ms)?;
         VolumeMount::validate_all(&self.mounts)?;
         WorkspaceMount::validate_all(&self.workspaces)?;

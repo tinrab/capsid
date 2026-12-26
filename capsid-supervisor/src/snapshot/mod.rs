@@ -26,7 +26,11 @@ use capsid_model::{
     time::BootId,
     versions,
 };
-use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network, checkpoint::Action};
+use capsid_protocol::{
+    CheckpointId, ContentDigest, HexDigest,
+    boot::Network,
+    checkpoint::{Action, Notice},
+};
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
@@ -677,7 +681,7 @@ fn freeze(
     let frozen = (|| {
         let prepare = Action::Prepare {
             checkpoint,
-            announced: true,
+            notice: Some(Notice::Plain),
             flush: false,
             drop_cache: false,
         };

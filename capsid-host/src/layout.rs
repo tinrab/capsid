@@ -212,6 +212,8 @@ directory! {
         log_export = "log-export.json";
         // When a sandbox that may sleep was last busy, as the guest told.
         busy = "busy.json";
+        // Asks the supervisor to have the guest drop its page cache.
+        drop_cache = "drop-cache.json";
         // A stop that waits for the guest's answer, which the supervisor tells
         // the guest of.
         handover = "handover.json";

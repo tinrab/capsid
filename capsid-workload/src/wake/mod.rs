@@ -3,6 +3,7 @@ use capsid_error::Result;
 use capsid_model::{
     Instance,
     load::Wakes,
+    placement::Class,
     workload::{Lifecycle, Workload},
 };
 use capsid_relocation::wake::wake_or_explain;
@@ -30,7 +31,7 @@ fn wake_for_callers(context: &mut Context<'_>, instance: &Instance) -> Result<()
         commits.loads().calls_waiting(wakes, context.now) > 0
     };
     if called {
-        wake_or_explain(context, instance)?;
+        wake_or_explain(context, instance, Class::Urgent)?;
     }
     Ok(())
 }

@@ -60,6 +60,7 @@ impl Fixture {
             sleep: None,
             saves: Saves::default(),
             sleep_error: None,
+            stalled_since: None,
             lifetime_ends_at: None,
             handover: None,
             fault: None,
