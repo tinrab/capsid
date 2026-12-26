@@ -27,12 +27,14 @@ export { Forward } from './forward.ts';
 export { Call, type CallEnd, CallError, RemoteFunction } from './functions.ts';
 export type * from './generated/api.ts';
 export {
+  type CaptureOptions,
   Checkpoint,
   type CreateOptions,
   type ExecOptions,
   type ExecResult,
   Files,
   Link,
+  type PageCache,
   Process,
   Sandbox,
 } from './sandbox.ts';

@@ -27,7 +27,7 @@ fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {
 fn copy(source: &Path, staging: &Staging, name: &str, size: u64) -> Result {
     let mut offset = 0;
     while offset < size {
-        let reply = read_extent(source, offset)?;
+        let reply = read_extent(source, offset, size)?;
         offset = staging.write(name, offset, &reply)?;
     }
     Ok(())

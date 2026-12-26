@@ -89,12 +89,12 @@ impl Held {
     fn read(&self, part: &Part, offset: u64) -> Result<Vec<u8>> {
         match part {
             Part::Manifest => Ok(self.manifest.clone()),
-            Part::File { name } => {
+            Part::File { name, end } => {
                 let file = self
                     .files
                     .get(name.as_str())
                     .ok_or_else(|| Error::invalid("a checkpoint has no such file"))?;
-                read_extent_from(file, offset)
+                read_extent_from(file, offset, *end)
             }
         }
     }

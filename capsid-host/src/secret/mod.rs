@@ -43,8 +43,8 @@ pub use ledger::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
 pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
 pub use sealed_file::{
-    Earlier, FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, SealedHeader, header_bytes,
-    open_file, seal_file, sealed_digest, sealed_length, verify_sealed,
+    Block, Earlier, FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, SealedHeader, header_bytes,
+    open_file, seal_file, sealed_digest, sealed_length, share_pieces, verify_sealed,
 };
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;

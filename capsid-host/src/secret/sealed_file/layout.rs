@@ -1,7 +1,10 @@
 use std::{fs::File, io, os::unix::fs::FileExt};
 
 use aws_lc_rs::digest::{self, SHA256};
-use capsid_core::{len_u64, units::KIB};
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::ContentDigest;
 
 use crate::{
@@ -36,6 +39,10 @@ const ENTRY_BYTES: usize = LENGTH_BYTES + NONCE_BYTES + TAG_BYTES + PIECE_DIGEST
 // Slots start at blocks of the filesystem, which it can share between files and
 // give back.
 pub(crate) const BLOCK_BYTES: u64 = 4 * KIB;
+
+pub(crate) const BLOCK_LEN: usize = bytes_usize(BLOCK_BYTES);
+
+pub type Block = [u8; BLOCK_LEN];
 
 // What the table says of one piece. A piece of zeros has no bytes in its slot,
 // and one as long as its plaintext isn't compressed.
@@ -99,7 +106,7 @@ impl Layout {
         self.length.div_ceil(PIECE_BYTES)
     }
 
-    fn header_end(self) -> u64 {
+    pub(crate) fn header_end(self) -> u64 {
         len_u64(PREFIX_LEN + SEALED_ROOT_BYTES)
             .saturating_add(self.pieces().saturating_mul(len_u64(ENTRY_BYTES)))
     }
@@ -115,7 +122,7 @@ impl Layout {
             .saturating_add(index.saturating_mul(PIECE_BYTES))
     }
 
-    fn sealed_length(self) -> u64 {
+    pub(crate) fn sealed_length(self) -> u64 {
         match self.pieces().checked_sub(1) {
             None => self.header_end(),
             Some(last) => self.slot(last).saturating_add(self.piece_bytes(last)),

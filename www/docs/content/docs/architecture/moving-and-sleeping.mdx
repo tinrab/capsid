@@ -160,7 +160,8 @@ The volumes are part of it because the memory wouldn't match a volume that chang
    That's 5 minutes after the last one ended, or the time that `--standby-every` sets.
 2. It picks the second worker by the rules of a move, and keeps it from save to save.
 3. The supervisor captures the sandbox, resumes it, and encrypts the save while the sandbox runs.
-4. The second worker copies the save.
+   Only what changed since the last save is [written](/docs/architecture/checkpoints#what-didnt-change).
+4. The second worker copies the save, without the pieces that it has from the last one.
    Once it's completely there, it replaces the one before, which both workers delete.
 
 Only the sandbox itself can start from a save, and `capsid checkpoint ls` leaves saves out.

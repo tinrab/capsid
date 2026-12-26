@@ -61,6 +61,15 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 
 Each replica gets three variables: `CAPSID_WORKLOAD` is the workload's name, `CAPSID_REPLICA` is `NAME-ORDINAL`, and `CAPSID_REPLICA_ORDINAL` is the replica's number, from 0.
 
+### `[checkpoint]`
+
+[Sleep and standby](/docs/reference/sleep-and-standby#how-checkpoints-are-made) describes both fields, which need the `firecracker` runtime.
+
+| Field           | Default  | Range                  | Meaning                                                                        |
+| --------------- | -------- | ---------------------- | ------------------------------------------------------------------------------ |
+| `page_cache`    | `"auto"` | `auto`, `drop`, `keep` | Whether checkpoints of a replica leave out the files that the guest has cached |
+| `track_changes` | `false`  | `true`, `false`        | Whether Firecracker keeps track of changed memory, for shorter saves           |
+
 ### Seeds
 
 With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint) instead of booting.

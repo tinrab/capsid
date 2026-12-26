@@ -100,7 +100,7 @@ pub(crate) fn read_from(folder: &VolumeExportDir, part: &Part, offset: u64) -> R
         Part::Manifest => read_manifest(folder, MAX_MANIFEST_BYTES)
             .ignore_not_found()?
             .ok_or_else(|| Error::busy("the volume's data has not reached this controller")),
-        Part::File { name } if name == DATA => read_extent(&folder.data(), offset),
+        Part::File { name, end } if name == DATA => read_extent(&folder.data(), offset, *end),
         Part::File { .. } => Err(Error::invalid("a volume has no such file")),
     }
 }

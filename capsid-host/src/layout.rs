@@ -217,6 +217,9 @@ directory! {
         handover = "handover.json";
         // A fault the worker asks the supervisor to apply to the attempt.
         fault = "fault.json";
+        // The sealed files of its last checkpoint, for the next one to share with
+        // once the checkpoint is gone.
+        baseline = "baseline";
         // The VM root of a confined attempt; a jailed one lives in its jail.
         vm = "vm";
         // The mount points and configuration of a gVisor attempt.

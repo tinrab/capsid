@@ -89,8 +89,8 @@ The default is 5 minutes, counted from the end of one save to the start of the n
 
 Each save costs three things:
 
-- **A pause.** The sandbox is paused while its memory is written to disk. On Btrfs and on XFS with reflinks, its disks don't make the pause longer. On other filesystems, its disks are copied during the pause, and Capsid refuses to save a sandbox with more than 1 GiB to copy.
-- **Network.** The whole save goes to the second worker each time, except for memory and disk that hold only zeros. A sandbox with 4 GiB in use sends 4 GiB.
+- **A pause.** The sandbox is paused while its memory is written, which takes longer the more memory it has. With `--track-changes`, only the memory that [changed since the last save](/docs/reference/sleep-and-standby#how-checkpoints-are-made) is written. On Btrfs and on XFS with reflinks, its disks don't make the pause longer. On other filesystems, its disks are copied during the pause, and Capsid refuses to save a sandbox with more than 1 GiB to copy.
+- **Network.** The first save goes to the second worker as a whole, compressed. Each later one sends only what changed since the one before, in pieces of 64 KiB.
 - **Disk.** Both workers keep the latest save, and also the next one while it's made. The project's `--snapshots` [quota](/docs/reference/profiles#quota) counts each copy.
 
 Connections stay open during a save.

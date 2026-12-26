@@ -34,19 +34,23 @@ pub const EXTENT_BYTES: usize = REPLY_BYTES - RUN_HEADER_BYTES;
 pub enum Part {
     Manifest,
 
-    File { name: String },
+    File {
+        name: String,
+        // Where the extent ends at the latest.
+        end: u64,
+    },
 }
 
-// Answers a request at offset with as much of the file as a reply holds. Holes
-// travel as their lengths.
-pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
-    read_extent_from(&open_file(path)?, offset)
+// Answers a request at offset with as much of the file up to `end` as a reply
+// holds. Holes travel as their lengths.
+pub fn read_extent(path: &Path, offset: u64, end: u64) -> Result<Vec<u8>> {
+    read_extent_from(&open_file(path)?, offset, end)
 }
 
 // `read_extent` from a file already open, which a holder keeps open so a
 // reader's copy outlives the file's removal.
-pub fn read_extent_from(file: &File, mut offset: u64) -> Result<Vec<u8>> {
-    let size = file.metadata()?.len();
+pub fn read_extent_from(file: &File, mut offset: u64, end: u64) -> Result<Vec<u8>> {
+    let size = file.metadata()?.len().min(end);
     if offset >= size {
         return Err(Error::invalid(
             "transfer offset is past the end of its file",

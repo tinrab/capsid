@@ -3,7 +3,9 @@ mod layout;
 
 use std::{
     fs::File,
+    iter,
     num::NonZeroUsize,
+    ops::Range,
     os::unix::fs::{FileExt, MetadataExt},
     sync::{
         Arc,
@@ -13,7 +15,7 @@ use std::{
 };
 
 use aws_lc_rs::digest::{self, SHA256};
-use capsid_core::{thread::JoinExt as _, units::bytes_usize};
+use capsid_core::{len_u64, thread::JoinExt as _, units::bytes_usize};
 use capsid_protocol::ContentDigest;
 use rustix::{
     fs::{FallocateFlags, SeekFrom, fallocate, seek},
@@ -22,10 +24,10 @@ use rustix::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub use self::layout::{PIECE_BYTES, PREFIX_LEN, header_bytes, sealed_length};
+pub use self::layout::{Block, PIECE_BYTES, PREFIX_LEN, header_bytes, sealed_length};
 use self::{
     cipher::{PieceKey, PieceSealer},
-    layout::{Entry, Front, Layout, ROOT_BYTES, piece_digest, table, truncated},
+    layout::{BLOCK_LEN, Entry, Front, Layout, ROOT_BYTES, piece_digest, table, truncated},
 };
 use crate::{
     conversion::to_usize,
@@ -101,6 +103,10 @@ pub struct Earlier<'a> {
     pub header: &'a SealedHeader,
 
     pub file: &'a File,
+
+    // What the source holds in place of each block that is as it was, if it has
+    // only the others.
+    pub unchanged: Option<&'a Block>,
 }
 
 // Seals `source` into `target`, which must be empty, and returns its header.
@@ -116,11 +122,15 @@ pub fn seal_file(
     let layout = Layout {
         length: source.metadata()?.len(),
     };
+    let unchanged = earlier.and_then(|earlier| earlier.unchanged);
     let (piece_key, mut entries) = match earlier {
-        Some(Earlier { header, file }) if header.layout == layout => {
+        Some(Earlier { header, file, .. }) if header.layout == layout => {
             clone_file(file, target)?;
             let key = PieceKey::from_secret(header.key.secret().clone())?;
             (key, header.entries.clone())
+        }
+        _ if unchanged.is_some() => {
+            return Err(Error::invalid("a file of changes has another length"));
         }
         _ => {
             let pieces = to_usize(layout.pieces(), "sealed pieces")?;
@@ -133,6 +143,7 @@ pub fn seal_file(
         target,
         layout,
         earlier: &entries,
+        unchanged,
         next: AtomicU64::new(0),
     };
     let changed = thread::scope(|scope| {
@@ -176,6 +187,8 @@ struct Sealing<'a> {
     // What the slots of `target` hold.
     earlier: &'a [Entry],
 
+    unchanged: Option<&'a Block>,
+
     next: AtomicU64,
 }
 
@@ -210,7 +223,13 @@ impl Sealing<'_> {
         plain: &mut [u8],
     ) -> Result<Option<Entry>> {
         let earlier = &self.earlier[to_usize(index, "sealed piece")?];
-        let plain = self.read(index, plain)?;
+        let plain = &mut plain[..to_usize(self.layout.piece_bytes(index), "sealed piece")?];
+        let holds_data = self.read(index, plain)?;
+        if holds_data && !self.complete(index, earlier, plain)? {
+            return Ok(None);
+        }
+
+        let plain = (holds_data && *plain != ZEROS[..plain.len()]).then_some(&*plain);
         let nonce = plain.map(|plain| self.key.nonce(index, plain));
         if nonce == earlier.holds_data().then_some(earlier.nonce) {
             return Ok(None);
@@ -224,12 +243,7 @@ impl Sealing<'_> {
 
         let slot = self.layout.slot(index);
         if earlier.holds_data() {
-            fallocate(
-                self.target,
-                FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
-                slot,
-                PIECE_BYTES,
-            )?;
+            clear_slot(self.target, slot)?;
         }
 
         let Some((plain, nonce)) = plain.zip(nonce) else {
@@ -240,17 +254,47 @@ impl Sealing<'_> {
         Ok(Some(entry))
     }
 
-    // The plaintext of piece `index`, or `None` if it's all zeros.
-    fn read<'b>(&self, index: u64, buffer: &'b mut [u8]) -> Result<Option<&'b [u8]>> {
+    // Reads piece `index` into `plain`, unless it's a hole.
+    fn read(&self, index: u64, plain: &mut [u8]) -> Result<bool> {
         let offset = index * PIECE_BYTES;
-        let size = self.layout.piece_bytes(index);
-        if next_data(self.source, offset)?.is_none_or(|data| data >= offset + size) {
-            return Ok(None);
+        let end = offset + len_u64(plain.len());
+        if next_data(self.source, offset)?.is_none_or(|data| data >= end) {
+            return Ok(false);
         }
 
-        let piece = &mut buffer[..to_usize(size, "sealed piece")?];
-        self.source.read_exact_at(piece, offset)?;
-        Ok((*piece != ZEROS[..piece.len()]).then_some(piece))
+        self.source.read_exact_at(plain, offset)?;
+        Ok(true)
+    }
+
+    // Puts the blocks that the source leaves out into `plain`, from the slot that
+    // still holds the earlier piece. Returns whether there are others.
+    fn complete(&self, index: u64, earlier: &Entry, plain: &mut [u8]) -> Result<bool> {
+        let Some(unchanged) = self.unchanged else {
+            return Ok(true);
+        };
+        let (blocks, _) = plain.as_chunks::<BLOCK_LEN>();
+        let left_out = blocks.iter().filter(|block| *block == unchanged).count();
+        if left_out == 0 {
+            return Ok(true);
+        }
+
+        if left_out == blocks.len() {
+            return Ok(false);
+        }
+
+        let opened = if earlier.holds_data() {
+            open_slot(self.key, self.target, self.layout, index, earlier)?
+        } else {
+            Zeroizing::new(vec![0; plain.len()])
+        };
+        let (blocks, _) = plain.as_chunks_mut::<BLOCK_LEN>();
+        let (opened, _) = opened.as_chunks::<BLOCK_LEN>();
+        for (block, opened) in blocks.iter_mut().zip(opened) {
+            if block == unchanged {
+                *block = *opened;
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -310,18 +354,38 @@ impl SealedFile {
             return Ok(None);
         }
 
-        let layout = self.header.layout;
-        let sealed = read_slot(&self.file, layout, index, entry)?;
-        let plain = self
-            .header
-            .key
-            .open(index, entry, &sealed, layout.piece_bytes(index))?;
+        let header = &self.header;
+        let plain = open_slot(&header.key, &self.file, header.layout, index, entry)?;
         Ok(Some(Value::new(plain)))
     }
 
     fn entry(&self, index: u64) -> Option<&Entry> {
         self.header.entries.get(usize::try_from(index).ok()?)
     }
+}
+
+// Whether the slot of piece `index` holds what its entry says.
+fn intact(file: &File, layout: Layout, index: u64, entry: &Entry) -> Result<bool> {
+    Ok(
+        !entry.holds_data()
+            || piece_digest(&read_slot(file, layout, index, entry)?) == entry.digest,
+    )
+}
+
+fn clear_slot(file: &File, slot: u64) -> Result<()> {
+    let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+    Ok(fallocate(file, flags, slot, PIECE_BYTES)?)
+}
+
+fn open_slot(
+    key: &PieceKey,
+    file: &File,
+    layout: Layout,
+    index: u64,
+    entry: &Entry,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let sealed = read_slot(file, layout, index, entry)?;
+    key.open(index, entry, &sealed, layout.piece_bytes(index))
 }
 
 fn read_slot(file: &File, layout: Layout, index: u64, entry: &Entry) -> Result<Vec<u8>> {
@@ -351,6 +415,46 @@ pub fn open_file(
     Ok(sealed.length())
 }
 
+// Fills `target`, a sealed file of which only the header has arrived, with the
+// pieces that `earlier` has as well and that are intact there, and returns the
+// ranges that are missing.
+pub fn share_pieces(earlier: &File, target: &File) -> Result<Vec<Range<u64>>> {
+    let front = Front::read(target)?;
+    let layout = front.layout;
+    let end = layout.sealed_length();
+    let Some(earlier_front) = Front::read(earlier)
+        .ok()
+        .filter(|earlier| earlier.layout == layout)
+    else {
+        return Ok(iter::once(layout.header_end()..end).collect());
+    };
+
+    clone_file(earlier, target)?;
+    front.write(target)?;
+    let mut missing: Vec<Range<u64>> = Vec::new();
+    for (index, (entry, earlier)) in (0..).zip(front.entries.iter().zip(&earlier_front.entries)) {
+        if entry == earlier && intact(target, layout, index, entry)? {
+            continue;
+        }
+
+        let slot = layout.slot(index);
+        if earlier.holds_data() {
+            clear_slot(target, slot)?;
+        }
+
+        if !entry.holds_data() {
+            continue;
+        }
+
+        let slot = slot..(slot + PIECE_BYTES).min(end);
+        match missing.last_mut() {
+            Some(last) if last.end == slot.start => last.end = slot.end,
+            _ => missing.push(slot),
+        }
+    }
+    Ok(missing)
+}
+
 // The digest of a sealed file, which `verify_sealed` checks without its key.
 pub fn sealed_digest(file: &File) -> Result<ContentDigest> {
     Ok(Front::read(file)?.digest())
@@ -364,9 +468,7 @@ pub fn verify_sealed(file: &File, digest: &ContentDigest) -> Result<bool> {
     }
 
     for (index, entry) in (0..).zip(&front.entries) {
-        if entry.holds_data()
-            && piece_digest(&read_slot(file, front.layout, index, entry)?) != entry.digest
-        {
+        if !intact(file, front.layout, index, entry)? {
             return Ok(false);
         }
     }

@@ -1,21 +1,23 @@
 use std::{
     ffi::OsString,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     future::Future,
-    io::Write,
+    io::{self, Write},
+    ops::Range,
     os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
-use capsid_core::{IgnoreNotFound, files, named_enum};
+use capsid_core::{IgnoreNotFound, files, len_u64, named_enum};
 use capsid_error::{Error, Result};
+use capsid_host::secret::{PREFIX_LEN, header_bytes, share_pieces};
 use capsid_model::checkpoint::Artifact;
 use serde::{Deserialize, Serialize};
 use tokio::task;
 
 use crate::{
     extent::{Extent, Part},
-    files::verify_artifact,
+    files::{open_file, verify_artifact},
     folder::Contents,
 };
 
@@ -115,13 +117,26 @@ impl Staging {
             .map(|(_, artifact)| artifact.size_bytes)
             .ok_or_else(|| Error::invalid("transfer names a file outside its manifest"))?;
         let extent = Extent::parse(offset, size, reply)?;
-        let file = OpenOptions::new()
-            .write(true)
-            .open(self.directory.join(name))?;
+        let file = self.open_file(name)?;
         for (offset, data) in extent.data {
             file.write_all_at(data, offset)?;
         }
         Ok(extent.next)
+    }
+
+    fn open_file(&self, name: &str) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .write(true)
+            .open(self.directory.join(name))
+    }
+
+    // How many bytes of the sealed file `name` come before its pieces, once its
+    // prefix is here.
+    pub fn sealed_header(&self, name: &str) -> Result<u64> {
+        let mut prefix = [0; PREFIX_LEN];
+        self.open_file(name)?.read_exact_at(&mut prefix, 0)?;
+        Ok(header_bytes(&prefix)?)
     }
 
     pub fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
@@ -148,18 +163,60 @@ impl Staging {
     }
 }
 
-// Fetches every file of the staging in order, one extent per request.
-pub(crate) async fn pull<F, Fut>(staging: &Staging, mut fetch: F) -> Result<()>
+// Fetches every file of the staging in order, one extent per request, except for
+// what the folder `earlier` has of it.
+pub(crate) async fn pull<F, Fut>(
+    staging: &Staging,
+    earlier: Option<&Path>,
+    mut fetch: F,
+) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
 {
-    for (name, artifact) in staging.files().to_vec() {
-        let mut offset = 0;
-        while offset < artifact.size_bytes {
-            let reply = fetch(Part::File { name: name.clone() }, offset).await?;
-            offset = task::block_in_place(|| staging.write(&name, offset, &reply))?;
+    for (name, artifact) in staging.files() {
+        let shared = match earlier {
+            Some(earlier) => {
+                task::block_in_place(|| open_file(&earlier.join(name)).ignore_not_found())?
+            }
+            None => None,
+        };
+        let Some(shared) = shared else {
+            pull_range(staging, name, 0..artifact.size_bytes, &mut fetch).await?;
+            continue;
+        };
+        let prefix = len_u64(PREFIX_LEN);
+        pull_range(staging, name, 0..prefix, &mut fetch).await?;
+        let header = task::block_in_place(|| staging.sealed_header(name))?;
+        pull_range(staging, name, prefix..header, &mut fetch).await?;
+        let missing = task::block_in_place(|| {
+            Ok::<_, Error>(share_pieces(&shared, &staging.open_file(name)?)?)
+        })?;
+        for range in missing {
+            pull_range(staging, name, range, &mut fetch).await?;
         }
+    }
+    Ok(())
+}
+
+async fn pull_range<F, Fut>(
+    staging: &Staging,
+    name: &str,
+    range: Range<u64>,
+    fetch: &mut F,
+) -> Result<()>
+where
+    F: FnMut(Part, u64) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>>>,
+{
+    let mut offset = range.start;
+    while offset < range.end {
+        let part = Part::File {
+            name: name.to_owned(),
+            end: range.end,
+        };
+        let reply = fetch(part, offset).await?;
+        offset = task::block_in_place(|| staging.write(name, offset, &reply))?;
     }
     Ok(())
 }

@@ -309,6 +309,7 @@ export type Checkpoint = {
   last_error?: string | null;
   manifest?: Manifest | null;
   name?: string | null;
+  page_cache?: PageCache | null;
   project: ProjectId;
   purpose?: Purpose;
   replica?: ReplicaOf | null;
@@ -323,12 +324,18 @@ export type CheckpointCreateRequest = {
   instance: string;
   keep_running?: boolean;
   name?: string | null;
+  page_cache?: PageCache | null;
   request_id: RequestId;
 };
 
 export type CheckpointId = string;
 
 export type CheckpointPhase = "preparing" | "quiesced" | "bound" | "running";
+
+export type CheckpointSettings = {
+  page_cache?: PageCache;
+  track_changes?: boolean;
+};
 
 export type CheckpointState = {
   kind: "creating";
@@ -356,6 +363,7 @@ export type CheckpointState = {
 export type CheckpointStatus = {
   attempt: AttemptId;
   checkpoint: CheckpointId;
+  free_mib?: number | null;
   phase: CheckpointPhase;
   source_attempt: AttemptId;
   version: number;
@@ -921,6 +929,7 @@ export type FunctionSpec = {
   bundles?: BundleMount[];
   ca?: CaBinding[];
   calls_per_sandbox?: number;
+  checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
   datasets?: DatasetMount[];
   durables?: string[];
@@ -1224,6 +1233,7 @@ export type InstanceSpec = {
   buckets?: BucketBinding[];
   bundles?: BundleMount[];
   ca?: CaBinding[];
+  checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
   datasets?: DatasetMount[];
   durables?: string[];
@@ -1575,6 +1585,8 @@ export type Page = {
   next: number;
   truncated: boolean;
 };
+
+export type PageCache = "auto" | "drop" | "keep";
 
 export type PageHeader = {
   entries: EntryHeader[];
@@ -2232,6 +2244,7 @@ export type RunSpec = {
   buckets?: BucketBinding[];
   bundles?: BundleMount[];
   ca?: CaBinding[];
+  checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
   datasets?: DatasetMount[];
   durables?: string[];
@@ -2569,6 +2582,7 @@ export type Template = {
   buckets?: BucketBinding[];
   bundles?: BundleMount[];
   ca?: CaBinding[];
+  checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
   datasets?: DatasetMount[];
   durables?: string[];

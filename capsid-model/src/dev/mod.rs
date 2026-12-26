@@ -12,7 +12,7 @@ use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_inp
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, Name, Result, Runtime, Validate,
+    Error, Name, Result, Runtime, Validate, checkpoint,
     image::steps::{Step, validate_steps},
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
@@ -194,6 +194,10 @@ pub struct Dev {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby_every_ms: Option<u64>,
+
+    // The same for how their checkpoints are made.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub checkpoint: checkpoint::Settings,
 }
 
 impl Default for Dev {
@@ -205,6 +209,7 @@ impl Default for Dev {
             sleep_after_ms: default_sleep_after_ms(),
             standby: Standby::None,
             standby_every_ms: None,
+            checkpoint: checkpoint::Settings::default(),
         }
     }
 }
@@ -236,6 +241,20 @@ impl Dev {
         kept.template.standby_every_ms = self.standby_every_ms;
         kept.validate()?;
         *spec = kept;
+        Ok(())
+    }
+
+    // Sets how checkpoints of `spec` are made; an error says why it can't have
+    // any, and leaves `spec` as it is.
+    pub fn set_checkpoints(&self, spec: &mut Spec) -> Result<()> {
+        if !is_default(&spec.template.launch.checkpoint) {
+            return Ok(());
+        }
+
+        let mut set = spec.clone();
+        set.template.launch.checkpoint = self.checkpoint;
+        set.validate()?;
+        *spec = set;
         Ok(())
     }
 }

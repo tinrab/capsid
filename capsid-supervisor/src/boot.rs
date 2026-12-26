@@ -299,7 +299,7 @@ pub(crate) struct Attempt<'a> {
     memory: Option<restore::Memory>,
 
     // The checkpoint that the attempt was last captured into or restored from.
-    pub baseline: Option<Arc<Baseline>>,
+    pub baseline: Option<Baseline>,
 }
 
 struct Launched {
@@ -512,7 +512,7 @@ impl Attempt<'_> {
         if config.restore.is_some() {
             let (memory, baseline) = restore::prepare(state, config, &root)?;
             self.memory = Some(memory);
-            self.baseline = baseline.map(Arc::new);
+            self.baseline = baseline;
         }
 
         let disk = private.private_disk();

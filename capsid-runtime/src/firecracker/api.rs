@@ -35,8 +35,11 @@ struct VmStateBody {
 
 named_enum! {
     #[derive(Clone, Copy, Serialize, Deserialize)]
-    enum SnapshotType {
+    pub enum SnapshotType {
         Full = "Full",
+        // Only the pages written since the last snapshot or the load of one, into
+        // a file that is there already. The VMM has to keep track of them.
+        Diff = "Diff",
     }
 }
 
@@ -84,6 +87,9 @@ struct SnapshotLoad<'a> {
     snapshot_path: &'a str,
 
     mem_backend: MemoryBackend<'a>,
+
+    // Not part of a snapshot, so each load says it again.
+    track_dirty_pages: bool,
 
     resume_vm: bool,
 
@@ -151,13 +157,18 @@ pub fn balloon_mib(socket: &Path) -> Result<u64> {
 
 // The files need not survive a crash of the host: what has to is sealed into
 // others.
-pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
+pub fn create_snapshot(
+    socket: &Path,
+    snapshot_type: SnapshotType,
+    machine: &str,
+    memory: &str,
+) -> Result<()> {
     send(
         socket,
         "PUT",
         "/snapshot/create",
         &SnapshotCreate {
-            snapshot_type: SnapshotType::Full,
+            snapshot_type,
             snapshot_path: machine,
             mem_file_path: memory,
             sync_snapshot_files: false,
@@ -171,6 +182,7 @@ pub fn load_snapshot(
     machine: &str,
     memory: MemorySource<'_>,
     vsock: &str,
+    track_changes: bool,
 ) -> Result<()> {
     let (backend_type, backend_path) = match memory {
         MemorySource::File(path) => (BackendType::File, path),
@@ -186,6 +198,7 @@ pub fn load_snapshot(
                 backend_type,
                 backend_path,
             },
+            track_dirty_pages: track_changes,
             resume_vm: false,
             vsock_override: VsockOverride { uds_path: vsock },
         },

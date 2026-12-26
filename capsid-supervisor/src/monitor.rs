@@ -2,7 +2,6 @@ use std::{
     fs,
     ops::ControlFlow,
     path::Path,
-    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -588,20 +587,21 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
         let vmm = capsid_host::process_identity(self.child.id())?;
-        let staged = match checkpoint::stage(state, config, self.root, vmm, &intent, self.gate) {
-            Ok(staged) => staged,
-            Err(error) => {
-                self.capture_failed(&intent, error)?;
-                return Ok(ControlFlow::Continue(()));
-            }
-        };
+        let baseline = self.attempt.baseline.take();
+        let staged =
+            match checkpoint::stage(state, config, self.root, vmm, &intent, baseline, self.gate) {
+                Ok(staged) => staged,
+                Err(error) => {
+                    self.capture_failed(&intent, error)?;
+                    return Ok(ControlFlow::Continue(()));
+                }
+            };
         if intent.keep_running {
             self.sealing = Some(self.seal(intent, staged, reserved)?);
             return Ok(ControlFlow::Continue(()));
         }
 
-        let baseline = self.attempt.baseline.as_deref();
-        if let Err(error) = staged.seal(state, config, &intent, &reserved, baseline) {
+        if let Err(error) = staged.seal(state, config, &intent, &reserved) {
             self.capture_failed(&intent, error)?;
             return Ok(ControlFlow::Continue(()));
         }
@@ -623,13 +623,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
         reserved: Reservation,
     ) -> Result<Sealing> {
         let (state, config) = (self.attempt.state.clone(), self.attempt.config.clone());
-        let baseline = self.attempt.baseline.clone();
         let accepted = intent.clone();
         let thread = thread::Builder::new()
             .name("sealing".into())
-            .spawn(move || {
-                staged.seal(&state, &config, &accepted, &reserved, baseline.as_deref())
-            })?;
+            .spawn(move || staged.seal(&state, &config, &accepted, &reserved))?;
         Ok(Sealing { intent, thread })
     }
 
@@ -637,7 +634,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let intent = sealing.intent;
         let error = match sealing.thread.join_named("sealing")? {
             Ok(baseline) => {
-                self.attempt.baseline = Some(Arc::new(baseline));
+                self.attempt.baseline = Some(baseline);
                 return self.captured(&intent);
             }
             Err(error) => error,

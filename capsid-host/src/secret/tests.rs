@@ -244,6 +244,43 @@ fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
     Ok(())
 }
 
+#[test]
+fn test_a_file_of_changes_is_completed_from_the_earlier_one() -> testing::Result {
+    let directory = tempfile::tempdir()?;
+    let file = scratch_file(&directory.path().join("memory"))?;
+    let mut memory = random_bytes(1 << 18)?;
+    memory[1 << 17..].fill(0);
+    file.write_all_at(&memory, 0)?;
+    let (_earlier_directory, path) = sealed_copy(&file, None)?;
+    let earlier = File::open(&path)?;
+    let header = SealedHeader::open(&key()?, file_binding(), &earlier)?;
+
+    let unchanged = [7; 4096];
+    for block in 0..64 {
+        file.write_all_at(&unchanged, block << 12)?;
+    }
+    // In a piece with data, where it becomes zeros, and in one of zeros.
+    for (block, content) in [(17, [1; 4096]), (18, [0; 4096]), (40, [2; 4096])] {
+        file.write_all_at(&content, block << 12)?;
+        let start = usize::try_from(block << 12)?;
+        memory[start..start + 4096].copy_from_slice(&content);
+    }
+
+    let (_sealed_directory, sealed) = sealed_copy(
+        &file,
+        Some(Earlier {
+            header: &header,
+            file: &earlier,
+            unchanged: Some(&unchanged),
+        }),
+    )?;
+    let (_opened_directory, opened) = open_copy(&sealed)?;
+    let mut read = vec![0; memory.len()];
+    opened.read_exact_at(&mut read, 0)?;
+    assert!(read == memory);
+    Ok(())
+}
+
 // A copy of the sealed file at `path` with `change` applied to its bytes.
 fn changed(path: &Path, change: impl FnOnce(&mut Vec<u8>)) -> Result<(TempDir, PathBuf)> {
     let mut bytes = fs::read(path)?;
@@ -281,6 +318,7 @@ fn test_a_sealed_file_refuses_swapped_edited_zeroed_cut_off_or_earlier_pieces() 
         Some(Earlier {
             header: &header,
             file: &earlier_file,
+            unchanged: None,
         }),
     )?;
     let (_opened_directory, opened) = open_copy(&sealed)?;

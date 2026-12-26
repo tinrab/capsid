@@ -234,6 +234,7 @@ async fn deploy_services(
         }
 
         keep_standby(found, &mut spec, output);
+        set_checkpoints(found, &mut spec, output);
         deploy_awake(&target.client, UP, spec, output).await?;
         services.push(name.to_string());
     }
@@ -271,6 +272,7 @@ async fn deploy_box(
     spec.template.seed = seed.map(|seed| seed.checkpoint.id.to_string());
     let_sleep(found, &mut spec, output);
     keep_standby(found, &mut spec, output);
+    set_checkpoints(found, &mut spec, output);
     deploy_awake(&target.client, UP, spec, output).await
 }
 
@@ -402,6 +404,17 @@ fn keep_standby(found: &Found, spec: &mut Spec, output: Output) {
     if let Err(error) = found.file.dev.keep_standby(spec) {
         output.progress(format_args!(
             "{UP}: {name} has no standby: {}",
+            error.report()
+        ));
+    }
+}
+
+// Sets how its checkpoints are made as the file says, or says why it can't.
+fn set_checkpoints(found: &Found, spec: &mut Spec, output: Output) {
+    let name = spec.template.name.clone();
+    if let Err(error) = found.file.dev.set_checkpoints(spec) {
+        output.progress(format_args!(
+            "{UP}: {name} doesn't take the file's checkpoint settings: {}",
             error.report()
         ));
     }

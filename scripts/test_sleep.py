@@ -3,8 +3,9 @@
 
 The suite runs a sandbox with `--sleep-after 1m` against a disposable daemon:
 it sleeps after a minute with nothing attached, `ps` shows it sleeping, and
-`exec` wakes it with its files and processes as it left them, and a program
-in it reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
+`exec` wakes it with its files and processes as it left them. One program in it
+keeps changing its memory and checks it after each of the wakes, and another
+reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
 sleep at once; `start`, `capsid fs`, and a port forward wake it; a detached
 exec session keeps it awake; a lifetime ends while a sandbox sleeps; and
 `stop` discards the checkpoint it sleeps in, so the next start boots it afresh.
@@ -27,7 +28,7 @@ from acceptance_process import stop, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-from service_programs import WATCH
+from service_programs import CHURN, WATCH
 
 NAME = "napper"
 
@@ -326,6 +327,7 @@ def main():
             NAME,
             "--sleep-after",
             "1m",
+            "--track-changes",
             "-w",
             "/root",
             args.image,
@@ -341,15 +343,16 @@ def main():
             "-c",
             f"echo left in memory > /root/note; {BACKGROUND}",
         )
-        session.command("fs", "write", NAME, "/root/watch.py", input=WATCH)
-        session.command(
-            "exec",
-            NAME,
-            "--",
-            "sh",
-            "-c",
-            "setsid python3 /root/watch.py </dev/null >/dev/null 2>&1 &",
-        )
+        for path, program in (("watch", WATCH), ("churn", CHURN)):
+            session.command("fs", "write", NAME, f"/root/{path}.py", input=program)
+            session.command(
+                "exec",
+                NAME,
+                "--",
+                "sh",
+                "-c",
+                f"setsid python3 /root/{path}.py </dev/null >/dev/null 2>&1 &",
+            )
         first = inspect()["attempt"]
         started = time.monotonic()
         session.wait(asleep, SLEEP_TIMEOUT, 1, description="an idle sleep")
@@ -483,6 +486,15 @@ def main():
             time.monotonic() - brief_started >= 100,
         )
         session.command("rm", "brief")
+
+        churned = "test -e /root/churning && ! test -e /root/torn"
+        report.check(
+            "a program that keeps changing its memory finds it whole after every wake",
+            session.execute(
+                "exec", NAME, "--", "sh", "-c", churned, expected=None
+            ).returncode
+            == 0,
+        )
 
         put_to_sleep()
         checkpoint = inspect()["sleep"]["checkpoint"]

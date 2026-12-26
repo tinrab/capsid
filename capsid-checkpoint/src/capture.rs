@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{SealingKey, sealed_length},
+    secret::{Block, SealingKey, sealed_length},
 };
 use capsid_model::{
     CheckpointId, ProcessIdentity, RuntimeMode,
@@ -32,14 +32,15 @@ use capsid_runtime::{
     Channel,
     firecracker::{
         self, API_SOCKET, CHECKPOINT_STAGE, LentMemory, PRIVATE_DISK, SNAPSHOT_MACHINE,
-        SNAPSHOT_MEMORY,
+        SNAPSHOT_MEMORY, SnapshotType,
     },
     label, was_cut,
 };
 use capsid_transfer::{MANIFEST, inspect_sealed, modified, open_file};
 
 use crate::{
-    baseline::{Baseline, BaselineFile},
+    baseline::Baseline,
+    changes,
     gate::Gate,
     keys,
     ledger::{self, Reservation},
@@ -145,16 +146,27 @@ pub struct Staged {
 
     // The files to seal, with their names in the checkpoint.
     files: Vec<(PathBuf, String)>,
+
+    // The sandbox's last checkpoint, if this host knows it.
+    baseline: Option<Baseline>,
+
+    // What the memory file holds for pages that are as they were in `baseline`,
+    // if it has only the others.
+    unchanged: Option<Block>,
 }
 
 // Captures the VM into the space that `reserve` promised. One that keeps running
 // does so from here on, and forks of a kept checkpoint can start.
+//
+// `baseline` is what the VM was last captured into or restored from. It serves
+// one capture, successful or not: the VMM then counts changes from a new one.
 pub fn stage(
     root: &StateRoot,
     config: &SupervisorConfig,
     vm: &Path,
     vmm: ProcessIdentity,
     intent: &CaptureIntent,
+    baseline: Option<Baseline>,
     gate: &Gate,
 ) -> Result<Staged> {
     let disk = root.instance(config.instance).private_disk();
@@ -171,13 +183,35 @@ pub fn stage(
     let snapshot = lent
         .as_ref()
         .map_or_else(|| stage.clone(), LentMemory::path);
-    let status = prepare(config, vm, intent, gate)?;
+    let drop_cache = intent
+        .page_cache
+        .unwrap_or(config.spec.checkpoint.page_cache)
+        .dropped(intent.keep_running);
+    // The VMM doesn't count memory that the guest gave back as changed, and
+    // restores of a kept checkpoint need all of it at once.
+    let changes = config.spec.checkpoint.track_changes
+        && intent.purpose == Purpose::Save
+        && !drop_cache
+        && lent.is_some()
+        && match &baseline {
+            Some(baseline) => baseline.file(SNAPSHOT_MEMORY)?.is_some(),
+            None => false,
+        };
+    let unchanged = changes
+        .then(|| changes::mark(&snapshot.join(SNAPSHOT_MEMORY)))
+        .transpose()?;
+    let status = prepare(config, vm, intent, drop_cache, gate)?;
     confirm_quiesced(config, &status, intent.id)?;
     if let Some(free_mib) = status.free_mib {
         reclaim::take_free(vm, free_mib);
     }
 
-    pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
+    let snapshot_type = if changes {
+        SnapshotType::Diff
+    } else {
+        SnapshotType::Full
+    };
+    pause_and_snapshot(vm, CHECKPOINT_STAGE, snapshot_type, gate)?;
     let mut files = vec![
         (snapshot.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
         (snapshot.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
@@ -212,6 +246,8 @@ pub fn stage(
         stage,
         lent,
         files,
+        baseline,
+        unchanged,
     })
 }
 
@@ -224,7 +260,6 @@ impl Staged {
         config: &SupervisorConfig,
         intent: &CaptureIntent,
         _reserved: &Reservation,
-        baseline: Option<&Baseline>,
     ) -> Result<Baseline> {
         let Self {
             key,
@@ -232,20 +267,29 @@ impl Staged {
             stage,
             lent,
             files,
+            baseline,
+            unchanged,
         } = self;
         let destination = root.checkpoint(intent.id);
         let mut headers = BTreeMap::new();
         for (source, name) in files {
-            let earlier = match baseline {
-                Some(baseline) => baseline.file(root, &name)?,
+            let unchanged = unchanged.as_ref().filter(|_| name == SNAPSHOT_MEMORY);
+            let earlier = match &baseline {
+                Some(baseline) => baseline.file(&name)?,
                 None => None,
             };
+            if unchanged.is_some() && earlier.is_none() {
+                return Err(Error::conflict(
+                    "the last checkpoint was removed while only what changed since was captured",
+                ));
+            }
+
             let header = keys::seal(
                 &key,
                 keys::binding(intent.id, &name)?,
                 &source,
                 &destination.join(&name),
-                earlier.as_ref().map(BaselineFile::earlier),
+                earlier.as_ref().map(|earlier| earlier.earlier(unchanged)),
             )?;
             headers.insert(name, header);
         }
@@ -268,7 +312,11 @@ impl Staged {
         fs::remove_dir_all(&stage)?;
         drop(lent);
         handed::forget(root, config.attempt, Sealed::Checkpoint(intent.id))?;
-        Ok(Baseline::new(intent.id, headers))
+        let baseline = Baseline::new(root, intent.id, headers);
+        if config.spec.checkpoint.track_changes && intent.keep_running {
+            return baseline.keep(root, config.attempt);
+        }
+        Ok(baseline)
     }
 }
 
@@ -378,11 +426,9 @@ fn prepare(
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
+    drop_cache: bool,
     gate: &Gate,
 ) -> Result<Status> {
-    let page_cache = intent
-        .page_cache
-        .unwrap_or(config.spec.checkpoint.page_cache);
     guest(
         config,
         &Channel::in_directory(vm),
@@ -390,7 +436,7 @@ fn prepare(
             checkpoint: intent.id,
             announced: intent.purpose != Purpose::Save,
             flush: intent.purpose.in_place(),
-            drop_cache: page_cache.dropped(intent.keep_running),
+            drop_cache,
         },
         gate,
     )
@@ -414,11 +460,17 @@ pub fn confirm_quiesced(
 
 // Pauses the VM and writes its memory and machine state into the directory
 // `stage` of the VM root.
-pub fn pause_and_snapshot(vm: &Path, stage: &str, gate: &Gate) -> Result<()> {
+pub fn pause_and_snapshot(
+    vm: &Path,
+    stage: &str,
+    snapshot_type: SnapshotType,
+    gate: &Gate,
+) -> Result<()> {
     let path = |name| firecracker::guest_path(&format!("{stage}/{name}"));
     gate.hold()?;
     firecracker::create_snapshot(
         &vm.join(API_SOCKET),
+        snapshot_type,
         &path(SNAPSHOT_MACHINE),
         &path(SNAPSHOT_MEMORY),
     )?;

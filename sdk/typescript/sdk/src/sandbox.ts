@@ -116,6 +116,9 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
   await waitOperation(transport, creation.operation.id, START_TIMEOUT);
 }
 
+// What a checkpoint can do with the files that the guest has cached.
+export type PageCache = NonNullable<NonNullable<RunSpec['checkpoint']>['page_cache']>;
+
 export interface CreateOptions {
   name?: string;
   cpus?: number;
@@ -133,6 +136,12 @@ export interface CreateOptions {
   lifetime?: number;
   // Seconds idle after which it sleeps until its next use.
   sleepAfter?: number;
+  // What its checkpoints do with the files that the guest has cached, `auto` by
+  // default, which drops them unless the sandbox runs on.
+  pageCache?: PageCache;
+  // Notes which memory changes, so a checkpoint that the sandbox runs on from
+  // pauses it for less time.
+  trackChanges?: boolean;
   // The image has a VNC server on port 5900, which a route with screens shows.
   screen?: boolean;
   labels?: Record<string, string>;
@@ -153,6 +162,12 @@ export function attachment(options: {
     throw new InvalidInput('`allow` names services of a private network, so it needs `network`');
   }
   return undefined;
+}
+
+export interface CaptureOptions {
+  name?: string;
+  keepRunning?: boolean;
+  pageCache?: PageCache;
 }
 
 export interface ExecOptions {
@@ -536,6 +551,7 @@ export class Sandbox {
       working_directory: options.workdir,
       lifetime_ms: milliseconds(options.lifetime),
       sleep_after_ms: milliseconds(options.sleepAfter),
+      checkpoint: { page_cache: options.pageCache, track_changes: options.trackChanges },
       screen: options.screen,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
@@ -688,14 +704,14 @@ export class Sandbox {
   }
 
   // Captures the sandbox's memory and disks; it keeps running unless
-  // `keepRunning` is false.
-  checkpoint(options: { name?: string; keepRunning?: boolean } = {}): Promise<Checkpoint> {
+  // `keepRunning` is false. `pageCache` holds for this one alone.
+  checkpoint(options: CaptureOptions = {}): Promise<Checkpoint> {
     return this.capture(options, ['creating', 'sealing', 'captured']);
   }
 
   // Waits until the checkpoint has left the states in `pending`.
   private async capture(
-    options: { name?: string; keepRunning?: boolean },
+    options: CaptureOptions,
     pending: CheckpointRecord['state']['kind'][],
   ): Promise<Checkpoint> {
     const created = await this.transport.call<CheckpointRecord>('POST', '/checkpoints', {
@@ -704,6 +720,7 @@ export class Sandbox {
         instance: this.name,
         name: options.name,
         keep_running: options.keepRunning ?? true,
+        page_cache: options.pageCache,
       },
     });
     const checkpoint = new Checkpoint(this.transport, created.id);

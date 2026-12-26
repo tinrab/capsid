@@ -1,10 +1,15 @@
 pub mod lazy;
 
-use std::{collections::BTreeSet, future::Future, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    future::Future,
+    path::{Path, PathBuf},
+};
 
-use capsid_core::{Scratch, units::MIB};
+use capsid_core::{IgnoreNotFound as _, Scratch, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{Entries, MANIFEST, StateRoot};
 use capsid_model::{
     CheckpointId,
     checkpoint::{Artifact, Manifest},
@@ -27,16 +32,25 @@ use crate::{
 const MAX_MANIFEST_BYTES: u64 = MIB;
 
 // A checkpoint's manifest as the transfer reads it.
-struct Transferred(Manifest);
+struct Transferred {
+    manifest: Manifest,
+
+    // An earlier checkpoint here of the same instance.
+    earlier: Option<PathBuf>,
+}
 
 impl capsid_transfer::Manifest for Transferred {
     const CONTENTS: Contents = Contents::Sealed;
 
     fn files(&self) -> Vec<(String, Artifact)> {
-        files(&self.0)
+        files(&self.manifest)
             .into_iter()
             .map(|(name, artifact)| (name, artifact.clone()))
             .collect()
+    }
+
+    fn earlier(&self) -> Option<&Path> {
+        self.earlier.as_deref()
     }
 }
 
@@ -49,8 +63,8 @@ pub fn read(root: &StateRoot, id: CheckpointId, part: &Part, offset: u64) -> Res
     let folder = root.checkpoint(id);
     match part {
         Part::Manifest => read_manifest(&folder, MAX_MANIFEST_BYTES),
-        Part::File { name } if keys::binding(id, name).is_ok() => {
-            read_extent(&folder.join(name), offset)
+        Part::File { name, end } if keys::binding(id, name).is_ok() => {
+            read_extent(&folder.join(name), offset, *end)
         }
         Part::File { .. } => Err(Error::invalid("a checkpoint has no such file")),
     }
@@ -69,11 +83,34 @@ fn accept(id: CheckpointId, bytes: &[u8], expected: Option<&Manifest>) -> Result
             "transferred checkpoint manifest does not match its record",
         ));
     }
-    Ok(Transferred(manifest))
+    Ok(Transferred {
+        manifest,
+        earlier: None,
+    })
+}
+
+// The last checkpoint here of the instance that `manifest` is of.
+fn earlier(root: &StateRoot, manifest: &Manifest) -> Result<Option<PathBuf>> {
+    let mut last = None;
+    for (id, folder) in
+        capsid_host::named_entries::<CheckpointId>(&root.checkpoints(), Entries::Skip)?
+    {
+        let path = folder.join(MANIFEST);
+        let found: Option<Manifest> = capsid_host::read_json_optional(&path)?;
+        if id == manifest.id || found.is_none_or(|found| found.instance != manifest.instance) {
+            continue;
+        }
+
+        let Some(metadata) = fs::metadata(&path).ignore_not_found()? else {
+            continue;
+        };
+        last = last.max(Some((metadata.modified()?, folder)));
+    }
+    Ok(last.map(|(_, folder)| folder))
 }
 
 fn reserve(root: &StateRoot, manifest: &Transferred, staging: &Path) -> Result<Reservation> {
-    let Transferred(manifest) = manifest;
+    let manifest = &manifest.manifest;
     ledger::reserve(
         root,
         manifest.project,
@@ -104,7 +141,8 @@ where
         &target,
         retention,
         |bytes| {
-            let manifest = accept(id, bytes, expected)?;
+            let mut manifest = accept(id, bytes, expected)?;
+            manifest.earlier = earlier(root, &manifest.manifest)?;
             reserved = Some(reserve(root, &manifest, staging.path())?);
             Ok(manifest)
         },

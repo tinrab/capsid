@@ -11,8 +11,8 @@ use std::{
 };
 
 pub use api::{
-    MemorySource, VmState, balloon_mib, create_snapshot, listens, load_snapshot, set_balloon,
-    set_state, set_state_within,
+    MemorySource, SnapshotType, VmState, balloon_mib, create_snapshot, listens, load_snapshot,
+    set_balloon, set_state, set_state_within,
 };
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd::Units, userfault};
@@ -207,7 +207,8 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
         "application",
         guest_path(APPLICATION_DISK),
     ))
-    .drive(Drive::writable("private", guest_path(PRIVATE_DISK)));
+    .drive(Drive::writable("private", guest_path(PRIVATE_DISK)))
+    .tracking_changes(launch.spec.checkpoint.track_changes);
     if launch.network != Network::Isolated {
         vm = vm.with_network();
     }

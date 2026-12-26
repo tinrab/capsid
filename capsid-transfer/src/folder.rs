@@ -34,6 +34,12 @@ pub trait Manifest {
     const CONTENTS: Contents;
 
     fn files(&self) -> Vec<(String, Artifact)>;
+
+    // A folder on this host with earlier versions of the same sealed files, whose
+    // pieces need not travel again.
+    fn earlier(&self) -> Option<&Path> {
+        None
+    }
 }
 
 // One step of an upload from the host that made the files to a controller.
@@ -82,7 +88,7 @@ where
     let bytes = request(Part::Manifest, 0).await?;
     let manifest = accept(&bytes)?;
     let staged = task::block_in_place(|| Staging::create(staging, manifest.files(), M::CONTENTS))?;
-    pull(&staged, &mut request).await?;
+    pull(&staged, manifest.earlier(), &mut request).await?;
     let mut extras = vec![(MANIFEST, bytes.as_slice())];
     if retention == Retention::Sweep {
         extras.push((FETCHED, b"".as_slice()));
@@ -112,7 +118,9 @@ where
     for (name, artifact) in manifest.files() {
         let mut offset = 0;
         while offset < artifact.size_bytes {
-            let reply = task::block_in_place(|| read_extent(&folder.join(&name), offset))?;
+            let reply = task::block_in_place(|| {
+                read_extent(&folder.join(&name), offset, artifact.size_bytes)
+            })?;
             let next = Extent::parse(offset, artifact.size_bytes, &reply)?.next;
             send(Step::Extent {
                 name: name.clone(),

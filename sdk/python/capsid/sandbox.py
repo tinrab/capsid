@@ -380,6 +380,8 @@ class Sandbox:
         sleep_after: float | None = None,
         standby: str = "none",
         standby_every: float | None = None,
+        page_cache: str = "auto",
+        track_changes: bool = False,
         screen: bool = False,
         network: str | None = None,
         provide: Iterable[str] = (),
@@ -395,7 +397,10 @@ class Sandbox:
         it sleeps until its next use. With `standby="asleep"` a second worker
         keeps a copy of it meanwhile, and with `"always"` also while it runs,
         saved every `standby_every` (seconds): if its worker is gone, it
-        resumes from there. With `screen`, its image has a VNC server on port
+        resumes from there. `page_cache` (`"auto"`, `"drop"`, or `"keep"`) says
+        what its checkpoints do with the files that the guest has cached, and
+        with `track_changes` a checkpoint that it runs on from pauses it for less
+        time. With `screen`, its image has a VNC server on port
         5900, which a route with screens shows. It runs on a worker that has
         every label of `labels`, or on `node`. `gpu` takes kinds and a number, as
         in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
@@ -442,6 +447,10 @@ class Sandbox:
             command += ["--standby", standby]
         if standby_every is not None:
             command += ["--standby-every", f"{_milliseconds(standby_every)}ms"]
+        if page_cache != "auto":
+            command += ["--page-cache", page_cache]
+        if track_changes:
+            command.append("--track-changes")
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
@@ -573,16 +582,23 @@ class Sandbox:
         return name
 
     def checkpoint(
-        self, name: str | None = None, *, keep_running: bool = True
+        self,
+        name: str | None = None,
+        *,
+        keep_running: bool = True,
+        page_cache: str | None = None,
     ) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
 
         The sandbox pauses for the capture and resumes; with
-        `keep_running=False` the capture stops it.
+        `keep_running=False` the capture stops it. `page_cache` is for this
+        checkpoint what it is for all in `create`.
         """
         options = [] if name is None else ["--name", name]
         if keep_running:
             options.append("--keep-running")
+        if page_cache is not None:
+            options += ["--page-cache", page_cache]
         return self._checkpoint(*options)
 
     def _checkpoint(self, *options: str) -> Checkpoint:

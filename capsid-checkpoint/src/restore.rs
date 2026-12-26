@@ -78,6 +78,7 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
         fs::remove_file(path).ignore_not_found()?;
     }
 
+    fs::remove_dir_all(root.attempt(config.attempt).baseline()).ignore_not_found()?;
     handed::discard(root, config.attempt)?;
 
     if vm.try_exists()? {
@@ -204,7 +205,19 @@ pub fn prepare(
         fs::remove_file(&opened).ignore_not_found()?;
     }
 
-    let baseline = Baseline::open(&directory, &manifest, &key)?;
+    // The opened copy has no sealed files.
+    let sealed = if lazy {
+        directory
+    } else {
+        root.checkpoint(restore.checkpoint).to_path_buf()
+    };
+    let mut baseline = Baseline::open(root, &sealed, &key)?;
+    if config.spec.checkpoint.track_changes {
+        baseline = baseline
+            .map(|baseline| baseline.keep(root, config.attempt))
+            .transpose()?;
+    }
+
     drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
@@ -336,7 +349,13 @@ pub fn resume(
     } else {
         MemorySource::File(&memory)
     };
-    firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), source, &file(VSOCK_SOCKET))?;
+    firecracker::load_snapshot(
+        &api,
+        &file(RESTORE_MACHINE),
+        source,
+        &file(VSOCK_SOCKET),
+        config.spec.checkpoint.track_changes,
+    )?;
     // The capture may have taken the guest's free memory.
     reclaim::give_back(vm)?;
     // All application tasks were stopped by guest PID 1 before capture. Resume

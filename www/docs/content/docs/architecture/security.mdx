@@ -254,6 +254,11 @@ A checkpoint holds a sandbox's memory and disk, and so any secret that the sandb
 Its files are encrypted on every host that has one, also the saves of a sandbox with `--standby always`.
 The manifest beside them, with the sandbox's specification, isn't.
 
+Each piece of 64 KiB is compressed before it's encrypted, so whoever can read the disk sees how well each piece compresses, and which are empty.
+The checkpoints of one sandbox can share the key of their pieces, which each file holds encrypted with the checkpoint's own key.
+Comparing two of them therefore shows which pieces stayed the same, but not what they contain.
+A file also holds a hash of all its pieces under the checkpoint's key, so a piece of an older checkpoint in a newer one is refused.
+
 To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints#opened-copies) of it: plain files with its memory, CPU state, and disk.
 A checkpoint that you asked for leaves such a copy behind on the worker that captured it.
 The copy stays for 10 minutes after the last sandbox that uses it stops, unless the checkpoint is removed first or the worker needs the space.

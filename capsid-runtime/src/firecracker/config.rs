@@ -56,6 +56,8 @@ struct MachineConfig {
     vcpu_count: u64,
 
     mem_size_mib: u64,
+
+    track_dirty_pages: bool,
 }
 
 #[derive(Serialize)]
@@ -148,6 +150,7 @@ impl VmConfig {
             machine_config: MachineConfig {
                 vcpu_count: vcpus,
                 mem_size_mib: memory_mib,
+                track_dirty_pages: false,
             },
             drives: Vec::new(),
             vsock: Vsock {
@@ -166,6 +169,11 @@ impl VmConfig {
 
     pub fn drive(mut self, drive: Drive) -> Self {
         self.drives.push(drive);
+        self
+    }
+
+    pub(crate) fn tracking_changes(mut self, track: bool) -> Self {
+        self.machine_config.track_dirty_pages = track;
         self
     }
 

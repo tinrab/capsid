@@ -31,6 +31,7 @@ use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
         PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
+        SnapshotType,
     },
     host::remove_root,
 };
@@ -683,7 +684,7 @@ fn freeze(
         let status = checkpoint::guest(config, &Channel::in_directory(vm), prepare, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        checkpoint::pause_and_snapshot(vm, STAGE, gate)?;
+        checkpoint::pause_and_snapshot(vm, STAGE, SnapshotType::Full, gate)?;
         // The disk must be copied while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
         let target = staging.join(PRIVATE_DISK);
