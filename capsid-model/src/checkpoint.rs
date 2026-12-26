@@ -118,6 +118,9 @@ pub struct Modified {
 pub struct SealedFiles {
     pub memory: Artifact,
 
+    // How much of its memory the guest used, which a wake fills again.
+    pub used_memory_bytes: u64,
+
     pub machine_state: Artifact,
 
     pub private_disk: Artifact,

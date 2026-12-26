@@ -153,6 +153,12 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
+        help = "The memory that the browser has for sure, all of it by default; on a worker with `--memory-overcommit`, more browsers fit with less"
+    )]
+    memory_reserve_mib: Option<u32>,
+
+    #[arg(
+        long,
         default_value_t = 4096,
         help = "The size of the disk that takes the browser's writes"
     )]
@@ -261,6 +267,7 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
+        memory_reserve_mib: args.memory_reserve_mib,
         writable_mib: args.writable_mib,
         ..Resources::default()
     };

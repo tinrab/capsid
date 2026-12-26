@@ -24,6 +24,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
+    checkpoints,
     dispatch::terminated,
     drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
@@ -536,6 +537,22 @@ pub(crate) fn select_with_volumes<'a>(
         .map_err(StoreError::unplaced)
 }
 
+// What the wake of a sandbox needs at once beyond the memory it reserves.
+fn filled_mib(connection: &Connection, instance: &Instance) -> Result<u64> {
+    if instance.spec.resources.memory_reserve_mib.is_none() {
+        return Ok(0);
+    }
+
+    let Some(sleep) = &instance.sleep else {
+        return Ok(0);
+    };
+    let used = checkpoints::find(connection, sleep.checkpoint)?
+        .manifest
+        .and_then(|manifest| manifest.sealed)
+        .map_or(0, |sealed| sealed.used_memory_bytes);
+    Ok(instance.spec.resources.filled_memory_mib(used))
+}
+
 // The worker a restart runs on: the instance's own, or, when that worker was
 // declared lost, any other that has room under the rules it was placed with.
 // An instance with volumes recovers through a move instead, which restores
@@ -559,7 +576,10 @@ pub(crate) fn admit_restart(
     let subject = Subject::again(instance, now);
     let prepared = subject.prepare(
         connection,
-        Demand::from(&instance.spec),
+        Demand {
+            filled_mib: filled_mib(connection, instance)?,
+            ..Demand::from(&instance.spec)
+        },
         &instance.spec.mounts,
         candidates,
     )?;
@@ -582,6 +602,7 @@ pub(crate) fn admit_move(
     let mut demand = Demand {
         volumes_mib,
         dormant: !awake,
+        filled_mib: filled_mib(connection, instance)?,
         ..Demand::from(&instance.spec)
     };
     if !awake {

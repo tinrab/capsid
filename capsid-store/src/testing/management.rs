@@ -86,6 +86,7 @@ impl Fixture {
         ]);
         report.id = node;
         report.capacity.memory_total_mib = 4096;
+        report.capacity.memory_sizes_mib = 4096;
         report.capacity.memory_available_mib = 4096;
         report.capacity.storage_total_bytes = 8 * GIB;
         report.capacity.storage_available_bytes = 8 * GIB;

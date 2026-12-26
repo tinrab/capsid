@@ -119,17 +119,21 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 
 ### `[resources]`
 
-| Field          | Default | Range                      | Meaning                                        |
-| -------------- | ------- | -------------------------- | ---------------------------------------------- |
-| `vcpus`        | 1       | 1 to 255                   | The number of virtual CPUs                     |
-| `memory_mib`   | 512     | 128 to 16,777,216 (16 TiB) | Memory                                         |
-| `writable_mib` | 2,048   | 32 to 16,777,216 (16 TiB)  | Disk space for what the sandbox writes         |
-| `shm_mib`      | 64      | 1 to `memory_mib`          | The size of `/dev/shm`, which counts as memory |
-| `gpu`          | none    | a table                    | The [GPUs](#gpus) each replica gets            |
+| Field                | Default      | Range                      | Meaning                                        |
+| -------------------- | ------------ | -------------------------- | ---------------------------------------------- |
+| `vcpus`              | 1            | 1 to 255                   | The number of virtual CPUs                     |
+| `memory_mib`         | 512          | 128 to 16,777,216 (16 TiB) | Memory                                         |
+| `memory_reserve_mib` | `memory_mib` | 128 to `memory_mib`        | The memory it has for sure                     |
+| `writable_mib`       | 2,048        | 32 to 16,777,216 (16 TiB)  | Disk space for what the sandbox writes         |
+| `shm_mib`            | 64           | 1 to `memory_mib`          | The size of `/dev/shm`, which counts as memory |
+| `gpu`                | none         | a table                    | The [GPUs](#gpus) each replica gets            |
 
 **Rules**
 
 - A VM has at most 32 `vcpus`.
+- A replica with a lower `memory_reserve_mib` gets the rest of its `memory_mib` while the worker has it, on workers with a [memory overcommit](/docs/architecture/workers#promising-memory-more-than-once).
+  Elsewhere the field changes nothing.
+- Quotas, ceilings, and usage count `memory_mib`.
 - `shm_mib` is for the `gvisor` and `docker` runtimes.
   In a VM, `/dev/shm` can take up to half of the memory.
 - With a GPU, `shm_mib` defaults to 1,024, or to `memory_mib` if that's lower.
@@ -718,14 +722,14 @@ The roles [granted to the workload](/docs/reference/roles#workloads) let it use 
 
 ## What can't be combined
 
-| With                               | These aren't allowed                                                                                                                                                                               |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind = "job"`                     | `replicas` other than 1, `restart`, `published_ports`, checks, `[update]`, `[disruption]`, `[autoscale]`, `[volumes]`, `sleep_after_ms`, `standby`, `seed`                                         |
-| `kind = "system"`                  | `replicas`, `[autoscale]`, `[volumes]`, `[[mounts]]`, `read_write` workspaces, `published_ports`, `sleep_after_ms`, `standby`, `seed`, and `[placement]` fields other than `labels` and `tolerate` |
-| more than one replica              | `[[mounts]]`, a `read_write` workspace, `sleep_after_ms`, `standby`                                                                                                                                |
-| `sleep_after_ms`, or `standby` set | runtimes other than `firecracker`, `[autoscale]`, `[[workspaces]]`, `[secrets.credentials]`                                                                                                        |
-| `standby` set                      | `placement.node`                                                                                                                                                                                   |
-| `[autoscale]`                      | `[volumes]`, `[[mounts]]`, `read_write` workspaces, `sleep_after_ms`, `standby`                                                                                                                    |
+| With                                                     | These aren't allowed                                                                                                                                                                               |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind = "job"`                                           | `replicas` other than 1, `restart`, `published_ports`, checks, `[update]`, `[disruption]`, `[autoscale]`, `[volumes]`, `sleep_after_ms`, `standby`, `seed`                                         |
+| `kind = "system"`                                        | `replicas`, `[autoscale]`, `[volumes]`, `[[mounts]]`, `read_write` workspaces, `published_ports`, `sleep_after_ms`, `standby`, `seed`, and `[placement]` fields other than `labels` and `tolerate` |
+| more than one replica                                    | `[[mounts]]`, a `read_write` workspace, `sleep_after_ms`, `standby`, `memory_reserve_mib`                                                                                                          |
+| `sleep_after_ms`, `standby`, or `memory_reserve_mib` set | runtimes other than `firecracker`, `[autoscale]`, `[[workspaces]]`, `[secrets.credentials]`                                                                                                        |
+| `standby` set                                            | `placement.node`                                                                                                                                                                                   |
+| `[autoscale]`                                            | `[volumes]`, `[[mounts]]`, `read_write` workspaces, `sleep_after_ms`, `standby`                                                                                                                    |
 
 A system workload runs on at most 256 workers.
 If no worker matches a system workload, its state is `no-workers`, and it starts when one does.

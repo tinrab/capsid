@@ -364,6 +364,7 @@ class Sandbox:
         name: str | None = None,
         cpus: int = 1,
         memory_mib: int = 512,
+        memory_reserve_mib: int | None = None,
         writable_mib: int = 1024,
         gpu: str | None = None,
         datasets: "Mapping[str, str | Dataset] | None" = None,
@@ -400,7 +401,9 @@ class Sandbox:
         resumes from there. `page_cache` (`"auto"`, `"drop"`, or `"keep"`) says
         what its checkpoints do with the files that the guest has cached, and
         with `track_changes` a checkpoint that it runs on from pauses it for less
-        time. With `screen`, its image has a VNC server on port 5900, which a
+        time. On a worker that promises its memory more than once, it has
+        `memory_reserve_mib` for sure, and the rest while there is some; it may
+        sleep to make room for others. With `screen`, its image has a VNC server on port 5900, which a
         route with screens shows. It runs on a worker that has every label of
         `labels`, or on `node`. `gpu` takes kinds and a number, as in
         `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
@@ -416,6 +419,8 @@ class Sandbox:
         command += ["--request-id", request]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
+        if memory_reserve_mib is not None:
+            command += ["--memory-reserve-mib", memory_reserve_mib]
         command += ["--egress", egress]
         if runtime is None:
             runtime = "gvisor" if gpu else "firecracker"

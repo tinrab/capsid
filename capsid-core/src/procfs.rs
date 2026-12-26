@@ -81,18 +81,8 @@ pub fn stat(pid: u32) -> io::Result<Stat> {
     parse_stat(&fs::read_to_string(format!("/proc/{pid}/stat"))?)
 }
 
-// How to count the memory of a tree of processes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Memory {
-    // What each process maps. It's quick, and right for a process that shares
-    // nothing large.
-    Resident,
-
-    // Pages that several processes map are divided among them.
-    Proportional,
-}
-
-// What a process and all below it have used.
+// What a process and all below it have used. Pages that several processes map,
+// as the forks of a checkpoint do, are divided among them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TreeUsage {
     cpu_ticks: u64,
@@ -143,7 +133,7 @@ impl Processes {
     }
 
     // None if the process that started then is gone.
-    pub fn tree(&self, root: u32, start_ticks: u64, memory: Memory) -> Option<TreeUsage> {
+    pub fn tree(&self, root: u32, start_ticks: u64) -> Option<TreeUsage> {
         self.stats
             .get(&root)
             .filter(|stat| stat.start_ticks == start_ticks)?;
@@ -153,10 +143,7 @@ impl Processes {
             if let Some(stat) = self.stats.get(&pid) {
                 usage.cpu_ticks = usage.cpu_ticks.saturating_add(stat.cpu_ticks);
                 // Only its owner and root may read a process's share.
-                let share = match memory {
-                    Memory::Proportional => proportional(pid).ok(),
-                    Memory::Resident => None,
-                };
+                let share = proportional(pid).ok();
                 usage.memory_bytes = usage
                     .memory_bytes
                     .saturating_add(share.unwrap_or_else(|| stat.resident_bytes()));
@@ -187,17 +174,53 @@ pub fn group_memory(pid: u32) -> io::Result<u64> {
         .find_map(|line| line.strip_prefix("0::/"))
         .filter(|path| !path.is_empty())
         .ok_or_else(|| malformed("control group"))?;
-    let group = Path::new(CGROUPS).join(path);
-    let held: u64 = number(
-        fs::read_to_string(group.join("memory.current"))?.trim(),
-        "control group memory",
-    )?;
+    Ok(cgroup_memory(&Path::new(CGROUPS).join(path))?.used_bytes())
+}
+
+// What the kernel counts for a control group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupMemory {
+    held_bytes: u64,
+
+    // Files that no process has mapped and that are on the disk as they are.
+    droppable_bytes: u64,
+
+    // How often the group was slowed for being over its soft limit.
+    pub slowed: u64,
+}
+
+impl GroupMemory {
+    // What the kernel can't take back without the group noticing.
+    pub fn used_bytes(self) -> u64 {
+        self.held_bytes.saturating_sub(self.droppable_bytes)
+    }
+}
+
+pub fn cgroup_memory(group: &Path) -> io::Result<GroupMemory> {
+    const NAME: &str = "control group memory";
     let stat = fs::read_to_string(group.join("memory.stat"))?;
-    let idle = stat
-        .lines()
-        .find_map(|line| line.strip_prefix("inactive_file "))
-        .ok_or_else(|| malformed("control group memory"))?;
-    Ok(held.saturating_sub(number(idle, "control group memory")?))
+    let events = fs::read_to_string(group.join("memory.events"))?;
+    let bytes = |field| statistic(&stat, field, NAME);
+    // Shared memory counts as files, and as mapped ones.
+    let mapped = bytes("file_mapped")?.max(bytes("shmem")?);
+    Ok(GroupMemory {
+        held_bytes: number(
+            fs::read_to_string(group.join("memory.current"))?.trim(),
+            NAME,
+        )?,
+        droppable_bytes: bytes("file")?
+            .saturating_sub(mapped)
+            .saturating_sub(bytes("file_dirty")?)
+            .saturating_sub(bytes("file_writeback")?),
+        slowed: statistic(&events, "high", NAME)?,
+    })
+}
+
+fn statistic(text: &str, field: &str, name: &'static str) -> io::Result<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(field)?.strip_prefix(' '))
+        .ok_or_else(|| malformed(name))
+        .and_then(|value| number(value, name))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

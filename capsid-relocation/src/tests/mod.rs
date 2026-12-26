@@ -237,6 +237,7 @@ impl World {
     fn fill(&mut self, node: NodeId, name: &str) -> Result<InstanceId> {
         let mut full = report(node);
         full.capacity.memory_total_mib = ROOM_FOR_ONE_MIB;
+        full.capacity.memory_sizes_mib = ROOM_FOR_ONE_MIB;
         full.capacity.memory_available_mib = ROOM_FOR_ONE_MIB;
         self.online(full)?;
         let new = new_instance(RequestId::new(), small_spec(name)).on(node);

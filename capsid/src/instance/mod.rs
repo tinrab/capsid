@@ -676,6 +676,8 @@ fn ports(instance: &Instance) -> String {
 fn instance_state_name(instance: &Instance) -> &'static str {
     if instance.asleep() {
         "sleeping"
+    } else if instance.stalled_since.is_some() {
+        "stalled"
     } else {
         state_name(&instance.observed)
     }

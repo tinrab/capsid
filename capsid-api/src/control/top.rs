@@ -67,6 +67,8 @@ impl Request for Get {
                     cores: capacity.logical_cpus,
                     vcpus: capacity.vcpus,
                     memory_mib: capacity.memory_total_mib,
+                    memory_sizes_mib: capacity.memory_sizes_mib,
+                    memory_granted_mib: capacity.memory_granted_mib,
                     gpus: capacity.gpus.len(),
                     held: held.get(&node.id).copied().unwrap_or_default(),
                 })

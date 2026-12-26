@@ -22,7 +22,7 @@ use capsid_model::{
     edge::{Traffic, passes::Entered},
     execution::{Command, Inventory, Observation, Receipt},
     ledger::{LedgerReport, LedgerSettled},
-    load::{Calls, Usage},
+    load::{Calls, Shortage, Usage},
     private_network::Network,
     time::UnixMillis,
     volume::remote::{self, Snapshot},
@@ -182,6 +182,9 @@ pub(crate) struct Changes {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortage: Option<Shortage>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
@@ -881,6 +884,10 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         if let Some(traffic) = &changes.traffic {
             check_edge(&controllers, store, node)?;
             store.report_traffic(traffic, now)?;
+        }
+
+        if let Some(shortage) = &changes.shortage {
+            store.report_shortage(node, shortage, now)?;
         }
 
         store.settle_durable_shards(node, &changes.shards_settled)?;

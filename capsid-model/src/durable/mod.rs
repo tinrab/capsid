@@ -384,6 +384,8 @@ impl ClassSpec {
 
         self.placement
             .check_without_replicas("the sandboxes of a durable class")?;
+        self.resources
+            .check_reserves_all("the sandboxes of a durable class")?;
         self.run(Name::create("probe")?, None)?.validate()
     }
 

@@ -174,6 +174,15 @@ impl events::Evented for Instance {
             });
         }
 
+        match (
+            before.and_then(|before| before.stalled_since),
+            after.stalled_since,
+        ) {
+            (None, Some(_)) => details.push(Detail::Stalled),
+            (Some(stalled_since), None) => details.push(Detail::Resumed { stalled_since }),
+            _ => {}
+        }
+
         // How the application ended, once, when the instance stops or fails.
         if before.is_none_or(|before| before.observed != after.observed) {
             let reason = match &after.observed {
@@ -1057,6 +1066,7 @@ fn begin_attempt(
 
     instance.attempt = AttemptId::new();
     instance.handover = None;
+    instance.stalled_since = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
         instance.lifetime_ends_at = lifetime_ends_at(&instance.spec, now);

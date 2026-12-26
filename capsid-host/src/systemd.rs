@@ -1,11 +1,12 @@
 use std::{
     env,
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
 };
 
+use capsid_core::units::MIB;
 use capsid_model::{AttemptId, RuntimeMode, WorkloadId};
 
 use crate::error::{Error, Result};
@@ -29,6 +30,9 @@ const MAX_CPU_WEIGHT: u64 = 10_000;
 const SLOWED_PART: u64 = 16;
 
 const MAX_SLOWED_MIB: u64 = 32;
+
+// Above the 200 of the user's own services, so an attempt goes first.
+const OOM_SCORE_ADJUST: i32 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveState {
@@ -108,6 +112,9 @@ pub fn unit_name(attempt: AttemptId) -> String {
 pub struct UnitLimits {
     pub memory_mib: u64,
 
+    // What it gets of its memory now, which `Units::grant_memory` changes.
+    pub granted_mib: u64,
+
     pub vcpus: u64,
 
     pub tasks: u64,
@@ -177,6 +184,7 @@ impl Units {
     ) -> Command {
         let UnitLimits {
             memory_mib,
+            granted_mib,
             vcpus,
             tasks,
         } = limits;
@@ -192,13 +200,10 @@ impl Units {
             .arg(format!("--property=TasksMax={tasks}"))
             .arg(format!("--unit={}", unit_name(attempt)))
             .arg(format!("--property=MemoryMax={memory_mib}M"))
-            // File data waiting for a slow disk counts too, and can't be
-            // dropped. Close to the limit the unit slows down, rather than
-            // being killed.
-            .arg(format!(
-                "--property=MemoryHigh={}M",
-                memory_mib - (memory_mib / SLOWED_PART).min(MAX_SLOWED_MIB)
-            ))
+            .arg(format!("--property={}", soft_limit(granted_mib)))
+            // If the host runs out of memory all the same, the kernel stops an
+            // attempt rather than the daemon.
+            .arg(format!("--property=OOMScoreAdjust={OOM_SCORE_ADJUST}"))
             .arg(format!(
                 "--property=CPUQuota={}%",
                 vcpus.saturating_mul(100)
@@ -214,6 +219,33 @@ impl Units {
             .args(self.unit_environment())
             .arg(executable);
         command
+    }
+
+    // Changes what a running attempt gets of its memory. It stands still while
+    // it needs more.
+    pub fn grant_memory(&self, attempt: AttemptId, granted_mib: u64) -> Result<()> {
+        let status = self
+            .command("systemctl")
+            .args(["set-property", "--runtime"])
+            .arg(unit_name(attempt))
+            .arg(soft_limit(granted_mib))
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::internal(
+                "systemd could not change the memory limit of a VM unit",
+            ))
+        }
+    }
+
+    // What the attempt's unit gets of its memory now, or a little more.
+    pub fn granted_memory_mib(&self, attempt: AttemptId) -> io::Result<u64> {
+        let limit = fs::read_to_string(self.cgroup_directory(attempt).join("memory.high"))?;
+        // A unit without a limit has `max`.
+        Ok(limit.trim().parse::<u64>().map_or(u64::MAX, |bytes| {
+            (bytes / MIB).saturating_add(MAX_SLOWED_MIB)
+        }))
     }
 
     // Runs `executable` as the publisher of a workload, which keeps its ports
@@ -334,6 +366,15 @@ impl Units {
             Err(Error::internal("systemd could not stop the VM unit"))
         }
     }
+}
+
+// File data waiting for a slow disk counts too, and can't be dropped. Close to
+// what it was granted the unit slows down, rather than being killed.
+fn soft_limit(granted_mib: u64) -> String {
+    format!(
+        "MemoryHigh={}M",
+        granted_mib - (granted_mib / SLOWED_PART).min(MAX_SLOWED_MIB)
+    )
 }
 
 fn cgroup_path(group: &str) -> PathBuf {

@@ -1,4 +1,7 @@
-use capsid_core::{named_enum, range, units::MIB_PER_TIB};
+use capsid_core::{
+    named_enum, range,
+    units::{MIB, MIB_PER_TIB},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -164,6 +167,11 @@ pub struct Resources {
 
     pub memory_mib: u32,
 
+    // What it has for sure on a worker that promises its memory more than
+    // once; all of it by default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_reserve_mib: Option<u32>,
+
     pub writable_mib: u32,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -177,6 +185,34 @@ pub struct Resources {
 impl Resources {
     pub fn gpu_count(&self) -> u8 {
         self.gpu.as_ref().map_or(0, |request| request.count)
+    }
+
+    pub fn reserved_memory_mib(&self) -> u32 {
+        self.memory_reserve_mib.unwrap_or(self.memory_mib)
+    }
+
+    // The memory that it gets only while its worker has some to spare.
+    pub fn burst_memory_mib(&self) -> u32 {
+        self.memory_mib.saturating_sub(self.reserved_memory_mib())
+    }
+
+    // What a guest that starts with `used_bytes` of memory needs at once beyond
+    // its reserve.
+    pub fn filled_memory_mib(&self, used_bytes: u64) -> u64 {
+        used_bytes
+            .div_ceil(MIB)
+            .saturating_sub(self.reserved_memory_mib().into())
+            .min(self.burst_memory_mib().into())
+    }
+
+    // For `sandboxes` that can't sleep when their worker runs out of memory.
+    pub(crate) fn check_reserves_all(&self, sandboxes: &str) -> Result<()> {
+        if self.memory_reserve_mib.is_some() {
+            return Err(Error::invalid(format!(
+                "a sandbox with memory_reserve_mib may have to sleep, which {sandboxes} can't"
+            )));
+        }
+        Ok(())
     }
 
     // Programs that use a GPU pass tensors between processes in shared memory.
@@ -196,6 +232,7 @@ impl Default for Resources {
         Self {
             vcpus: 1,
             memory_mib: 512,
+            memory_reserve_mib: None,
             writable_mib: 2048,
             gpu: None,
             shm_mib: None,
@@ -211,6 +248,14 @@ impl Validate for Resources {
             self.memory_mib,
             MIN_MEMORY_MIB..=MAX_MEMORY_MIB,
         )?;
+        if let Some(reserve) = self.memory_reserve_mib {
+            range::check(
+                "memory_reserve_mib",
+                reserve,
+                MIN_MEMORY_MIB..=self.memory_mib,
+            )?;
+        }
+
         range::check(
             "writable_mib",
             self.writable_mib,

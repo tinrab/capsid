@@ -18,12 +18,12 @@ capsid --all-projects top
 ```
 
 ```txt
-WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   MEMORY USED  GPUS  GPU BUSY  GPU MEMORY
-ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  79           0/0   -         -
+WORKER                                STATE   SANDBOXES  VCPUS  CPU USED  MEMORY MIB   RESERVED     GRANTED  MEMORY USED  GPUS  GPU BUSY  GPU MEMORY
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  11         11/64  0.0/16    10496/32000  10496/32000  0        79           0/0   -         -
 
-KIND      NAME            STARTING  RUNNING  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  GPUS  GPU BUSY  GPU MEMORY  WORKERS
-function  swarm-research  0         1        0        0        1      0       0.0       79           0     -         -           1
-function  swarm-visit     0         10       0        0        10     0       0.0       0            0     -         -           1
+KIND      NAME            STARTING  RUNNING  STALLED  OFFLINE  WAITING  CALLS  QUEUED  CPU USED  MEMORY USED  GPUS  GPU BUSY  GPU MEMORY  WORKERS
+function  swarm-research  0         1        0        0        0        1      0       0.0       79           0     -         -           1
+function  swarm-visit     0         10       0        0        0        10     0       0.0       0            0     -         -           1
 ```
 
 It refreshes every second.
@@ -31,8 +31,10 @@ With `--once`, or if you send the output to a file, it prints one picture and ex
 
 - The first table has the workers.
   `VCPUS` and `MEMORY MIB` are what sandboxes asked for, out of what Capsid may give them.
+  `RESERVED` is what of the memory they have for sure, and `GRANTED` what they got [beyond that](/docs/architecture/workers#promising-memory-more-than-once).
   The `USED` columns are what they take now.
 - The second table has what the sandboxes belong to.
+  `STALLED` counts those that stand still until their worker has memory for them.
   `OFFLINE` counts those on workers that can't be reached, and `WAITING` those that [find no room](/docs/architecture/scheduling#when-theres-no-room).
 - `GPU BUSY` is an average, and `GPU MEMORY` is in MiB.
 

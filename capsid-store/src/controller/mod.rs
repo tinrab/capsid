@@ -40,6 +40,7 @@ mod oauth;
 mod oidc;
 mod placement;
 mod pools;
+mod pressure;
 mod private_network;
 mod profiles;
 mod projects;

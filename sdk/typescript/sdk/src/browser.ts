@@ -69,6 +69,8 @@ export interface BrowserOptions {
   sleepAfter?: number;
   cpus?: number;
   memoryMib?: number;
+  // As in the `CreateOptions` of a sandbox.
+  memoryReserveMib?: number;
   writableMib?: number;
   image?: string;
   // Any other field of the run, which wins over the options above.
@@ -149,6 +151,7 @@ export class Browser extends Sandbox {
       resources: {
         vcpus: options.cpus ?? 2,
         memory_mib: options.memoryMib ?? 2048,
+        memory_reserve_mib: options.memoryReserveMib,
         writable_mib: options.writableMib ?? 4096,
       },
       egress: options.egress ?? 'public',

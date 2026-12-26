@@ -110,6 +110,7 @@ The image has to have `/bin/sh`, which keeps the sandbox running in place of the
 | `name`                    | `sandbox-…`     | The sandbox's name                                                                                                                                                                                                   |
 | `cpus`                    | 1               | Virtual CPUs                                                                                                                                                                                                         |
 | `memoryMib`               | 512             | Memory in MiB                                                                                                                                                                                                        |
+| `memoryReserveMib`        | all of it       | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once)                                                                                                                             |
 | `writableMib`             | 1,024           | Disk space for changed files, in MiB                                                                                                                                                                                 |
 | `runtime`                 | `'firecracker'` | The [runtime](/docs/reference/manifest#runtime)                                                                                                                                                                      |
 | `egress`                  | `'none'`        | `'none'`, `'public'`, or `{ restricted: { id, revision } }` for an [egress policy](/docs/reference/egress)                                                                                                           |
@@ -270,6 +271,7 @@ client.close();
 | `sleepAfter`               | 600 (10 minutes) | Idle seconds before the browser sleeps                                                                    |
 | `cpus`                     | 2                | Virtual CPUs                                                                                              |
 | `memoryMib`                | 2,048            | Memory in MiB                                                                                             |
+| `memoryReserveMib`         | all of it        | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once)                  |
 | `writableMib`              | 4,096            | Disk space for changed files, in MiB                                                                      |
 | `image`                    | `'browser'`      | The image                                                                                                 |
 | `spec`                     | none             | Any other field of the run, as for `createSandbox`                                                        |

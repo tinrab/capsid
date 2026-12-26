@@ -49,6 +49,11 @@ pub struct Demand {
 
     pub workspaces: bool,
 
+    // What it needs at once beyond the memory that it reserves, as one that
+    // wakes does.
+    #[serde(default)]
+    pub filled_mib: u64,
+
     // Bound on the worker's own host, unless the instance is a service's
     // replica, whose service listens for it.
     #[serde(default)]
@@ -98,6 +103,7 @@ macro_rules! demand {
             private_network: $from.private_network.is_some(),
             runtime: $from.runtime,
             workspaces: !$from.workspaces.is_empty(),
+            filled_mib: 0,
             published_ports: $from.published_ports.clone(),
             image: $image,
             image_mib: $image_mib,
@@ -135,12 +141,12 @@ fn versions(mounts: &[dataset::Mount]) -> BTreeMap<ContentDigest, u64> {
 impl Demand {
     // What the instance takes of a worker that spends this much on each
     // supervisor and on each network of an instance.
-    pub fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
+    pub fn reservations(&self, supervisor_mib: u64, network_mib: u64) -> Reservations {
         if self.dormant {
-            return 0;
+            return Reservations::default();
         }
 
-        Footprint::from(self).memory_mib(supervisor_mib, network_mib)
+        Footprint::from(self).reservations(supervisor_mib, network_mib)
     }
 }
 
@@ -949,25 +955,24 @@ struct Usage {
 
     cpu: u64,
 
-    memory_mib: u64,
-
-    disk_bytes: u64,
+    held: Reservations,
 }
 
 impl Usage {
-    fn add(&mut self, demand: &Demand, memory_mib: u64, restarting: bool, dormant: bool) {
+    fn add(&mut self, demand: &Demand, memory: Reservations, restarting: bool, dormant: bool) {
         if !dormant {
             self.active += 1;
         }
 
         if !restarting && !dormant {
             self.cpu = self.cpu.saturating_add(u64::from(demand.resources.vcpus));
-            self.memory_mib = self.memory_mib.saturating_add(memory_mib);
+            self.held += memory;
         }
 
-        self.disk_bytes = self
-            .disk_bytes
-            .saturating_add(mib(u64::from(demand.resources.writable_mib)));
+        self.held += Reservations {
+            disk_bytes: mib(u64::from(demand.resources.writable_mib)),
+            ..Reservations::default()
+        };
     }
 }
 
@@ -985,9 +990,9 @@ fn load(
     let capacity = &report.capacity;
     let demand = request.demand;
     let memory = |instance: &Demand| {
-        instance.memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
+        instance.reservations(capabilities.overhead_mib, capabilities.public_egress_mib)
     };
-    let authority_memory = report.egress_authority_memory_mib();
+    let needed = memory(demand);
     let writable = if request.restarting.is_none() {
         mib(u64::from(demand.resources.writable_mib))
     } else {
@@ -996,19 +1001,22 @@ fn load(
     let mut own = Usage {
         active: u64::from(request.restarting.is_none()),
         cpu: u64::from(demand.resources.vcpus),
-        memory_mib: memory(demand)
-            .saturating_add(authority_memory)
-            .saturating_add(peer_memory)
-            .saturating_add(node.reserved.memory_mib),
-        disk_bytes: writable
-            .saturating_add(mib(demand.volumes_mib))
-            .saturating_add(if has_image(inputs, node, demand) {
-                0
-            } else {
-                mib(demand.image_mib)
-            })
-            .saturating_add(mib(missing_datasets_mib(inputs, node, demand)))
-            .saturating_add(node.reserved.disk_bytes),
+        held: needed
+            + node.reserved
+            + Reservations {
+                memory_mib: report
+                    .egress_authority_memory_mib()
+                    .saturating_add(peer_memory),
+                burst_mib: 0,
+                disk_bytes: writable
+                    .saturating_add(mib(demand.volumes_mib))
+                    .saturating_add(if has_image(inputs, node, demand) {
+                        0
+                    } else {
+                        mib(demand.image_mib)
+                    })
+                    .saturating_add(mib(missing_datasets_mib(inputs, node, demand))),
+            },
     };
     let mut held = Usage::default();
     // What the worker reports as available lacks the memory of those that stop.
@@ -1019,7 +1027,7 @@ fn load(
         }
 
         if resident.id.is_some_and(|id| excluded.contains(&id)) {
-            freed_mib = freed_mib.saturating_add(memory(&resident.demand));
+            freed_mib = freed_mib.saturating_add(memory(&resident.demand).memory_mib);
             continue;
         }
 
@@ -1037,27 +1045,23 @@ fn load(
         );
     }
 
-    let available_mib = capacity
-        .memory_available_mib
+    let mut room = capacity.room();
+    room.available_mib = room
+        .available_mib
         .saturating_add(freed_mib)
-        .min(capacity.memory_total_mib);
+        .min(room.memory_mib);
+    let room = room.with_grant(if demand.dormant { 0 } else { demand.filled_mib });
     let short = |usage: &Usage| {
-        // Available disk already excludes allocated backing. Charging complete
-        // allocations again is conservative while reports contain no
-        // per-file usage.
-        let reservations = Reservations {
-            memory_mib: usage.memory_mib,
-            disk_bytes: usage.disk_bytes,
-        };
         if usage.active > ACTIVE_CAPACITY {
             Some(Resource::Instances)
         } else if usage.cpu > capacity.vcpus {
             Some(Resource::Cpu)
-        } else if !reservations.fits_memory(capacity.memory_total_mib, 0)
-            || !Reservations::default().fits_memory(available_mib, memory(demand))
-        {
-            Some(Resource::Memory)
-        } else if !reservations.fits_disk(capacity.storage_available_bytes, 0) {
+        } else if let Some(resource) = room.shortage(usage.held, needed) {
+            Some(resource)
+        } else if !usage.held.fits_disk(capacity.storage_available_bytes, 0) {
+            // Available disk already excludes allocated backing. Charging
+            // complete allocations again is conservative while reports contain
+            // no per-file usage.
             Some(Resource::Disk)
         } else {
             None
@@ -1070,8 +1074,7 @@ fn load(
     let total = Usage {
         active: own.active + held.active,
         cpu: own.cpu.saturating_add(held.cpu),
-        memory_mib: own.memory_mib.saturating_add(held.memory_mib),
-        disk_bytes: own.disk_bytes.saturating_add(held.disk_bytes),
+        held: own.held + held.held,
     };
     if short(&total).is_some() {
         return Err(Rejection::Held);
@@ -1080,7 +1083,11 @@ fn load(
     let (kept_vcpus, kept_mib) = kept_for_gpus(inputs, node, capabilities, request);
     if short(&Usage {
         cpu: total.cpu.saturating_add(kept_vcpus),
-        memory_mib: total.memory_mib.saturating_add(kept_mib),
+        held: total.held
+            + Reservations {
+                memory_mib: kept_mib,
+                ..Reservations::default()
+            },
         ..total
     })
     .is_some()

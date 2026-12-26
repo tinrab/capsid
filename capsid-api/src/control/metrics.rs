@@ -5,7 +5,8 @@ use capsid_cluster_protocol::sessions::Availability;
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::{NodeId, cluster::Role, edge::addresses::AddressInspection, gpu::Gpu};
+use capsid_model::{NodeId, cluster::Role, edge::addresses::AddressInspection};
+use capsid_placement::node::Capacity;
 use capsid_store::{GpuWait, Measures, Scope};
 
 // What the selected project and those below it did and have.
@@ -28,9 +29,10 @@ pub(crate) struct Gauges {
     // Whether each worker can be reached.
     pub workers: BTreeMap<NodeId, bool>,
 
-    pub addresses: Vec<AddressInspection>,
+    // What each worker last reported.
+    pub capacities: Vec<(NodeId, Capacity)>,
 
-    pub gpus: Vec<(NodeId, Gpu)>,
+    pub addresses: Vec<AddressInspection>,
 
     // By the kinds of GPU asked for.
     pub gpu_waits: BTreeMap<String, GpuWait>,
@@ -49,18 +51,17 @@ impl Request for MeasureCluster {
             .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
             .map(|node| (node.id, node.availability == Availability::Online))
             .collect();
-        let gpus = nodes
+        let capacities = nodes
             .into_iter()
-            .filter_map(|node| Some((node.id, node.report?.capacity.gpus)))
-            .flat_map(|(node, gpus)| gpus.into_iter().map(move |gpu| (node, gpu)))
+            .filter_map(|node| Some((node.id, node.report?.capacity)))
             .collect();
         Ok(Gauges {
             measures: context.store.measures(Scope::All)?,
             workers,
+            capacities,
             addresses: Reported::load(context.root, context.store)?
                 .addresses(context.store)?
                 .inspections(),
-            gpus,
             gpu_waits: context.store.gpu_waits(context.wall),
         })
     }

@@ -26,7 +26,7 @@ use capsid_runtime::{
 use capsid_task::{AttemptTask, Invocation, Placement, spawn_helper};
 use capsid_volume as volume;
 
-use crate::{Worker, admission::reserved_memory_mib};
+use crate::{Worker, admission::reserved_memory};
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -240,11 +240,21 @@ impl Worker {
 
         self.supervisor_launches.insert(attempt, Instant::now());
         let placement = if let Some(units) = &self.drivers.systemd {
+            let reserved = reserved_memory(spec)?;
+            let memory_mib = reserved.memory_mib.saturating_add(reserved.burst_mib);
+            let granted_mib = if self.budget.overcommits() {
+                self.budget
+                    .granted_mib(attempt)
+                    .unwrap_or(reserved.memory_mib)
+            } else {
+                memory_mib
+            };
             Placement::Unit {
                 units,
                 attempt,
                 limits: UnitLimits {
-                    memory_mib: reserved_memory_mib(spec)?,
+                    memory_mib,
+                    granted_mib,
                     vcpus: u64::from(spec.resources.vcpus),
                     tasks: match spec.runtime {
                         Runtime::Gvisor => GVISOR_TASKS,

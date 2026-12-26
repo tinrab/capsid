@@ -2538,6 +2538,38 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "stalled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resumed",
+              "type": "string"
+            },
+            "stalled_since": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "stalled_since"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "instance": {
               "$ref": "#/$defs/InstanceId"
             },
@@ -5930,6 +5962,14 @@
         },
         "spec": {
           "$ref": "#/$defs/InstanceSpec"
+        },
+        "stalled_since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "startup_workspaces": {
           "items": {
@@ -10002,6 +10042,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "memory_reserve_mib": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "shm_mib": {
           "format": "uint32",
           "minimum": 0,
@@ -11466,6 +11514,11 @@
         "private_disk": {
           "$ref": "#/$defs/Artifact"
         },
+        "used_memory_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "volumes": {
           "items": {
             "$ref": "#/$defs/Artifact"
@@ -11475,6 +11528,7 @@
       },
       "required": [
         "memory",
+        "used_memory_bytes",
         "machine_state",
         "private_disk"
       ],

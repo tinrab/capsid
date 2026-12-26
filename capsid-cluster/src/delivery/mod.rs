@@ -15,9 +15,10 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
-use capsid_model::cluster::WorkerSession;
+use capsid_model::{cluster::WorkerSession, load::Shortage};
 use capsid_protocol::reason;
 use capsid_worker::Sleepers;
+use tokio::sync::watch;
 
 use crate::{
     delivery::{commands::Commands, reports::Reports, transfers::Transfers},
@@ -95,6 +96,8 @@ pub(crate) struct Handles {
     pub(crate) ledgers: Ledgers,
 
     pub(crate) sleepers: Sleepers,
+
+    pub(crate) shortage: watch::Receiver<Shortage>,
 }
 
 // What passes between the leader and the worker's journal. Commands, reports,

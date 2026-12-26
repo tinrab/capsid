@@ -198,6 +198,11 @@ pub struct Dev {
     // The same for how their checkpoints are made.
     #[serde(default, skip_serializing_if = "is_default")]
     pub checkpoint: checkpoint::Settings,
+
+    // The memory that the box has for sure; a service sets its own under its
+    // `resources`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_reserve_mib: Option<u32>,
 }
 
 impl Default for Dev {
@@ -210,6 +215,7 @@ impl Default for Dev {
             standby: Standby::None,
             standby_every_ms: None,
             checkpoint: checkpoint::Settings::default(),
+            memory_reserve_mib: None,
         }
     }
 }

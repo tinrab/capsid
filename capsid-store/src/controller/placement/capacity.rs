@@ -29,14 +29,14 @@ pub(crate) fn committed(
 ) -> Result<Reservations> {
     let mut committed = set_aside(connection, node, report)?;
     for instance in records::list::<Instance>(connection, LIST_WORKER_INSTANCES, [node])? {
-        let memory_mib = if ended(connection, &instance)? {
-            0
+        let memory = if ended(connection, &instance)? {
+            Reservations::default()
         } else {
-            Demand::from(&instance.spec).memory_mib(report.overhead_mib(), report.network_mib())
+            Demand::from(&instance.spec).reservations(report.overhead_mib(), report.network_mib())
         };
         committed += Reservations {
-            memory_mib,
             disk_bytes: mib(u64::from(instance.spec.resources.writable_mib)),
+            ..memory
         };
     }
     Ok(committed)

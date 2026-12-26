@@ -132,6 +132,14 @@ pub enum Detail {
         taken_at: UnixMillis,
     },
 
+    // The sandbox stands still until its worker has memory for it.
+    Stalled,
+
+    // It goes on after a stall.
+    Resumed {
+        stalled_since: UnixMillis,
+    },
+
     Instance {
         instance: InstanceId,
     },
@@ -321,6 +329,10 @@ impl fmt::Display for Detail {
             Self::Worker { worker } => write!(formatter, "worker={worker}"),
             Self::Attempt { attempt } => write!(formatter, "attempt={attempt}"),
             Self::Restored { taken_at } => write!(formatter, "taken_at={}", taken_at.timestamp()),
+            Self::Stalled => formatter.write_str("stalled for want of memory"),
+            Self::Resumed { stalled_since } => {
+                write!(formatter, "stalled_since={}", stalled_since.timestamp())
+            }
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),
             Self::Replicas { replicas } => write!(formatter, "replicas={replicas}"),

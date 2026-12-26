@@ -123,6 +123,9 @@ export interface CreateOptions {
   name?: string;
   cpus?: number;
   memoryMib?: number;
+  // What it has for sure on a worker that promises its memory more than once,
+  // all of it by default. With less, it may sleep to make room for others.
+  memoryReserveMib?: number;
   writableMib?: number;
   runtime?: RunSpec['runtime'];
   egress?: RunSpec['egress'];
@@ -542,6 +545,7 @@ export class Sandbox {
       resources: {
         vcpus: options.cpus ?? 1,
         memory_mib: options.memoryMib ?? 512,
+        memory_reserve_mib: options.memoryReserveMib,
         writable_mib: options.writableMib ?? 1024,
       },
       runtime: options.runtime ?? 'firecracker',

@@ -131,7 +131,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
     let leading = store.is_leader();
     keyring::unseal(&mut store, &keyring, leading)?;
     let drivers = host.drivers.clone();
-    let budget = HostBudget::open(&root)?;
+    let budget = HostBudget::open(&root, host.memory)?;
     let admission = Admission::new(root.clone(), budget.clone(), host.network.dns_upstream);
     let cache = ArtifactCache::create(&root, image_storage)?;
     dataset::limit(&root, dataset_storage)?;

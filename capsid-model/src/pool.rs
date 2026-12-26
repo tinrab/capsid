@@ -168,6 +168,8 @@ impl Validate for Spec {
                 "a pool only reads datasets; write a new version from a job or a run",
             ));
         }
+
+        self.resources.check_reserves_all("a pool's members")?;
         self.run().validate()
     }
 }

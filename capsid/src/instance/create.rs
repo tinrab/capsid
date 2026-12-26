@@ -408,6 +408,13 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
+        conflicts_with = "auto_remove",
+        help = "The memory that the instance has for sure, all of it by default. On a worker with `--memory-overcommit`, more instances fit with less; the rest comes while the worker has some, and an instance may sleep to make room"
+    )]
+    memory_reserve_mib: Option<u32>,
+
+    #[arg(
+        long,
         default_value_t = 2048,
         help = "The size of the disk that takes the instance's writes"
     )]
@@ -571,6 +578,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         resources: Resources {
             vcpus: args.cpus,
             memory_mib: args.memory_mib,
+            memory_reserve_mib: args.memory_reserve_mib,
             writable_mib: args.writable_mib,
             gpu: args.gpu.map(|request| gpu::Request {
                 memory_mib: args.gpu_memory.unwrap_or_default(),

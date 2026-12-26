@@ -25,10 +25,10 @@ impl Default for Admission {
     }
 }
 
-pub fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
+pub fn reserved_memory(spec: &InstanceSpec) -> Result<Reservations> {
     let demand = Demand::from(spec);
     let footprint = Footprint::from(&demand);
-    Ok(footprint.memory_mib(
+    Ok(footprint.reservations(
         footprint.supervisor_memory_mib(),
         network::Budget::load()?.memory_mib(),
     ))

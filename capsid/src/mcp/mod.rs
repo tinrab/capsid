@@ -978,6 +978,10 @@ fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
         ("--cpus", input.cpus.map(|cpus| cpus.to_string())),
         ("--memory-mib", input.memory_mib.map(|mib| mib.to_string())),
         (
+            "--memory-reserve-mib",
+            input.memory_reserve_mib.map(|mib| mib.to_string()),
+        ),
+        (
             "--writable-mib",
             input.writable_mib.map(|mib| mib.to_string()),
         ),

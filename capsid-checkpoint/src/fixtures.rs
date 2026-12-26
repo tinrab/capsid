@@ -78,6 +78,7 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         application: artifact(b"application"),
         sealed: Some(SealedFiles {
             memory,
+            used_memory_bytes: 0,
             machine_state,
             private_disk,
             volumes: Vec::new(),

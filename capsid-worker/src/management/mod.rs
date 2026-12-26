@@ -20,7 +20,7 @@ use capsid_protocol::copy;
 use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
-use crate::{Worker, admission::reserved_memory_mib, retention::remove_attempt_files};
+use crate::{Worker, admission::reserved_memory, retention::remove_attempt_files};
 
 capsid_core::named_enum! {
     // Whether a job's record is kept after its helper is collected. A released
@@ -194,12 +194,12 @@ impl Controller {
             .try_fold(Reservations::default(), |sum, job| {
                 Ok(sum
                     + Reservations {
-                        memory_mib: if job.terminated() {
-                            0
-                        } else {
-                            reserved_memory_mib(&job.config.spec)?
-                        },
                         disk_bytes: copy::MAX_BYTES,
+                        ..if job.terminated() {
+                            Reservations::default()
+                        } else {
+                            reserved_memory(&job.config.spec)?
+                        }
                     })
             })
     }

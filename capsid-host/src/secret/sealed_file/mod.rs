@@ -61,6 +61,12 @@ pub struct SealedHeader {
 }
 
 impl SealedHeader {
+    // How much of the plaintext isn't zeros, in whole pieces.
+    pub fn data_bytes(&self) -> u64 {
+        let pieces = self.entries.iter().filter(|entry| entry.holds_data());
+        len_u64(pieces.count()).saturating_mul(PIECE_BYTES)
+    }
+
     pub fn open(key: &SealingKey, binding: FileBinding, file: &File) -> Result<Self> {
         let front = Front::read(file)?;
         let context = Context::file_root(binding.artifact, binding.file, front.layout.length)?;

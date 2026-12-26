@@ -87,8 +87,10 @@ impl ControllerStore {
             let held = Held {
                 starting: usize::from(!running),
                 running: usize::from(running),
+                stalled: usize::from(instance.stalled_since.is_some()),
                 vcpus: resources.vcpus.into(),
                 memory_mib: resources.memory_mib.into(),
+                memory_reserved_mib: resources.reserved_memory_mib().into(),
                 used: commits
                     .loads()
                     .usage(instance.worker, instance.attempt, instant)

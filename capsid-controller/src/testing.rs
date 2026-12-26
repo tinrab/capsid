@@ -9,7 +9,7 @@ use capsid_model::RuntimeMode;
 use capsid_preparation::{self as preparation, BuilderConcurrency, pruning::Pruner, pull::Puller};
 use capsid_runtime::testing::drivers;
 use capsid_store::ControllerStore;
-use capsid_worker::HostBudget;
+use capsid_worker::{HostBudget, MemoryOptions};
 
 use crate::{Admission, Core};
 
@@ -26,7 +26,7 @@ pub fn core(state: &StateRoot) -> Result<Core> {
     ArtifactCache::create(state, None)?;
     let admission = Admission::new(
         state.clone(),
-        HostBudget::open(state)?,
+        HostBudget::open(state, MemoryOptions::default())?,
         NetworkOptions::default().dns_upstream,
     );
     Ok(Core {

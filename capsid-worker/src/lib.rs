@@ -2,6 +2,7 @@ mod admission;
 mod budget;
 mod feed;
 mod gpu;
+mod grants;
 mod launch;
 pub mod management;
 mod reconcile;
@@ -17,7 +18,7 @@ use std::{
     num::NonZeroU8,
     path::PathBuf,
     process::Child,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -29,7 +30,7 @@ use capsid_attempt::{
 use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger, opened};
 use capsid_core::{
     diagnostic::{Repeated, RepeatedBy},
-    files, len_u64, procfs,
+    files, len_u64,
     throttle::Every,
     units::{GIB, KIB, MIB},
 };
@@ -40,6 +41,7 @@ use capsid_host::{DiskSpace, StateRoot, StorageOptions};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
     checkpoint::Compatibility,
+    load::Shortage,
     time::{BootId, UnixMillis},
 };
 use capsid_network::{self as network, Budget, protection};
@@ -50,15 +52,17 @@ use capsid_placement::{
 use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::process;
+use tokio::sync::watch;
 
 use crate::{
     admission::Admission, gpu::Monitor, reconcile::resume_image_removals,
     sleeping_ports::SleepingPorts,
 };
 pub use crate::{
-    admission::reserved_memory_mib,
-    budget::{HostBudget, Share, UploadAllocation},
+    admission::reserved_memory,
+    budget::{HostBudget, MemoryOptions, Share, UploadAllocation},
     feed::InstanceFeed,
+    grants::Grant,
     launch::validate_image,
     retention::admit_metadata,
     sleeping_ports::Sleepers,
@@ -73,6 +77,9 @@ const SIMULATED_CAPACITY: Capacity = Capacity {
     logical_cpus: 256,
     vcpus: 1024,
     memory_total_mib: TIB / MIB,
+    memory_sizes_mib: TIB / MIB,
+    memory_reserved_mib: 0,
+    memory_granted_mib: 0,
     memory_available_mib: TIB / MIB,
     storage_total_bytes: 16 * TIB,
     storage_available_bytes: 16 * TIB,
@@ -94,6 +101,8 @@ pub struct Host {
     // How many vCPUs to promise for each CPU of the host.
     pub cpu_overcommit: NonZeroU8,
 
+    pub memory: MemoryOptions,
+
     pub storage: StorageOptions,
 
     pub gpus: Options,
@@ -107,6 +116,7 @@ impl Host {
             drivers,
             network: NetworkOptions::default(),
             cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
+            memory: MemoryOptions::default(),
             storage: StorageOptions::default(),
             gpus: Options::default(),
         }
@@ -202,6 +212,9 @@ pub struct Worker {
     gpus: Monitor,
 
     sleeping_ports: SleepingPorts,
+
+    // Ends the thread that grants memory with the worker.
+    _grants: Option<mpsc::Sender<()>>,
 }
 
 impl Worker {
@@ -251,6 +264,10 @@ impl Worker {
             }
             Lookup::Waiting | Lookup::Refused(_) => Ok(false),
         }
+    }
+
+    pub fn watch_shortage(&self) -> watch::Receiver<Shortage> {
+        self.budget.watch_shortage()
     }
 
     pub fn sleepers(&self) -> &Sleepers {
@@ -308,13 +325,16 @@ impl Worker {
             });
         }
 
-        let memory = procfs::meminfo()?;
+        let memory = self.budget.room()?;
         let disk = DiskSpace::of(&self.root)?;
         let checkpoints = ledger::room(&self.root)?;
         Ok(Capacity {
             logical_cpus: thread::available_parallelism()?.get(),
             vcpus: self.vcpus()?,
-            memory_total_mib: memory.total_mib,
+            memory_total_mib: memory.memory_mib,
+            memory_sizes_mib: memory.sizes_mib,
+            memory_reserved_mib: self.budget.reserved_mib(),
+            memory_granted_mib: memory.granted_mib,
             memory_available_mib: memory.available_mib,
             storage_total_bytes: disk.total_bytes,
             storage_available_bytes: disk.available_bytes,
@@ -361,6 +381,7 @@ impl Worker {
                     drivers,
                     network,
                     cpu_overcommit,
+                    memory,
                     storage,
                     gpus,
                 },
@@ -397,7 +418,7 @@ impl Worker {
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,
-            None => HostBudget::open(&root)?,
+            None => HostBudget::open(&root, memory)?,
         };
         protection::publish(
             &root,
@@ -409,7 +430,19 @@ impl Worker {
             resume_image_removals(&root)?;
         }
 
+        let grants = match &drivers.systemd {
+            Some(units) if budget.overcommits() => {
+                Some(grants::start(units.clone(), budget.clone()))
+            }
+            None if budget.overcommits() => {
+                return Err(Error::unsupported(
+                    "memory overcommit needs a systemd manager, which holds sandboxes to the memory they are granted",
+                ));
+            }
+            _ => None,
+        };
         let worker = Self {
+            _grants: grants,
             private_socket,
             egress,
             budget,

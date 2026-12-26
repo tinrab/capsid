@@ -139,6 +139,7 @@ impl Waiting {
             && own.priority <= others.priority
             && own.resources.vcpus >= others.resources.vcpus
             && own.resources.memory_mib >= others.resources.memory_mib
+            && own.resources.reserved_memory_mib() >= others.resources.reserved_memory_mib()
             && own.resources.writable_mib >= others.resources.writable_mib
             && own.resources.gpu == others.resources.gpu
             && own.runtime == others.runtime

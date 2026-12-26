@@ -200,6 +200,7 @@ pub(crate) fn reservations(
                 helper_mib(report)
             },
             disk_bytes: copy::MAX_BYTES,
+            ..Reservations::default()
         };
     }
     Ok(reserved)
@@ -224,9 +225,14 @@ fn admit(connection: &Connection, node: NodeId, report: &Report) -> Result<()> {
     // The helper needs no CPU beside what the stopped application had.
     let committed = placement::committed(connection, node, report)?;
     let capacity = &report.capacity;
-    let needed = helper_mib(report);
-    if !committed.fits_memory(capacity.memory_total_mib, needed)
-        || !Reservations::default().fits_memory(capacity.memory_available_mib, needed)
+    let needed = Reservations {
+        memory_mib: helper_mib(report),
+        ..Reservations::default()
+    };
+    if capacity
+        .room()
+        .shortage(committed + needed, needed)
+        .is_some()
         || !committed.fits_disk(capacity.storage_available_bytes, copy::MAX_BYTES)
     {
         return Err(StoreError::busy(

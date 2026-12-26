@@ -556,6 +556,11 @@ export type Detail = {
   kind: "restored";
   taken_at: number;
 } | {
+  kind: "stalled";
+} | {
+  kind: "resumed";
+  stalled_since: number;
+} | {
   instance: InstanceId;
   kind: "instance";
 } | {
@@ -1200,6 +1205,7 @@ export type Instance = {
   sleep?: Sleep | null;
   sleep_error?: string | null;
   spec: InstanceSpec;
+  stalled_since?: number | null;
   startup_workspaces?: RequiredMount[];
   worker: NodeId;
 };
@@ -2046,6 +2052,7 @@ export type Resource = "instances" | "cpu" | "memory" | "disk" | "gpus";
 export type Resources = {
   gpu?: Request | null;
   memory_mib?: number;
+  memory_reserve_mib?: number | null;
   shm_mib?: number | null;
   vcpus?: number;
   writable_mib?: number;
@@ -2352,6 +2359,7 @@ export type SealedFiles = {
   machine_state: Artifact;
   memory: Artifact;
   private_disk: Artifact;
+  used_memory_bytes: number;
   volumes?: Artifact[];
 };
 

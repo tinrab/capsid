@@ -332,7 +332,13 @@ impl Actor {
 
         // Nothing starts while this host's reservations are unknown.
         if let Some(beside) = context.admission.beside_images() {
-            report("image reconciliation", context.images.reconcile(beside));
+            report(
+                "image reconciliation",
+                context
+                    .admission
+                    .room()
+                    .and_then(|room| context.images.reconcile(beside, room)),
+            );
         }
     }
 }

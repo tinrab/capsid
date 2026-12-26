@@ -35,6 +35,7 @@ Then it ranks the others, in this order:
 A later step only breaks a tie in the ones before it, and the same situation always gives the same answer.
 
 A worker counts four vCPUs for each CPU it has, unless it was started with another `--cpu-overcommit`.
+It counts what instances reserve of its memory, and their full sizes against that memory times its `--memory-overcommit`, which is 1 by default.
 A stopped instance that won't restart automatically takes no CPU or memory, only its disk.
 
 If no worker is left, the instance waits, and `capsid workload inspect` says why each worker was left out.

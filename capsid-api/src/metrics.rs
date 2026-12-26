@@ -21,6 +21,7 @@ use capsid_model::{
     time::UnixMillis,
     usage::MILLI,
 };
+use capsid_placement::node::Capacity;
 use capsid_store::{
     DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
     ShardMeasures,
@@ -406,9 +407,13 @@ fn render(text: &mut Text, measures: &Measures, now: UnixMillis) {
     ledger_families(text, &measures.ledgers);
 }
 
-fn gpu_families(text: &mut Text, gpus: &[(NodeId, Gpu)]) {
+fn gpu_families(text: &mut Text, capacities: &[(NodeId, Capacity)]) {
+    let gpus: Vec<(NodeId, &Gpu)> = capacities
+        .iter()
+        .flat_map(|(node, capacity)| capacity.gpus.iter().map(|gpu| (*node, gpu)))
+        .collect();
     let mut counts: BTreeMap<(String, String, &str), u64> = BTreeMap::new();
-    for (node, gpu) in gpus {
+    for (node, gpu) in &gpus {
         let state = match gpu.state {
             State::Ready if gpu.holder.is_some() => "held",
             State::Ready => "free",
@@ -462,6 +467,30 @@ fn gpu_families(text: &mut Text, gpus: &[(NodeId, Gpu)]) {
     );
 }
 
+fn memory_families(text: &mut Text, capacities: &[(NodeId, Capacity)]) {
+    let mut gauge = |name: &str, help: &str, value: fn(&Capacity) -> u64| {
+        text.family(name, "gauge", help);
+        for (node, capacity) in capacities {
+            text.sample(name, &vec![("node", node.to_string())], value(capacity));
+        }
+    };
+    gauge(
+        "capsid_worker_memory_mib",
+        "The memory of a worker that Capsid may use.",
+        |capacity| capacity.memory_total_mib,
+    );
+    gauge(
+        "capsid_worker_memory_reserved_mib",
+        "The memory of a worker that its instances have for sure.",
+        |capacity| capacity.memory_reserved_mib,
+    );
+    gauge(
+        "capsid_worker_memory_granted_mib",
+        "The memory of a worker that its instances have now beyond what they reserved.",
+        |capacity| capacity.memory_granted_mib,
+    );
+}
+
 fn render_cluster(
     text: &mut Text,
     gauges: &Gauges,
@@ -478,6 +507,7 @@ fn render_cluster(
         text.sample("capsid_worker_online", &labels, u8::from(*online));
     }
 
+    memory_families(text, &gauges.capacities);
     text.family(
         "capsid_edge_address_announced",
         "gauge",
@@ -498,7 +528,7 @@ fn render_cluster(
         }
     }
 
-    gpu_families(text, &gauges.gpus);
+    gpu_families(text, &gauges.capacities);
     text.family(
         "capsid_gpu_waiting",
         "gauge",

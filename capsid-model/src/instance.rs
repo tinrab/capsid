@@ -375,6 +375,11 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep_error: Option<String>,
 
+    // Since when it stands still, because its worker has no memory for it
+    // beyond what it reserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stalled_since: Option<UnixMillis>,
+
     // When the current run's lifetime ends: set as an attempt is asked to
     // start, and kept through a sleep and its wake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
