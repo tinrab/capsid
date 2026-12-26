@@ -10,10 +10,15 @@ use capsid_core::{
     units::{KIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
-use capsid_host::MANIFEST;
+use capsid_host::{
+    MANIFEST,
+    secret::{sealed_digest, verify_sealed},
+};
 use capsid_model::checkpoint::{Artifact, Modified};
 use capsid_protocol::Hasher;
 use rustix::fs::{Mode, OFlags, Timespec, Timestamps, UTIME_OMIT, futimens, open};
+
+use crate::folder::Contents;
 
 const READ_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
@@ -105,9 +110,23 @@ fn inspect_file(mut file: File) -> Result<Artifact> {
     })
 }
 
-pub fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
+// A sealed file, whose digest covers what it holds but not its holes.
+pub fn inspect_sealed(path: &Path) -> Result<Artifact> {
     let file = open_file(path)?;
-    if file.metadata()?.len() != expected.size_bytes || inspect_file(file)? != *expected {
+    Ok(Artifact {
+        size_bytes: file.metadata()?.len(),
+        digest: sealed_digest(&file)?,
+    })
+}
+
+pub(crate) fn verify_artifact(expected: &Artifact, path: &Path, contents: Contents) -> Result<()> {
+    let file = open_file(path)?;
+    let matches = file.metadata()?.len() == expected.size_bytes
+        && match contents {
+            Contents::Plain => inspect_file(file)? == *expected,
+            Contents::Sealed => verify_sealed(&file, &expected.digest)?,
+        };
+    if !matches {
         return Err(Error::invalid(
             "file digest or size does not match its manifest",
         ));

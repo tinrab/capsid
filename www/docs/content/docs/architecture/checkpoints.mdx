@@ -25,6 +25,7 @@ flowchart LR
    If there isn't enough, it refuses, and the sandbox runs on undisturbed.
 2. The worker gets the checkpoint's key from the leader and hands it to the supervisor.
 3. The guest agent pauses the programs in the VM.
+   If the sandbox is about to stop, it also [empties the page cache](#what-stays-out).
 4. Firecracker pauses the VM and writes out its memory and CPU state.
    The supervisor clones the private disk and each volume.
 5. With `--keep-running`, the supervisor resumes the VM here.
@@ -51,9 +52,35 @@ The programs of a sandbox that keeps running keep their memory and connections.
 Exec sessions, forwards, and connections to published ports continue too, because they [outlive the connection](/docs/architecture/guest-agent#streams-that-resume) that the capture cuts.
 A program that reads the guest API's events sees `resumed`.
 
-The files are encrypted in pieces of 64 KiB, each bound to its place in its file.
+The files are compressed and encrypted in pieces of 64 KiB, each bound to its place in its file.
 Pieces that hold only zeros take a few bytes, so unused memory takes almost no space.
 [The security model](/docs/architecture/security#checkpoints-and-setup-snapshots) says who gets the key.
+
+### What stays out
+
+Linux keeps the files that it has read in memory, as its page cache, and doesn't clear the memory that a program gave back.
+Neither is needed after a restore, and both make a checkpoint larger.
+
+When a checkpoint stops the sandbox, the guest agent therefore writes changed files to the disk and drops the page cache.
+The supervisor then has Firecracker's balloon take the guest's free memory, all but 64 MiB, so the snapshot finds zeros there.
+After a restore, the balloon gives the memory back, and programs read their files from the disk again.
+
+A checkpoint with `--keep-running` keeps the page cache, because the sandbox would lose it too, and forks would each read the same files again.
+[`page_cache`](/docs/reference/sleep-and-standby#how-checkpoints-are-made) changes this for a sandbox, and `capsid checkpoint create --page-cache` for one checkpoint.
+
+### What didn't change
+
+A sandbox often has several checkpoints one after another, such as saves, and most of its memory and disk is the same in each.
+The supervisor remembers the checkpoint that the sandbox was last captured into or restored from.
+If its files are still on the host, each new file starts as a clone of the last one, and only the pieces that changed are written.
+On XFS and Btrfs, the two files share the rest of their blocks.
+
+Every checkpoint is still whole: restoring one reads no other, and removing one leaves the others as they are.
+
+To find what changed, the supervisor reads all of the memory and the disks.
+With `track_changes`, Firecracker keeps track of the memory that the guest writes, and a save writes only those pages.
+The pause then depends on how much changed, and not on the size of the memory.
+The supervisor also keeps the files of the last checkpoint until the sandbox stops, so a sandbox that slept shares them with its next checkpoint.
 
 Capsid also takes checkpoints of its own, for [moves](/docs/architecture/moving-and-sleeping#move), [sleep](/docs/architecture/moving-and-sleeping#sleep), and [saves](/docs/architecture/moving-and-sleeping#saves).
 
@@ -117,6 +144,9 @@ The CPU state, the disk, and the start of the memory come first.
 The restore begins as soon as they're there, and its page server asks for the pieces that the guest touches before they've arrived.
 Those pieces are fetched ahead of the rest.
 When all pieces are there and the file matches its hash, later forks on that worker can use the copy too.
+
+A worker that copies a checkpoint for a standby may have an earlier one of the same sandbox.
+It then asks only for the pieces that it doesn't have, and checks the finished file like any other.
 
 A worker without userfaultfd copies the whole checkpoint before the restore starts.
 
@@ -206,10 +236,11 @@ A project other than `default` can use a quarter of a host's checkpoint storage.
 A capture first reserves the most it could need, in one ledger that each host keeps:
 
 - the sandbox's memory twice, unencrypted and encrypted;
-- the encrypted private disk;
+- the private disk, encrypted;
 - unless the checkpoint is in place, also a clone of the private disk, and a clone and an encrypted copy of each volume.
 
 When the checkpoint is done, it counts with the blocks that it takes, which leaves out empty stretches.
+Blocks that two checkpoints share count for both.
 An opened copy counts once, however many sandboxes use it.
 A fork's disk counts as an ordinary private disk.
 
@@ -267,12 +298,12 @@ When there's no room, it removes the one that has been unused for the longest.
 
 ## Where the code is
 
-| Crate               | What it holds                                                                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-checkpoint` | Taking, checking, and restoring checkpoints; opened copies in `opened`, the page server in `pages`, and copies from the holder in `transfer::lazy` |
-| `capsid-supervisor` | Pausing and resuming for a capture, and boot and function snapshots in `snapshot`                                                                  |
-| `capsid-agent`      | The pause in the guest, and the steps after a restore, in `agent/checkpoint.rs`                                                                    |
-| `capsid-host`       | The encrypted files in `secret`, and the userfaultfd calls in `userfault`                                                                          |
-| `capsid-cluster`    | Reads from the worker that holds a checkpoint, in `checkpoint_reads`                                                                               |
-| `capsid-store`      | The records of checkpoints and their keys, in `checkpoints`                                                                                        |
-| `capsid-relocation` | When a checkpoint is taken for a move, sleep, or a save                                                                                            |
+| Crate               | What it holds                                                                                                                                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-checkpoint` | Taking, checking, and restoring checkpoints; what the next one shares in `baseline`, the balloon in `reclaim`, opened copies in `opened`, the page server in `pages`, and copies from the holder in `transfer` |
+| `capsid-supervisor` | Pausing and resuming for a capture, and boot and function snapshots in `snapshot`                                                                                                                              |
+| `capsid-agent`      | The pause in the guest, and the steps after a restore, in `agent/checkpoint.rs`                                                                                                                                |
+| `capsid-host`       | The encrypted files in `secret`, and the userfaultfd calls in `userfault`                                                                                                                                      |
+| `capsid-cluster`    | Reads from the worker that holds a checkpoint, in `checkpoint_reads`                                                                                                                                           |
+| `capsid-store`      | The records of checkpoints and their keys, in `checkpoints`                                                                                                                                                    |
+| `capsid-relocation` | When a checkpoint is taken for a move, sleep, or a save                                                                                                                                                        |

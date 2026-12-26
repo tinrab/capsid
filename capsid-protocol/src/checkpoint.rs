@@ -17,6 +17,10 @@ pub enum Action {
         // Whether what the programs wrote reaches the disks, for a guest that
         // may boot from them instead of its memory.
         flush: bool,
+
+        // Whether the kernel drops the files it has cached, so the host can take
+        // their memory back before the capture. They are flushed first.
+        drop_cache: bool,
     },
 
     // A restored guest keeps the clock of its capture until the host sets it.
@@ -78,4 +82,8 @@ pub struct Status {
     pub attempt: AttemptId,
 
     pub phase: Phase,
+
+    // The memory that nothing uses, once a guest dropped its cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_mib: Option<u64>,
 }

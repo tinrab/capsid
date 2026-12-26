@@ -19,8 +19,8 @@ use capsid_model::{
 };
 use capsid_protocol::reason;
 use capsid_transfer::{
-    Part, Retention, StagingPurpose, Step, inspect_artifact, modified, read_extent, read_manifest,
-    set_modified, staging_path,
+    Contents, Part, Retention, StagingPurpose, Step, inspect_artifact, modified, read_extent,
+    read_manifest, set_modified, staging_path,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task;
@@ -61,6 +61,8 @@ impl Manifest {
 }
 
 impl capsid_transfer::Manifest for Manifest {
+    const CONTENTS: Contents = Contents::Plain;
+
     fn files(&self) -> Vec<(String, Artifact)> {
         vec![(DATA.to_owned(), self.data.clone())]
     }
@@ -98,7 +100,7 @@ pub(crate) fn read_from(folder: &VolumeExportDir, part: &Part, offset: u64) -> R
         Part::Manifest => read_manifest(folder, MAX_MANIFEST_BYTES)
             .ignore_not_found()?
             .ok_or_else(|| Error::busy("the volume's data has not reached this controller")),
-        Part::File { name } if name == DATA => read_extent(&folder.data(), offset),
+        Part::File { name, end } if name == DATA => read_extent(&folder.data(), offset, *end),
         Part::File { .. } => Err(Error::invalid("a volume has no such file")),
     }
 }

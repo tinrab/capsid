@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs::{self, File, Permissions},
+    os::unix::fs::{FileExt as _, PermissionsExt as _},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -12,11 +13,11 @@ use capsid_core::{sync::lock, testing::Result};
 use capsid_error::Error;
 use capsid_host::{
     StateRoot,
-    secret::{MAX_SECRET_BYTES, SealingKey, seal_file},
+    secret::{Earlier, MAX_SECRET_BYTES, PIECE_BYTES, SealedHeader, SealingKey, random_bytes},
 };
 use capsid_model::{CheckpointId, checkpoint::Manifest};
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
-use capsid_transfer::{FETCHED, MANIFEST, Part, Retention};
+use capsid_transfer::{FETCHED, MANIFEST, Part, Retention, inspect_sealed};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixStream,
@@ -24,7 +25,7 @@ use tokio::{
 };
 
 use crate::{
-    fixtures::{artifact, captured, sealed_memory},
+    fixtures::{captured, seal_captured, sealed_memory},
     keys,
     transfer::{
         discard, fetch,
@@ -64,9 +65,8 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
         &StateRoot::new(controller.path()),
         id
     )?);
-    // Begin, a hole, the data, and a hole of the memory file, one extent for
-    // each small file, and finish.
-    assert_eq!(steps.load(Ordering::Relaxed), 7);
+    // Begin, one extent for each file, and finish.
+    assert_eq!(steps.load(Ordering::Relaxed), 5);
     // Another upload of a published checkpoint stops at its first step.
     upload(&StateRoot::new(worker.path()), id, |step| {
         let result = receive(&StateRoot::new(controller.path()), &manifest, step);
@@ -107,24 +107,83 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
 fn sealed_capture(root: &StateRoot, pieces: usize) -> Result<Manifest> {
     let mut manifest = captured(root)?;
     let folder = root.checkpoint(manifest.id);
-    let plain = folder.join("plain");
-    let data: Vec<u8> = (1..=251_u8)
-        .cycle()
-        .take(pieces * MAX_SECRET_BYTES)
-        .collect();
-    fs::write(&plain, data)?;
-    fs::remove_file(folder.join(SNAPSHOT_MEMORY))?;
-    let memory = File::create(folder.join(SNAPSHOT_MEMORY))?;
-    seal_file(
-        &SealingKey::from_bytes(&[5; 32])?,
-        keys::binding(manifest.id, SNAPSHOT_MEMORY)?,
-        &File::open(&plain)?,
-        &memory,
+    fs::write(
+        folder.join(SNAPSHOT_MEMORY),
+        random_bytes(pieces * MAX_SECRET_BYTES)?,
     )?;
-    fs::remove_file(plain)?;
-    *sealed_memory(&mut manifest)? = artifact(&fs::read(folder.join(SNAPSHOT_MEMORY))?);
+    *sealed_memory(&mut manifest)? = seal_captured(manifest.id, &folder, SNAPSHOT_MEMORY)?;
     fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
     Ok(manifest)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_copy_fetches_only_what_an_earlier_one_has_not() -> Result {
+    let (holder, reader) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let holder = StateRoot::new(holder.path());
+    let reader = StateRoot::new(reader.path());
+    let mut manifest = sealed_capture(&holder, 64)?;
+    let fetched = |id| {
+        let (holder, reader) = (holder.clone(), reader.clone());
+        async move {
+            let bytes = AtomicUsize::new(0);
+            fetch(&reader, id, None, Retention::Sweep, |part, offset| {
+                let read = read(&holder, id, &part, offset);
+                let length = read.as_ref().map_or(0, Vec::len);
+                bytes.fetch_add(length, Ordering::Relaxed);
+                async move { read }
+            })
+            .await?;
+            Ok::<_, Error>(bytes.into_inner())
+        }
+    };
+    let first = manifest.id;
+    fetched(first).await?;
+
+    // The next one has one other piece, and what the reader has of the first is
+    // damaged in another.
+    let (folder, next) = (holder.checkpoint(first), CheckpointId::new());
+    let next_folder = holder.checkpoint(next);
+    fs::create_dir_all(&next_folder)?;
+    let key = SealingKey::from_bytes(&[5; 32])?;
+    let plain = next_folder.join("plain");
+    let earlier = File::open(folder.join(SNAPSHOT_MEMORY))?;
+    let memory = keys::open(
+        &key,
+        keys::binding(first, SNAPSHOT_MEMORY)?,
+        &folder.join(SNAPSHOT_MEMORY),
+        &plain,
+    )?;
+    memory.write_all_at(b"changed", 20 * PIECE_BYTES)?;
+    let header = SealedHeader::open(&key, keys::binding(first, SNAPSHOT_MEMORY)?, &earlier)?;
+    keys::seal(
+        &key,
+        keys::binding(next, SNAPSHOT_MEMORY)?,
+        &plain,
+        &next_folder.join(SNAPSHOT_MEMORY),
+        Some(Earlier {
+            header: &header,
+            file: &earlier,
+            unchanged: None,
+        }),
+    )?;
+    for name in [SNAPSHOT_MACHINE, PRIVATE_DISK] {
+        fs::copy(folder.join(name), next_folder.join(name))?;
+    }
+    manifest.id = next;
+    *sealed_memory(&mut manifest)? = inspect_sealed(&next_folder.join(SNAPSHOT_MEMORY))?;
+    fs::write(next_folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    let copy = reader.checkpoint(first).join(SNAPSHOT_MEMORY);
+    fs::set_permissions(&copy, Permissions::from_mode(0o600))?;
+    let end = earlier.metadata()?.len();
+    File::options()
+        .write(true)
+        .open(copy)?
+        .write_all_at(b"damage", end - 100)?;
+
+    let bytes = fetched(next).await?;
+    assert!(same_files(&holder, &reader, next)?);
+    assert!(bytes < 4 * usize::try_from(PIECE_BYTES)?, "{bytes} bytes");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -139,10 +198,7 @@ async fn test_a_lazy_copy_fetches_what_is_asked_first_and_publishes_the_whole_co
         let (holder, reader, offsets) = (holder.clone(), reader.clone(), Arc::clone(&offsets));
         tokio::spawn(async move {
             lazy::fetch(&reader, id, |part, offset| {
-                let memory = part
-                    == Part::File {
-                        name: SNAPSHOT_MEMORY.into(),
-                    };
+                let memory = matches!(&part, Part::File { name, .. } if name == SNAPSHOT_MEMORY);
                 if memory {
                     lock(&offsets).push(offset);
                 }

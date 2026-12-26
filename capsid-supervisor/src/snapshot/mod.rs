@@ -31,6 +31,7 @@ use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
         PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
+        SnapshotType,
     },
     host::remove_root,
 };
@@ -38,7 +39,7 @@ use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 // Snapshots take at most one part in this many of the disk that nothing else
 // uses.
@@ -592,6 +593,7 @@ pub(crate) fn capture(
                         keys::binding(checkpoint, name)?,
                         &stage.join(name),
                         &directory.join(name),
+                        None,
                     )?;
                     fs::remove_file(stage.join(name))?;
                 }
@@ -677,16 +679,20 @@ fn freeze(
             checkpoint,
             announced: true,
             flush: false,
+            drop_cache: false,
         };
         let status = checkpoint::guest(config, &Channel::in_directory(vm), prepare, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        checkpoint::pause_and_snapshot(vm, STAGE, gate)?;
+        checkpoint::pause_and_snapshot(vm, STAGE, SnapshotType::Full, gate)?;
         // The disk must be copied while the VCPUs are paused so that it matches
         // the memory snapshot's page cache.
         let target = staging.join(PRIVATE_DISK);
         match key {
-            Some(key) => keys::seal(key, keys::binding(checkpoint, PRIVATE_DISK)?, disk, &target)?,
+            Some(key) => {
+                let binding = keys::binding(checkpoint, PRIVATE_DISK)?;
+                keys::seal(key, binding, disk, &target, None)?;
+            }
             None => {
                 capsid_host::clone_private(disk, &target, None)?;
             }

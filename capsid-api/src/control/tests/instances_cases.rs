@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_core::units::MINUTE_MS;
 use capsid_model::{
-    Valid,
+    LinkId, Valid,
     edge::links::{CreateLink, LinkKind},
     standby::Standby,
 };
@@ -146,6 +146,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     ttl_ms: MINUTE_MS,
                     embed: BTreeSet::new(),
                 })?,
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_LINKS],
+        dispatch(edge::ListLinks { target: target() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_LINK_REMOVE],
+        dispatch(
+            edge::RemoveLink {
+                target: target(),
+                id: LinkId::new(),
             },
             &mut world.core,
         ),

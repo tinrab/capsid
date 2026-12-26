@@ -119,7 +119,8 @@ impl Ledger {
         Ok(ledger)
     }
 
-    // A restored VM keeps its checkpoint's memory after the checkpoint is gone.
+    // An attempt keeps the memory it was restored from, and the files that its next
+    // checkpoint shares with, after their checkpoint is gone.
     fn read_attempts(&mut self, root: &StateRoot) -> Result<()> {
         for (id, _) in
             capsid_host::named_entries::<AttemptId>(&root.attempts(), capsid_host::Entries::Skip)?
@@ -127,15 +128,16 @@ impl Ledger {
             let Some(config) = SupervisorConfig::load(root, id).ignore_not_found()? else {
                 continue;
             };
+            let mut usage = self.measure(&root.attempt(id).baseline())?;
+            usage.promised = 0;
             // A start from a boot snapshot links its memory, which has a budget
             // of its own.
-            if config.restore.is_none() {
-                continue;
-            }
-
+            let restored: &[_] = match config.restore {
+                Some(_) => &[RESTORE_MEMORY, RESTORE_MACHINE],
+                None => &[],
+            };
             let vm = capsid_runtime::directory(root, &config.launch());
-            let mut usage = Usage::default();
-            for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
+            for name in restored {
                 if let Some(metadata) = fs::symlink_metadata(vm.join(name)).ignore_not_found()? {
                     usage.stored = usage.stored.saturating_add(self.file(&metadata).stored);
                 }

@@ -204,6 +204,8 @@ pub fn group_memory(pid: u32) -> io::Result<u64> {
 pub struct Meminfo {
     pub total_mib: u64,
 
+    pub free_mib: u64,
+
     pub available_mib: u64,
 }
 
@@ -266,6 +268,7 @@ fn parse_meminfo(text: &str) -> io::Result<Meminfo> {
     };
     Ok(Meminfo {
         total_mib: mib("MemTotal")?,
+        free_mib: mib("MemFree")?,
         available_mib: mib("MemAvailable")?,
     })
 }

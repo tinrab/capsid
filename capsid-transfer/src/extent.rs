@@ -13,13 +13,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{conversion::to_usize, files::open_file};
 
-// A reply is a marker byte and its extent, within the 1 MiB that the cluster
-// artifact route allows a response (dispatch::CHUNK_BYTES).
-pub const EXTENT_BYTES: usize = bytes_usize(MIB) - 1;
+// A reply to a transfer request is a list of runs, each a byte that says what it
+// is, its length, and its data. The cluster's artifact route allows a response
+// of this size (dispatch::CHUNK_BYTES).
+const REPLY_BYTES: usize = bytes_usize(MIB);
 
-pub(crate) const DATA: u8 = 0;
+const DATA: u8 = 0;
 
-pub(crate) const HOLE: u8 = 1;
+const HOLE: u8 = 1;
+
+const RUN_HEADER_BYTES: usize = 1 + 8;
+
+// The most data that one reply carries.
+pub const EXTENT_BYTES: usize = REPLY_BYTES - RUN_HEADER_BYTES;
 
 // What a transfer request reads: the manifest that names the files, or one
 // extent of a named file.
@@ -28,65 +34,110 @@ pub(crate) const HOLE: u8 = 1;
 pub enum Part {
     Manifest,
 
-    File { name: String },
+    File {
+        name: String,
+        // Where the extent ends at the latest.
+        end: u64,
+    },
 }
 
-// Answers a request at offset with one data extent of at most EXTENT_BYTES,
-// or with the length of the hole there, so a sparse file travels as its data.
-pub fn read_extent(path: &Path, offset: u64) -> Result<Vec<u8>> {
-    read_extent_from(&open_file(path)?, offset)
+// Answers a request at offset with as much of the file up to `end` as a reply
+// holds. Holes travel as their lengths.
+pub fn read_extent(path: &Path, offset: u64, end: u64) -> Result<Vec<u8>> {
+    read_extent_from(&open_file(path)?, offset, end)
 }
 
 // `read_extent` from a file already open, which a holder keeps open so a
 // reader's copy outlives the file's removal.
-pub fn read_extent_from(file: &File, offset: u64) -> Result<Vec<u8>> {
-    let size = file.metadata()?.len();
+pub fn read_extent_from(file: &File, mut offset: u64, end: u64) -> Result<Vec<u8>> {
+    let size = file.metadata()?.len().min(end);
     if offset >= size {
         return Err(Error::invalid(
             "transfer offset is past the end of its file",
         ));
     }
 
-    let data = match seek(file, SeekFrom::Data(offset)) {
-        Ok(data) => data.min(size),
-        Err(Errno::NXIO) => size,
-        Err(error) => return Err(error.into()),
-    };
-    if data > offset {
-        let mut reply = vec![HOLE];
-        reply.extend_from_slice(&(data - offset).to_le_bytes());
-        return Ok(reply);
-    }
+    let mut reply = Vec::new();
+    while offset < size {
+        let data = match seek(file, SeekFrom::Data(offset)) {
+            Ok(data) => data.min(size),
+            Err(Errno::NXIO) => size,
+            Err(error) => return Err(error.into()),
+        };
+        let holes = if data > offset { RUN_HEADER_BYTES } else { 0 };
+        let taken = reply.len() + holes + RUN_HEADER_BYTES;
+        if taken >= REPLY_BYTES {
+            break;
+        }
 
-    let end = seek(file, SeekFrom::Hole(offset))?
-        .min(size)
-        .min(offset + len_u64(EXTENT_BYTES));
-    let mut reply = vec![DATA; 1 + to_usize(end - offset, "transfer extent length")?];
-    file.read_exact_at(&mut reply[1..], offset)?;
+        if data > offset {
+            write_header(&mut reply, HOLE, data - offset);
+            offset = data;
+            if offset == size {
+                break;
+            }
+        }
+
+        let end = seek(file, SeekFrom::Hole(offset))?
+            .min(size)
+            .min(offset + len_u64(REPLY_BYTES - taken));
+        write_header(&mut reply, DATA, end - offset);
+        let start = reply.len();
+        reply.resize(start + to_usize(end - offset, "transfer extent length")?, 0);
+        file.read_exact_at(&mut reply[start..], offset)?;
+        offset = end;
+    }
     Ok(reply)
 }
 
-// The offset after a reply from read_extent, and the data it carries.
-pub fn advance(offset: u64, size: u64, reply: &[u8]) -> Result<(u64, Option<&[u8]>)> {
-    let (next, data) = match reply.split_first() {
-        Some((&DATA, data)) if !data.is_empty() && data.len() <= EXTENT_BYTES => {
-            (offset + len_u64(data.len()), Some(data))
-        }
-        Some((&HOLE, length)) => {
-            let length = u64::from_le_bytes(length.try_into().map_err(|error| {
-                Error::invalid("invalid transfer hole reply").with_source(error)
-            })?);
-            if length == 0 {
-                return Err(Error::invalid("invalid transfer hole reply"));
+fn write_header(reply: &mut Vec<u8>, kind: u8, length: u64) {
+    reply.push(kind);
+    reply.extend_from_slice(&length.to_le_bytes());
+}
+
+// A reply from `read_extent`, taken apart.
+#[derive(Debug)]
+pub(crate) struct Extent<'a> {
+    // The offset after it.
+    pub(crate) next: u64,
+
+    // Its data, by offset.
+    pub(crate) data: Vec<(u64, &'a [u8])>,
+}
+
+impl<'a> Extent<'a> {
+    // Reads the reply to a request at `offset` of a file of `size` bytes.
+    pub(crate) fn parse(offset: u64, size: u64, mut reply: &'a [u8]) -> Result<Self> {
+        let invalid = || Error::invalid("invalid transfer reply");
+        let mut extent = Self {
+            next: offset,
+            data: Vec::new(),
+        };
+        while let Some((&kind, rest)) = reply.split_first() {
+            let (length, rest) = rest.split_first_chunk::<8>().ok_or_else(invalid)?;
+            let length = u64::from_le_bytes(*length);
+            let next = extent.next.saturating_add(length);
+            if length == 0 || next > size {
+                return Err(invalid());
             }
-            (offset.saturating_add(length), None)
+
+            reply = match kind {
+                DATA => {
+                    let (data, rest) = rest
+                        .split_at_checked(to_usize(length, "transfer extent length")?)
+                        .ok_or_else(invalid)?;
+                    extent.data.push((extent.next, data));
+                    rest
+                }
+                HOLE => rest,
+                _ => return Err(invalid()),
+            };
+            extent.next = next;
         }
-        _ => return Err(Error::invalid("invalid transfer reply")),
-    };
-    if next > size {
-        return Err(Error::invalid(
-            "transfer reply runs past the end of its file",
-        ));
+
+        if extent.next == offset {
+            return Err(invalid());
+        }
+        Ok(extent)
     }
-    Ok((next, data))
 }

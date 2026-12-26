@@ -134,6 +134,7 @@ impl ControllerStore {
                 instance: id.to_string(),
                 name: None,
                 keep_running: false,
+                page_cache: None,
             },
             &instance,
             None,

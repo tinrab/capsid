@@ -13,15 +13,33 @@ use serde::{Deserialize, Serialize};
 use tokio::task;
 
 use crate::{
-    extent::{Part, advance, read_extent},
+    extent::{Extent, Part, read_extent},
     staging::{Staging, StagingPurpose, pull, staging_path},
     sweep::Retention,
 };
 
+// What the digests of a folder's files are of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contents {
+    // All bytes of each file.
+    Plain,
+
+    // What each sealed file holds, as `sealed_digest` takes it.
+    Sealed,
+}
+
 // The manifest of a transferred folder, which names the files it holds with
 // their sizes and digests.
 pub trait Manifest {
+    const CONTENTS: Contents;
+
     fn files(&self) -> Vec<(String, Artifact)>;
+
+    // A folder on this host with earlier versions of the same sealed files, whose
+    // pieces need not travel again.
+    fn earlier(&self) -> Option<&Path> {
+        None
+    }
 }
 
 // One step of an upload from the host that made the files to a controller.
@@ -69,8 +87,8 @@ where
 {
     let bytes = request(Part::Manifest, 0).await?;
     let manifest = accept(&bytes)?;
-    let staged = task::block_in_place(|| Staging::create(staging, manifest.files()))?;
-    pull(&staged, &mut request).await?;
+    let staged = task::block_in_place(|| Staging::create(staging, manifest.files(), M::CONTENTS))?;
+    pull(&staged, manifest.earlier(), &mut request).await?;
     let mut extras = vec![(MANIFEST, bytes.as_slice())];
     if retention == Retention::Sweep {
         extras.push((FETCHED, b"".as_slice()));
@@ -100,8 +118,10 @@ where
     for (name, artifact) in manifest.files() {
         let mut offset = 0;
         while offset < artifact.size_bytes {
-            let reply = task::block_in_place(|| read_extent(&folder.join(&name), offset))?;
-            let (next, _) = advance(offset, artifact.size_bytes, &reply)?;
+            let reply = task::block_in_place(|| {
+                read_extent(&folder.join(&name), offset, artifact.size_bytes)
+            })?;
+            let next = Extent::parse(offset, artifact.size_bytes, &reply)?.next;
             send(Step::Extent {
                 name: name.clone(),
                 offset,
@@ -135,11 +155,11 @@ pub fn receive<M: Manifest>(
             .ignore_not_found()?
             .ok_or_else(|| Error::conflict("upload has no manifest; begin the upload again"))?;
         let files = accept(&bytes)?.files();
-        Ok((bytes, Staging::open(staging.clone(), files)?))
+        Ok((bytes, Staging::open(staging.clone(), files, M::CONTENTS)?))
     };
     match step {
         Step::Begin { manifest } => {
-            Staging::create(staging.clone(), accept(&manifest)?.files())?;
+            Staging::create(staging.clone(), accept(&manifest)?.files(), M::CONTENTS)?;
             files::atomic_write(&staging.join(MANIFEST), |file| file.write_all(&manifest))?;
             Ok(false)
         }

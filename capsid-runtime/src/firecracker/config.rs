@@ -28,8 +28,9 @@ pub struct VmConfig {
 }
 
 // The guest reports the pages it frees and Firecracker drops them, so the
-// host gets the memory back while the guest still sees all of it. It never
-// inflates, and gives pages back to a guest short of memory.
+// host gets the memory back while the guest still sees all of it. It inflates
+// only for the capture of a checkpoint, and gives pages back to a guest short of
+// memory.
 #[derive(Serialize)]
 struct Balloon {
     amount_mib: u64,
@@ -37,6 +38,10 @@ struct Balloon {
     deflate_on_oom: bool,
 
     free_page_reporting: bool,
+
+    // Firecracker says how far the balloon is only if the guest also sends its
+    // own statistics, which nothing reads.
+    stats_polling_interval_s: u16,
 }
 
 #[derive(Serialize)]
@@ -51,6 +56,8 @@ struct MachineConfig {
     vcpu_count: u64,
 
     mem_size_mib: u64,
+
+    track_dirty_pages: bool,
 }
 
 #[derive(Serialize)]
@@ -143,6 +150,7 @@ impl VmConfig {
             machine_config: MachineConfig {
                 vcpu_count: vcpus,
                 mem_size_mib: memory_mib,
+                track_dirty_pages: false,
             },
             drives: Vec::new(),
             vsock: Vsock {
@@ -154,12 +162,18 @@ impl VmConfig {
                 amount_mib: 0,
                 deflate_on_oom: true,
                 free_page_reporting: true,
+                stats_polling_interval_s: u16::MAX,
             },
         }
     }
 
     pub fn drive(mut self, drive: Drive) -> Self {
         self.drives.push(drive);
+        self
+    }
+
+    pub(crate) fn tracking_changes(mut self, track: bool) -> Self {
+        self.machine_config.track_dirty_pages = track;
         self
     }
 

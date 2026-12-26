@@ -309,6 +309,7 @@ webpki-root-certs = "1"
 x509-parser = "0.18"
 yamux = "0.14.1"
 zeroize = { version = "1.9.1", features = ["serde"] }
+zstd = { version = "0.14", default-features = false }
 
 # Linking the tests writes over 20 GB with full debug information. A debugger
 # needs `--config 'profile.dev.debug = "full"'`.
@@ -320,6 +321,10 @@ debug = false
 
 # Debug builds verify the digests of large guest images on every import.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# They also compress the whole memory of guests.
+[profile.dev.package.zstd-sys]
 opt-level = 3
 
 # The controller's records are in SQLite, and most of what its tests do is SQL.

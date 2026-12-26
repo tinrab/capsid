@@ -1,6 +1,6 @@
 ---
 title: Sleep and standby
-description: The fields that let a sandbox sleep and keep a copy on a second worker, what counts as idle, what wakes it, and what can't sleep.
+description: The fields that let a sandbox sleep and keep a copy on a second worker, how its checkpoints are made, what counts as idle, and what wakes it.
 ---
 
 `sleep_after_ms`, `standby`, and `standby_every_ms` say when a sandbox sleeps and when a second worker keeps a copy of it.
@@ -40,6 +40,32 @@ A development environment takes the fields in the `[dev]` table of its [`capsid.
 - A [profile](/docs/reference/profiles) can limit `standby`, and raise a `standby_every_ms` that is shorter than it allows.
 - A service that sets `sleep_after_ms` or `standby` has at most one replica and no `[autoscale]`.
 - `standby = "always"` excludes `failover = "replace_unreachable"`.
+
+## How checkpoints are made
+
+The `[checkpoint]` table holds for every checkpoint of the sandbox: the ones for sleep, moves, and saves, and those that you take.
+
+```toml title="notebook.toml"
+[checkpoint]
+page_cache = "drop"
+track_changes = true
+```
+
+| Field           | Default  | Range                  | Meaning                                                                   |
+| --------------- | -------- | ---------------------- | ------------------------------------------------------------------------- |
+| `page_cache`    | `"auto"` | `auto`, `drop`, `keep` | What a checkpoint does with the files that the guest has cached in memory |
+| `track_changes` | `false`  | `true`, `false`        | Whether Firecracker keeps track of the memory that changes between saves  |
+
+`capsid run` and `capsid browser start` take them as `--page-cache` and `--track-changes`.
+
+- `page_cache = "auto"` drops the cache when the sandbox sleeps, moves, or stops with the checkpoint, and keeps it when the sandbox runs on.
+  Without the cache, a checkpoint is smaller and takes less time, and the first reads of files after a restore come from the disk.
+- `drop` also empties the cache of a sandbox that runs on, at every save.
+- `track_changes = true` shortens the pause of a save, because only the memory that changed is written.
+  Firecracker calls this feature a developer preview, and the guest's first write to each page after a save takes a little longer.
+- With `track_changes`, the worker keeps the last checkpoint's files until the sandbox stops, and they count as checkpoint storage.
+- Both fields need the `firecracker` runtime.
+- `capsid checkpoint create --page-cache` replaces `page_cache` for one checkpoint.
 
 ## What can sleep
 
@@ -145,6 +171,8 @@ A second worker keeps the newest one, with the same requirements as above.
 
 - The sandbox pauses while its memory is written and its disks are cloned.
   Connections stay open.
+  [`track_changes`](#how-checkpoints-are-made) makes the pause shorter.
+- Each save after the first sends the second worker only what changed.
 - Files that share their blocks, on Btrfs and on XFS with reflinks, make the clone immediate.
   On other filesystems the disks are copied, and a sandbox that would have to copy more than 1 GiB isn't saved.
 - After a save that failed, the sandbox keeps running and the last save stays.
@@ -194,3 +222,4 @@ A program in the sandbox gets [events](/docs/reference/guest-api#sleep-and-wake)
 - A checkpoint needs disk for the sandbox's memory and the files it wrote.
   A worker sets aside a quarter of its disk for checkpoints unless its daemon has `--checkpoint-storage`.
 - During a save, both workers hold the latest one and the next.
+  On Btrfs and on XFS with reflinks, the two share the blocks that didn't change, but both count in full.

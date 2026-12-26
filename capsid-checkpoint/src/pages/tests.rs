@@ -148,7 +148,7 @@ fn sealed(data: &[u8]) -> testing::Result<(tempfile::TempDir, SealedFile)> {
         .write(true)
         .create_new(true)
         .open(&target)?;
-    seal_file(&key, binding, &fs::File::open(&source)?, &file)?;
+    seal_file(&key, binding, &fs::File::open(&source)?, &file, None)?;
     file.sync_all()?;
     Ok((
         directory,

@@ -520,6 +520,7 @@ impl World {
                 instance: "app".into(),
                 name: Some("snap".into()),
                 keep_running: false,
+                page_cache: None,
             },
             UnixMillis::from_ms(1),
         )?;

@@ -11,7 +11,7 @@ use std::{
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{Gate, LeaseWatch, pages::PageServer, restore};
+use capsid_checkpoint::{Baseline, Gate, LeaseWatch, pages::PageServer, restore};
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
@@ -82,6 +82,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         setup: None,
         clone: None,
         memory: None,
+        baseline: None,
     }
     .run();
     // Keep the lock until child termination and final publication are confirmed.
@@ -296,6 +297,9 @@ pub(crate) struct Attempt<'a> {
 
     // Where a restore's memory comes from, from its preparation to its load.
     memory: Option<restore::Memory>,
+
+    // The checkpoint that the attempt was last captured into or restored from.
+    pub baseline: Option<Baseline>,
 }
 
 struct Launched {
@@ -506,7 +510,9 @@ impl Attempt<'_> {
         let private = state.instance(config.instance);
         files::private_directory(&private)?;
         if config.restore.is_some() {
-            self.memory = Some(restore::prepare(state, config, &root)?);
+            let (memory, baseline) = restore::prepare(state, config, &root)?;
+            self.memory = Some(memory);
+            self.baseline = baseline;
         }
 
         let disk = private.private_disk();

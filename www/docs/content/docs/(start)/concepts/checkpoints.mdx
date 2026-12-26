@@ -82,8 +82,9 @@ It doesn't work for a sandbox that runs with `--rm`, mounts a [workspace](/docs/
 A checkpoint works only on hosts with the same CPU model, kernel, and Firecracker version.
 Don't use it as a backup: after an upgrade, it may not start.
 
-A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a full copy of each volume.
-You can't remove a sandbox while it has checkpoints.
+A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a copy of each volume, all of them compressed.
+One that stops the sandbox leaves out the files that Linux has cached in memory.
+You can't remove a sandbox while it has checkpoints, except failed ones, which go with it.
 
 Connections to other machines break in a restore or a fork, so programs have to connect again.
 

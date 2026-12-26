@@ -196,9 +196,8 @@ impl Pieces {
 
     fn piece(&mut self, index: u64) -> Result<Option<Value>> {
         if let Some(arrivals) = &mut self.arrivals
-            && self.sealed.holds_data(index)
+            && let Some((offset, length)) = self.sealed.piece_span(index)
         {
-            let (offset, length) = self.sealed.piece_span(index);
             arrivals.write_all(&offset.to_be_bytes())?;
             arrivals.write_all(&length.to_be_bytes())?;
             let mut answer = [1];

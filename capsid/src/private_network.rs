@@ -6,17 +6,44 @@ use capsid_model::{
     Selector, Validate,
     api::route,
     private_network::{
-        CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
-        OrdinalNames, ServicePort, ShareRequest,
+        Attachment, CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
+        NetworkTarget, OrdinalNames, ServicePort, ShareRequest,
     },
 };
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
     dataset::Audience,
     output::{Output, Table, joined},
 };
+
+// The network that an instance joins, and what it calls there.
+#[derive(Args)]
+pub(crate) struct AttachmentArgs {
+    #[arg(long, help = "The private network to join")]
+    network: Option<NetworkTarget>,
+
+    #[arg(
+        long = "allow-service",
+        requires = "network",
+        value_name = "NAME:PORT",
+        help = "A service of the network that the instance may call; repeat for several"
+    )]
+    allowed_services: Vec<ServicePort>,
+}
+
+impl AttachmentArgs {
+    pub(crate) fn attachment(self) -> Option<Attachment<NetworkTarget>> {
+        self.network.map(|network| Attachment {
+            network,
+            provide: Vec::new(),
+            allow: self.allowed_services,
+            callers: Vec::new(),
+            http: Vec::new(),
+        })
+    }
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {

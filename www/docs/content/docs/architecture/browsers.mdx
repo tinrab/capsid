@@ -71,6 +71,15 @@ An element belongs to its document: if the page goes elsewhere between the check
 
 For a secret that starts with `otpauth://totp/`, the client computes the current code and types that.
 
+## How a person is asked
+
+`capsid browser ask` runs the client too, which opens a small window beside Chromium's with `yad`, as the user `browser`.
+openbox keeps it above the page, and it doesn't take the keyboard from what someone is typing.
+It sits below the address bar, so that the person can still see which site they're on, and has a title bar to move it.
+
+The window is on the screen and not in the page around it, so it's also there in `capsid screen`, in a page that embeds the screen, and in recordings.
+The client waits for `yad` to end, and while it runs, the sandbox doesn't sleep.
+
 ## How sign-ins are saved
 
 Chromium keeps the latest cookies in memory and writes them to its profile every 30 seconds, and when it quits.

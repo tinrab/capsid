@@ -33,6 +33,7 @@ use capsid_runtime::{
 use capsid_transfer::{MANIFEST, modified};
 
 use crate::{
+    baseline::Baseline,
     capture,
     conversion::to_u64,
     gate::Gate,
@@ -40,6 +41,7 @@ use crate::{
     manifest::{validate, verify_manifest, volume_count},
     opened,
     pages::{PageServer, Pieces},
+    reclaim,
     transfer::{self, lazy},
 };
 
@@ -76,6 +78,7 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
         fs::remove_file(path).ignore_not_found()?;
     }
 
+    fs::remove_dir_all(root.attempt(config.attempt).baseline()).ignore_not_found()?;
     handed::discard(root, config.attempt)?;
 
     if vm.try_exists()? {
@@ -97,7 +100,13 @@ pub enum Memory {
     Served(Pieces),
 }
 
-pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<Memory> {
+// Puts what the restore needs into the VM root, and returns the baseline of the
+// sandbox's next checkpoint with where its memory comes from.
+pub fn prepare(
+    root: &StateRoot,
+    config: &SupervisorConfig,
+    vm: &Path,
+) -> Result<(Memory, Option<Baseline>)> {
     let restore = config
         .restore
         .as_ref()
@@ -196,13 +205,26 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         fs::remove_file(&opened).ignore_not_found()?;
     }
 
+    // The opened copy has no sealed files.
+    let sealed = if lazy {
+        directory
+    } else {
+        root.checkpoint(restore.checkpoint).to_path_buf()
+    };
+    let mut baseline = Baseline::open(root, &sealed, &key)?;
+    if config.spec.checkpoint.track_changes {
+        baseline = baseline
+            .map(|baseline| baseline.keep(root, config.attempt))
+            .transpose()?;
+    }
+
     drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),
     )?;
     handed::forget(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    Ok(memory)
+    Ok((memory, baseline))
 }
 
 // Whether the restore fills all volumes of the checkpoint or none. A fork has no
@@ -327,7 +349,15 @@ pub fn resume(
     } else {
         MemorySource::File(&memory)
     };
-    firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), source, &file(VSOCK_SOCKET))?;
+    firecracker::load_snapshot(
+        &api,
+        &file(RESTORE_MACHINE),
+        source,
+        &file(VSOCK_SOCKET),
+        config.spec.checkpoint.track_changes,
+    )?;
+    // The capture may have taken the guest's free memory.
+    reclaim::give_back(vm)?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     gate.start()?;

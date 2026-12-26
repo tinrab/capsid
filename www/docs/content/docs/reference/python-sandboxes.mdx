@@ -22,53 +22,55 @@ Without one, it runs until you call `remove()`.
 If it doesn't start in 300 seconds, `create` raises `SandboxError`.
 The image has to have `/bin/sh`, which keeps the sandbox running in place of the image's own program.
 
-| Argument        | Default         | Range                                 | Meaning                                                                               |
-| --------------- | --------------- | ------------------------------------- | ------------------------------------------------------------------------------------- |
-| `image`         | required        |                                       | The name of an image                                                                  |
-| `name`          | `sandbox-…`     |                                       | The sandbox's name                                                                    |
-| `cpus`          | 1               |                                       | Virtual CPUs                                                                          |
-| `memory_mib`    | 512             |                                       | Memory in MiB                                                                         |
-| `writable_mib`  | 1,024           |                                       | Disk space for changed files, in MiB                                                  |
-| `gpu`           | none            |                                       | GPUs, as for a [function](/docs/reference/python-functions#functions)                 |
-| `datasets`      | none            |                                       | Directories with datasets, as for a function                                          |
-| `volumes`       | none            |                                       | Directories with volumes of the project, such as `{"/data": "main"}`                  |
-| `runtime`       | `"firecracker"` | `"firecracker"`, `"gvisor"`           | The runtime. With `gpu`, the default is `"gvisor"`                                    |
-| `egress`        | `"none"`        | `"none"`, `"public"`                  | What the sandbox can reach on the internet                                            |
-| `env`           | none            |                                       | Environment variables                                                                 |
-| `secrets`       | none            |                                       | Environment variables from secrets, such as `{"API_KEY": "api-key"}`                  |
-| `secret_files`  | none            |                                       | Files in `/run/capsid/secrets` from secrets                                           |
-| `workdir`       | the image's     |                                       | The directory for commands. Relative paths of files start there, or at `/` without it |
-| `node`          | any             |                                       | The node to run on                                                                    |
-| `labels`        | none            |                                       | Labels that the node must have                                                        |
-| `lifetime`      | no limit        | up to 2,592,000 (30 days)             | Seconds until the sandbox is stopped, also if your program has ended                  |
-| `sleep_after`   | never           | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the sandbox [sleeps](/docs/guides/let-idle-sandboxes-sleep)       |
-| `standby`       | `"none"`        | `"none"`, `"asleep"`, `"always"`      | When a [second worker](/docs/guides/survive-the-loss-of-a-host) keeps a copy          |
-| `standby_every` | 300 (5 minutes) | 60 to 86,400 (1 minute to 1 day)      | Seconds between two saves with `standby="always"`                                     |
-| `network`       | none            |                                       | A private network to join                                                             |
-| `provide`       | none            |                                       | Services that the sandbox provides there, as `SERVICE:PORT`                           |
-| `allow`         | none            |                                       | Services that the sandbox calls there, as `SERVICE:PORT`                              |
-| `cli`           | `Cli.default()` |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use              |
+| Argument        | Default         | Range                                 | Meaning                                                                                                                            |
+| --------------- | --------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `image`         | required        |                                       | The name of an image                                                                                                               |
+| `name`          | `sandbox-…`     |                                       | The sandbox's name                                                                                                                 |
+| `cpus`          | 1               |                                       | Virtual CPUs                                                                                                                       |
+| `memory_mib`    | 512             |                                       | Memory in MiB                                                                                                                      |
+| `writable_mib`  | 1,024           |                                       | Disk space for changed files, in MiB                                                                                               |
+| `gpu`           | none            |                                       | GPUs, as for a [function](/docs/reference/python-functions#functions)                                                              |
+| `datasets`      | none            |                                       | Directories with datasets, as for a function                                                                                       |
+| `volumes`       | none            |                                       | Directories with volumes of the project, such as `{"/data": "main"}`                                                               |
+| `runtime`       | `"firecracker"` | `"firecracker"`, `"gvisor"`           | The runtime. With `gpu`, the default is `"gvisor"`                                                                                 |
+| `egress`        | `"none"`        | `"none"`, `"public"`                  | What the sandbox can reach on the internet                                                                                         |
+| `env`           | none            |                                       | Environment variables                                                                                                              |
+| `secrets`       | none            |                                       | Environment variables from secrets, such as `{"API_KEY": "api-key"}`                                                               |
+| `secret_files`  | none            |                                       | Files in `/run/capsid/secrets` from secrets                                                                                        |
+| `workdir`       | the image's     |                                       | The directory for commands. Relative paths of files start there, or at `/` without it                                              |
+| `node`          | any             |                                       | The node to run on                                                                                                                 |
+| `labels`        | none            |                                       | Labels that the node must have                                                                                                     |
+| `lifetime`      | no limit        | up to 2,592,000 (30 days)             | Seconds until the sandbox is stopped, also if your program has ended                                                               |
+| `sleep_after`   | never           | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the sandbox [sleeps](/docs/guides/let-idle-sandboxes-sleep)                                                    |
+| `standby`       | `"none"`        | `"none"`, `"asleep"`, `"always"`      | When a [second worker](/docs/guides/survive-the-loss-of-a-host) keeps a copy                                                       |
+| `standby_every` | 300 (5 minutes) | 60 to 86,400 (1 minute to 1 day)      | Seconds between two saves with `standby="always"`                                                                                  |
+| `page_cache`    | `"auto"`        | `"auto"`, `"drop"`, `"keep"`          | Whether checkpoints [leave out](/docs/reference/sleep-and-standby#how-checkpoints-are-made) the files that the guest has cached    |
+| `track_changes` | `False`         |                                       | Whether Firecracker keeps track of [changed memory](/docs/reference/sleep-and-standby#how-checkpoints-are-made), for shorter saves |
+| `network`       | none            |                                       | A private network to join                                                                                                          |
+| `provide`       | none            |                                       | Services that the sandbox provides there, as `SERVICE:PORT`                                                                        |
+| `allow`         | none            |                                       | Services that the sandbox calls there, as `SERVICE:PORT`                                                                           |
+| `cli`           | `Cli.default()` |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use                                                           |
 
 `Sandbox.attach(name, workdir=None, cli=None)` returns a sandbox that is already running, and raises `SandboxError` if it isn't.
 You can attach from another process than the one that created the sandbox.
 
 ## Methods of a sandbox
 
-| Method                                                         | Meaning                                                                                                                          |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `exec(*argv, ...)`                                             | Runs a command, waits for it, and returns its [`Process`](#processes)                                                            |
-| `spawn(*argv, ...)`                                            | Starts a command, and returns its `Process` at once                                                                              |
-| `upload(local, remote)`                                        | Copies a file or directory into the sandbox                                                                                      |
-| `download(remote, local)`                                      | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                  |
-| `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                              |
-| `checkpoint(name=None, keep_running=True)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops |
-| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                              |
-| `link(kind, ttl, embed)`                                       | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`        |
-| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                  |
-| `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                   |
-| `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                    |
-| `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                           |
-| `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                 |
+| Method                                                         | Meaning                                                                                                                                                                                          |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exec(*argv, ...)`                                             | Runs a command, waits for it, and returns its [`Process`](#processes)                                                                                                                            |
+| `spawn(*argv, ...)`                                            | Starts a command, and returns its `Process` at once                                                                                                                                              |
+| `upload(local, remote)`                                        | Copies a file or directory into the sandbox                                                                                                                                                      |
+| `download(remote, local)`                                      | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                                                                                  |
+| `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                                                                                              |
+| `checkpoint(name=None, keep_running=True, page_cache=None)`    | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops                                                                 |
+| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                                                                                              |
+| `link(kind, ttl, embed)`                                       | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`. The `Link` has `url`, `id`, `expires_at`, and `remove()`, which ends it |
+| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                  |
+| `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                                                                                   |
+| `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                                                                                    |
+| `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                                                                                           |
+| `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                                                                                 |
 
 A sandbox has the attributes `name`, `workdir`, and [`fs`](#files).
 
@@ -191,24 +193,27 @@ with capsid.Browser.start("https://example.com", profile="research") as browser:
 
 `Browser.start(url=None, ...)` starts a browser, and returns it once the page has loaded:
 
-| Argument        | Default          | Range                                 | Meaning                                                                     |
-| --------------- | ---------------- | ------------------------------------- | --------------------------------------------------------------------------- |
-| `name`          | `browser-…`      |                                       | The sandbox's name                                                          |
-| `profile`       | none             |                                       | A volume that keeps cookies and logins, created if it's missing             |
-| `secrets`       | none             |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}` |
-| `egress`        | `"public"`       | `"none"`, `"public"`                  | What the browser can reach on the internet                                  |
-| `egress_policy` | none             |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`         |
-| `window_size`   | `(1280, 800)`    |                                       | The width and height of the screen                                          |
-| `extensions`    | `()`             | up to 4                               | Directories here with unpacked Chromium extensions                          |
-| `timezone`      | UTC              | an IANA time zone                     | The time zone of the browser                                                |
-| `language`      | `"en-US"`        | a language tag                        | The language of the browser, and what it asks sites for                     |
-| `record`        | `False`          |                                       | Whether to [record the screen](/docs/reference/browser#recordings)          |
-| `sleep_after`   | 600 (10 minutes) | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                      |
-| `cpus`          | 2                |                                       | Virtual CPUs                                                                |
-| `memory_mib`    | 2,048            |                                       | Memory in MiB                                                               |
-| `writable_mib`  | 4,096            |                                       | Disk space for changed files, in MiB                                        |
-| `image`         | `"browser"`      |                                       | The image                                                                   |
-| `cli`           | `Cli.default()`  |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use    |
+| Argument                      | Default           | Range                                 | Meaning                                                                                |
+| ----------------------------- | ----------------- | ------------------------------------- | -------------------------------------------------------------------------------------- |
+| `name`                        | `browser-…`       |                                       | The sandbox's name                                                                     |
+| `profile`                     | none              |                                       | A volume that keeps cookies and logins, created if it's missing                        |
+| `secrets`                     | none              |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}`            |
+| `egress`                      | `"public"`        | `"none"`, `"public"`                  | What the browser can reach on the internet                                             |
+| `egress_policy`               | none              |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`                    |
+| `network`                     | none              |                                       | A private network to join                                                              |
+| `allow`                       | none              |                                       | Services that the browser opens there, as `SERVICE:PORT`                               |
+| `window_size`                 | `(1280, 800)`     |                                       | The width and height of the screen                                                     |
+| `extensions`                  | `()`              | up to 4                               | Directories here with unpacked Chromium extensions                                     |
+| `timezone`                    | UTC               | an IANA time zone                     | The time zone of the browser                                                           |
+| `language`                    | `"en-US"`         | a language tag                        | The language of the browser, and what it asks sites for                                |
+| `record`                      | `False`           |                                       | Whether to [record the screen](/docs/reference/browser#recordings)                     |
+| `sleep_after`                 | 600 (10 minutes)  | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                                 |
+| `page_cache`, `track_changes` | `"auto"`, `False` | as for a sandbox                      | How [checkpoints are made](/docs/reference/sleep-and-standby#how-checkpoints-are-made) |
+| `cpus`                        | 2                 |                                       | Virtual CPUs                                                                           |
+| `memory_mib`                  | 2,048             |                                       | Memory in MiB                                                                          |
+| `writable_mib`                | 4,096             |                                       | Disk space for changed files, in MiB                                                   |
+| `image`                       | `"browser"`       |                                       | The image                                                                              |
+| `cli`                         | `Cli.default()`   |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use               |
 
 A `Browser` has everything that a [`Sandbox`](#methods-of-a-sandbox) has, `fork` returns browsers, and `Browser.attach(name)` finds one that runs.
 It also has these:
@@ -217,6 +222,7 @@ It also has these:
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `run(code, timeout=60)`       | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`                            |
 | `fill(selector, secret)`      | Types a secret into a field, or raises `Conflict` if the field is on another host                                                                      |
+| `ask(message, timeout=300)`   | [Asks a person](/docs/reference/browser#questions) on the screen, and returns whether they clicked **Done** within `timeout` seconds                   |
 | `screenshot(full_page=False)` | Returns the page in front as the bytes of a PNG                                                                                                        |
 | `cdp_url`                     | An address on this machine for tools that speak the DevTools protocol, such as `Browser(cdp_url=...)` of browser-use. It stays open until `disconnect` |
 | `disconnect()`                | Closes the address of `cdp_url`                                                                                                                        |

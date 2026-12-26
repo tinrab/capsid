@@ -15,6 +15,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     instance: target(),
                     name: None,
                     keep_running: false,
+                    page_cache: None,
                 },
             },
             &mut world.core,

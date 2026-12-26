@@ -243,6 +243,7 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
                 source_attempt: record.source_attempt,
                 purpose: record.purpose,
                 keep_running: record.keep_running,
+                page_cache: record.page_cache,
             },
         )?;
     }

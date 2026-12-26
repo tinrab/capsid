@@ -394,6 +394,7 @@ async fn capture_shared(
         instance: instance.id.to_string(),
         name,
         keep_running: true,
+        page_cache: None,
     };
     let record =
         checkpoint::capture(client, &request, Until::Ready, checkpoint::CREATE_TIMEOUT).await?;

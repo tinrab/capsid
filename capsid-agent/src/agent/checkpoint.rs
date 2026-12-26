@@ -1,6 +1,6 @@
 use std::{fs, io::Write as _, time::Duration};
 
-use capsid_core::millis;
+use capsid_core::{millis, procfs};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, CheckpointId, VERSION,
@@ -21,6 +21,10 @@ use crate::{
 };
 
 const URANDOM: &str = "/dev/urandom";
+
+const DROP_CACHES: &str = "/proc/sys/vm/drop_caches";
+
+const PAGES_AND_INODES: &str = "3";
 
 impl Agent {
     pub(crate) fn checkpoint_action(
@@ -53,11 +57,17 @@ impl Agent {
                 checkpoint,
                 announced,
                 flush,
+                drop_cache,
             } => {
                 self.check_envelope(envelope)?;
-                let status = self.prepare_checkpoint(checkpoint, announced)?;
-                if flush {
+                let mut status = self.prepare_checkpoint(checkpoint, announced)?;
+                if flush || drop_cache {
                     sync();
+                }
+
+                if drop_cache {
+                    fs::write(DROP_CACHES, PAGES_AND_INODES)?;
+                    status.free_mib = Some(procfs::meminfo()?.free_mib);
                 }
                 Ok(status)
             }

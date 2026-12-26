@@ -7,11 +7,11 @@ use std::{
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::WorkerProtocol;
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{len_u64, sync::lock, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
 use capsid_model::{CheckpointId, NodeId, checkpoint::Manifest};
-use capsid_transfer::{EXTENT_BYTES, Part, read_extent_from};
+use capsid_transfer::{Part, read_extent_from};
 use serde::{Deserialize, Serialize};
 use tokio::task;
 use tokio_rustls::server::TlsStream;
@@ -28,8 +28,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 // copy that still arrives, so one lost connection must not end the copy.
 const ATTEMPTS: usize = 3;
 
-// A manifest of at most 1 MiB, or an extent and its marker.
-const MAX_MESSAGE_BYTES: u64 = 2 * (EXTENT_BYTES as u64 + 1);
+// A manifest or an extent, each of at most 1 MiB.
+const MAX_MESSAGE_BYTES: u64 = 2 * MIB;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,12 +89,12 @@ impl Held {
     fn read(&self, part: &Part, offset: u64) -> Result<Vec<u8>> {
         match part {
             Part::Manifest => Ok(self.manifest.clone()),
-            Part::File { name } => {
+            Part::File { name, end } => {
                 let file = self
                     .files
                     .get(name.as_str())
                     .ok_or_else(|| Error::invalid("a checkpoint has no such file"))?;
-                read_extent_from(file, offset)
+                read_extent_from(file, offset, *end)
             }
         }
     }

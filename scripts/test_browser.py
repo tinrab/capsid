@@ -4,17 +4,20 @@
 A person opens the screen of a sleeping browser through the edge and signs in
 there; whoever has a link to a browser watches its screen, uses it, or speaks to
 its DevTools; copies of the browser and a later one with the same profile are
-signed in too; a policy keeps a browser on one host, or behind a proxy; and a
-secret goes only into pages of its host. A recording shows what was on the
-screen. An agent drives a browser over MCP, by code and by its screen, once
-whoever connected it gave it a network.
+signed in too; a policy keeps a browser on one host, or behind a proxy, and
+another opens only an app on its private network; and a secret goes only into
+pages of its host. A recording shows what was on the screen. An agent drives a
+browser over MCP, by code and by its screen, once whoever connected it gave it a
+network.
 """
 
 import http.client
 import json
 import struct
+import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import browser_site
 from acceptance_arguments import BROWSER_IMAGE, suite_parser
@@ -40,6 +43,24 @@ import capsid
 SCREENS = "screens.apps.example"
 SECRET = 'hunter2 "quoted"'
 RETURN_KEY = 0xFF0D
+
+# Where the button of a short question is on the screen.
+DONE = (1200, 130)
+
+COPIED = b"copied in the browser"
+
+# Copies a text as a person does, since a page without TLS has no clipboard.
+COPY = """
+await page.evaluate(() => {
+  const field = document.body.appendChild(document.createElement('textarea'));
+  field.value = 'copied in the browser';
+  field.select();
+});
+await page.keyboard.press('Control+c');
+"""
+
+# An app that only sandboxes on its private network can reach.
+APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
 
 # Where the middle of the password field is on the screen.
 FIELD = """
@@ -69,6 +90,23 @@ class Screen:
         assert self.read(4) == bytes(4)
         self.socket.send(b"\x01")
         self.size = struct.unpack("!HH", self.read(4))
+
+    def look(self):
+        """Asks for the whole picture, with four bytes a pixel."""
+        colors = struct.pack("!BBBBHHHBBBxxx", 32, 24, 0, 1, 255, 255, 255, 0, 8, 16)
+        self.socket.send(bytes(4) + colors)
+        self.socket.send(struct.pack("!BBHHHH", 3, 0, 0, 0, *self.size))
+
+    def drain(self):
+        """All that came so far, which the frames of the WebSocket leave legible."""
+        self.socket.sock.setblocking(False)
+        try:
+            while data := self.socket.sock.recv(1 << 16):
+                self.received += data
+        except BlockingIOError:
+            pass
+        self.socket.sock.setblocking(True)
+        return self.received
 
     def read(self, length):
         while len(self.received) < length:
@@ -219,6 +257,11 @@ class DevTools:
         return json.loads(self.socket.receive())["result"]
 
 
+def address(url):
+    """What a client asks the edge for to use a link."""
+    return "{0.path}?{0.query}".format(urllib.parse.urlsplit(url))
+
+
 def links(report, session, edge, api, browser, other):
     """A link does what its kind says, for one sandbox, while its maker may."""
     credentials = report.root / "links.json"
@@ -230,8 +273,7 @@ def links(report, session, edge, api, browser, other):
     cli = capsid.Cli(binary=str(session.capsid), credentials=credentials)
     made = capsid.Sandbox(cli, browser.name)
     view, control, devtools = (
-        "{0.path}?{0.query}".format(urllib.parse.urlsplit(made.link(kind)))
-        for kind in ("view", "control", "devtools")
+        address(made.link(kind).url) for kind in ("view", "control", "devtools")
     )
     browser.run(
         "await page.evaluate(() => {"
@@ -251,6 +293,29 @@ def links(report, session, edge, api, browser, other):
     report.check(
         "a link to view ends at the first click, and one to control clicks",
         ended == "This link only shows the screen." and untouched == 0,
+    )
+
+    used, watched = Screen(edge, control), Screen(edge, view)
+    browser.run(COPY)
+    session.wait(lambda: COPIED in used.drain(), 30)
+    # The picture comes after the text would have.
+    watched.look()
+    picture = watched.size[0] * watched.size[1] * 4
+    session.wait(lambda: len(watched.drain()) > picture, 30)
+    report.check(
+        "a link to view shows the screen without what someone copied",
+        COPIED not in watched.drain(),
+    )
+    for screen in (used, watched):
+        screen.socket.close()
+
+    lent = made.link("view")
+    watched = Screen(edge, address(lent.url))
+    lent.remove()
+    ending(watched.socket)
+    report.check(
+        "a link that its maker ends also ends its connections",
+        refusal(Screen, edge, address(lent.url)) == 403,
     )
 
     client = DevTools(edge, devtools)
@@ -276,6 +341,27 @@ def links(report, session, edge, api, browser, other):
 
 def title(browser):
     return browser.run("return 0").title
+
+
+def private(report, session, start, cli):
+    """A browser with no way out opens an app on its private network."""
+    session.command("network", "create", "shop", "--service", "web:80")
+    app = capsid.Sandbox.create(
+        "browser", network="shop", provide=["web:80"], egress="none", cli=cli
+    )
+    with app:
+        app.spawn("node", "-e", APP)
+        with start(
+            "inside", network="shop", allow=["web:80"], egress="none"
+        ) as browser:
+            opened = browser.run(
+                "await page.goto('http://web/', { timeout: 30_000 });"
+                "return page.textContent('body');"
+            )
+    report.check(
+        "a browser without egress opens an app on its private network",
+        opened.value == "inside",
+    )
 
 
 def copies(report, browser):
@@ -385,6 +471,30 @@ def policy(report, session, start):
         )
 
 
+def asked(report, session, edge, mcp):
+    """An agent waits for a person, who clicks Done on the browser's screen."""
+
+    def ask(timeout):
+        question = {"message": "Sign in, please.", "timeout_ms": timeout}
+        return mcp.answer("browser_ask", sandbox="helper", **question)["done"]
+
+    unanswered = ask(1000)
+    link = session.json("link", "create", "helper", "--control")
+    screen = Screen(edge, address(link["url"]))
+    shot = report.directory / "question.png"
+    with ThreadPoolExecutor() as pool:
+        answer = pool.submit(ask, 60_000)
+        while not answer.done():
+            time.sleep(1)
+            session.command("screen", "helper", "--shot", shot)
+            screen.click(*DONE)
+    screen.socket.close()
+    report.check(
+        "an agent asks a person, and goes on when they click Done",
+        answer.result() and not unanswered,
+    )
+
+
 def proxied(report, session, start):
     """All of a browser's connections come from its proxy, whose password no
     program in the sandbox sees."""
@@ -437,7 +547,7 @@ def proxied(report, session, start):
     )
 
 
-def agent(report, session):
+def agent(report, session, edge):
     log = (report.directory / "mcp.log").open("wb")
     report.defer(log.close)
     offline = Mcp(session, log)
@@ -494,6 +604,7 @@ def agent(report, session):
         signed_in["title"] == "Signed in"
         and color(size[0] // 2, size[1] * 3 // 4) != COLOR,
     )
+    asked(report, session, edge, mcp)
     mcp.answer("sandbox_remove", sandbox="helper")
     mcp.close()
 
@@ -543,9 +654,10 @@ def main():
                 report["kept"] == "Signed in",
             )
             secrets(report, browser)
+        private(report, session, start, cli)
         policy(report, session, start)
         proxied(report, session, start)
-        agent(report, session)
+        agent(report, session, edge)
         report.succeed()
 
 

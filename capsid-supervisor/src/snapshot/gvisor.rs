@@ -155,6 +155,7 @@ pub(crate) fn freeze(
             checkpoint,
             announced: true,
             flush: false,
+            drop_cache: false,
         };
         let status = checkpoint::guest(config, &channel, prepare, gate)?;
         prepared = true;

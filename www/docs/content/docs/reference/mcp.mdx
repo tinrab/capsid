@@ -21,20 +21,21 @@ No tool takes these from the model, because a page or a file that the model read
 
 ## Tools
 
-| Tool                                                                                                 | Does                                                                                            |
-| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `sandbox_run`                                                                                        | Starts a sandbox from an image and waits until it runs                                          |
-| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                       |
-| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                         |
-| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
-| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
-| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
-| `browser_start`                                                                                      | Starts a [browser](/docs/reference/browser) at a page, with a profile if the model names one    |
-| `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture     |
-| `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                      |
-| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                 |
-| `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards    |
-| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
+| Tool                                                                                                 | Does                                                                                             |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `sandbox_run`                                                                                        | Starts a sandbox from an image and waits until it runs                                           |
+| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                        |
+| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                          |
+| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                 |
+| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running  |
+| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does          |
+| `browser_start`                                                                                      | Starts a [browser](/docs/reference/browser) at a page, with a profile if the model names one     |
+| `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture      |
+| `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                       |
+| `browser_ask`                                                                                        | [Asks the person](/docs/reference/browser#questions) on the browser's screen, and waits for them |
+| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                  |
+| `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards     |
+| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                    |
 
 **Rules**
 
@@ -56,6 +57,8 @@ No tool takes these from the model, because a page or a file that the model read
   That is a link if the project has a [route to its screens](/docs/reference/route#screens) for people, and a `capsid screen` command otherwise.
 - `browser_run` returns the same JSON as [`capsid browser run`](/docs/reference/browser#code).
   Code that throws is a result with `error`, not a failed call.
+- `browser_ask` returns `done`, which is `false` if nobody clicked in time.
+  Some MCP clients give up on a long call earlier. The model can then ask again.
 - A model can also read the browser's secrets with `sandbox_exec`, which runs commands as root.
   `browser_fill` keeps a password out of the conversation, and doesn't protect it from the model.
 - Pictures are PNG files at the size of the screen.

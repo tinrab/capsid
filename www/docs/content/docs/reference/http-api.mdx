@@ -232,6 +232,8 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 | `POST /v1/instances/TARGET/sleep`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Capture a running sandbox and stop its VM                 |
 | `POST /v1/instances/TARGET/wake`            |                           | `Instance`                   | `instance.exec`  | Wake a sleeping sandbox, and wait until it runs           |
 | `POST /v1/instances/TARGET/links`           | `CreateLink`              | `Link`                       | `instance.exec`  | Make a link to a sandbox's screen or DevTools             |
+| `GET /v1/instances/TARGET/links`            |                           | List of `LiveLink`           | `instance.exec`  | List the links that still work                            |
+| `POST /v1/instances/TARGET/links/ID/remove` |                           | `LiveLink`                   | `instance.exec`  | End a link                                                |
 | `POST /v1/instances/TARGET/move`            | `relocation::MoveRequest` | `relocation::Relocation`     | `instance.write` | Move a sandbox to another worker                          |
 | `POST /v1/instances/TARGET/remove`          | `InstanceRequest`         | `Operation`                  | `instance.write` | Remove a stopped instance with its files                  |
 | `GET /v1/instances/TARGET/attempts`         |                           | List of `Attempt`            | `instance.read`  | List the attempts                                         |

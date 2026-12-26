@@ -594,6 +594,7 @@ CREATE TABLE IF NOT EXISTS route_passes (
 CREATE TABLE IF NOT EXISTS screen_links (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
+    instance TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
     record TEXT NOT NULL
 );

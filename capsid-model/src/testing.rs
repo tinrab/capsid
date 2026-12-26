@@ -58,6 +58,7 @@ pub fn instance_spec() -> InstanceSpec {
         placement: Default::default(),
         priority: Default::default(),
         preemptible: false,
+        checkpoint: Default::default(),
         datasets: Vec::new(),
         tags: Default::default(),
     }

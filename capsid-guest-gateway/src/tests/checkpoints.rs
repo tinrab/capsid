@@ -56,6 +56,7 @@ fn test_only_the_capturing_and_restoring_attempts_get_a_checkpoint_key() -> Resu
             instance: "session".into(),
             name: None,
             keep_running: false,
+            page_cache: None,
         },
         UnixMillis::from_ms(1),
     )?;

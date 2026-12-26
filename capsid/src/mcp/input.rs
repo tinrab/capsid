@@ -322,6 +322,19 @@ pub(crate) struct Fill {
     pub(crate) secret: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Question {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = "What the person should do, as plain text of up to 500 characters")]
+    pub(crate) message: String,
+
+    #[schemars(description = "Milliseconds to wait for them; 300000 by default, at most 600000")]
+    pub(crate) timeout_ms: Option<u64>,
+}
+
 named_enum! {
     #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
     pub(crate) enum Button {

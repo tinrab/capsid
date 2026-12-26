@@ -43,8 +43,8 @@ pub use ledger::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
 pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
 pub use sealed_file::{
-    FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, header_bytes, open_file, seal_file,
-    sealed_length,
+    Block, Earlier, FileBinding, PIECE_BYTES, PREFIX_LEN, SealedFile, SealedHeader, header_bytes,
+    open_file, seal_file, sealed_digest, sealed_length, share_pieces, verify_sealed,
 };
 pub use shamir::{MAX_SHARE_TEXT, Share, combine, split};
 pub use value::Value;
@@ -79,13 +79,12 @@ enum Purpose {
     Credential = 6,
     SnapshotKey = 7,
     SnapshotChunk = 8,
-    FileHeader = 9,
+    FileRoot = 9,
     CheckpointKey = 10,
     AcmeAccount = 11,
     TlsKey = 12,
     KmsKey = 13,
     CaKey = 14,
-    FilePiece = 15,
     SshHostKey = 16,
     OidcClientSecret = 17,
     SignInSshKey = 18,
@@ -328,32 +327,17 @@ impl Context {
         )
     }
 
-    // The envelope `index` of the map of a sealed file, the file numbered
-    // `file` of the artifact `artifact`, whose plaintext is `length` bytes.
-    // The artifact's key is its own, so no cluster is bound.
-    pub fn file_header(artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
-        Self::file(Purpose::FileHeader, artifact, file, index, length)
-    }
-
-    // Piece `index` of the same sealed file.
-    pub fn file_piece(artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
-        Self::file(Purpose::FilePiece, artifact, file, index, length)
-    }
-
-    fn file(purpose: Purpose, artifact: Uuid, file: u8, index: u64, length: u64) -> Result<Self> {
+    // The root of a sealed file, the one numbered `file` of the artifact
+    // `artifact`, whose plaintext is `length` bytes. The artifact's key is its
+    // own, so no cluster is bound.
+    pub(crate) fn file_root(artifact: Uuid, file: u8, length: u64) -> Result<Self> {
         identity(artifact)?;
-        // A file of at most 2^64 bytes has fewer than 2^48 pieces, which
-        // leaves the top byte for the file's number.
-        if index >> 56 != 0 {
-            return Err(Error::invalid("a sealed piece index is out of range"));
-        }
-
         Ok(Self {
-            purpose,
+            purpose: Purpose::FileRoot,
             authority: AuthorityEpoch::from_uuid(Uuid::nil()),
             project: Uuid::nil(),
             secret: artifact,
-            numbers: [u64::from(file) << 56 | index, length],
+            numbers: [u64::from(file), length],
         })
     }
 
@@ -546,7 +530,7 @@ impl SealingKey {
     }
 }
 
-// A sealing key that is ready to seal and open many pieces.
+// A sealing key that is ready to seal and open.
 struct PreparedKey(RandomizedNonceKey);
 
 impl PreparedKey {

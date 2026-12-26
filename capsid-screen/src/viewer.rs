@@ -25,7 +25,7 @@ use tokio_tungstenite::{
     },
 };
 
-use crate::viewing::Viewing;
+use crate::viewing::{Asked, Shown};
 
 const WEBSOCKET: &str = "websocket";
 
@@ -204,7 +204,8 @@ where
 {
     let (mut sink, mut source) = socket.open().await?.split();
     let (mut pictures, mut controls) = io::split(screen);
-    let mut viewing = (input == Input::Refused).then(Viewing::default);
+    let mut asked = (input == Input::Refused).then(Asked::default);
+    let mut watched = (input == Input::Refused).then(Shown::default);
     let showing = async {
         let mut chunk = vec![0; CHUNK_BYTES];
         let mut shown = false;
@@ -216,7 +217,18 @@ where
             }
 
             shown = true;
-            sink.send(Message::binary(chunk[..read].to_vec())).await?;
+            let passed = match &mut watched {
+                Some(watched) => watched.pass(&chunk[..read]),
+                None => Some(chunk[..read].to_vec()),
+            };
+            let Some(passed) = passed else {
+                return Ok(Some(
+                    "The VNC server sent what a link to watch can't pass on.",
+                ));
+            };
+            if !passed.is_empty() {
+                sink.send(Message::binary(passed)).await?;
+            }
         }
 
         Ok(Some(if shown {
@@ -229,8 +241,8 @@ where
         while let Some(message) = source.next().await {
             match message? {
                 Message::Binary(bytes) => {
-                    let passed = match &mut viewing {
-                        Some(viewing) => viewing.pass(&bytes).map(Cow::Owned),
+                    let passed = match &mut asked {
+                        Some(asked) => asked.pass(&bytes).map(Cow::Owned),
                         None => Some(Cow::Borrowed(&*bytes)),
                     };
                     let Some(passed) = passed else {

@@ -35,8 +35,11 @@ struct VmStateBody {
 
 named_enum! {
     #[derive(Clone, Copy, Serialize, Deserialize)]
-    enum SnapshotType {
+    pub enum SnapshotType {
         Full = "Full",
+        // Only the pages written since the last snapshot or the load of one, into
+        // a file that is there already. The VMM has to keep track of them.
+        Diff = "Diff",
     }
 }
 
@@ -85,9 +88,23 @@ struct SnapshotLoad<'a> {
 
     mem_backend: MemoryBackend<'a>,
 
+    // Not part of a snapshot, so each load says it again.
+    track_dirty_pages: bool,
+
     resume_vm: bool,
 
     vsock_override: VsockOverride<'a>,
+}
+
+#[derive(Serialize)]
+struct BalloonBody {
+    amount_mib: u64,
+}
+
+// no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
+#[derive(Deserialize)]
+struct BalloonStatistics {
+    actual_mib: u64,
 }
 
 // no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
@@ -121,15 +138,37 @@ pub fn set_state_within(socket: &Path, state: VmState, timeout: Duration) -> Res
     send(socket, "PATCH", "/vm", &VmStateBody { state }, timeout)
 }
 
+// Has the guest give up memory until its balloon holds `amount_mib`.
+pub fn set_balloon(socket: &Path, amount_mib: u64) -> Result<()> {
+    send(
+        socket,
+        "PATCH",
+        "/balloon",
+        &BalloonBody { amount_mib },
+        REQUEST_TIMEOUT,
+    )
+}
+
+// How much memory the balloon holds.
+pub fn balloon_mib(socket: &Path) -> Result<u64> {
+    let answer = request(socket, "GET", "/balloon/statistics", &[], REQUEST_TIMEOUT)?;
+    Ok(serde_json::from_slice::<BalloonStatistics>(&answer)?.actual_mib)
+}
+
 // The files need not survive a crash of the host: what has to is sealed into
 // others.
-pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
+pub fn create_snapshot(
+    socket: &Path,
+    snapshot_type: SnapshotType,
+    machine: &str,
+    memory: &str,
+) -> Result<()> {
     send(
         socket,
         "PUT",
         "/snapshot/create",
         &SnapshotCreate {
-            snapshot_type: SnapshotType::Full,
+            snapshot_type,
             snapshot_path: machine,
             mem_file_path: memory,
             sync_snapshot_files: false,
@@ -143,6 +182,7 @@ pub fn load_snapshot(
     machine: &str,
     memory: MemorySource<'_>,
     vsock: &str,
+    track_changes: bool,
 ) -> Result<()> {
     let (backend_type, backend_path) = match memory {
         MemorySource::File(path) => (BackendType::File, path),
@@ -158,6 +198,7 @@ pub fn load_snapshot(
                 backend_type,
                 backend_path,
             },
+            track_dirty_pages: track_changes,
             resume_vm: false,
             vsock_override: VsockOverride { uds_path: vsock },
         },
@@ -172,20 +213,31 @@ fn send(
     body: &impl Serialize,
     timeout: Duration,
 ) -> Result<()> {
-    let bytes = serde_json::to_vec(body)?;
+    request(socket, method, path, &serde_json::to_vec(body)?, timeout)?;
+    Ok(())
+}
+
+// Makes one request and returns what it is answered.
+fn request(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let mut socket = UnixStream::connect(socket)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
     write!(
         socket,
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        bytes.len()
+        body.len()
     )?;
-    socket.write_all(&bytes)?;
+    socket.write_all(body)?;
     socket.flush()?;
     let (status, body) = read_response(socket)?;
     if (200..300).contains(&status) {
-        return Ok(());
+        return Ok(body);
     }
 
     let rejected = format!("the Firecracker API rejected {method} {path} with status {status}");

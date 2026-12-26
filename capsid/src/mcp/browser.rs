@@ -12,7 +12,7 @@ use rmcp::model::ContentBlock;
 use serde::Serialize;
 
 use crate::{
-    browser::{self, Answer, start::StartArgs},
+    browser::{self, ASK_TIMEOUT, Answer, start::StartArgs},
     instance::{command::DEFAULT_TIMEOUT, forward},
     mcp::{Call, QUIET, input, request_id, screen, text},
 };
@@ -43,6 +43,12 @@ struct Offered {
     name: String,
 
     host: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Asked {
+    // Whether someone clicked Done in time.
+    done: bool,
 }
 
 impl Call {
@@ -102,6 +108,13 @@ impl Call {
     pub(crate) async fn fill(&self, input: input::Fill) -> Result<Answer> {
         let browser = Selector::create(&input.sandbox)?;
         browser::fill(&self.client, &browser, &input.secret, &input.selector).await
+    }
+
+    pub(crate) async fn ask(&self, input: input::Question) -> Result<Asked> {
+        let browser = Selector::create(&input.sandbox)?;
+        let timeout = input.timeout_ms.map_or(ASK_TIMEOUT, Duration::from_millis);
+        let done = browser::ask(&self.client, &browser, input.message, timeout).await?;
+        Ok(Asked { done })
     }
 
     pub(crate) async fn shoot(&self, input: input::Sandbox) -> Result<Vec<ContentBlock>> {

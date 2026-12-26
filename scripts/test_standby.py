@@ -2,7 +2,8 @@
 """Lose the hosts of running sandboxes that have `--standby always`.
 
 Three workers run beside a controller. A sandbox counts in its memory and writes
-each number to a volume, and it is saved every minute to a second worker. Killed
+each number to a volume, beside a program that keeps changing its memory, and it is
+saved every minute to a second worker, only what changed after the first time. Killed
 with its worker, it goes on there from the numbers of a save, in memory and on
 the volume alike, as the instance it was, and reads `restored`. With its worker
 stopped while its VM runs, as when the host is cut off, the VM is paused before
@@ -20,7 +21,7 @@ from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
 from cluster_fixture import Cluster
-from service_programs import WATCH
+from service_programs import CHURN, WATCH
 
 # A minute between saves, and the time that one takes.
 SAVE_TIMEOUT = 240
@@ -64,6 +65,7 @@ class Saved:
         self.name = name
         self.id = self.inspect()["id"]
         self.identity = self.identify()
+        self.failures = set()
 
     def inspect(self):
         return self.session.json("inspect", self.name)
@@ -101,7 +103,10 @@ class Saved:
 
         def taken():
             record = self.inspect()
-            latest = record.get("saves", {}).get("latest")
+            saves = record.get("saves", {})
+            if "error" in saves:
+                self.failures.add(saves["error"])
+            latest = saves.get("latest")
             if not latest or latest["node"] == record["worker"]:
                 return None
             return latest if latest["taken_at"] > (after or 0) else None
@@ -119,11 +124,11 @@ class Counter(Saved):
         session.command("volume", "create", "work", "--node", node, "--size", "64MiB")
         session.command(
             "run", "-d", "--name", name, "--memory-mib", "256", "-w", "/root",
-            "--standby", "always", "--standby-every", "1m",
+            "--standby", "always", "--standby-every", "1m", "--track-changes",
             "--mount", "volume=work,target=/work", image, "--", "sleep", "infinity",
             timeout=600,
         )  # fmt: skip
-        for path, program in (("count", COUNT), ("watch", WATCH)):
+        for path, program in (("count", COUNT), ("watch", WATCH), ("churn", CHURN)):
             session.command("fs", "write", name, f"/root/{path}.py", input=program)
             session.command(
                 "exec", name, "--", "sh", "-c",
@@ -142,7 +147,8 @@ class Counter(Saved):
         return int(self.session.command("fs", "cat", self.name, "/work/count"))
 
     def counts_on(self):
-        """Whether it still counts, and memory and volume never disagreed."""
+        """Whether it still counts, and what it reads in memory and on the volume is
+        what it wrote."""
         first = self.count()
         self.session.wait(lambda: self.count() > first, 30, 0.2, description="counting")
         return self.shell("cat /root/torn 2>/dev/null || true") == ""
@@ -172,6 +178,8 @@ def killed(report, session, workers, counter):
     before = counter.count()
     # A save on its way to the standby may have been taken before that count.
     save = counter.save(time.time() * 1000)
+    report["save_failures"] = sorted(counter.failures)
+    report.check("a save of only what changed succeeds", not counter.failures)
     session.wait(
         lambda: counter.count() > before + 100, 60, 0.2, description="counting on"
     )

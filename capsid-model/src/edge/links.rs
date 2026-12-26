@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{passes::PASS_TTL, validate_host};
 use crate::{
     InstanceId, LinkId, ProjectId, Validate,
+    access::Principal,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -100,7 +101,25 @@ fn validate_origin(origin: &str) -> Result<()> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Link {
+    pub id: LinkId,
+
     pub url: String,
+
+    pub expires_at: UnixMillis,
+}
+
+// A link that still works. The leader doesn't keep its URL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LiveLink {
+    pub id: LinkId,
+
+    pub kind: LinkKind,
+
+    pub created_by: Principal,
+
+    pub created_at: UnixMillis,
 
     pub expires_at: UnixMillis,
 }

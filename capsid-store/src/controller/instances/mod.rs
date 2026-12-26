@@ -885,13 +885,14 @@ fn admit_owners(
         ));
     }
 
-    if action == OperationKind::Remove && checkpoints::pins_instance(connection, id)? {
-        return Err(StoreError::conflict(
-            "remove retained checkpoints before removing their instance",
-        ));
-    }
-
     if action == OperationKind::Remove {
+        if checkpoints::pins_instance(connection, id)? {
+            return Err(StoreError::conflict(
+                "remove retained checkpoints before removing their instance",
+            ));
+        }
+
+        checkpoints::drop_failed(connection, id)?;
         workspaces::instance_removing(connection, id)?;
     }
 

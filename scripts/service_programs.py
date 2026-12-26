@@ -48,3 +48,25 @@ while True:
             out.write(json.dumps(event) + "\\n")
     after = page["next"]
 """
+
+# A Python program that keeps changing 64 MiB of memory, and writes a line to
+# `/root/torn` when a page isn't what it last put there.
+CHURN = """
+import os, random, time, zlib
+PAGE, PAGES = 4096, 16384
+memory, sums = bytearray(PAGE * PAGES), [0] * PAGES
+for number in range(PAGES):
+    page = os.urandom(PAGE)
+    memory[number * PAGE:(number + 1) * PAGE] = page
+    sums[number] = zlib.crc32(page)
+open("/root/churning", "w").close()
+while True:
+    for number in random.sample(range(PAGES), 500):
+        start = number * PAGE
+        if zlib.crc32(memory[start:start + PAGE]) != sums[number]:
+            open("/root/torn", "a").write(f"page {number}\\n")
+        page = os.urandom(PAGE)
+        memory[start:start + PAGE] = page
+        sums[number] = zlib.crc32(page)
+    time.sleep(0.05)
+"""

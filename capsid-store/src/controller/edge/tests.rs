@@ -1,13 +1,17 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     ApiKeyId, DEVTOOLS_RELAY_PORT, InstanceSpec, Name, ProjectId, RequestId, SCREEN_PORT, Valid,
-    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec, Target},
+    access::Principal,
+    edge::{
+        Access, ApiKey, Destination, KeyGrant, RouteSpec, Target,
+        links::{CreateLink, LinkKind},
+    },
     profile::{PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
 };
 
-use crate::{ControllerStore, scope::Scope, testing};
+use crate::{ControllerStore, Opener, scope::Scope, testing};
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
@@ -248,5 +252,59 @@ fn test_a_route_to_screens_shows_only_sandboxes_of_its_project_with_a_screen() -
     let ports = store.edge_ports(testing::node())?;
     let ports: Vec<_> = ports.iter().map(|published| published.port).collect();
     assert_eq!(ports, [SCREEN_PORT, DEVTOOLS_RELAY_PORT]);
+    Ok(())
+}
+
+#[test]
+fn test_edges_refuse_a_link_that_was_ended_until_its_time_is_up() -> Result {
+    let mut store = testing::store()?;
+    let keyring = testing::keyring(&mut store)?;
+    let root = keyring.root()?;
+    store.maintain_identity(&root, NOW)?;
+    let spec = InstanceSpec {
+        screen: true,
+        ..testing::spec("box")
+    };
+    let request = testing::new_instance(RequestId::new(), spec);
+    let instance = testing::running_instance(&mut store, request)?;
+    let screens = serde_json::from_value(serde_json::json!({
+        "host": "screens.localhost",
+        "access": "people",
+        "target": {"kind": "screens"},
+    }))?;
+    put(
+        &mut store,
+        instance.project,
+        "screens",
+        Valid::create(screens)?,
+    )??;
+
+    let mut links = Vec::new();
+    for _ in 0..2 {
+        let create = CreateLink {
+            kind: LinkKind::Control,
+            ttl_ms: MINUTE_MS,
+            embed: Default::default(),
+        };
+        let opener = Opener {
+            principal: Principal::Root,
+            subject: None,
+            groups: Vec::new(),
+            expires_at: None,
+        };
+        let made = store.create_link(&root, &instance, Valid::create(create)?, opener, NOW)?;
+        links.push(made);
+    }
+    store.remove_link(instance.id, links[0].id, NOW)?;
+
+    let live = store.list_links(instance.id, NOW)?;
+    let live: Vec<_> = live.iter().map(|link| link.id).collect();
+    assert_eq!(live, [links[1].id]);
+    let withdrawn = |now| -> Result<bool> {
+        let table = store.edge_table(now)?;
+        Ok(table.withdrawn_links.contains(&links[0].id))
+    };
+    assert!(withdrawn(NOW)?);
+    assert!(!withdrawn(links[0].expires_at)?);
     Ok(())
 }

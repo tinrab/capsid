@@ -60,12 +60,16 @@ class Browser(Sandbox):
         secrets: Mapping[str, str] | None = None,
         egress: str = "public",
         egress_policy: str | None = None,
+        network: str | None = None,
+        allow: Iterable[str] = (),
         window_size: tuple[int, int] | None = None,
         extensions: Iterable[str | Path] = (),
         timezone: str | None = None,
         language: str | None = None,
         record: bool = False,
         sleep_after: float = 600,
+        page_cache: str = "auto",
+        track_changes: bool = False,
         cpus: int = 2,
         memory_mib: int = 2048,
         writable_mib: int = 4096,
@@ -77,10 +81,12 @@ class Browser(Sandbox):
         `profile` names a volume that keeps cookies, logins, and history,
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
-        is typed into. `extensions` are directories here with unpacked Chromium
-        extensions. `record` keeps videos of the screen in the sandbox's
-        `/var/lib/recordings`. After `sleep_after` (seconds) idle the browser
-        sleeps until its next use.
+        is typed into. On the private `network`, it opens the `allow` services,
+        each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are
+        directories here with unpacked Chromium extensions. `record` keeps videos
+        of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
+        (seconds) idle the browser sleeps until its next use. `page_cache` and
+        `track_changes` are those of `Sandbox.create`.
         """
         cli = cli or Cli.default()
         name = name or f"browser-{uuid.uuid4().hex[:12]}"
@@ -88,10 +94,17 @@ class Browser(Sandbox):
         command += ["--image", image, "--cpus", cpus, "--memory-mib", memory_mib]
         command += ["--writable-mib", writable_mib]
         command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
+        if page_cache != "auto":
+            command += ["--page-cache", page_cache]
+        if track_changes:
+            command.append("--track-changes")
         if egress_policy is None:
             command += ["--egress", egress]
         else:
             command += ["--egress-policy", egress_policy]
+        if network is not None:
+            command += ["--network", network]
+        command += [flag for port in allow for flag in ("--allow-service", port)]
         if profile is not None:
             command += ["--profile", profile]
         for key, value in (secrets or {}).items():
@@ -137,21 +150,35 @@ class Browser(Sandbox):
         `console`, and may `await` and `return`. Code that throws, or takes
         longer than `timeout` (seconds), raises `BrowserError`.
         """
-        limit = f"{_milliseconds(timeout)}ms"
-        ran = self.cli._run(
-            ["browser", "run", self.name, "--timeout", limit],
-            timeout + CLI_GRACE,
-            input=code.encode(),
-            capture_output=True,
-        )
-        if not ran.stdout:
-            raise cli_failure(ran.stderr.decode(errors="replace"), ran.returncode)
-        answer = json.loads(ran.stdout)
+        answer = self._call("run", timeout, self.name, input=code.encode())
         error = answer.pop("error", None)
         result = BrowserResult(**answer)
         if error is not None:
             raise BrowserError(error, result)
         return result
+
+    def _call(self, command, timeout, *arguments, input=None):
+        # The command also prints an answer when it fails for what happened in
+        # the browser.
+        limit = f"{_milliseconds(timeout)}ms"
+        ran = self.cli._run(
+            ["browser", command, "--timeout", limit, "--", *arguments],
+            timeout + CLI_GRACE,
+            input=input,
+            capture_output=True,
+        )
+        if not ran.stdout:
+            raise cli_failure(ran.stderr.decode(errors="replace"), ran.returncode)
+        return json.loads(ran.stdout)
+
+    def ask(self, message: str, *, timeout: float = 300) -> bool:
+        """Ask whoever has the browser's screen to do something, and wait for them.
+
+        The message, of up to 500 characters, shows on the screen with a Done
+        button. Returns whether someone clicked it within `timeout` (seconds, up
+        to 600). A new question takes the place of one that still waits.
+        """
+        return self._call("ask", timeout, self.name, message)["done"]
 
     def fill(self, selector: str, secret: str) -> None:
         """Type a secret of `start` into the field that matches a Playwright selector.

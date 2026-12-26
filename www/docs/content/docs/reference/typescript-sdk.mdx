@@ -113,10 +113,14 @@ The image has to have `/bin/sh`, which keeps the sandbox running in place of the
 | `writableMib`             | 1,024           | Disk space for changed files, in MiB                                                                                                                                                                                 |
 | `runtime`                 | `'firecracker'` | The [runtime](/docs/reference/manifest#runtime)                                                                                                                                                                      |
 | `egress`                  | `'none'`        | `'none'`, `'public'`, or `{ restricted: { id, revision } }` for an [egress policy](/docs/reference/egress)                                                                                                           |
+| `network`                 | none            | A [private network](/docs/reference/private-network) to join, by name or ID                                                                                                                                          |
+| `allow`                   | none            | The services of the network that the sandbox calls, such as `['todo:3000']`                                                                                                                                          |
 | `env`                     | none            | Environment variables                                                                                                                                                                                                |
 | `workdir`                 | the image's     | The directory that commands start in                                                                                                                                                                                 |
 | `lifetime`                | no limit        | Seconds until the sandbox is stopped, also if your program has ended                                                                                                                                                 |
 | `sleepAfter`              | never           | Idle seconds before the sandbox [sleeps](/docs/guides/let-idle-sandboxes-sleep)                                                                                                                                      |
+| `pageCache`               | `auto`          | Whether checkpoints [leave out](/docs/reference/sleep-and-standby#how-checkpoints-are-made) the files that the guest has cached: `auto`, `drop`, or `keep`                                                           |
+| `trackChanges`            | `false`         | Whether Firecracker keeps track of [changed memory](/docs/reference/sleep-and-standby#how-checkpoints-are-made), for shorter saves                                                                                   |
 | `labels`                  | none            | Labels that the node must have                                                                                                                                                                                       |
 | `spec`                    | none            | Any other field of the run, with the API's names, such as `{ tags: { team: 'web' } }`. A field here replaces the whole field that the options above set: `resources` replaces `cpus`, `memoryMib`, and `writableMib` |
 
@@ -142,21 +146,21 @@ client.close();
 A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 `name` is the name or ID that it was made with, which is the ID for a fork.
 
-| Method                              | Meaning                                                                                                                   |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `exec(argv, options)`               | Runs a command, waits for it, and returns an `ExecResult`                                                                 |
-| `spawn(argv, options)`              | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                    |
-| `shell(argv, options)`              | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                        |
-| `logs({ offset, wait })`            | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                          |
-| `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                         |
-| `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops    |
-| `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                                 |
-| `link(kind, { ttl, embed })`        | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'` |
-| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                           |
-| `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                               |
-| `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                 |
-| `stop()`                            | Stops the sandbox, and keeps its files                                                                                    |
-| `remove()`                          | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                   |
+| Method                                         | Meaning                                                                                                                                                                                         |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`                          | Runs a command, waits for it, and returns an `ExecResult`                                                                                                                                       |
+| `spawn(argv, options)`                         | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                                                                                          |
+| `shell(argv, options)`                         | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                                                                                              |
+| `logs({ offset, wait })`                       | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                                                                                                |
+| `follow({ offset })`                           | Yields the main process's output as text, until the process stops                                                                                                                               |
+| `checkpoint({ name, keepRunning, pageCache })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops                                                                          |
+| `fork(names)`                                  | Starts a copy of the running sandbox for each name, and returns them once they're running                                                                                                       |
+| `link(kind, { ttl, embed })`                   | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'`. The `Link` has `url`, `id`, `expiresAt`, and `remove()`, which ends it |
+| `forward(port)`                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                 |
+| `inspect()`                                    | Returns the sandbox's record, an `Instance`                                                                                                                                                     |
+| `waitRunning({ timeout })`                     | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                                                                                       |
+| `stop()`                                       | Stops the sandbox, and keeps its files                                                                                                                                                          |
+| `remove()`                                     | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                                                                                         |
 
 `exec`, `spawn`, and `shell` take the command as an array, and these options:
 
@@ -256,6 +260,8 @@ client.close();
 | `profile`                  | none             | A volume that keeps cookies and logins, created if it's missing                                           |
 | `secrets`                  | none             | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
 | `egress`                   | `'public'`       | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
+| `network`                  | none             | A [private network](/docs/reference/private-network) to join, by name or ID                               |
+| `allow`                    | none             | The services of the network that the browser opens, such as `['todo:3000']`                               |
 | `windowSize`               | 1280 × 800       | The `{ width, height }` of the screen                                                                     |
 | `extensions`               | `[]`             | Up to four unpacked Chromium extensions, as the IDs that `capsid bundle import` gives their directories   |
 | `timezone`                 | UTC              | The time zone of the browser, such as `'Europe/Berlin'`                                                   |
@@ -270,13 +276,14 @@ client.close();
 
 A `Browser` has everything that a [`Sandbox`](#sandboxes) has, `fork` returns browsers, and it also has these methods:
 
-| Method                     | Meaning                                                                                                                                   |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `run(code, { timeout })`   | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`               |
-| `fill(selector, secret)`   | Types a secret into a field, or throws `Conflict` if the field is on another host                                                         |
-| `screenshot({ fullPage })` | Returns the page in front as a PNG in a `Buffer`                                                                                          |
-| `cdpUrl()`                 | Returns an address on this machine for tools that speak the DevTools protocol, such as `connectOverCDP`. It stays open until `disconnect` |
-| `disconnect()`             | Closes the address of `cdpUrl`                                                                                                            |
+| Method                      | Meaning                                                                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(code, { timeout })`    | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`                          |
+| `fill(selector, secret)`    | Types a secret into a field, or throws `Conflict` if the field is on another host                                                                    |
+| `ask(message, { timeout })` | [Asks a person](/docs/reference/browser#questions) on the screen, and returns whether they clicked **Done** within `timeout` seconds, 300 by default |
+| `screenshot({ fullPage })`  | Returns the page in front as a PNG in a `Buffer`                                                                                                     |
+| `cdpUrl()`                  | Returns an address on this machine for tools that speak the DevTools protocol, such as `connectOverCDP`. It stays open until `disconnect`            |
+| `disconnect()`              | Closes the address of `cdpUrl`                                                                                                                       |
 
 Code that fails throws `BrowserError`, a `Conflict` whose `result` has what the code logged before.
 

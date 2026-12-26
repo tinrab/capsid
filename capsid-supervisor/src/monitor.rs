@@ -8,7 +8,7 @@ use std::{
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, keys};
 use capsid_checkpoint::{
-    self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
+    self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
     ledger::Reservation,
 };
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, thread::JoinExt as _};
@@ -112,7 +112,7 @@ struct Faulted {
 struct Sealing {
     intent: CaptureIntent,
 
-    thread: JoinHandle<Result<()>>,
+    thread: JoinHandle<Result<Baseline>>,
 }
 
 pub(crate) struct Monitor<'a, 'b> {
@@ -587,13 +587,15 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
         let vmm = capsid_host::process_identity(self.child.id())?;
-        let staged = match checkpoint::stage(state, config, self.root, vmm, &intent, self.gate) {
-            Ok(staged) => staged,
-            Err(error) => {
-                self.capture_failed(&intent, error)?;
-                return Ok(ControlFlow::Continue(()));
-            }
-        };
+        let baseline = self.attempt.baseline.take();
+        let staged =
+            match checkpoint::stage(state, config, self.root, vmm, &intent, baseline, self.gate) {
+                Ok(staged) => staged,
+                Err(error) => {
+                    self.capture_failed(&intent, error)?;
+                    return Ok(ControlFlow::Continue(()));
+                }
+            };
         if intent.keep_running {
             self.sealing = Some(self.seal(intent, staged, reserved)?);
             return Ok(ControlFlow::Continue(()));
@@ -628,10 +630,14 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(Sealing { intent, thread })
     }
 
-    fn sealed(&self, sealing: Sealing) -> Result<()> {
+    fn sealed(&mut self, sealing: Sealing) -> Result<()> {
         let intent = sealing.intent;
-        let Err(error) = sealing.thread.join_named("sealing")? else {
-            return self.captured(&intent);
+        let error = match sealing.thread.join_named("sealing")? {
+            Ok(baseline) => {
+                self.attempt.baseline = Some(baseline);
+                return self.captured(&intent);
+            }
+            Err(error) => error,
         };
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;

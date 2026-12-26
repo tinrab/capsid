@@ -167,6 +167,7 @@ These fields apply to instances, and not to `capsid dev run`.
 **Rules**
 
 - A service's own `sleep_after_ms` wins over the one here, and its own `standby` over both standby fields.
+- `[dev.checkpoint]` has the fields of [`[checkpoint]`](/docs/reference/sleep-and-standby#how-checkpoints-are-made) for the box and for each service without its own.
 - A box or a service that can't sleep, or can't have a standby, runs without it, and `capsid dev up` prints why.
   A box with a GPU is one of them.
 - The first start of a box, with the copy of the tree and all of `prebuild`, has 30 minutes.

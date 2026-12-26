@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, Permissions},
     future::Future,
     io::Write as _,
-    os::unix::fs::{FileExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -11,14 +11,10 @@ use std::{
 
 use capsid_core::{Scratch, files, len_u64, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_host::{
-    FETCHED, MANIFEST, StateRoot,
-    net::Acceptor,
-    secret::{PREFIX_LEN, header_bytes},
-};
+use capsid_host::{FETCHED, MANIFEST, StateRoot, net::Acceptor, secret::PREFIX_LEN};
 use capsid_model::CheckpointId;
 use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
-use capsid_transfer::{Part, Staging, StagingPurpose, staging_path};
+use capsid_transfer::{Contents, Part, Staging, StagingPurpose, staging_path};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
@@ -126,6 +122,7 @@ where
         Staging::create(
             scratch.path().to_owned(),
             capsid_transfer::Manifest::files(&manifest),
+            Contents::Sealed,
         )
     })?;
     // Everything but the memory arrives whole before the restore starts.
@@ -137,7 +134,7 @@ where
         let size = size_of(&staging, &name)?;
         let mut offset = 0;
         while offset < size {
-            let reply = request(file(&name), offset).await?;
+            let reply = request(file(&name, size), offset).await?;
             offset = task::block_in_place(|| staging.write(&name, offset, &reply))?;
         }
     }
@@ -155,11 +152,7 @@ where
         len_u64(PREFIX_LEN).min(size),
     )
     .await?;
-    let mut prefix = [0; PREFIX_LEN];
-    task::block_in_place(|| {
-        File::open(staging.directory().join(SNAPSHOT_MEMORY))?.read_exact_at(&mut prefix, 0)
-    })?;
-    let header = header_bytes(&prefix)?.min(size);
+    let header = task::block_in_place(|| staging.sealed_header(SNAPSHOT_MEMORY))?.min(size);
     fetch_front(&staging, &shared, &arrived, &mut request, header).await?;
 
     files::atomic_write(&staging.directory().join(MANIFEST), |file| {
@@ -205,9 +198,10 @@ where
     Ok(())
 }
 
-fn file(name: &str) -> Part {
+fn file(name: &str, end: u64) -> Part {
     Part::File {
         name: name.to_owned(),
+        end,
     }
 }
 
@@ -253,7 +247,8 @@ where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
 {
-    let reply = request(file(SNAPSHOT_MEMORY), at).await?;
+    let size = size_of(staging, SNAPSHOT_MEMORY)?;
+    let reply = request(file(SNAPSHOT_MEMORY, size), at).await?;
     let end = task::block_in_place(|| staging.write(SNAPSHOT_MEMORY, at, &reply))?;
     lock(shared).coverage.add(at, end);
     arrived.send_replace(());

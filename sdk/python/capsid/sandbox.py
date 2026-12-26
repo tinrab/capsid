@@ -6,6 +6,7 @@ operation runs the `capsid` command line, as `capsid.App` does.
 """
 
 import base64
+import contextlib
 import json
 import os
 import posixpath
@@ -312,6 +313,30 @@ class Checkpoint:
         self.cli.json("checkpoint", "rm", self.id, timeout=CHECKPOINT_TIMEOUT)
 
 
+class Link:
+    """A link to a sandbox's screen or DevTools, from `Sandbox.link`.
+
+    `url` lets whoever has it in until `expires_at`, in seconds since the epoch.
+    """
+
+    def __init__(
+        self, sandbox: "Sandbox", id: str, url: str, expires_at: float
+    ) -> None:
+        self.sandbox = sandbox
+        self.id = id
+        self.url = url
+        self.expires_at = expires_at
+
+    def __repr__(self) -> str:
+        return f"Link({self.id!r})"
+
+    def remove(self) -> None:
+        """End the link and the connections it opened, if its time isn't up yet."""
+        path = f"/instances/{_segment(self.sandbox.name)}/links/{self.id}/remove"
+        with contextlib.suppress(NotFound):
+            self.sandbox.cli.client().call("POST", path)
+
+
 def _give_up(cli, name, request):
     """Cancel a run that found no place, and say what it waited for."""
     reason = "it took too long to start"
@@ -355,6 +380,8 @@ class Sandbox:
         sleep_after: float | None = None,
         standby: str = "none",
         standby_every: float | None = None,
+        page_cache: str = "auto",
+        track_changes: bool = False,
         screen: bool = False,
         network: str | None = None,
         provide: Iterable[str] = (),
@@ -370,13 +397,17 @@ class Sandbox:
         it sleeps until its next use. With `standby="asleep"` a second worker
         keeps a copy of it meanwhile, and with `"always"` also while it runs,
         saved every `standby_every` (seconds): if its worker is gone, it
-        resumes from there. With `screen`, its image has a VNC server on port
-        5900, which a route with screens shows. It runs on a worker that has
-        every label of `labels`, or on `node`. `gpu` takes kinds and a number, as
-        in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
-        `datasets` maps directories to datasets, and `volumes` maps directories to the project's volumes by name. On the private
-        `network`, it provides the `provide` services and calls the `allow`
-        ones, each as `SERVICE:PORT`.
+        resumes from there. `page_cache` (`"auto"`, `"drop"`, or `"keep"`) says
+        what its checkpoints do with the files that the guest has cached, and
+        with `track_changes` a checkpoint that it runs on from pauses it for less
+        time. With `screen`, its image has a VNC server on port 5900, which a
+        route with screens shows. It runs on a worker that has every label of
+        `labels`, or on `node`. `gpu` takes kinds and a number, as in
+        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        `datasets` maps directories to datasets, and `volumes` maps directories
+        to the project's volumes by name. On the private `network`, it provides
+        the `provide` services and calls the `allow` ones, each as
+        `SERVICE:PORT`.
         """
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
@@ -417,6 +448,10 @@ class Sandbox:
             command += ["--standby", standby]
         if standby_every is not None:
             command += ["--standby-every", f"{_milliseconds(standby_every)}ms"]
+        if page_cache != "auto":
+            command += ["--page-cache", page_cache]
+        if track_changes:
+            command.append("--track-changes")
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
@@ -515,18 +550,20 @@ class Sandbox:
         *,
         ttl: float = 3600,
         embed: Iterable[str] = (),
-    ) -> str:
-        """A URL that opens the sandbox's screen to whoever has it.
+    ) -> Link:
+        """A `Link`, whose `url` opens the sandbox's screen to whoever has it.
 
-        It works for `ttl` seconds, up to 12 hours. The holder of a `view` link
-        only watches, and that of a `control` link uses the mouse and the
-        keyboard too. A `devtools` link is the address of a browser for
-        Playwright's `connect_over_cdp`. Pages of the origins in `embed` may show
-        the screen in a frame. The project needs a route to its screens.
+        It works for `ttl` seconds, up to 12 hours, or until its `remove()`. The
+        holder of a `view` link only watches, and that of a `control` link uses
+        the mouse and the keyboard too. A `devtools` link is the address of a
+        browser for Playwright's `connect_over_cdp`. Pages of the origins in
+        `embed` may show the screen in a frame. The project needs a route to its
+        screens.
         """
         path = f"/instances/{_segment(self.name)}/links"
         body = {"kind": kind, "ttl_ms": _milliseconds(ttl), "embed": list(embed)}
-        return self.cli.client().call("POST", path, body=body)["url"]
+        made = self.cli.client().call("POST", path, body=body)
+        return Link(self, made["id"], made["url"], made["expires_at"] / 1000)
 
     def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""
@@ -547,16 +584,23 @@ class Sandbox:
         return name
 
     def checkpoint(
-        self, name: str | None = None, *, keep_running: bool = True
+        self,
+        name: str | None = None,
+        *,
+        keep_running: bool = True,
+        page_cache: str | None = None,
     ) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
 
         The sandbox pauses for the capture and resumes; with
-        `keep_running=False` the capture stops it.
+        `keep_running=False` the capture stops it. `page_cache` is for this
+        checkpoint what it is for all in `create`.
         """
         options = [] if name is None else ["--name", name]
         if keep_running:
             options.append("--keep-running")
+        if page_cache is not None:
+            options += ["--page-cache", page_cache]
         return self._checkpoint(*options)
 
     def _checkpoint(self, *options: str) -> Checkpoint:

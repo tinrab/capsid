@@ -3,6 +3,7 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates chromium chromium-l10n ffmpeg fonts-liberation fonts-noto-cjk \
     fonts-noto-color-emoji fonts-noto-core nodejs openbox procps tigervnc-standalone-server tzdata \
+    yad \
   && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743 \
   https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz /tmp/playwright-core.tgz

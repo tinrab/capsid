@@ -3,7 +3,7 @@ use std::{fs::File, path::Path};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{FileBinding, KeyDirectory, SealingKey, open_file, seal_file},
+    secret::{Earlier, FileBinding, KeyDirectory, SealedHeader, SealingKey, open_file, seal_file},
 };
 use capsid_model::CheckpointId;
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
@@ -48,12 +48,19 @@ pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<FileBinding> {
     })
 }
 
-// Seals `source` into a new private file at `target`.
-pub fn seal(key: &SealingKey, binding: FileBinding, source: &Path, target: &Path) -> Result<()> {
+// Seals `source` into a new private file at `target`, which shares what is as it
+// was in `earlier`.
+pub fn seal(
+    key: &SealingKey,
+    binding: FileBinding,
+    source: &Path,
+    target: &Path,
+    earlier: Option<Earlier<'_>>,
+) -> Result<SealedHeader> {
     let file = capsid_host::create_private(target)?;
-    seal_file(key, binding, &File::open(source)?, &file)?;
+    let header = seal_file(key, binding, &File::open(source)?, &file, earlier)?;
     file.sync_all()?;
-    Ok(())
+    Ok(header)
 }
 
 // Opens the sealed file `source` into a new private file at `target`, which

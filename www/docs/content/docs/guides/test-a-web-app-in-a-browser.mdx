@@ -227,7 +227,8 @@ Let the browser call it there, here a service `todo` on the network `staging`:
 ```ts
 const browser = await client.startBrowser('http://todo:3000', {
   egress: 'none',
-  spec: { private_network: { network: 'staging', allow: ['todo:3000'] } },
+  network: 'staging',
+  allow: ['todo:3000'],
 });
 ```
 

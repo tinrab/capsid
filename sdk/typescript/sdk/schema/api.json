@@ -1420,6 +1420,16 @@
             "null"
           ]
         },
+        "page_cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageCache"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "project": {
           "$ref": "#/$defs/ProjectId"
         },
@@ -1485,6 +1495,16 @@
             "null"
           ]
         },
+        "page_cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageCache"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "request_id": {
           "$ref": "#/$defs/RequestId"
         }
@@ -1507,6 +1527,18 @@
         "running"
       ],
       "type": "string"
+    },
+    "CheckpointSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "page_cache": {
+          "$ref": "#/$defs/PageCache"
+        },
+        "track_changes": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
     },
     "CheckpointState": {
       "oneOf": [
@@ -1643,6 +1675,14 @@
         },
         "checkpoint": {
           "$ref": "#/$defs/CheckpointId"
+        },
+        "free_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "phase": {
           "$ref": "#/$defs/CheckpointPhase"
@@ -4467,6 +4507,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointSettings"
+        },
         "children": {
           "anyOf": [
             {
@@ -6041,6 +6084,9 @@
           },
           "type": "array"
         },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointSettings"
+        },
         "children": {
           "anyOf": [
             {
@@ -6898,15 +6944,23 @@
           "minimum": 0,
           "type": "integer"
         },
+        "id": {
+          "$ref": "#/$defs/LinkId"
+        },
         "url": {
           "type": "string"
         }
       },
       "required": [
+        "id",
         "url",
         "expires_at"
       ],
       "type": "object"
+    },
+    "LinkId": {
+      "format": "uuid",
+      "type": "string"
     },
     "LinkKind": {
       "enum": [
@@ -6915,6 +6969,38 @@
         "devtools"
       ],
       "type": "string"
+    },
+    "LiveLink": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_by": {
+          "$ref": "#/$defs/Principal"
+        },
+        "expires_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/LinkId"
+        },
+        "kind": {
+          "$ref": "#/$defs/LinkKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "created_by",
+        "created_at",
+        "expires_at"
+      ],
+      "type": "object"
     },
     "Manifest": {
       "additionalProperties": false,
@@ -7653,6 +7739,14 @@
         "truncated"
       ],
       "type": "object"
+    },
+    "PageCache": {
+      "enum": [
+        "auto",
+        "drop",
+        "keep"
+      ],
+      "type": "string"
     },
     "PageHeader": {
       "additionalProperties": false,
@@ -10812,6 +10906,9 @@
           },
           "type": "array"
         },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointSettings"
+        },
         "children": {
           "anyOf": [
             {
@@ -12467,6 +12564,9 @@
             "$ref": "#/$defs/CaBinding"
           },
           "type": "array"
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointSettings"
         },
         "children": {
           "anyOf": [

@@ -24,11 +24,13 @@ use crate::{
     output::{self, Output},
 };
 
-pub(crate) use crate::browser::driver::{Answer, fill, run as run_code};
+pub(crate) use crate::browser::driver::{Answer, ask, fill, run as run_code};
 
 // Where Chromium listens for the DevTools protocol, in the sandbox and by
 // default here too.
 const DEVTOOLS_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(9221);
+
+pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(5);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -68,6 +70,24 @@ pub(crate) enum Command {
 
         #[arg(help = "The name that --secret gave the secret")]
         secret: String,
+    },
+
+    #[command(
+        about = "Ask whoever has the browser's screen to do something, and wait until they click Done; fails if nobody does"
+    )]
+    Ask {
+        #[arg(help = "The browser; it wakes if it sleeps")]
+        target: Selector,
+
+        #[arg(help = "What they should do, in up to 500 characters")]
+        message: String,
+
+        #[arg(
+            long,
+            value_parser = parse::duration,
+            help = "How long to wait, up to 10m; 5m by default"
+        )]
+        timeout: Option<Duration>,
     },
 }
 
@@ -125,6 +145,23 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 format_args!("typed {secret} into {selector} on {}", answer.url),
             )?;
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Ask {
+            target,
+            message,
+            timeout,
+        } => {
+            let timeout = timeout.unwrap_or(ASK_TIMEOUT);
+            let done = ask(client, &target, message, timeout).await?;
+            output.line(
+                &json!({ "done": done }),
+                if done { "done" } else { "nobody clicked Done" },
+            )?;
+            Ok(if done {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
         }
     }
 }
