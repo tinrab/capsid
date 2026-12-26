@@ -3,7 +3,7 @@ use std::{
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capsid_core::{Category, OCTET_STREAM, io_category, len_u64, range, sync::lock};
@@ -49,7 +49,8 @@ use crate::{
     ssh,
 };
 
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
+// How long the last connection to a session may take to let go of it.
+const DETACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -314,20 +315,21 @@ impl Client {
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
         let deadline = match kind {
-            Upgrade::Exec => ATTACH_TIMEOUT,
+            Upgrade::Exec => CONTROL_TIMEOUT,
             Upgrade::Tcp { .. } => WAKE_TIMEOUT,
         };
         with_deadline(
             deadline,
             "attachment handshake (the command was not rerun)",
             async {
+                let started = Instant::now();
                 loop {
                     match self.attach_once(path, kind).await {
-                        // A disconnect can take a few scheduler ticks to release its
-                        // input lease. Only attachment is retried, never creation.
+                        // Only attachment is retried, never creation.
                         Err(error)
                             if matches!(kind, Upgrade::Exec)
-                                && error.category() == Category::Conflict =>
+                                && error.category() == Category::Conflict
+                                && started.elapsed() < DETACH_TIMEOUT =>
                         {
                             time::sleep(ATTACH_RETRY_DELAY).await;
                         }
