@@ -237,6 +237,35 @@ pub(crate) async fn ensure(client: &Client, name: &Selector) -> Result<()> {
     }
 }
 
+// Removes one version, whose files go too unless another version has them.
+pub(crate) async fn remove_version(client: &Client, dataset: &Selector, number: u32) -> Result<()> {
+    let request = RemoveRequest {
+        version: Some(number),
+    };
+    let _: Dataset = client
+        .post(&route::dataset_remove(dataset), &request)
+        .await?;
+    Ok(())
+}
+
+// Removes the versions before the newest `count`, except those that something
+// mounts, if the dataset is there at all.
+pub(crate) async fn keep_newest(client: &Client, dataset: &Selector, count: usize) -> Result<()> {
+    let found: Inspection = match client.get(&route::dataset(dataset)).await {
+        Err(error) if error.category() == Category::NotFound => return Ok(()),
+        found => found?,
+    };
+    for version in found.versions.iter().skip(count) {
+        match remove_version(client, dataset, version.number).await {
+            Err(error) if !matches!(error.category(), Category::Conflict | Category::NotFound) => {
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 // Publishes `manifest` as a new version once `send` sent each file the
 // controller lacks.
 pub(crate) async fn publish(

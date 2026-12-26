@@ -11,7 +11,7 @@ use capsid_protocol::ContentDigest;
 
 use crate::{
     dev::{Found, nix},
-    image::steps::{self, Chain, base_manifest, ready},
+    image::steps::{self, Chain, pulled, ready},
     output::Output,
 };
 
@@ -33,7 +33,7 @@ pub(crate) async fn build(
         Some(manifest) if manifest == lock.image.manifest => lock.image.reference.clone(),
         _ => pinned(&lock.image.reference, &lock.image.manifest),
     };
-    let manifest = base_manifest(client, &base, runtime, output).await?;
+    let manifest = pulled(client, &base, runtime, output).await?;
     if manifest != lock.image.manifest {
         return Err(Error::precondition_failed(format!(
             "{} is now {manifest}, not the {} that {LOCK} pins; run `capsid dev lock`",

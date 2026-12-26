@@ -129,6 +129,7 @@ HOST = [
     ),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("browser", "network", "test_browser.py", []),
+    ("blender", "network", "test_blender.py", []),
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),

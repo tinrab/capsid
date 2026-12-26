@@ -3,6 +3,7 @@ mod activity;
 mod address;
 mod api;
 mod batch;
+mod blender;
 mod browser;
 mod bucket;
 mod build;

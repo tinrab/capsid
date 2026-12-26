@@ -69,10 +69,16 @@ impl Batch<'_> {
                         .await?;
                     downloader.finish(self.output).await?;
                 }
-                return Ok(match inspection.progress {
-                    Progress::Succeeded if failed.is_empty() => ExitCode::SUCCESS,
-                    _ => ExitCode::FAILURE,
-                });
+
+                if inspection.progress != Progress::Succeeded || !failed.is_empty() {
+                    self.output.progress(format_args!(
+                        "`capsid job-group rm {group}` removes the jobs with their logs"
+                    ));
+                    return Ok(ExitCode::FAILURE);
+                }
+
+                self.remove(group).await?;
+                return Ok(ExitCode::SUCCESS);
             }
 
             tokio::select! {
@@ -90,6 +96,18 @@ impl Batch<'_> {
                 }
             }
         }
+    }
+
+    // Like a single run, whose sandbox is removed when it ends.
+    async fn remove(&self, group: &Selector) -> Result<()> {
+        let request = IdempotentRequest {
+            request_id: RequestId::new(),
+        };
+        let _: Inspection = self
+            .client
+            .post(&route::job_group_remove(group), &request)
+            .await?;
+        Ok(())
     }
 
     // Names the items too, so that they can be run again.

@@ -1,0 +1,198 @@
+---
+title: Build models with Blender
+description: Run a Blender script for a list of names in many sandboxes at once, and download a .glb file for each.
+---
+
+In this guide, a Python script builds a low-poly tree for each name in a list, and exports it as a `.glb` file for a game.
+The sandboxes build many at once, and the files arrive in a directory of your project.
+Then you render a picture of each.
+
+## Before you start
+
+- The `capsid` command, on the server where [Capsid is installed](/docs/installation) or [connected to it](/docs/guides/use-capsid-from-another-machine).
+- At least one worker with 4 GiB of memory and 10 GiB of disk free.
+
+You don't need Blender on any machine.
+Capsid pulls an image with Blender 5.3.1 the first time.
+
+## Write the script
+
+```sh
+mkdir -p game/tools
+cd game
+```
+
+This script builds one tree for each name it gets, and the name is the seed of its random numbers:
+
+```python title="tools/build.py"
+import argparse
+import os
+import random
+import sys
+
+import bpy
+
+
+def material(name, color):
+    made = bpy.data.materials.new(name)
+    made.use_nodes = True
+    made.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = color
+    return made
+
+
+def build(name):
+    # The name is the seed, so it gives the same tree everywhere.
+    pick = random.Random(name)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    height = pick.uniform(0.6, 1.4)
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=7, radius=0.12, depth=height, location=(0, 0, height / 2)
+    )
+    bpy.context.object.data.materials.append(material("bark", (0.2, 0.1, 0.05, 1)))
+    leaves = material("leaves", (pick.uniform(0.02, 0.4), 0.35, 0.05, 1))
+    layers = pick.randint(2, 4)
+    for layer in range(layers):
+        bpy.ops.mesh.primitive_cone_add(
+            vertices=8,
+            radius1=0.8 - 0.15 * layer,
+            depth=0.9,
+            location=(0, 0, height + 0.45 * layer),
+            rotation=(0, 0, pick.uniform(0, 1)),
+        )
+        bpy.context.object.data.materials.append(leaves)
+
+
+arguments = argparse.ArgumentParser()
+arguments.add_argument("--out", required=True)
+arguments.add_argument("names", nargs="+")
+options = arguments.parse_args(sys.argv[sys.argv.index("--") + 1 :])
+os.makedirs(options.out, exist_ok=True)
+for name in options.names:
+    if not name.startswith("tree_"):
+        raise SystemExit(f"{name} is no tree")
+    build(name)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(options.out, f"{name}.glb"))
+```
+
+Blender ignores what follows a `--`, so a script reads its own arguments from there.
+Your own script needs no change if it works with `blender -b --python` and relative paths.
+
+## Build one model
+
+```sh
+capsid blender run --out assets/models \
+  -- --python tools/build.py -- --out assets/models tree_01
+ls assets/models
+```
+
+```txt
+tree_01.glb
+```
+
+Capsid uploads the current directory without what `.gitignore` names, runs the command in a sandbox with that copy, and shows what Blender prints.
+What the script writes to `assets/models` comes back, and the rest is lost.
+The first run takes several minutes, because it downloads the image.
+
+## Build all of them
+
+```sh
+seq -f 'tree_%02g' 1 200 > names.txt
+capsid blender run --only tools --each-line names.txt --batch 20 --out assets/models \
+  -- --python tools/build.py -- --out assets/models {}
+```
+
+- `--each-line` takes the names from a file, or from standard input with `-`.
+- `--batch 20` gives each sandbox 20 of them, and `{}` stands for those 20.
+  Starting Blender takes longer than building a small model, so batches save time.
+- `--only tools` uploads that directory and nothing else.
+
+Ten sandboxes do the work, as many at once as the workers have room for:
+
+```txt
+10 jobs in group blender-99e1ca9e, up to 10 at once
+blender-99e1ca9e: 6 queued, 4 running, 0 done, 0 failed
+blender-99e1ca9e: 0 queued, 0 running, 10 done, 0 failed
+200 files from 10 runs in /srv/game/assets/models
+```
+
+A sandbox has 1 CPU and 2 GiB of memory.
+Change that with `--cpus` and `--memory-mib` if your models need more.
+
+## Find out what failed
+
+If a script raises an error, its sandbox fails and the others continue.
+The command then exits with status 1, and names the failed job with its lines:
+
+```txt
+blender-5c0d6a1f-3 failed: capsid logs 7be1f0c2-6d0f-4a57-9a53-0f3b8a6f1a4e
+  it had tree_61, tree_62, rock_01
+`capsid job-group rm blender-5c0d6a1f` removes the jobs with their logs
+```
+
+A failed job brings no files back, not even those it finished.
+Correct the list or the script, and run the command again with those names:
+
+```sh
+printf '%s\n' tree_61 tree_62 | capsid blender run --only tools --each-line - \
+  --out assets/models -- --python tools/build.py -- --out assets/models {}
+```
+
+## Look at them
+
+This script renders a picture of each `.glb` file with Cycles:
+
+```python title="tools/render.py"
+import argparse
+import math
+import os
+import sys
+
+import bpy
+
+arguments = argparse.ArgumentParser()
+arguments.add_argument("--out", required=True)
+arguments.add_argument("--samples", type=int, default=32)
+arguments.add_argument("files", nargs="+")
+options = arguments.parse_args(sys.argv[sys.argv.index("--") + 1 :])
+for file in options.files:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=os.path.abspath(file))
+    bpy.ops.object.light_add(type="SUN", rotation=(0.7, 0.2, 0.5))
+    bpy.context.object.data.energy = 4
+    bpy.ops.object.camera_add(location=(0, -7, 2.4), rotation=(math.radians(80), 0, 0))
+    scene = bpy.context.scene
+    scene.camera = bpy.context.object
+    scene.world = bpy.data.worlds.new("sky")
+    scene.world.color = (0.5, 0.7, 1.0)
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = options.samples
+    scene.render.resolution_x = scene.render.resolution_y = 256
+    stem = os.path.splitext(os.path.basename(file))[0]
+    scene.render.filepath = os.path.abspath(os.path.join(options.out, f"{stem}.png"))
+    bpy.ops.render.render(write_still=True)
+```
+
+```sh
+capsid blender run --each 'assets/models/*.glb' --batch 20 --out pictures \
+  -- --python tools/render.py -- --out pictures {}
+```
+
+`--each` takes the files that a pattern matches instead of lines, and `{}` stands for their paths.
+The pattern matches only what is uploaded, so if `.gitignore` names `assets/`, put `!assets/` in a file named `.ignore`.
+
+## Clean up
+
+```sh
+capsid dataset rm blender-src --yes
+capsid dataset rm blender-out --yes
+```
+
+This removes the uploads.
+Your files stay.
+If jobs failed, `capsid job-group rm GROUP` removes them with their logs.
+
+## Next
+
+- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): `.blend` files, animations, and GPUs
+- [Blender](/docs/reference/blender): the image, the files, and other versions of Blender
+- [Add workers](/docs/guides/add-workers): more models at once

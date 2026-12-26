@@ -3,7 +3,7 @@ pub(crate) mod steps;
 use std::{fmt, io::Write, path::PathBuf, process::ExitCode, str::FromStr, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::Category;
+use capsid_core::{Category, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     IMAGE_ALIAS, RegistryReference, RequestId, Runtime, Selector,
@@ -24,7 +24,8 @@ use crate::{
     wait,
 };
 
-pub(crate) const PULL_TIMEOUT: Duration = Duration::from_secs(420);
+// The daemon itself ends a pull that is too slow for its size.
+pub(crate) const PULL_TIMEOUT: Duration = Duration::from_hours(1);
 
 pub(crate) const PREPARATION_TIMEOUT: Duration = Duration::from_secs(240);
 
@@ -305,7 +306,7 @@ pub(crate) async fn fetch(
         timeout,
         async || {
             let operation: PullOperation = observed.next().await?;
-            let stage = pull_stage(&operation.state);
+            let stage = pull_stage(&operation);
             if stage != previous {
                 output.progress(format_args!("pull {}: {stage}", request.request_id));
                 previous = stage;
@@ -341,14 +342,22 @@ pub(crate) async fn fetch(
     Ok(operation)
 }
 
-fn pull_stage(state: &pull::State) -> String {
-    match state {
+fn pull_stage(operation: &PullOperation) -> String {
+    match &operation.state {
         pull::State::Queued {
             reason: Some(reason),
         } => format!("queued: {reason}"),
         pull::State::Queued { reason: None } => "queued".into(),
         pull::State::Resolving => "resolving".into(),
-        pull::State::Transferring => "transferring".into(),
+        pull::State::Transferring => {
+            let bytes: u64 = operation
+                .selection
+                .iter()
+                .flat_map(|selection| &selection.objects)
+                .map(|object| object.bytes)
+                .sum();
+            format!("transferring {} MiB", bytes.div_ceil(MIB))
+        }
         pull::State::Preparing => "preparing".into(),
         pull::State::Ready => "ready".into(),
         pull::State::Failed { .. } => "failed".into(),

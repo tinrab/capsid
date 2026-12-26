@@ -248,7 +248,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   `capsid checkpoint fork --gradually`, in `gradual.rs`, asks for each fork alone and repeats those that found no room, which keeps their place in the queue; the SDKs do the same.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
   `tree/` uploads a directory of this machine as a version of a dataset, and `batch/` runs a command on such a snapshot, once or in a job group with one job for each batch of files or lines, and downloads what the jobs wrote.
-  `capsid dev run` is both with the environment's image.
+  `capsid dev run` is both with the environment's image, and `capsid blender run`, in `blender.rs`, with a public image of Blender that it names by digest.
   `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, `client.mjs`, which `exec` runs as root to pass on code, to type secrets into pages of their host, and to ask a person on the screen, `relay.mjs`, which gives the DevTools protocol one address for links, and `start`, which keeps them all running and records the screen.
   The TypeScript SDK makes the same launch itself, so the two change together.
   `capsid mcp`, in `mcp/`, serves sandboxes, browsers, screens, files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
@@ -258,7 +258,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Other directories
 
 - `guest/`: guest-side scripts and probes that the fixtures install.
-- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, and a provider with customers.
+- `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, Blender scripts, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.

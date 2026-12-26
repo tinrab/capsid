@@ -71,7 +71,9 @@ Inside a longer argument, such as `out/{stem}.png`, there is room for one item, 
   With more items than that, the error says which `--batch` fits.
 - A job's command has at most 128 arguments, its items included.
 - With `--each` or `--each-line`, the command has to hold `{}`, `{stem}`, or `{index}`.
-- If a job fails, the command names its items, and the other jobs go on.
+- If a job fails, the command names its items, and the other jobs continue.
+- If every job succeeds, the command removes the group with the jobs and their logs.
+  Otherwise the group stays until `capsid job-group rm GROUP`, so that you can read the logs.
 - `--each` matches files of the snapshot, so a file that the snapshot leaves out gets no job.
   `*` doesn't match a `/`, and a glob that matches no file is an error.
 - The jobs of a fan-out can be [preempted](/docs/concepts/jobs), and a single run is urgent, so it starts before them.

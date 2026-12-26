@@ -56,6 +56,13 @@ pub(crate) const GROUPS: &[Group] = &[
         commands: &["browser"],
     },
     Group {
+        file: "blender",
+        title: "Blender",
+        description: "The command that runs Blender in sandboxes.",
+        intro: "Use this command to build models and render with Blender, on one file or on many at once.\n[Blender](/docs/reference/blender) has the rules for its files, its image, and GPUs.",
+        commands: &["blender"],
+    },
+    Group {
         file: "images",
         title: "Images",
         description: "Commands that pull, build, commit, import, and remove images, and logins at registries.",

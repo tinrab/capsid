@@ -12,7 +12,7 @@ use capsid_model::{
     InstanceId, Selector,
     access::Principal,
     api::route,
-    dataset::{Dataset, Entry, Inspection, RemoveRequest, Version},
+    dataset::{Entry, Inspection, Version},
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
@@ -181,13 +181,7 @@ impl<'a> Downloader<'a> {
         }
 
         for version in &self.versions {
-            let request = RemoveRequest {
-                version: Some(*version),
-            };
-            let removed: capsid_client::Result<Dataset> = self
-                .client
-                .post(&route::dataset_remove(self.outputs), &request)
-                .await;
+            let removed = dataset::remove_version(self.client, self.outputs, *version).await;
             if let Err(error) = removed {
                 output.progress(format_args!(
                     "{}:{version} stays, although its files are here: {}",

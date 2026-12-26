@@ -1,0 +1,75 @@
+---
+title: Blender
+description: What capsid blender run uploads and downloads, which Blender it starts and with which options, and how it uses GPUs.
+---
+
+`capsid blender run` starts Blender without a window in a sandbox, with the files of the current directory.
+[Build models with Blender](/docs/guides/build-models-with-blender) and [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster) use it step by step.
+
+```sh
+capsid blender run -- --version
+capsid blender run --out renders -- scene.blend -o renders/frame_#### -f 1
+capsid blender run --only tools --each-line names.txt --batch 40 --out models \
+  -- --python tools/build.py -- --out models {}
+```
+
+What follows the first `--` goes to `blender -b`.
+[The command's page](/docs/reference/cli/blender#capsid-blender-run) lists the options.
+
+## The image
+
+Without `--image`, the sandbox has Blender 5.3.1 from `docker.io/blendergrid/blender`, which is Debian with the official archive.
+The publisher of that image isn't part of Capsid.
+Capsid names it by its digest, so it stays the same until you upgrade Capsid.
+The first run downloads 617 MiB, and later runs start from what is on the hosts.
+
+Another image works if its entrypoint is Blender.
+If it starts something else, name Blender's path with `--program`:
+
+```sh
+capsid blender run --image studio-blender --program /opt/blender/blender -- --version
+```
+
+For add-ons and Python packages, [build an image](/docs/guides/build-an-image-from-a-dockerfile) that starts with `FROM docker.io/blendergrid/blender:5.3.1`.
+
+## Files
+
+Blender runs in `/work`, which has a copy of the current directory, so relative paths are the same as on your machine.
+The copy leaves out what [snapshots](/docs/reference/dev-file#snapshots) leave out: `.git`, and what `.gitignore` files name.
+
+| Option        | Meaning                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `--only PATH` | Uploads only this file or directory, at the same place in the tree. Repeat it for several |
+| `--out PATH`  | The directory whose files come back. It's empty when a run starts                         |
+
+**Rules**
+
+- The rules of [`capsid dev run`](/docs/reference/dev-commands#capsid-dev-run) for `--out`, `--each`, `--each-line`, `--count`, `--batch`, `--concurrency`, `--retries`, and `--attach` apply here too.
+- A path that a `.gitignore` file names isn't uploaded, even with `--only`.
+  A line such as `!models/` in a file named `.ignore` brings it back.
+- What Blender writes outside `--out` is lost when the run ends.
+- Uploads go to the project's [dataset](/docs/concepts/datasets) `blender-src`, of which about the newest 50 versions stay.
+  Results pass through `blender-out`.
+
+## Options that Capsid adds
+
+| Option                 | Why                                                                          |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `-b`                   | Blender runs without a window                                                |
+| `--python-exit-code 1` | A Python script that fails makes the run fail. Your own value replaces the 1 |
+| `--offline-mode`       | Blender doesn't try to reach the internet. Not with `--egress public`        |
+
+A run has 1 CPU, 2 GiB of memory, and 2 GiB of disk space unless you ask for more, and no network.
+
+## GPUs
+
+`--gpu any` gives each run a GPU of a [worker that has one](/docs/guides/use-gpus), and runs it under gVisor.
+Cycles still renders on the CPU until you select a device.
+
+- For a `.blend` file, end the command with `-- --cycles-device OPTIX`, or `CUDA`.
+- In a script, set `compute_device_type` of the Cycles add-on and `scene.cycles.device`.
+
+**Rules**
+
+- OptiX and its denoiser work, and so does CUDA.
+- EEVEE and Workbench render on the CPU, also in a sandbox with a GPU.
