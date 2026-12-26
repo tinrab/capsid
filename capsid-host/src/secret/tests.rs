@@ -1,11 +1,13 @@
 use std::{
     collections::HashSet,
     fs, io,
+    ops::Range,
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
 use capsid_core::testing;
+use tempfile::TempDir;
 
 use super::*;
 
@@ -29,7 +31,7 @@ fn key() -> Result<SealingKey> {
     SealingKey::from_bytes(&[7; 32])
 }
 
-fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
+fn key_file() -> Result<(TempDir, PathBuf)> {
     let directory = tempfile::Builder::new()
         .prefix("capsid-secret-test-")
         .tempdir()?;
@@ -187,10 +189,11 @@ fn scratch_file(path: &Path) -> io::Result<File> {
 }
 
 // Seals `source` into a file of its own and returns the file's path.
-fn sealed_copy(source: &File) -> Result<(tempfile::TempDir, PathBuf)> {
+fn sealed_copy(source: &File, earlier: Option<Earlier<'_>>) -> Result<(TempDir, PathBuf)> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("sealed");
-    seal_file(&key()?, file_binding(), source, &scratch_file(&path)?)?;
+    let target = scratch_file(&path)?;
+    seal_file(&key()?, file_binding(), source, &target, earlier)?;
     Ok((directory, path))
 }
 
@@ -198,7 +201,7 @@ fn open_sealed(path: &Path, binding: FileBinding) -> Result<SealedFile> {
     SealedFile::open(&key()?, binding, File::open(path)?)
 }
 
-fn open_copy(path: &Path) -> Result<(tempfile::TempDir, File)> {
+fn open_copy(path: &Path) -> Result<(TempDir, File)> {
     let directory = tempfile::tempdir()?;
     let target = scratch_file(&directory.path().join("opened"))?;
     open_file(&key()?, file_binding(), File::open(path)?, &target)?;
@@ -207,7 +210,7 @@ fn open_copy(path: &Path) -> Result<(tempfile::TempDir, File)> {
 
 // A file with data at both ends of a hole of `length` bytes, as a memory
 // file is.
-fn sparse_file(length: u64) -> Result<(tempfile::TempDir, File)> {
+fn sparse_file(length: u64) -> Result<(TempDir, File)> {
     let directory = tempfile::tempdir()?;
     let file = scratch_file(&directory.path().join("memory"))?;
     file.write_all_at(b"first page", 0)?;
@@ -219,7 +222,7 @@ fn sparse_file(length: u64) -> Result<(tempfile::TempDir, File)> {
 #[test]
 fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
     let (_source_directory, source) = sparse_file(1 << 26)?;
-    let (_sealed_directory, path) = sealed_copy(&source)?;
+    let (_sealed_directory, path) = sealed_copy(&source, None)?;
     let sealed = fs::metadata(&path)?;
     assert_eq!(sealed.len(), sealed_length(1 << 26));
     assert!(sealed.blocks() * 512 < 1 << 20);
@@ -242,7 +245,7 @@ fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
 }
 
 // A copy of the sealed file at `path` with `change` applied to its bytes.
-fn changed(path: &Path, change: impl FnOnce(&mut Vec<u8>)) -> Result<(tempfile::TempDir, PathBuf)> {
+fn changed(path: &Path, change: impl FnOnce(&mut Vec<u8>)) -> Result<(TempDir, PathBuf)> {
     let mut bytes = fs::read(path)?;
     change(&mut bytes);
     let directory = tempfile::tempdir()?;
@@ -252,41 +255,68 @@ fn changed(path: &Path, change: impl FnOnce(&mut Vec<u8>)) -> Result<(tempfile::
 }
 
 #[test]
-fn test_a_sealed_file_refuses_swapped_edited_zeroed_or_cut_off_pieces() -> testing::Result {
+fn test_a_sealed_file_refuses_swapped_edited_zeroed_cut_off_or_earlier_pieces() -> testing::Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("data");
-    let data: Vec<u8> = (1..=250_u8).cycle().take(200_000).collect();
+    let mut data = random_bytes(200_000)?;
     fs::write(&path, &data)?;
-    let (_sealed_directory, sealed) = sealed_copy(&File::open(&path)?)?;
+    let (_earlier_directory, earlier) = sealed_copy(&File::open(&path)?, None)?;
+    let earlier_file = File::open(&earlier)?;
+    let header = SealedHeader::open(&key()?, file_binding(), &earlier_file)?;
+    let slot = |index: usize| -> testing::Result<Range<usize>> {
+        let (start, length) = open_sealed(&earlier, file_binding())?
+            .piece_span(index.try_into()?)
+            .ok_or("no such piece")?;
+        let start = usize::try_from(start)?;
+        Ok(start..start + usize::try_from(length)?)
+    };
+    let (first, second) = (slot(0)?, slot(1)?);
+
+    // The second piece changes, and the third becomes zeros.
+    data[70_000] ^= 1;
+    data[131_072..196_608].fill(0);
+    fs::write(&path, &data)?;
+    let (_sealed_directory, sealed) = sealed_copy(
+        &File::open(&path)?,
+        Some(Earlier {
+            header: &header,
+            file: &earlier_file,
+        }),
+    )?;
     let (_opened_directory, opened) = open_copy(&sealed)?;
     let mut read = vec![0; data.len()];
     opened.read_exact_at(&mut read, 0)?;
     assert_eq!(read, data);
 
-    let length = fs::metadata(&sealed)?.len();
-    let slot = usize::try_from(PIECE_BYTES)? + ENVELOPE_OVERHEAD;
-    let first = usize::try_from(length)? - 3 * slot - (200_000 - 3 * 65_536) - ENVELOPE_OVERHEAD;
+    let earlier = fs::read(&earlier)?;
+    let digest = sealed_digest(&File::open(&sealed)?)?;
     let refused = |change: &dyn Fn(&mut Vec<u8>)| -> testing::Result<bool> {
         let (_directory, path) = changed(&sealed, change)?;
-        let Ok(file) = open_sealed(&path, file_binding()) else {
-            return Ok(true);
-        };
-        Ok((0..file.pieces()).any(|index| file.piece(index).is_err()))
+        let intact = verify_sealed(&File::open(&path)?, &digest).is_ok_and(|matches| matches);
+        let opens = open_sealed(&path, file_binding())
+            .is_ok_and(|file| (0..file.pieces()).all(|index| file.piece(index).is_ok()));
+        assert_eq!(intact, opens);
+        Ok(!opens)
     };
 
     assert!(!refused(&|_| ())?);
     assert!(refused(&|bytes| {
-        let (left, right) = bytes[first..].split_at_mut(slot);
-        left.swap_with_slice(&mut right[..slot]);
+        let (left, right) = bytes[first.start..].split_at_mut(first.len());
+        left.swap_with_slice(&mut right[..first.len()]);
     })?);
-    assert!(refused(&|bytes| bytes[first + slot + 100] ^= 1)?);
-    assert!(refused(
-        &|bytes| bytes[first + slot..first + 2 * slot].fill(0)
-    )?);
+    assert!(refused(&|bytes| bytes[second.start + 100] ^= 1)?);
+    assert!(refused(&|bytes| bytes[second.clone()].fill(0))?);
+    assert!(refused(&|bytes| {
+        bytes[second.clone()].copy_from_slice(&earlier[second.clone()]);
+    })?);
+    // With its entry in the table, too.
+    assert!(refused(&|bytes| {
+        bytes[116..second.end].copy_from_slice(&earlier[116..second.end]);
+    })?);
     assert!(refused(&|bytes| bytes.truncate(bytes.len() - 1))?);
-    assert!(refused(&|bytes| bytes[20] ^= 1)?);
-    assert!(refused(&|bytes| bytes[15] ^= 1)?);
-    assert!(refused(&|bytes| bytes[0] ^= 1)?);
+    for offset in [0, 15, 20, 120] {
+        assert!(refused(&|bytes| bytes[offset] ^= 1)?);
+    }
 
     for binding in [
         FileBinding {
@@ -307,6 +337,7 @@ fn test_a_sealed_file_refuses_swapped_edited_zeroed_or_cut_off_pieces() -> testi
         file_binding(),
         &File::open(&path)?,
         &scratch_file(&other)?,
+        None,
     )?;
     assert!(open_sealed(&other, file_binding()).is_err());
     Ok(())

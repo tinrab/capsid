@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::task;
 
 use crate::{
-    extent::{Part, advance},
+    extent::{Extent, Part},
     files::verify_artifact,
+    folder::Contents,
 };
 
 named_enum! {
@@ -48,10 +49,16 @@ pub struct Staging {
     directory: PathBuf,
 
     files: Vec<(String, Artifact)>,
+
+    contents: Contents,
 }
 
 impl Staging {
-    pub fn create(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub fn create(
+        directory: PathBuf,
+        files: Vec<(String, Artifact)>,
+        contents: Contents,
+    ) -> Result<Self> {
         if let Some(parent) = directory.parent() {
             files::private_directory(parent)?;
         }
@@ -66,17 +73,29 @@ impl Staging {
                 .open(directory.join(name))?;
             file.set_len(artifact.size_bytes)?;
         }
-        Ok(Self { directory, files })
+        Ok(Self {
+            directory,
+            files,
+            contents,
+        })
     }
 
     // Continues a transfer whose steps arrive as separate requests.
-    pub(crate) fn open(directory: PathBuf, files: Vec<(String, Artifact)>) -> Result<Self> {
+    pub(crate) fn open(
+        directory: PathBuf,
+        files: Vec<(String, Artifact)>,
+        contents: Contents,
+    ) -> Result<Self> {
         if !directory.is_dir() {
             return Err(Error::conflict(
                 "transfer staging is missing; begin the transfer again",
             ));
         }
-        Ok(Self { directory, files })
+        Ok(Self {
+            directory,
+            files,
+            contents,
+        })
     }
 
     pub fn directory(&self) -> &Path {
@@ -95,21 +114,21 @@ impl Staging {
             .find(|(file, _)| file == name)
             .map(|(_, artifact)| artifact.size_bytes)
             .ok_or_else(|| Error::invalid("transfer names a file outside its manifest"))?;
-        let (next, data) = advance(offset, size, reply)?;
-        if let Some(data) = data {
-            OpenOptions::new()
-                .write(true)
-                .open(self.directory.join(name))?
-                .write_all_at(data, offset)?;
+        let extent = Extent::parse(offset, size, reply)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .open(self.directory.join(name))?;
+        for (offset, data) in extent.data {
+            file.write_all_at(data, offset)?;
         }
-        Ok(next)
+        Ok(extent.next)
     }
 
     pub fn publish(self, target: &Path, extras: &[(&str, &[u8])]) -> Result<()> {
         for (name, artifact) in &self.files {
             let path = self.directory.join(name);
             OpenOptions::new().write(true).open(&path)?.sync_all()?;
-            verify_artifact(artifact, &path)?;
+            verify_artifact(artifact, &path, self.contents)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
         }
 

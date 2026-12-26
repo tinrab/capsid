@@ -1,3 +1,4 @@
+mod baseline;
 mod capture;
 mod conversion;
 mod gate;
@@ -12,6 +13,7 @@ pub mod transfer;
 #[cfg(test)]
 mod fixtures;
 
+pub use baseline::Baseline;
 pub use capture::{
     Staged, await_guest, cancel_capture, confirm_quiesced, discard, guest, pause_and_snapshot,
     release, reserve, stage,

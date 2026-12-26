@@ -2,13 +2,14 @@ use std::{
     fs,
     ops::ControlFlow,
     path::Path,
+    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, keys};
 use capsid_checkpoint::{
-    self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
+    self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
     ledger::Reservation,
 };
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, thread::JoinExt as _};
@@ -112,7 +113,7 @@ struct Faulted {
 struct Sealing {
     intent: CaptureIntent,
 
-    thread: JoinHandle<Result<()>>,
+    thread: JoinHandle<Result<Baseline>>,
 }
 
 pub(crate) struct Monitor<'a, 'b> {
@@ -599,7 +600,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Continue(()));
         }
 
-        if let Err(error) = staged.seal(state, config, &intent, &reserved) {
+        let baseline = self.attempt.baseline.as_deref();
+        if let Err(error) = staged.seal(state, config, &intent, &reserved, baseline) {
             self.capture_failed(&intent, error)?;
             return Ok(ControlFlow::Continue(()));
         }
@@ -621,17 +623,24 @@ impl<'a, 'b> Monitor<'a, 'b> {
         reserved: Reservation,
     ) -> Result<Sealing> {
         let (state, config) = (self.attempt.state.clone(), self.attempt.config.clone());
+        let baseline = self.attempt.baseline.clone();
         let accepted = intent.clone();
         let thread = thread::Builder::new()
             .name("sealing".into())
-            .spawn(move || staged.seal(&state, &config, &accepted, &reserved))?;
+            .spawn(move || {
+                staged.seal(&state, &config, &accepted, &reserved, baseline.as_deref())
+            })?;
         Ok(Sealing { intent, thread })
     }
 
-    fn sealed(&self, sealing: Sealing) -> Result<()> {
+    fn sealed(&mut self, sealing: Sealing) -> Result<()> {
         let intent = sealing.intent;
-        let Err(error) = sealing.thread.join_named("sealing")? else {
-            return self.captured(&intent);
+        let error = match sealing.thread.join_named("sealing")? {
+            Ok(baseline) => {
+                self.attempt.baseline = Some(Arc::new(baseline));
+                return self.captured(&intent);
+            }
+            Err(error) => error,
         };
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;

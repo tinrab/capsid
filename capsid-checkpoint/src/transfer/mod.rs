@@ -11,7 +11,8 @@ use capsid_model::{
     versions,
 };
 use capsid_transfer::{
-    Part, Retention, StagingPurpose, Step, read_extent, read_manifest, staging_path, sweep_fetched,
+    Contents, Part, Retention, StagingPurpose, Step, read_extent, read_manifest, staging_path,
+    sweep_fetched,
 };
 use tokio::task;
 
@@ -29,6 +30,8 @@ const MAX_MANIFEST_BYTES: u64 = MIB;
 struct Transferred(Manifest);
 
 impl capsid_transfer::Manifest for Transferred {
+    const CONTENTS: Contents = Contents::Sealed;
+
     fn files(&self) -> Vec<(String, Artifact)> {
         files(&self.0)
             .into_iter()

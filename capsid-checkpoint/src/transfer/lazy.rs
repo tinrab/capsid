@@ -18,7 +18,7 @@ use capsid_host::{
 };
 use capsid_model::CheckpointId;
 use capsid_runtime::firecracker::SNAPSHOT_MEMORY;
-use capsid_transfer::{Part, Staging, StagingPurpose, staging_path};
+use capsid_transfer::{Contents, Part, Staging, StagingPurpose, staging_path};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
@@ -126,6 +126,7 @@ where
         Staging::create(
             scratch.path().to_owned(),
             capsid_transfer::Manifest::files(&manifest),
+            Contents::Sealed,
         )
     })?;
     // Everything but the memory arrives whole before the restore starts.

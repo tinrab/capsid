@@ -1,18 +1,22 @@
 use std::{
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
+    path::Path,
 };
 
 use capsid_core::{len_u64, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, secret::SealingKey};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, ProjectId, RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest, SealedFiles},
     versions,
 };
 use capsid_protocol::ContentDigest;
+use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
 use capsid_store::testing::spec;
-use capsid_transfer::{EXTENT_BYTES, MANIFEST};
+use capsid_transfer::{EXTENT_BYTES, MANIFEST, inspect_sealed};
+
+use crate::keys;
 
 pub(crate) fn artifact(bytes: &[u8]) -> Artifact {
     Artifact {
@@ -26,6 +30,21 @@ pub(crate) fn sealed_memory(manifest: &mut Manifest) -> Result<&mut Artifact> {
     Ok(&mut sealed.memory)
 }
 
+// Seals the plain file `name` of a checkpoint's folder in its place.
+pub(crate) fn seal_captured(id: CheckpointId, folder: &Path, name: &str) -> Result<Artifact> {
+    let (plain, sealed) = (folder.join("plain"), folder.join(name));
+    fs::rename(&sealed, &plain)?;
+    keys::seal(
+        &SealingKey::from_bytes(&[5; 32])?,
+        keys::binding(id, name)?,
+        &plain,
+        &sealed,
+        None,
+    )?;
+    fs::remove_file(plain)?;
+    Ok(inspect_sealed(&sealed)?)
+}
+
 // Writes a captured checkpoint whose memory file is mostly a hole.
 pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
     let id = CheckpointId::new();
@@ -37,6 +56,9 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
     memory.set_len(6 * len_u64(EXTENT_BYTES))?;
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
+    let memory = seal_captured(id, &folder, SNAPSHOT_MEMORY)?;
+    let machine_state = seal_captured(id, &folder, SNAPSHOT_MACHINE)?;
+    let private_disk = seal_captured(id, &folder, PRIVATE_DISK)?;
     let manifest = Manifest {
         mode: RuntimeMode::Confined,
         version: versions::CHECKPOINT,
@@ -55,9 +77,9 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         runtime: artifact(b"runtime"),
         application: artifact(b"application"),
         sealed: Some(SealedFiles {
-            memory: artifact(&fs::read(folder.join("memory"))?),
-            machine_state: artifact(b"vcpu state"),
-            private_disk: artifact(b"filesystem"),
+            memory,
+            machine_state,
+            private_disk,
             volumes: Vec::new(),
         }),
         left_volumes: Vec::new(),

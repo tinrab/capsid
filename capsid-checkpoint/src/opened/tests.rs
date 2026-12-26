@@ -122,6 +122,7 @@ fn test_a_copy_is_opened_once_from_the_sealed_files() -> Result {
             keys::binding(manifest.id, name)?,
             &plain.join(name),
             &sealed.join(name),
+            None,
         )?;
     }
 

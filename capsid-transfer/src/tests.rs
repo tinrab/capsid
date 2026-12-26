@@ -8,7 +8,7 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_model::checkpoint::Artifact;
 use capsid_protocol::ContentDigest;
 
-use crate::{EXTENT_BYTES, read_extent, staging::Staging};
+use crate::{Contents, EXTENT_BYTES, read_extent, staging::Staging};
 
 fn sparse(path: &Path, size: u64, writes: &[(u64, &[u8])]) -> Result<Artifact> {
     let mut file = File::create(path)?;
@@ -50,7 +50,7 @@ fn test_sparse_files_travel_as_their_data_and_publish_once_verified() -> Result 
         ("tail".to_owned(), tail.clone()),
         ("empty".to_owned(), empty.clone()),
     ];
-    let staging = Staging::create(target.path().join("files/.stage"), files)?;
+    let staging = Staging::create(target.path().join("files/.stage"), files, Contents::Plain)?;
     copy(&source.path().join("memory"), &staging, "memory", size)?;
     copy(&source.path().join("tail"), &staging, "tail", size)?;
     copy(&source.path().join("empty"), &staging, "empty", size)?;
@@ -78,6 +78,7 @@ fn test_a_file_that_differs_from_its_manifest_is_never_published() -> Result {
     let staging = Staging::create(
         target.path().join("files/.stage"),
         vec![("disk".to_owned(), claimed)],
+        Contents::Plain,
     )?;
     copy(&source.path().join("disk"), &staging, "disk", 4096)?;
     let published = target.path().join("done");

@@ -33,6 +33,7 @@ use capsid_runtime::{
 use capsid_transfer::{MANIFEST, modified};
 
 use crate::{
+    baseline::Baseline,
     capture,
     conversion::to_u64,
     gate::Gate,
@@ -97,7 +98,13 @@ pub enum Memory {
     Served(Pieces),
 }
 
-pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result<Memory> {
+// Puts what the restore needs into the VM root, and returns the baseline of the
+// sandbox's next checkpoint with where its memory comes from.
+pub fn prepare(
+    root: &StateRoot,
+    config: &SupervisorConfig,
+    vm: &Path,
+) -> Result<(Memory, Option<Baseline>)> {
     let restore = config
         .restore
         .as_ref()
@@ -196,13 +203,14 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         fs::remove_file(&opened).ignore_not_found()?;
     }
 
+    let baseline = Baseline::open(&directory, &manifest, &key)?;
     drop(lock);
     capsid_host::rename_durable(
         &vm.join(RESTORE_PRIVATE),
         &root.instance(config.instance).private_disk(),
     )?;
     handed::forget(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    Ok(memory)
+    Ok((memory, baseline))
 }
 
 // Whether the restore fills all volumes of the checkpoint or none. A fork has no

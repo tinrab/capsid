@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs, iter,
     path::{Path, PathBuf},
     time::Duration,
@@ -35,9 +36,10 @@ use capsid_runtime::{
     },
     label, was_cut,
 };
-use capsid_transfer::{MANIFEST, inspect_artifact, modified, open_file};
+use capsid_transfer::{MANIFEST, inspect_sealed, modified, open_file};
 
 use crate::{
+    baseline::{Baseline, BaselineFile},
     gate::Gate,
     keys,
     ledger::{self, Reservation},
@@ -211,14 +213,15 @@ pub fn stage(
 
 impl Staged {
     // Makes the checkpoint of what was captured, sealed under the key the worker
-    // handed over.
+    // handed over, and returns it as the baseline of the next one.
     pub fn seal(
         self,
         root: &StateRoot,
         config: &SupervisorConfig,
         intent: &CaptureIntent,
         _reserved: &Reservation,
-    ) -> Result<()> {
+        baseline: Option<&Baseline>,
+    ) -> Result<Baseline> {
         let Self {
             key,
             manifest,
@@ -227,16 +230,23 @@ impl Staged {
             files,
         } = self;
         let destination = root.checkpoint(intent.id);
-        for (source, name) in &files {
-            keys::seal(
+        let mut headers = BTreeMap::new();
+        for (source, name) in files {
+            let earlier = match baseline {
+                Some(baseline) => baseline.file(root, &name)?,
+                None => None,
+            };
+            let header = keys::seal(
                 &key,
-                keys::binding(intent.id, name)?,
-                source,
-                &destination.join(name),
+                keys::binding(intent.id, &name)?,
+                &source,
+                &destination.join(&name),
+                earlier.as_ref().map(BaselineFile::earlier),
             )?;
+            headers.insert(name, header);
         }
 
-        let sealed = |name: &str| inspect_artifact(&destination.join(name));
+        let sealed = |name: &str| inspect_sealed(&destination.join(name));
         let manifest = Manifest {
             sealed: Some(SealedFiles {
                 memory: sealed(SNAPSHOT_MEMORY)?,
@@ -253,7 +263,8 @@ impl Staged {
         capsid_host::sync_directory(root.checkpoints())?;
         fs::remove_dir_all(&stage)?;
         drop(lent);
-        handed::forget(root, config.attempt, Sealed::Checkpoint(intent.id))
+        handed::forget(root, config.attempt, Sealed::Checkpoint(intent.id))?;
+        Ok(Baseline::new(intent.id, headers))
     }
 }
 

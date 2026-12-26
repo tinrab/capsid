@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
+    fs,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -12,7 +12,7 @@ use capsid_core::{sync::lock, testing::Result};
 use capsid_error::Error;
 use capsid_host::{
     StateRoot,
-    secret::{MAX_SECRET_BYTES, SealingKey, seal_file},
+    secret::{MAX_SECRET_BYTES, random_bytes},
 };
 use capsid_model::{CheckpointId, checkpoint::Manifest};
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
@@ -24,8 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    fixtures::{artifact, captured, sealed_memory},
-    keys,
+    fixtures::{captured, seal_captured, sealed_memory},
     transfer::{
         discard, fetch,
         lazy::{self},
@@ -64,9 +63,8 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
         &StateRoot::new(controller.path()),
         id
     )?);
-    // Begin, a hole, the data, and a hole of the memory file, one extent for
-    // each small file, and finish.
-    assert_eq!(steps.load(Ordering::Relaxed), 7);
+    // Begin, one extent for each file, and finish.
+    assert_eq!(steps.load(Ordering::Relaxed), 5);
     // Another upload of a published checkpoint stops at its first step.
     upload(&StateRoot::new(worker.path()), id, |step| {
         let result = receive(&StateRoot::new(controller.path()), &manifest, step);
@@ -107,22 +105,11 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
 fn sealed_capture(root: &StateRoot, pieces: usize) -> Result<Manifest> {
     let mut manifest = captured(root)?;
     let folder = root.checkpoint(manifest.id);
-    let plain = folder.join("plain");
-    let data: Vec<u8> = (1..=251_u8)
-        .cycle()
-        .take(pieces * MAX_SECRET_BYTES)
-        .collect();
-    fs::write(&plain, data)?;
-    fs::remove_file(folder.join(SNAPSHOT_MEMORY))?;
-    let memory = File::create(folder.join(SNAPSHOT_MEMORY))?;
-    seal_file(
-        &SealingKey::from_bytes(&[5; 32])?,
-        keys::binding(manifest.id, SNAPSHOT_MEMORY)?,
-        &File::open(&plain)?,
-        &memory,
+    fs::write(
+        folder.join(SNAPSHOT_MEMORY),
+        random_bytes(pieces * MAX_SECRET_BYTES)?,
     )?;
-    fs::remove_file(plain)?;
-    *sealed_memory(&mut manifest)? = artifact(&fs::read(folder.join(SNAPSHOT_MEMORY))?);
+    *sealed_memory(&mut manifest)? = seal_captured(manifest.id, &folder, SNAPSHOT_MEMORY)?;
     fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
     Ok(manifest)
 }
