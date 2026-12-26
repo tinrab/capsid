@@ -64,6 +64,7 @@ class Browser(Sandbox):
         extensions: Iterable[str | Path] = (),
         timezone: str | None = None,
         language: str | None = None,
+        record: bool = False,
         sleep_after: float = 600,
         cpus: int = 2,
         memory_mib: int = 2048,
@@ -77,8 +78,9 @@ class Browser(Sandbox):
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
         is typed into. `extensions` are directories here with unpacked
-        Chromium extensions. After `sleep_after` (seconds) idle the browser sleeps
-        until its next use.
+        Chromium extensions. `record` keeps videos of the screen in the sandbox's
+        `/var/lib/recordings`. After `sleep_after` (seconds) idle the browser
+        sleeps until its next use.
         """
         cli = cli or Cli.default()
         name = name or f"browser-{uuid.uuid4().hex[:12]}"
@@ -102,6 +104,8 @@ class Browser(Sandbox):
             command += ["--timezone", timezone]
         if language is not None:
             command += ["--language", language]
+        if record:
+            command.append("--record")
         if url is not None:
             command += ["--", url]
         cli.json(*command, timeout=START_TIMEOUT)

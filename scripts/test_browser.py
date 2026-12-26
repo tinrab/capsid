@@ -4,8 +4,9 @@
 A person opens the screen of a sleeping browser through the edge and signs in
 there; copies of the browser and a later one with the same profile are signed in
 too; a policy keeps a browser on one host, or behind a proxy; and a secret goes
-only into pages of its host. An agent drives a browser over MCP, by code and by
-its screen, once whoever connected it gave it a network.
+only into pages of its host. A recording shows what was on the screen. An agent
+drives a browser over MCP, by code and by its screen, once whoever connected it
+gave it a network.
 """
 
 import http.client
@@ -217,6 +218,33 @@ def copies(report, browser):
     )
 
 
+def recording(report, session, browser, viewer):
+    """What the first browser showed before it slept can be watched after it
+    stopped, and its code couldn't change it."""
+    listed = browser.exec("ls", "/var/lib/recordings").stdout.decode().split()
+    spoiled = browser.exec(
+        *("sh", "-c", "pkill ffmpeg; rm -f /var/lib/recordings/*"), user="browser"
+    )
+    browser.stop()
+    copied = report.directory / listed[0]
+    session.command("cp", f"{browser.name}:/var/lib/recordings/{listed[0]}", copied)
+    session.command("cp", copied, f"{viewer.name}:/tmp/recording.mp4")
+    viewer.exec(
+        *("ffmpeg", "-v", "error", "-sseof", "-1", "-i", "/tmp/recording.mp4"),
+        *("-frames:v", "1", "/tmp/recording.png"),
+        check=True,
+    )
+    size, color = pixels(viewer.fs.read("/tmp/recording.png"))
+    shown = color(size[0] // 2, size[1] * 3 // 4)
+    report["recording"] = {"files": listed, "shown": shown}
+    report.check(
+        "a recording has the screen until the browser slept, and its code can't end it",
+        len(listed) > 1
+        and spoiled.returncode != 0
+        and all(abs(one - other) < 8 for one, other in zip(shown, COLOR, strict=True)),
+    )
+
+
 def secrets(report, browser):
     refused = []
     browser.run("await context.clearCookies(); await page.reload();")
@@ -416,10 +444,12 @@ def main():
             return capsid.Browser.start(SHOP, name=name, cli=cli, **options)
 
         secret = {"PASSWORD": "shop-password@localhost"}
-        with start("one", profile="ana", secrets=secret) as browser:
-            playwright(report, browser)
-            screens(report, session, edge, browser)
-            copies(report, browser)
+        with start("one", profile="ana", secrets=secret, record=True) as first:
+            playwright(report, first)
+            screens(report, session, edge, first)
+            copies(report, first)
+            with start("viewer") as viewer:
+                recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)
             report.check(

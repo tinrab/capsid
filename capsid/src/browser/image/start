@@ -1,9 +1,13 @@
 #!/bin/sh
 # Runs the screen, a window manager, Chromium, and the driver behind `capsid
-# browser run`, all as the user `browser`, and starts each again when it ends.
+# browser run`, all as the user `browser`, and a recorder of the screen as
+# another one, and starts each again when it ends.
 # The arguments are the pages that Chromium opens first.
 set -eu
 export DISPLAY=:1 HOME=/home/browser
+
+# 1 GiB.
+RECORDINGS_BYTES=1073741824
 
 if [ -n "${TZ-}" ] && [ ! -f "/usr/share/zoneinfo/$TZ" ]; then
   echo "there is no time zone $TZ" >&2
@@ -13,8 +17,10 @@ fi
 # A stop signals the whole process group of this script. In sessions of their
 # own, the programs outlive the signal, so that Chromium, which gets it from the
 # trap below, can still write what its processes hold.
-as_browser() {
-  exec setsid setpriv --reuid browser --regid browser --init-groups -- "$@"
+as() {
+  user=$1
+  shift
+  exec setsid setpriv --reuid "$user" --regid "$user" --init-groups -- "$@"
 }
 
 keep() {
@@ -26,8 +32,39 @@ keep() {
 
 screen() {
   rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
-  as_browser Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -depth 24 \
+  # Without access control, so that the recorder can read the screen too.
+  as browser Xvnc :1 -ac -rfbport 5900 -localhost -SecurityTypes None -depth 24 \
     -geometry "${BROWSER_WINDOW_SIZE:-1280x800}"
+}
+
+# Code in the browser runs as `browser`, so it can neither end this nor change
+# a file. It can put another program in place of the screen, so this isn't root.
+# A file is written in fragments, which can be read without its end. Pictures
+# after a pause of more than 5 seconds stay out of it, since the last one before
+# would last as long as the pause.
+ffmpeg_to() {
+  as recorder ffmpeg -nostdin -loglevel error -f x11grab -framerate 5 -i "$DISPLAY" \
+    -vf "select='isnan(prev_selected_t)+lt(t-prev_selected_t,5)',crop=trunc(iw/2)*2:trunc(ih/2)*2" \
+    -c:v libx264 -preset veryfast -tune zerolatency -crf 30 -pix_fmt yuv420p -g 25 \
+    -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 -fs "$2" "$1"
+}
+
+# The next file starts when the clock has jumped, as after a sleep.
+record() {
+  directory=/var/lib/recordings
+  trap 'kill "$recorder"; wait "$recorder"; exit' TERM
+  while left=$((RECORDINGS_BYTES - $(du -sb "$directory" | cut -f1))); [ "$left" -gt 0 ]; do
+    ffmpeg_to "$directory/$(date -u +%Y-%m-%dT%H-%M-%SZ).mp4" "$left" &
+    recorder=$!
+    last=$(date +%s)
+    while sleep 1 && kill -0 "$recorder" 2>/dev/null; do
+      now=$(date +%s)
+      [ $((now - last)) -le 5 ] || kill "$recorder"
+      last=$now
+    done
+    wait "$recorder" || true
+  done
+  echo "the recordings take all their room, so the screen isn't recorded any more" >&2
 }
 
 # Pages are drawn on the CPU, so WebGL needs the renderer that Chromium calls
@@ -37,7 +74,7 @@ chromium() {
   # A Chromium that was killed, maybe in another sandbox, still holds the
   # profile.
   rm -f "$HOME"/profile/Singleton*
-  as_browser chromium \
+  as browser chromium \
     --user-data-dir="$HOME/profile" --remote-debugging-port=9222 \
     --no-first-run --no-default-browser-check --hide-crash-restore-bubble \
     --disable-background-networking --password-store=basic --start-maximized \
@@ -48,8 +85,14 @@ install -d -m 0700 -o browser -g browser /run/browser
 install -d -m 1777 /tmp/.X11-unix
 keep screen &
 until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
-keep as_browser openbox &
-keep as_browser node /opt/browser/driver.mjs "$@" &
+keep as browser openbox &
+keep as browser node /opt/browser/driver.mjs "$@" &
+
+recording=
+if [ -n "${BROWSER_RECORD-}" ]; then
+  record &
+  recording=$!
+fi
 
 # Chromium writes the last logins to the profile when it is interrupted, not when
 # it is terminated, so a stop interrupts it and waits.
@@ -78,3 +121,4 @@ while [ -z "$stopping" ]; do
   [ -n "$stopping" ] || sleep 1
 done
 wait "$browser" || true
+[ -z "$recording" ] || wait "$recording" || true

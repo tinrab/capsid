@@ -143,6 +143,25 @@ capsid browser run reader --timeout 5m --code '
 
 To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
 
+## Record the screen
+
+To see later what an agent did, start its browser with `--record`:
+
+```sh
+capsid browser start recorded https://news.ycombinator.com --record
+capsid browser run recorded --code 'await page.goto("https://news.ycombinator.com/newest")'
+```
+
+Copy the videos to your machine, at any time or after the browser has stopped:
+
+```sh
+capsid stop recorded
+capsid cp recorded:/var/lib/recordings .
+```
+
+There is one MP4 file for each time that the browser was awake.
+[The reference](/docs/reference/browser#recordings) says how large they get, and what stops them.
+
 ## Copy the browser
 
 A checkpoint has the browser with its tabs, its sign-ins, and what you typed into forms.
@@ -167,11 +186,11 @@ Some sites end a session that is used from several browsers at once, or when one
 
 ```sh
 capsid checkpoint rm signed-in
-for browser in reader reader-a reader-b; do
+for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
 capsid image rm browser
-rm agent.py
+rm -r agent.py recordings
 ```
 
 ## Next

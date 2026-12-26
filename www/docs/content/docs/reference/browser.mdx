@@ -27,7 +27,7 @@ It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-
 ## The image
 
 `capsid browser build` builds the image from files in the `capsid` program, in a sandbox of the project.
-It has Chromium from Debian 13 in all its languages, TigerVNC, the window manager openbox, fonts for most scripts, Node, and `playwright-core`.
+It has Chromium from Debian 13 in all its languages, TigerVNC, the window manager openbox, fonts for most scripts, Node, `ffmpeg`, and `playwright-core`.
 Nothing updates it, so build it again to get a newer Chromium.
 Browsers that run keep the image they started with.
 
@@ -39,6 +39,7 @@ A project below can start browsers from the image if you [share it](/docs/refere
 | Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback |
 | `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume    |
 | `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`  |
+| `/var/lib/recordings`     | The [recordings](#recordings) of the screen                |
 
 Chromium runs as the user `browser` with its own sandbox on, and starts again with the same tabs if it dies.
 
@@ -57,6 +58,7 @@ Chromium runs as the user `browser` with its own sandbox on, and starts again wi
 | `--extension DIRECTORY`      |            | Loads an unpacked Chromium extension from your machine. Repeat it for up to four |
 | `--timezone ZONE`            | UTC        | An IANA time zone, such as `Europe/Berlin`                                       |
 | `--language LANGUAGE`        | `en-US`    | The language of the browser, and what it asks sites for, such as `de` or `de-AT` |
+| `--record`                   |            | [Records the screen](#recordings)                                                |
 
 [The command's page](/docs/reference/cli/browsers#capsid-browser-start) lists the other options.
 
@@ -64,6 +66,24 @@ Chromium runs as the user `browser` with its own sandbox on, and starts again wi
 
 - An extension is mounted as a [bundle](/docs/reference/cli/images), so changes in the directory reach only browsers that start later.
 - An extension with access to every site can read all that the browser shows, including what `fill` types.
+
+## Recordings
+
+With `--record`, the browser writes videos of its whole screen, with the address bar and what a person does there, to `/var/lib/recordings`.
+`capsid cp` copies them out, also from a stopped browser.
+
+**Rules**
+
+- A video is an MP4 file with five pictures a second, and its name is the time in UTC when it starts, such as `2026-12-26T05-27-00Z.mp4`.
+- A new file starts when the browser wakes from a sleep, so the time asleep isn't in any video.
+- A minute takes about 6 MiB while a page with pictures scrolls, and 1.5 MiB while nothing moves.
+  The browser stops recording once the directory has 1 GiB.
+- If the host fails, up to the last 5 seconds are lost.
+- Code that `run` executes can't stop the recording or change its files.
+  `capsid exec` runs as root and can do both.
+- A copy of the browser has the videos until then, and records on.
+- Whatever is on the screen is in the video, such as names, messages, and one-time codes.
+  Passwords in fields show as dots.
 
 ## Code
 

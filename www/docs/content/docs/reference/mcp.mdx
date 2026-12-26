@@ -9,12 +9,13 @@ description: The tools that capsid mcp and the API's MCP endpoint give to an age
 ## Settings
 
 These options of `capsid mcp` apply to every sandbox that the tools start.
-Over HTTP they are parameters of the server's URL, such as `https://capsid.example.com/v1/mcp/coding-agent?egress=public`.
+Over HTTP they are parameters of the server's URL, such as `https://capsid.example.com/v1/mcp/coding-agent?egress=public&record=true`.
 
 | Option                        | Sets                                                                                                                                  |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--egress`, `--egress-policy` | Where the sandboxes may connect, as in [`capsid run`](/docs/reference/cli/sandboxes#capsid-run). Without either, they have no network |
 | `--secret NAME=SECRET@HOST`   | A [secret](/docs/reference/browser#secrets) that `browser_fill` can type in every browser. Repeat it for several                      |
+| `--record`                    | [Records the screen](/docs/reference/browser#recordings) of every browser                                                             |
 
 No tool takes these from the model, because a page or a file that the model reads could talk it into them.
 

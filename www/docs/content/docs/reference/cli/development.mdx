@@ -250,11 +250,12 @@ Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input
 capsid mcp [OPTIONS]
 ```
 
-| Option                          | Meaning                                                                                                |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--egress EGRESS`               | Where the sandboxes that the tools start may connect; `none` by default                                |
-| `--egress-policy EGRESS_POLICY` | The egress policy of the sandboxes that the tools start, by name or ID:REVISION                        |
-| `--secret NAME=SECRET@HOST`     | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several |
+| Option                          | Default | Values          | Meaning                                                                                                |
+| ------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------ |
+| `--egress EGRESS`               |         |                 | Where the sandboxes that the tools start may connect; `none` by default                                |
+| `--egress-policy EGRESS_POLICY` | none    |                 | The egress policy of the sandboxes that the tools start, by name or ID:REVISION                        |
+| `--secret NAME=SECRET@HOST`     | none    |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several |
+| `--record[=BOOL]`               | `false` | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                       |
 
 **Rules**
 

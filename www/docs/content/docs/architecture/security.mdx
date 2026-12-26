@@ -79,6 +79,9 @@ Whoever sees a screen controls it, so it's worth as much as a shell in the sandb
 A route to screens is never public, and making one needs `instance.exec`.
 `capsid screen` serves the page on your own machine, where other users could reach its port, so its address has 32 random bytes.
 
+A [recording](/docs/reference/browser#recordings) of a browser helps you find out what an agent did, but it proves nothing.
+Code in the browser can't change the files, but it can end the program that is the screen and start another in its place.
+
 ## A hostile worker
 
 Suppose that someone takes over one worker host.

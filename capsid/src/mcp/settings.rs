@@ -1,6 +1,6 @@
 use capsid_error::{Error, Result};
 use capsid_model::EgressPolicy;
-use clap::{Args, Parser};
+use clap::{ArgAction, Args, Parser};
 use http::Uri;
 use url::form_urlencoded;
 
@@ -31,6 +31,19 @@ pub(crate) struct Settings {
         help = "A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several"
     )]
     pub(crate) secrets: Vec<(String, Secret)>,
+
+    // With a value too, for the query of the server's URL.
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        action = ArgAction::Set,
+        help = "Record the screens of the browsers that the tools start into /var/lib/recordings"
+    )]
+    pub(crate) record: bool,
 }
 
 #[derive(Parser)]

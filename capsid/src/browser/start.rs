@@ -51,6 +51,8 @@ const LANGUAGE_VARIABLE: &str = "BROWSER_LANGUAGE";
 
 const TIME_ZONE_VARIABLE: &str = "TZ";
 
+const RECORD_VARIABLE: &str = "BROWSER_RECORD";
+
 const MIN_WINDOW_SIDE: u16 = 200;
 
 const MAX_LANGUAGE_BYTES: usize = 35;
@@ -121,6 +123,12 @@ pub(crate) struct StartArgs {
         help = "The language of the browser and what it asks sites for, such as de-DE; en-US by default"
     )]
     language: Option<String>,
+
+    #[arg(
+        long,
+        help = "Record the screen into /var/lib/recordings, which `capsid cp` copies out"
+    )]
+    pub(crate) record: bool,
 
     #[arg(
         long,
@@ -273,6 +281,7 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
         (WINDOW_SIZE_VARIABLE, args.window_size),
         (TIME_ZONE_VARIABLE, args.timezone),
         (LANGUAGE_VARIABLE, args.language),
+        (RECORD_VARIABLE, args.record.then(|| "1".to_owned())),
     ];
     for (variable, value) in settings {
         if let Some(value) = value {

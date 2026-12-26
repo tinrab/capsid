@@ -201,6 +201,7 @@ with capsid.Browser.start("https://example.com", profile="research") as browser:
 | `extensions`    | `()`             | up to 4                               | Directories here with unpacked Chromium extensions                          |
 | `timezone`      | UTC              | an IANA time zone                     | The time zone of the browser                                                |
 | `language`      | `"en-US"`        | a language tag                        | The language of the browser, and what it asks sites for                     |
+| `record`        | `False`          |                                       | Whether to [record the screen](/docs/reference/browser#recordings)          |
 | `sleep_after`   | 600 (10 minutes) | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                      |
 | `cpus`          | 2                |                                       | Virtual CPUs                                                                |
 | `memory_mib`    | 2,048            |                                       | Memory in MiB                                                               |

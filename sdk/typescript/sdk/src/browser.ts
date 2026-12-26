@@ -59,6 +59,8 @@ export interface BrowserOptions {
   timezone?: string;
   // What the browser speaks and asks sites for, `en-US` by default.
   language?: string;
+  // Keeps videos of the screen in the sandbox's `/var/lib/recordings`.
+  record?: boolean;
   // Seconds idle after which it sleeps until its next use, 600 by default.
   sleepAfter?: number;
   cpus?: number;
@@ -128,7 +130,7 @@ export class Browser extends Sandbox {
   ): Promise<Browser> {
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
-    const { windowSize, extensions = [], timezone, language } = options;
+    const { windowSize, extensions = [], timezone, language, record } = options;
     if (options.profile !== undefined) {
       await ensureProfile(transport, options.profile);
     }
@@ -159,6 +161,7 @@ export class Browser extends Sandbox {
         }),
         ...(timezone !== undefined && { TZ: timezone }),
         ...(language !== undefined && { BROWSER_LANGUAGE: language }),
+        ...(record && { BROWSER_RECORD: '1' }),
       },
       bundles: extensions.map((bundle, index) => ({
         bundle,
