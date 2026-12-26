@@ -586,7 +586,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let config = self.attempt.config;
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
-        let staged = match checkpoint::stage(state, config, self.root, &intent, self.gate) {
+        let vmm = capsid_host::process_identity(self.child.id())?;
+        let staged = match checkpoint::stage(state, config, self.root, vmm, &intent, self.gate) {
             Ok(staged) => staged,
             Err(error) => {
                 self.capture_failed(&intent, error)?;
@@ -634,7 +635,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;
-        fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
+        checkpoint::discard(state, intent.id)?;
         self.discard_stage()?;
         self.record_failure(failure(&intent, &error, true))
     }
@@ -643,7 +644,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // record, since the VMM never exits.
     fn captured(&self, intent: &CaptureIntent) -> Result<()> {
         let directory = self.attempt.directory;
-        self.discard_stage()?;
         capsid_host::atomic_json(
             &directory.checkpoint_captured(),
             &CaptureDone {
@@ -662,7 +662,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let resumed =
             !published && checkpoint::cancel_capture(config, self.root, intent, self.gate).is_ok();
         if !published {
-            fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
+            checkpoint::discard(state, intent.id)?;
         }
 
         self.record_failure(failure(intent, &error, resumed))?;

@@ -20,7 +20,7 @@ use capsid_cluster_protocol::relay::Plan;
 use capsid_error::{Error, Result};
 use capsid_host::{net, net::hop};
 use capsid_model::{
-    AttemptId, Instance, NodeId, ObservedState, WAKE_WAIT_MS, api::DELEGATION_HEADER,
+    AttemptId, DesiredState, Instance, NodeId, ObservedState, WAKE_WAIT_MS, api::DELEGATION_HEADER,
 };
 use capsid_placement::node::NodeAddress;
 use capsid_protocol::{GuestAction, GuestResult};
@@ -65,8 +65,8 @@ impl ApiState {
         .await
     }
 
-    // Wakes a sleeping sandbox and waits until it runs again; any other
-    // sandbox is returned as it is.
+    // Wakes a sleeping sandbox and waits until it runs and is ready again, or
+    // only runs at the deadline; any other sandbox is returned as it is.
     pub(crate) async fn awake(&self, target: &str) -> Result<Instance> {
         let deadline = time::Instant::now() + WAKE_TIMEOUT;
         let mut target = target.to_owned();
@@ -83,9 +83,20 @@ impl ApiState {
                 return Ok(instance);
             }
 
+            if slept && instance.desired != DesiredState::Running && instance.sleep.is_none() {
+                return Err(Error::conflict(format!(
+                    "sandbox {} was stopped while it woke",
+                    instance.spec.name
+                )));
+            }
+
             slept = true;
             if time::Instant::now() >= deadline {
-                return Err(not_awake(&instance));
+                return if instance.is_running() {
+                    Ok(instance)
+                } else {
+                    Err(not_awake(&instance))
+                };
             }
 
             // Name reuse can't send a later look to another sandbox.

@@ -1,10 +1,11 @@
 ---
 title: Connect an agent over MCP
-description: Give a coding agent or a hosted assistant sandboxes, their files, and checkpoints as MCP tools, on your machine or over HTTP.
+description: Give a coding agent or a hosted assistant sandboxes, browsers, files, and checkpoints as MCP tools, on your machine or over HTTP.
 ---
 
 In this guide, you connect an agent to Capsid with the Model Context Protocol (MCP).
 The agent then has tools to run a sandbox, run commands in it, read and write its files, and checkpoint or fork it.
+If you allow a network, it can also use a browser.
 The token you give it reaches one project and nothing else.
 
 There are two ways to connect:
@@ -88,6 +89,30 @@ On the host, you can see the sandbox that it started:
 capsid --project coding-agent ps
 ```
 
+## Give it a network and a browser
+
+The sandboxes that the tools start have no network, and the agent can't give them one.
+You allow it in `args`:
+
+```json title=".mcp.json"
+"args": ["mcp", "--egress", "public"]
+```
+
+To allow only some hosts, write an [egress policy](/docs/guides/restrict-outbound-traffic) and name it with `--egress-policy` instead.
+
+With a network, the agent can start browsers.
+Build their image in the project first, which takes about 5 minutes:
+
+```sh
+capsid --project coding-agent browser build
+```
+
+Then ask for something on the web, such as "Find the newest story about databases on news.ycombinator.com, and show me the page".
+If a site needs you to sign in, the agent tells you where the browser's screen is and waits while you sign in there.
+
+A page can hold instructions that are written for a model, and the model may follow them.
+So keep secrets and data that the agent doesn't need out of its project, and use a policy if it needs only a few sites.
+
 ## Connect over HTTP
 
 The API serves the same tools at `/v1/mcp` on the cluster's [route to the API](/docs/reference/route#the-api).
@@ -112,6 +137,8 @@ Without that part, the tools act in the token's own project, or in the default p
 | Claude      | A custom connector with the URL                                                                                 |
 | ChatGPT     | A connector with the URL and OAuth. ChatGPT registers itself at `/oauth/register`                               |
 | Cursor      | `{"mcpServers": {"capsid": {"url": "https://capsid.example.com/v1/mcp/coding-agent"}}}` in `mcp.json`           |
+
+To give the sandboxes a network, add `?egress=public` or `?egress-policy=NAME` to the URL.
 
 When the client first connects, it sends you to sign in, and a page asks whether you allow it.
 It then acts as you, with your roles in that project, until the session ends or you revoke it with `capsid session revoke`.
@@ -138,11 +165,11 @@ Every process in the sandbox can use these roles.
 
 ## Know what the tools can do
 
-The agent can start, stop, and fork sandboxes, run commands in them, work with their files, and take checkpoints.
+The agent can start, stop, and fork sandboxes, run commands in them, work with their files, take checkpoints, and use browsers.
 
 - A sandbox has 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
-- These sandboxes have no network access, and no tool gives it to them.
-  Put what the agent needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
+- Without a network, the agent can't install anything.
+  Put what it needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
 - A command may run for 60 seconds, or for up to 600 if the model asks for it.
 
 [MCP tools](/docs/reference/mcp) lists every tool with its limits.
@@ -162,6 +189,7 @@ If you made the route, remove it with `capsid route rm api`.
 
 ## Next
 
+- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): the same browsers from the command line
 - [MCP tools](/docs/reference/mcp): every tool, its limits, and what a failed call returns
 - [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): for an agent that runs in Capsid
 - [Checkpoint and fork](/docs/guides/checkpoint-and-fork): what the checkpoint tools do

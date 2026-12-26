@@ -234,6 +234,18 @@ impl Units {
         command
     }
 
+    // Runs `executable` for the attempt in a unit without its limits, and waits
+    // until it ends.
+    pub fn run_beside(&self, attempt: AttemptId, executable: &Path) -> Command {
+        let mut command = self.command("systemd-run");
+        command
+            .args(["--quiet", "--collect", "--service-type=oneshot"])
+            .arg(format!("--unit=capsid-vm-{attempt}-beside.service"))
+            .args(self.unit_environment())
+            .arg(executable);
+        command
+    }
+
     // The environment helpers need. The system manager also puts a unit in
     // this process's network namespace; a user unit joins this process's
     // namespaces itself, since its manager may not.

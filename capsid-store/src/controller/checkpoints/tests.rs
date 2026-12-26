@@ -537,3 +537,38 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
     );
     Ok(())
 }
+
+#[test]
+fn test_a_checkpoint_forks_beside_its_source_before_it_is_sealed() -> Result {
+    let mut store = testing::store()?;
+    let source = running(&mut store, "session")?;
+    let mut record = store.create_checkpoint(
+        &CreateRequest {
+            request_id: RequestId::new(),
+            instance: "session".into(),
+            name: Some("parked".into()),
+            keep_running: true,
+        },
+        NOW,
+    )?;
+    record.state = State::Sealing;
+    store.observe_checkpoint(&record, NOW)?;
+
+    let copy = InstanceSpec {
+        name: "copy".parse()?,
+        ..source.spec.clone()
+    };
+    let fork = store.create_instance(new_instance(RequestId::new(), copy).fork(record.id))?;
+    assert_eq!(fork.instance.worker, record.holder);
+    assert!(check_forkable(&record, NodeId::new()).is_err());
+    assert!(store.export_checkpoint("parked").is_err());
+    assert!(
+        store
+            .restore_checkpoint("parked", RequestId::new(), NOW)
+            .is_err()
+    );
+
+    let removed = store.remove_checkpoint("parked", RequestId::new(), NOW)?;
+    assert_eq!(removed.state, State::Deleting);
+    Ok(())
+}

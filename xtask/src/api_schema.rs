@@ -87,6 +87,7 @@ fn shared_constants() -> Vec<(&'static str, Value)> {
     vec![
         ("GUEST_SOCKET", json!(guest::SOCKET)),
         ("REQUEST_HEADER", json!(guest::REQUEST_HEADER)),
+        ("TCP_PROTOCOL", json!(api::TCP_PROTOCOL)),
         ("MAX_FILE_PIECE_BYTES", json!(files::MAX_DATA_BYTES)),
         ("MAX_PAYLOAD_BYTES", json!(function::MAX_PAYLOAD_BYTES)),
         ("MAX_PAYLOAD_PARTS", json!(function::MAX_PARTS)),

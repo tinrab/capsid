@@ -63,12 +63,26 @@ You can attach from another process than the one that created the sandbox.
 | `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                              |
 | `checkpoint(name=None, keep_running=True)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops |
 | `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                              |
+| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                  |
 | `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                   |
 | `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                    |
 | `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                           |
 | `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                 |
 
 A sandbox has the attributes `name`, `workdir`, and [`fs`](#files).
+
+## Ports
+
+`forward(port)` listens on a free port of `127.0.0.1` and relays each connection to `port` on the sandbox's loopback.
+The program in the sandbox doesn't have to publish the port.
+
+```python
+with box.forward(8000) as web:
+    print(web.address)  # such as 127.0.0.1:41233
+```
+
+A `Forward` has `address` and `port`, and `close()` or the end of the `with` block closes it with its connections.
+A connection wakes a sandbox that sleeps, and an open one keeps the sandbox awake.
 
 ## Processes
 
@@ -159,3 +173,46 @@ By default, forks start on the checkpoint's worker, where they share its memory.
 
 On a private network, forks can call the services of the source's network but provide none.
 To let forks provide services, pass `network`.
+
+## Browsers
+
+`capsid.Browser` is a sandbox with Chromium, from the image that `capsid browser build` makes.
+[Browser](/docs/reference/browser) has the rules for its code, profiles, and secrets.
+
+```python
+import capsid
+
+with capsid.Browser.start("https://example.com", profile="research") as browser:
+    print(browser.run("return page.title()").value)
+    with open("page.png", "wb") as picture:
+        picture.write(browser.screenshot())
+```
+
+`Browser.start(url=None, ...)` starts a browser, and returns it once the page has loaded:
+
+| Argument        | Default          | Range                                 | Meaning                                                                     |
+| --------------- | ---------------- | ------------------------------------- | --------------------------------------------------------------------------- |
+| `name`          | `browser-…`      |                                       | The sandbox's name                                                          |
+| `profile`       | none             |                                       | A volume that keeps cookies and logins, created if it's missing             |
+| `secrets`       | none             |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}` |
+| `egress`        | `"public"`       | `"none"`, `"public"`                  | What the browser can reach on the internet                                  |
+| `egress_policy` | none             |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`         |
+| `sleep_after`   | 600 (10 minutes) | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                      |
+| `cpus`          | 2                |                                       | Virtual CPUs                                                                |
+| `memory_mib`    | 2,048            |                                       | Memory in MiB                                                               |
+| `writable_mib`  | 4,096            |                                       | Disk space for changed files, in MiB                                        |
+| `image`         | `"browser"`      |                                       | The image                                                                   |
+| `cli`           | `Cli.default()`  |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use    |
+
+A `Browser` has everything that a [`Sandbox`](#methods-of-a-sandbox) has, `fork` returns browsers, and `Browser.attach(name)` finds one that runs.
+It also has these:
+
+| Name                          | Meaning                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run(code, timeout=60)`       | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`                            |
+| `fill(selector, secret)`      | Types a secret into a field, or raises `Conflict` if the field is on another host                                                                      |
+| `screenshot(full_page=False)` | Returns the page in front as the bytes of a PNG                                                                                                        |
+| `cdp_url`                     | An address on this machine for tools that speak the DevTools protocol, such as `Browser(cdp_url=...)` of browser-use. It stays open until `disconnect` |
+| `disconnect()`                | Closes the address of `cdp_url`                                                                                                                        |
+
+Code that fails raises `BrowserError`, a `Conflict` whose `result` has what the code logged before.

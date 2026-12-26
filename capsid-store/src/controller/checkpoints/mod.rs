@@ -67,7 +67,7 @@ const LIST_ALL_CHECKPOINTS: &str = "SELECT record FROM checkpoints ORDER BY rowi
 const LIST_WORKER_WORK: &str = "
     SELECT record FROM checkpoints
     WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND (
-        state IN ('creating', 'deleting')
+        state IN ('creating', 'sealing', 'deleting')
         OR (state IN ('ready', 'restoring') AND json_extract(record, '$.export') = 'requested')
     )
     ORDER BY rowid";
@@ -104,7 +104,7 @@ const OPERATION_BUSY: &str = "
         WHERE instance = ?1 AND (
             state = 'restoring'
             OR (
-                state IN ('creating', 'captured')
+                state IN ('creating', 'sealing', 'captured')
                 AND COALESCE(json_extract(record, '$.purpose'), 'kept') <> 'save'
             )
             OR (state = 'deleting' AND COALESCE(json_extract(record, '$.purpose'), 'kept') = 'kept')
@@ -452,19 +452,16 @@ pub(crate) fn captured_volumes(
     Ok(record.volumes)
 }
 
-// Records the first attempt of a fork as a restore of a ready checkpoint, in
-// the transaction that creates the forked instance. A fork placed on another
-// worker reads the checkpoint from its holder.
+// Records the first attempt of a fork as a restore of the checkpoint, in the
+// transaction that creates the forked instance. A fork placed on another worker
+// reads the checkpoint from its holder, once it is sealed.
 pub(crate) fn admit_fork(
     connection: &Connection,
     checkpoint: CheckpointId,
     fork: &Instance,
 ) -> Result<()> {
     let mut record = find(connection, checkpoint)?;
-    if !matches!(record.state, State::Ready) {
-        return Err(StoreError::conflict("checkpoint is not ready to fork"));
-    }
-
+    check_forkable(&record, fork.worker)?;
     check_kept(&record)?;
 
     if !forkable_from(connection, &record, fork.project)? {
@@ -476,6 +473,17 @@ pub(crate) fn admit_fork(
 
     record.restores.push(fork.attempt);
     update_checkpoint(connection, &record)
+}
+
+fn check_forkable(record: &Checkpoint, worker: NodeId) -> Result<()> {
+    match record.state {
+        State::Ready => Ok(()),
+        State::Sealing if worker == record.holder => Ok(()),
+        State::Sealing => Err(StoreError::busy(
+            "the checkpoint forks only on the worker that holds it until it is ready",
+        )),
+        _ => Err(StoreError::conflict("checkpoint is not ready to fork")),
+    }
 }
 
 fn check_kept(record: &Checkpoint) -> Result<()> {
@@ -640,11 +648,14 @@ pub(crate) fn observe_worker(
         }
 
         let state = match (&record.state, &report.state) {
-            (State::Creating, State::Captured) => {
+            (State::Creating, State::Sealing)
+            | (State::Creating | State::Sealing, State::Captured) => {
                 record.manifest.clone_from(&report.manifest);
-                State::Captured
+                report.state.clone()
             }
-            (State::Creating, State::Failed { .. } | State::Creating) => report.state.clone(),
+            (State::Creating, State::Creating)
+            | (State::Sealing, State::Sealing)
+            | (State::Creating | State::Sealing, State::Failed { .. }) => report.state.clone(),
             (State::Deleting, State::Deleted) => {
                 record.manifest = None;
                 State::Deleted

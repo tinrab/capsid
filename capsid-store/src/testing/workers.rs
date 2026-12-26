@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
-    checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, State},
+    checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, SealedFiles, State},
     execution::{Command, Observation, Receipt},
     time::{BootId, UnixMillis},
     volume,
@@ -15,7 +15,6 @@ use crate::ControllerStore;
 
 pub fn compatibility() -> Compatibility {
     Compatibility {
-        uid: 1000,
         architecture: "x86_64".into(),
         kernel: "6.1".into(),
         cpu_digest: ContentDigest::of(b"cpu"),
@@ -43,13 +42,15 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
         source_attempt: record.source_attempt,
         spec,
         compatibility: compatibility(),
-        memory: artifact(),
-        machine_state: artifact(),
-        private_disk: artifact(),
         kernel: artifact(),
         runtime: artifact(),
         application: artifact(),
-        volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
+        sealed: Some(SealedFiles {
+            memory: artifact(),
+            machine_state: artifact(),
+            private_disk: artifact(),
+            volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
+        }),
         left_volumes: vec![
             Modified {
                 seconds: 1,
@@ -282,7 +283,9 @@ fn settle_checkpoints(store: &mut ControllerStore) -> Result {
         };
         let settled = match record.state {
             State::Captured => record.keep_running || ended,
-            State::Restoring { .. } => instance.observed_ready() || failed.is_some(),
+            State::Restoring { .. } => {
+                matches!(instance.observed, ObservedState::Running { .. }) || failed.is_some()
+            }
             _ => false,
         };
         if settled {

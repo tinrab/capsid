@@ -1,0 +1,99 @@
+---
+title: Browsers
+description: Commands that build the browser's image, start browsers in sandboxes, and drive them.
+---
+
+Use these commands to run Chromium in a sandbox for an agent.
+[Browser](/docs/reference/browser) has the rules for its code, profiles, and secrets.
+
+## capsid browser
+
+Browsers in sandboxes, for agents and the people who watch them.
+
+### capsid browser build
+
+Build the browser's image in the project; build it again for a newer Chromium.
+
+```txt
+capsid browser build [OPTIONS]
+```
+
+| Option                          | Default   | Meaning                                                                                                                                       |
+| ------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-t`, `--tag NAME`              | `browser` | The name to import the built image under                                                                                                      |
+| `--egress-policy EGRESS_POLICY` | none      | The egress policy of the build, by name or ID:REVISION, instead of public egress; it needs Docker Hub, deb.debian.org, and registry.npmjs.org |
+
+### capsid browser start
+
+Start a sandbox with a browser, and wait until it takes commands.
+
+```txt
+capsid browser start [OPTIONS] <NAME> [URL]
+```
+
+| Argument | Default  | Meaning                          |
+| -------- | -------- | -------------------------------- |
+| `NAME`   | required | A name for the browser's sandbox |
+| `URL`    | none     | The page to open                 |
+
+| Option                          | Default   | Meaning                                                                                                                 |
+| ------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `--image IMAGE`                 | `browser` | The browser's image, from `capsid browser build`                                                                        |
+| `--profile VOLUME`              | none      | Keep cookies, logins, and history in this volume, which one browser at a time mounts; Capsid creates it if it's missing |
+| `--secret NAME=SECRET@HOST`     | none      | A secret of the project that `capsid browser fill` types as NAME, only into pages of HOST; repeat for several           |
+| `--egress EGRESS`               |           | Where the browser may connect; `public` by default                                                                      |
+| `--egress-policy EGRESS_POLICY` | none      | The egress policy of the browser, by name or ID:REVISION                                                                |
+| `--sleep-after SLEEP_AFTER`     | `10m`     | Sleep after this long with nobody connected and no code running                                                         |
+| `--cpus CPUS`                   | `2`       | The browser's virtual CPUs                                                                                              |
+| `--memory-mib MEMORY_MIB`       | `2048`    | The browser's memory                                                                                                    |
+| `--writable-mib WRITABLE_MIB`   | `4096`    | The size of the disk that takes the browser's writes                                                                    |
+| `--request-id REQUEST_ID`       | none      | Give the request this ID, which a retry repeats to have it done once                                                    |
+
+**Rules**
+
+- `--egress` can't be used with `--egress-policy`.
+
+### capsid browser connect
+
+Forward a local port to the browser's DevTools until Ctrl-C, for Playwright, Puppeteer, or browser-use.
+
+```txt
+capsid browser connect [OPTIONS] <TARGET> [PORT]
+```
+
+| Argument | Default  | Meaning                             |
+| -------- | -------- | ----------------------------------- |
+| `TARGET` | required | The browser; it wakes if it sleeps  |
+| `PORT`   | `9222`   | The local port, or 0 for a free one |
+
+### capsid browser run
+
+Run Playwright code in the browser, from standard input or `--code`, and print its result as JSON.
+
+```txt
+capsid browser run [OPTIONS] <TARGET>
+```
+
+| Argument | Default  | Meaning                            |
+| -------- | -------- | ---------------------------------- |
+| `TARGET` | required | The browser; it wakes if it sleeps |
+
+| Option              | Meaning                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `--code CODE`       | JavaScript that gets `page`, `context`, `browser`, `state`, and `console`, and may `await` and `return` |
+| `--timeout TIMEOUT` | How long the code may take, such as 5m; 1m by default                                                   |
+| `--screenshot FILE` | Write what the screen shows afterwards to a PNG file                                                    |
+
+### capsid browser fill
+
+Type one of the browser's secrets into a field, if the field is on the secret's host.
+
+```txt
+capsid browser fill [OPTIONS] <TARGET> <SELECTOR> <SECRET>
+```
+
+| Argument   | Default  | Meaning                                                              |
+| ---------- | -------- | -------------------------------------------------------------------- |
+| `TARGET`   | required | The browser; it wakes if it sleeps                                   |
+| `SELECTOR` | required | A Playwright selector of the field, such as 'input\[type=password\]' |
+| `SECRET`   | required | The name that `--secret` gave the secret                             |

@@ -1527,6 +1527,19 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "sealing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "captured",
               "type": "string"
             }
@@ -2018,15 +2031,9 @@
         },
         "kernel": {
           "type": "string"
-        },
-        "uid": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
-        "uid",
         "architecture",
         "kernel",
         "cpu_digest",
@@ -4661,6 +4668,9 @@
             }
           ]
         },
+        "screen": {
+          "type": "boolean"
+        },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
         },
@@ -6147,6 +6157,9 @@
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
         },
+        "screen": {
+          "type": "boolean"
+        },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
         },
@@ -6876,23 +6889,24 @@
           },
           "type": "array"
         },
-        "machine_state": {
-          "$ref": "#/$defs/Artifact"
-        },
-        "memory": {
-          "$ref": "#/$defs/Artifact"
-        },
         "mode": {
           "$ref": "#/$defs/RuntimeMode"
-        },
-        "private_disk": {
-          "$ref": "#/$defs/Artifact"
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
         },
         "runtime": {
           "$ref": "#/$defs/Artifact"
+        },
+        "sealed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SealedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "source_attempt": {
           "$ref": "#/$defs/AttemptId"
@@ -6904,12 +6918,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "volumes": {
-          "items": {
-            "$ref": "#/$defs/Artifact"
-          },
-          "type": "array"
         }
       },
       "required": [
@@ -6921,9 +6929,6 @@
         "source_attempt",
         "spec",
         "compatibility",
-        "memory",
-        "machine_state",
-        "private_disk",
         "kernel",
         "runtime",
         "application"
@@ -10935,6 +10940,9 @@
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
         },
+        "screen": {
+          "type": "boolean"
+        },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
         },
@@ -11297,6 +11305,32 @@
     "ScriptId": {
       "format": "uuid",
       "type": "string"
+    },
+    "SealedFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "machine_state": {
+          "$ref": "#/$defs/Artifact"
+        },
+        "memory": {
+          "$ref": "#/$defs/Artifact"
+        },
+        "private_disk": {
+          "$ref": "#/$defs/Artifact"
+        },
+        "volumes": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "memory",
+        "machine_state",
+        "private_disk"
+      ],
+      "type": "object"
     },
     "SecretsDelivery": {
       "additionalProperties": false,
@@ -12577,6 +12611,9 @@
         "runtime": {
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
+        },
+        "screen": {
+          "type": "boolean"
         },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"

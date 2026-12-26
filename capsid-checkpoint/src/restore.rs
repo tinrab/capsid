@@ -37,7 +37,7 @@ use crate::{
     conversion::to_u64,
     gate::Gate,
     keys,
-    manifest::{validate, verify_manifest},
+    manifest::{validate, verify_manifest, volume_count},
     opened,
     pages::{PageServer, Pieces},
     transfer::{self, lazy},
@@ -106,8 +106,13 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
     // A copy that is still arriving runs from its staging.
     let lazy =
         !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint)?;
+    let lock = opened::lock(root, restore.checkpoint)?;
+    let copy = opened::directory(root, restore.checkpoint);
+    // One that is still being sealed has nothing but its opened copy.
     let directory = if lazy {
         lazy::directory(root, restore.checkpoint)
+    } else if copy.try_exists()? {
+        copy.clone()
     } else {
         root.checkpoint(restore.checkpoint).to_path_buf()
     };
@@ -117,7 +122,8 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         || manifest.source_attempt != restore.source_attempt
         || manifest.source_attempt == config.attempt
         || manifest.mode != config.mode
-        || manifest.volumes.len() + manifest.left_volumes.len() != manifest.spec.mounts.len()
+        || !manifest.left_volumes.is_empty()
+            && manifest.left_volumes.len() != manifest.spec.mounts.len()
         || !filled(restore, &manifest)
     {
         return Err(Error::invalid(
@@ -151,7 +157,6 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         &config.runtime.firecracker()?.firecracker,
     )?;
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    let lock = opened::lock(root, restore.checkpoint)?;
     // Forks, and every restore once a copy exists, map one opened copy, so
     // their VMs share the pages none of them wrote. Any other restore starts
     // on a page server and writes no plaintext memory, unless the host has no
@@ -161,7 +166,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
         let arrivals = UnixStream::connect(directory.join(lazy::PIECES_SOCKET))?;
         served(&directory, &manifest, &key, vm, config.mode, Some(arrivals))?
     } else if restore.fork
-        || opened::directory(root, restore.checkpoint).try_exists()?
+        || copy.try_exists()?
         || !userfault::available(config.mode == RuntimeMode::Jailed)
     {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
@@ -203,7 +208,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig, vm: &Path) -> Result
 // Whether the restore fills all volumes of the checkpoint or none. A fork has no
 // others, and a sandbox that went to another worker left its own behind.
 fn filled(restore: &RestoreSource, manifest: &Manifest) -> bool {
-    let all = restore.fills.len() == manifest.volumes.len();
+    let all = restore.fills.len() == volume_count(manifest);
     all || (!restore.fork && restore.fills.is_empty())
 }
 
@@ -220,7 +225,7 @@ fn restore_volumes(
         return Ok(());
     };
     let mounts = config.spec.mounts.iter().enumerate();
-    for (index, mount) in mounts.take(manifest.volumes.len()) {
+    for (index, mount) in mounts.take(volume_count(manifest)) {
         let source = source(index)?;
         match restore.fills.get(index) {
             Some(fill) => {
@@ -261,6 +266,11 @@ fn served(
         )?;
         if mode == RuntimeMode::Jailed {
             capsid_host::fchown_nobody(&file)?;
+        }
+
+        // The disk stays the sandbox's, unlike the machine state.
+        if name == PRIVATE_DISK {
+            file.sync_all()?;
         }
     }
 

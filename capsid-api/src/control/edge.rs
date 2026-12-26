@@ -27,9 +27,9 @@ pub(crate) struct Put {
 impl Request for Put {
     type Reply = Route;
 
-    // A route to a durable class lets its callers reach the class's objects,
-    // so its author reads the class: `durable.read` on it, or on the project
-    // before it exists.
+    // A route hands on what its author may do: reading a durable class's
+    // objects, or controlling a sandbox. The author needs it on what the route
+    // names, or on the project before that exists.
     fn run(self, context: Context<'_>) -> Result<Route> {
         // A route to the API puts the cluster's API on the internet, which only
         // a cluster administrator decides.
@@ -40,25 +40,39 @@ impl Request for Put {
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
 
-        if let Target::Durable { durable, .. } = &spec.target {
-            let read = Action::new(ObjectKind::Durable, Verb::Read);
-            let (store, now) = (&*context.store, context.wall);
-            match store.find_durable_class(durable.as_str()) {
-                Ok(class) => {
+        let store = &*context.store;
+        let handed_on = match &spec.target {
+            Target::Durable { durable, .. } => {
+                let class = store.find_durable_class(durable.as_str());
+                let named = class.map(|class| Some((class.id.to_string(), class.project)));
+                Some((Action::new(ObjectKind::Durable, Verb::Read), named))
+            }
+            Target::Sandbox { sandbox, .. } => {
+                let instance = store.find_instance(sandbox.as_str());
+                let named = instance.map(|found| Some((found.id.to_string(), found.project)));
+                Some((Action::new(ObjectKind::Instance, Verb::Exec), named))
+            }
+            Target::Screens => Some((Action::new(ObjectKind::Instance, Verb::Exec), Ok(None))),
+            Target::Service { .. }
+            | Target::Function { .. }
+            | Target::Script { .. }
+            | Target::Api => None,
+        };
+        if let Some((action, named)) = handed_on {
+            match named.or_else(|error| error.is_not_found().then_some(None).ok_or(error))? {
+                Some((id, project)) => {
                     let object = Object {
-                        kind: ObjectKind::Durable,
-                        id: class.id.to_string(),
+                        kind: action.kind,
+                        id,
                     };
                     self.caller
-                        .require(store, read, &object, Some(class.project), now)?;
+                        .require(store, action, &object, Some(project), context.wall)?;
                 }
-                Err(error) if error.is_not_found() => {
-                    if !self.caller.holds_here(store, read, now)? {
-                        let here = Object::scope(self.caller.acting());
-                        return Err(self.caller.denied(read, &here));
-                    }
+                None if !self.caller.holds_here(store, action, context.wall)? => {
+                    let here = Object::scope(self.caller.acting());
+                    return Err(self.caller.denied(action, &here));
                 }
-                Err(error) => return Err(error.into()),
+                None => {}
             }
         }
 

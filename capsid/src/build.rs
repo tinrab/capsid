@@ -1,7 +1,7 @@
-use std::{mem, path::PathBuf, process::ExitCode, time::Duration};
+use std::{fs::File, mem, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::millis;
+use capsid_core::{millis, units::MIB_PER_GIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
@@ -15,7 +15,7 @@ use crate::{
     cli::parse,
     egress,
     image::{self, PREPARATION_TIMEOUT},
-    instance::{create, exec},
+    instance::{create, exec, files::Files},
     output::Output,
 };
 
@@ -26,6 +26,14 @@ const OUTPUT: &str = "/out/image.tar";
 // The sandbox stops after this long, so a build whose client went away
 // doesn't hold its room.
 const BUILD_TIMEOUT: Duration = Duration::from_hours(1);
+
+const DOCKERFILE: &str = "Dockerfile";
+
+const DEFAULT_CPUS: u8 = 2;
+
+const DEFAULT_MEMORY_MIB: u32 = 4096;
+
+const DEFAULT_WRITABLE_MIB: u32 = 20 * MIB_PER_GIB;
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -42,7 +50,7 @@ pub(crate) struct BuildArgs {
     #[arg(
         short = 'f',
         long = "file",
-        default_value = "Dockerfile",
+        default_value = DOCKERFILE,
         help = "The Dockerfile, relative to the context"
     )]
     dockerfile: String,
@@ -73,14 +81,38 @@ pub(crate) struct BuildArgs {
     )]
     egress_policy: Option<String>,
 
-    #[arg(long, default_value_t = 2, help = "The virtual CPUs of the build")]
+    #[arg(long, default_value_t = DEFAULT_CPUS, help = "The virtual CPUs of the build")]
     cpus: u8,
 
-    #[arg(long, default_value_t = 4096, help = "The memory of the build")]
+    #[arg(long, default_value_t = DEFAULT_MEMORY_MIB, help = "The memory of the build")]
     memory_mib: u32,
 
-    #[arg(long, default_value_t = 20 * 1024, help = "The sandbox's writable disk")]
+    #[arg(long, default_value_t = DEFAULT_WRITABLE_MIB, help = "The sandbox's writable disk")]
     writable_mib: u32,
+}
+
+impl BuildArgs {
+    // A build of a Dockerfile that comes with Capsid.
+    pub(crate) fn new(
+        directory: PathBuf,
+        name: String,
+        egress: Option<EgressPolicy>,
+        egress_policy: Option<String>,
+    ) -> Self {
+        Self {
+            directory,
+            name,
+            dockerfile: DOCKERFILE.to_owned(),
+            target: None,
+            build_args: Vec::new(),
+            push: None,
+            egress,
+            egress_policy,
+            cpus: DEFAULT_CPUS,
+            memory_mib: DEFAULT_MEMORY_MIB,
+            writable_mib: DEFAULT_WRITABLE_MIB,
+        }
+    }
 }
 
 // Builds in a sandbox of the project: the context as a bundle, BuildKit from
@@ -159,14 +191,8 @@ async fn build(
 
     let staging = tempfile::tempdir()?;
     let archive = staging.path().join("image.tar");
-    client
-        .copy_out(
-            &route::instance_files(sandbox.id),
-            RequestId::new(),
-            Some(sandbox.attempt),
-            OUTPUT.as_bytes().to_vec(),
-            &archive,
-        )
+    Files::of(client, sandbox)?
+        .copy_to(OUTPUT, 0, None, &mut File::create(&archive)?)
         .await?;
     image::import(
         client,

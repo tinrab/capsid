@@ -1,3 +1,10 @@
+export {
+  Browser,
+  BrowserError,
+  type BrowserOptions,
+  type BrowserResult,
+  type BrowserSecret,
+} from './browser.ts';
 export { Client, type EventsOptions, Objects } from './client.ts';
 export type { ConnectOptions } from './connect.ts';
 export {
@@ -16,6 +23,7 @@ export {
   Unauthenticated,
   Unsupported,
 } from './errors.ts';
+export { Forward } from './forward.ts';
 export { Call, type CallEnd, CallError, RemoteFunction } from './functions.ts';
 export type * from './generated/api.ts';
 export {

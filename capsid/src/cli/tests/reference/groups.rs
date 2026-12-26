@@ -27,6 +27,7 @@ pub(crate) const GROUPS: &[Group] = &[
             "result",
             "exec",
             "forward",
+            "screen",
             "start",
             "stop",
             "sleep",
@@ -45,6 +46,13 @@ pub(crate) const GROUPS: &[Group] = &[
         description: "Commands that copy files into and out of sandboxes, and bundles of code that sandboxes mount.",
         intro: "Use these commands to move files between your machine and a sandbox, and to import the code that sandboxes mount.\n[Storage](/docs/reference/cli/storage) has the volumes, datasets, and buckets that outlive a sandbox.",
         commands: &["cp", "fs", "bundle"],
+    },
+    Group {
+        file: "browsers",
+        title: "Browsers",
+        description: "Commands that build the browser's image, start browsers in sandboxes, and drive them.",
+        intro: "Use these commands to run Chromium in a sandbox for an agent.\n[Browser](/docs/reference/browser) has the rules for its code, profiles, and secrets.",
+        commands: &["browser"],
     },
     Group {
         file: "images",

@@ -447,7 +447,10 @@ impl ControllerStore {
             State::Failed { error, .. } => self.end_sleep(instance.id, Some(error.clone()), now),
             State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
                 Some(error) if instance.desired == DesiredState::Stopped => {
-                    self.boot_instead(instance, &record, error.clone(), now)?;
+                    // What the restore left must end before the boot.
+                    if instance.observed.ended() {
+                        self.boot_instead(instance, &record, error.clone(), now)?;
+                    }
                     Ok(())
                 }
                 error => self.forget_sleep(instance, &record, error.clone(), now),

@@ -625,6 +625,7 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         instance: call.backend,
         attempt: call.attempt,
         port: call.source.port,
+        attached: false,
     };
     backend.open(root, |running| {
         if running.config.spec != running.instance.spec

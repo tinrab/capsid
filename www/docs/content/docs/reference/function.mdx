@@ -108,9 +108,9 @@ In a copy:
 - Memory and files are as they were, secrets included.
   Only root can read the saved file on the worker.
 - The identity is the copy's, so ask for tokens and certificates after SIGCONT.
-- Connections from before the copy are closed.
+- Connections to other machines from before the copy are closed.
 - Random numbers repeat if the program seeded its generator before.
-  The SDK seeds those of Python, NumPy, and PyTorch again.
+  The SDK seeds those of Python, OpenSSL, NumPy, and PyTorch again.
 
 | Runtime       | Sandboxes that start from a copy |
 | ------------- | -------------------------------- |

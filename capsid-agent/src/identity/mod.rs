@@ -218,8 +218,10 @@ impl ApplicationRoot {
         Ok(file)
     }
 
-    pub(crate) fn ready_file(&self, path: &str) -> bool {
-        self.file(path).is_ok()
+    // A file of any kind, such as a server's socket.
+    pub(crate) fn exists(&self, path: &str) -> bool {
+        self.open_in_root(path, OFlags::PATH | OFlags::CLOEXEC)
+            .is_ok()
     }
 
     fn account_file(&self, path: &str) -> Result<String> {

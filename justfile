@@ -48,6 +48,7 @@ lint fix="false" package="" features="all":
     cargo xtask api-schema --check
     if command -v pnpm >/dev/null; then
         node sdk/typescript/sdk/scripts/generate.ts --check
+        node capsid-screen/viewer/scripts/generate.ts --check
         pnpm --silent turbo run lint typecheck format:check --output-logs=errors-only
     fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
@@ -275,6 +276,10 @@ build-crawler-image output:
 build-batch-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/batch
 
+# Build the image of `capsid browser` as an OCI layout archive with Docker buildx.
+build-browser-image output:
+    docker buildx build --output type=oci,dest={{ output }} capsid/src/browser/image
+
 # Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
 [positional-arguments]
 test-examples *args:
@@ -424,6 +429,11 @@ test-credentials *args:
 [positional-arguments]
 test-build *args:
     {{ python }} scripts/test_build.py "$@"
+
+# Watch, drive, copy, and fence browsers in sandboxes, on a site of the suite's own.
+[positional-arguments]
+test-browser *args:
+    {{ python }} scripts/test_browser.py "$@"
 
 # Commit a running sandbox's changes as an image, run it, export it, and push it to a registry.
 [positional-arguments]

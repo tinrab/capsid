@@ -244,8 +244,18 @@ capsid api [OPTIONS]
 
 ## capsid mcp
 
-Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent.
+Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input and output, for an agent.
 
 ```txt
 capsid mcp [OPTIONS]
 ```
+
+| Option                          | Meaning                                                                                                |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `--egress EGRESS`               | Where the sandboxes that the tools start may connect; `none` by default                                |
+| `--egress-policy EGRESS_POLICY` | The egress policy of the sandboxes that the tools start, by name or ID:REVISION                        |
+| `--secret NAME=SECRET@HOST`     | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several |
+
+**Rules**
+
+- `--egress` can't be used with `--egress-policy`.

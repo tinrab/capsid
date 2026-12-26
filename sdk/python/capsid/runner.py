@@ -358,8 +358,12 @@ def _pause():
     if cuda and (error := _cuda("restore")):
         raise RuntimeError(f"the GPU did not get back what was on it: {error}")
     _connect()
-    # Copies must not draw the same numbers.
+    # Copies must not draw the same numbers. OpenSSL takes new ones only once it
+    # is given some, since it can't tell that it was copied.
     random.seed()
+    if ssl := sys.modules.get("ssl"):
+        seed = os.urandom(32)
+        ssl.RAND_add(seed, len(seed))
     if numpy := sys.modules.get("numpy"):
         numpy.random.seed()
     if torch := sys.modules.get("torch"):

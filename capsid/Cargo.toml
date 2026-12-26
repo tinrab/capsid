@@ -44,6 +44,7 @@ capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-recovery.workspace = true
+capsid-screen.workspace = true
 capsid-task.workspace = true
 clap.workspace = true
 futures-util.workspace = true

@@ -1,9 +1,10 @@
 use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, Name, NodeId, Runtime, Selector, Validate,
+    IdempotentRequest, Name, NodeId, RequestId, Runtime, Selector, Validate,
     api::route,
     relocation::MoveRequest,
     volume::{
@@ -310,6 +311,26 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()>
     let volume: Volume = client.post(route::VOLUMES, &request).await?;
     let volume = settle(client, volume, Goal::Ready, args.wait.or(VOLUME_TIMEOUT)).await?;
     output.line(&volume, &volume.spec.name)?;
+    Ok(())
+}
+
+// Creates the volume unless the project has one of that name.
+pub(crate) async fn ensure(client: &Client, spec: Spec, output: Output) -> Result<()> {
+    match client.get::<Inspection>(&route::volume(&spec.name)).await {
+        Err(error) if error.category() == Category::NotFound => {}
+        found => return Ok(found.map(drop)?),
+    }
+
+    output.progress(format_args!("creating the volume {}", spec.name));
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        spec,
+        worker: None,
+        backup: None,
+        backups: None,
+    };
+    let volume: Volume = client.post(route::VOLUMES, &request).await?;
+    settle(client, volume, Goal::Ready, Some(VOLUME_TIMEOUT)).await?;
     Ok(())
 }
 

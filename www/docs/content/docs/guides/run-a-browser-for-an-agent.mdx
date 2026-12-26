@@ -1,0 +1,179 @@
+---
+title: Run a browser for an agent
+description: Start Chromium in a Capsid sandbox, drive it with Playwright code or browser-use, sign in on its screen, and copy it with the sign-in.
+---
+
+In this guide, you start a browser in a VM of its own and drive it from code.
+You sign in to a site yourself on the browser's screen, so that the agent never sees the password.
+Then you copy the browser, and each copy is signed in too.
+
+If you only need the text of many pages, [a swarm of headless browsers](/docs/guides/crawl-with-a-browser-swarm) is simpler.
+
+## Before you start
+
+- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that runs Firecracker.
+- 25 GiB of free disk on the host, and 6 GiB of memory for a browser and two copies of it.
+- For the part with browser-use, Python 3.12 on your machine and an API key for a model.
+
+## Build the image
+
+```sh
+capsid browser build
+```
+
+This builds an image named `browser` in your project, with Chromium from Debian, a screen, and Playwright.
+The build takes about 5 minutes.
+Build it again every few weeks, because that's how Chromium gets its security updates.
+
+## Start a browser
+
+```sh
+capsid browser start reader https://news.ycombinator.com
+capsid screen reader
+```
+
+`capsid screen` opens the browser's screen in a tab of your own browser, and your mouse and keyboard control it.
+Press Ctrl+C in the terminal to close it.
+
+The browser is an ordinary sandbox, so `capsid ps`, `exec`, `cp`, and `stop` work with it.
+It [sleeps](/docs/guides/let-idle-sandboxes-sleep) after 10 idle minutes, and every command below wakes it.
+
+## Drive it with code
+
+`capsid browser run` runs [Playwright](https://playwright.dev/docs/api/class-page) code next to the browser and prints the result:
+
+```sh
+capsid browser run reader --code '
+  const links = page.locator(".titleline > a");
+  return (await links.allInnerTexts()).slice(0, 3);
+'
+```
+
+```txt
+{
+  "value": [
+    "Freenet 1.0",
+    "I Built a Ruby Compiler",
+    "Inference Cooperative"
+  ],
+  "log": [],
+  "url": "https://news.ycombinator.com/",
+  "title": "Hacker News"
+}
+```
+
+`page` is the tab in front.
+A model that doesn't know a page can ask for its accessibility tree, which is shorter than its HTML and names what to click:
+
+```sh
+capsid browser run reader --code 'return page.locator("body").ariaSnapshot();'
+```
+
+`--screenshot page.png` also writes a picture of the screen.
+[The reference](/docs/reference/browser#code) lists what else the code can use.
+
+## Connect browser-use
+
+Tools that speak the DevTools protocol connect through a port on your machine:
+
+```sh
+capsid browser connect reader
+```
+
+```txt
+http://127.0.0.1:9222
+```
+
+Leave it running, and start an agent in another terminal:
+
+```sh
+pip install browser-use
+export ANTHROPIC_API_KEY=KEY
+```
+
+```python title="agent.py"
+import asyncio
+
+from browser_use import Agent, Browser, ChatAnthropic
+
+
+async def main():
+    agent = Agent(
+        "Find the newest story about databases, and say in one sentence what it is about.",
+        llm=ChatAnthropic("claude-opus-5-6"),
+        browser=Browser(cdp_url="http://127.0.0.1:9222"),
+    )
+    history = await agent.run(max_steps=20)
+    print(history.final_result())
+
+
+asyncio.run(main())
+```
+
+```sh
+python3 agent.py
+```
+
+With `capsid screen reader` in a third terminal, you see what the agent does, and can take over with your mouse.
+
+Playwright connects with `chromium.connectOverCDP(url)`, Puppeteer with `puppeteer.connect({ browserURL: url })`, and Playwright MCP with `--cdp-endpoint`.
+
+## Sign in for the agent
+
+Open the sign-in page, and then the screen:
+
+```sh
+capsid browser run reader --code 'await page.goto("https://news.ycombinator.com/login")'
+capsid screen reader
+```
+
+Type your name and password on the screen.
+The agent's code runs in the same browser and is signed in from then on.
+
+An agent can wait for you.
+This command returns when you have left the sign-in page:
+
+```sh
+capsid browser run reader --timeout 5m --code '
+  await page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 0 });
+'
+```
+
+To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
+
+## Copy the browser
+
+A checkpoint has the browser with its tabs, its sign-ins, and what you typed into forms.
+Start two copies from one:
+
+```sh
+capsid checkpoint create reader --name signed-in --keep-running
+capsid checkpoint fork signed-in --name reader-a --name reader-b
+```
+
+Each copy continues with the same page and goes its own way from there:
+
+```sh
+capsid browser run reader-a --code 'await page.goto("https://news.ycombinator.com/newest")'
+capsid browser run reader-b --code 'return page.url()'
+```
+
+The site sees the same session in all three browsers.
+Some sites end a session that is used from several browsers at once, or when one of them signs out.
+
+## Clean up
+
+```sh
+capsid checkpoint rm signed-in
+for browser in reader reader-a reader-b; do
+  capsid stop $browser && capsid rm $browser
+done
+capsid image rm browser
+rm agent.py
+```
+
+## Next
+
+- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
+- [Browser](/docs/reference/browser): the image, what code can use, and the limits.
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.

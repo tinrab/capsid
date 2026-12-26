@@ -8,12 +8,12 @@ use capsid_error::{Error, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, bucket, build, bundle, ca, certificate, checkpoint, cluster, context,
-    daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook, identity, image,
-    install, instance, issuer, job_group, keyring, kind, kms, ledger, limits, log_sink, mcp, node,
-    oidc, output::Output, peer, pending, pool, price, private_network, profile, project, proxy,
-    recovery, registry, route, script, secret, service, session, sign_in, ssh, token, top, usage,
-    volume, workload, workspace,
+    access, activity, api, browser, bucket, build, bundle, ca, certificate, checkpoint, cluster,
+    context, daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook,
+    identity, image, install, instance, issuer, job_group, keyring, kind, kms, ledger, limits,
+    log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price, private_network,
+    profile, project, proxy, recovery, registry, route, script, secret, service, session, sign_in,
+    ssh, token, top, usage, volume, workload, workspace,
 };
 
 pub(crate) use crate::cli::args::{
@@ -23,11 +23,12 @@ pub(crate) use crate::cli::args::{
 
 const CONCEPTS: &str = "\
 Commands are listed by concept:
-  Sandboxes            run ps inspect attempts logs result exec cp fs forward start stop
+  Sandboxes            run ps inspect attempts logs result exec cp fs forward screen start stop
                        cancel rm move moves checkpoint restore
   Jobs and services    deploy workload scale function job-group pool durable script fault
   Images               image pull commit build bundle registry
   Repositories         dev
+  Browsers             browser
   Resources            volume dataset bucket network route open key certificate secret kms ca
                        issuer keyring identity egress workspace ledger hook kind object log-sink
   Projects             project profile limits usage price activity events
@@ -247,6 +248,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Browsers in sandboxes, for agents and the people who watch them"
+    )]
+    Browser(browser::Command),
+
+    #[command(
+        subcommand,
         about = "Named objects that sandboxes, scripts, and the CLI put and get"
     )]
     Bucket(bucket::Command),
@@ -397,9 +404,9 @@ pub(crate) enum DaemonCommands {
     Api,
 
     #[command(
-        about = "Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent"
+        about = "Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input and output, for an agent"
     )]
-    Mcp,
+    Mcp(mcp::Settings),
 
     #[command(
         about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
@@ -442,6 +449,7 @@ impl DaemonCommands {
             Self::Volume(command) => volume::run(command, client, output).await,
             Self::Bundle(command) => bundle::run(command, client, output).await,
             Self::Build(args) => build::run(args, client, output).await,
+            Self::Browser(command) => browser::run(command, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,
             Self::Dataset(command) => dataset::run(command, client, output).await,
             Self::Dev(command) => dev::run(command, client, output).await,
@@ -478,7 +486,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
-            Self::Mcp => mcp::run(client).await,
+            Self::Mcp(settings) => mcp::run(client, settings).await,
             Self::Top(args) => top::run(args, client, output).await,
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,

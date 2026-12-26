@@ -189,14 +189,18 @@ impl Request for Fork {
             ));
         }
 
-        if !matches!(record.state, State::Ready) {
+        if !matches!(record.state, State::Sealing | State::Ready) {
             return Err(Error::conflict("checkpoint is not ready to fork"));
         }
 
         worker::validate_image(context.root, &template)?;
         let candidates = restore_candidates(context.root, context.store, &record, manifest)?;
         if candidates.is_empty() {
-            return Err(Error::busy("no online worker can restore this checkpoint"));
+            return Err(Error::busy(if record.state == State::Sealing {
+                "the checkpoint forks only on the worker that holds it until it is ready"
+            } else {
+                "no online worker can restore this checkpoint"
+            }));
         }
 
         // Forks stay beside the checkpoint's files unless placed elsewhere.

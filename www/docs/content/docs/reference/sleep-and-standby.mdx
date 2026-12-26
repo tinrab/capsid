@@ -62,7 +62,7 @@ If another sandbox wrote to one of them meanwhile, the memory no longer matches 
 A sandbox is busy while any of these is true:
 
 - a command runs in it, including one started with `capsid exec -d`, and an SSH shell;
-- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, SSH port forwarding, a published port, a route, or a [private service](/docs/guides/connect-services);
+- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, an open screen, SSH port forwarding, a published port, a route, or a [private service](/docs/guides/connect-services);
 - a program in it holds it awake.
 
 `sleep_after_ms` counts from the end of the last of these, or from the start or the wake of the sandbox if that came later.
@@ -83,11 +83,12 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
 
 ## What wakes it
 
-- `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, and `capsid start`;
+- `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, `capsid screen`, and `capsid start`;
 - a shell, a file transfer, or a forwarded port through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh);
 - a connection to a port it published with `-p`;
 - a call to a [private service](/docs/guides/connect-services) it provides;
-- for a service, a request through a [route](/docs/reference/route) or a connection to a published port of the service.
+- a request through a [route](/docs/reference/route) to the sandbox or to its service, and its screen opened through one;
+- for a service, a connection to a published port of the service.
 
 `capsid logs` and `capsid inspect` don't wake it.
 
@@ -103,8 +104,8 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
   Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
 - A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes.
   Its clock is set again, and its kernel gets fresh random bytes.
-- Connections through a private network that were open when it fell asleep end.
-- If the saved memory can't be restored, the sandbox boots afresh, and `sleep_error` says why.
+- Connections to other machines that were open when it fell asleep end, and the program gets an error from them.
+- If the saved memory can't be restored, the sandbox boots afresh with the files it had, and `sleep_error` says why.
 
 ### Published ports
 

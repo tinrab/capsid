@@ -333,6 +333,8 @@ export type CheckpointPhase = "preparing" | "quiesced" | "bound" | "running";
 export type CheckpointState = {
   kind: "creating";
 } | {
+  kind: "sealing";
+} | {
   kind: "captured";
 } | {
   kind: "ready";
@@ -431,7 +433,6 @@ export type Compatibility = {
   cpu_digest: string;
   firecracker: Artifact;
   kernel: string;
-  uid: number;
 };
 
 export type Completion = {
@@ -950,6 +951,7 @@ export type FunctionSpec = {
   reuse?: boolean;
   runtime?: Runtime;
   schedule?: Schedule | null;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   setup_timeout_ms?: number;
   shared?: boolean;
@@ -1241,6 +1243,7 @@ export type InstanceSpec = {
   resources: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   sleep_after_ms?: number | null;
   standby?: Standby;
@@ -1398,16 +1401,13 @@ export type Manifest = {
   instance: InstanceId;
   kernel: Artifact;
   left_volumes?: Modified[];
-  machine_state: Artifact;
-  memory: Artifact;
   mode: RuntimeMode;
-  private_disk: Artifact;
   project: ProjectId;
   runtime: Artifact;
+  sealed?: SealedFiles | null;
   source_attempt: AttemptId;
   spec: InstanceSpec;
   version: number;
-  volumes?: Artifact[];
 };
 
 export type Measured = {
@@ -2237,6 +2237,7 @@ export type RunSpec = {
   resources?: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   sidecars?: Sidecar[];
   sleep_after_ms?: number | null;
@@ -2309,6 +2310,13 @@ export type ScriptDelivery = {
 };
 
 export type ScriptId = string;
+
+export type SealedFiles = {
+  machine_state: Artifact;
+  memory: Artifact;
+  private_disk: Artifact;
+  volumes?: Artifact[];
+};
 
 export type SecretsDelivery = {
   credentials?: Record<string, CredentialBinding>;
@@ -2569,6 +2577,7 @@ export type Template = {
   resources?: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   seed?: string | null;
   sidecars?: Sidecar[];

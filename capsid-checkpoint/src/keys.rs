@@ -56,10 +56,10 @@ pub fn seal(key: &SealingKey, binding: FileBinding, source: &Path, target: &Path
     Ok(())
 }
 
-// Opens the sealed file `source` into a new private file at `target`.
+// Opens the sealed file `source` into a new private file at `target`, which
+// isn't synced.
 pub fn open(key: &SealingKey, binding: FileBinding, source: &Path, target: &Path) -> Result<File> {
     let file = capsid_host::create_private(target)?;
     open_file(key, binding, File::open(source)?, &file)?;
-    file.sync_all()?;
     Ok(file)
 }

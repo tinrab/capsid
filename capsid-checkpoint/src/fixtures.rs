@@ -7,7 +7,7 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, ProjectId, RuntimeMode,
-    checkpoint::{Artifact, Compatibility, Manifest},
+    checkpoint::{Artifact, Compatibility, Manifest, SealedFiles},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -19,6 +19,11 @@ pub(crate) fn artifact(bytes: &[u8]) -> Artifact {
         size_bytes: len_u64(bytes.len()),
         digest: ContentDigest::of(bytes),
     }
+}
+
+pub(crate) fn sealed_memory(manifest: &mut Manifest) -> Result<&mut Artifact> {
+    let sealed = manifest.sealed.as_mut().ok_or("no sealed files")?;
+    Ok(&mut sealed.memory)
 }
 
 // Writes a captured checkpoint whose memory file is mostly a hole.
@@ -41,19 +46,20 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         source_attempt: AttemptId::new(),
         spec: spec("source"),
         compatibility: Compatibility {
-            uid: 0,
             architecture: "x86_64".into(),
             kernel: "6.1".into(),
             cpu_digest: ContentDigest::of(b"cpu"),
             firecracker: artifact(b"vmm"),
         },
-        memory: artifact(&fs::read(folder.join("memory"))?),
-        machine_state: artifact(b"vcpu state"),
-        private_disk: artifact(b"filesystem"),
         kernel: artifact(b"kernel"),
         runtime: artifact(b"runtime"),
         application: artifact(b"application"),
-        volumes: Vec::new(),
+        sealed: Some(SealedFiles {
+            memory: artifact(&fs::read(folder.join("memory"))?),
+            machine_state: artifact(b"vcpu state"),
+            private_disk: artifact(b"filesystem"),
+            volumes: Vec::new(),
+        }),
         left_volumes: Vec::new(),
     };
     fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;

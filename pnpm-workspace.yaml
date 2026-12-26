@@ -1,5 +1,6 @@
 packages:
   - 'www/docs'
+  - 'capsid-screen/viewer'
   - 'sdk/typescript/*'
   - 'examples/databases'
   - 'examples/scripts/typed'

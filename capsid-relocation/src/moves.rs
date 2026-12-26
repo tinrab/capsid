@@ -375,8 +375,7 @@ fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
 
     match &instance.observed {
         // It may have finished already.
-        ObservedState::Stopped { outcome: Some(_) } => {}
-        _ if instance.observed_ready() => {}
+        ObservedState::Running { .. } | ObservedState::Stopped { outcome: Some(_) } => {}
         ObservedState::Failed { reason, .. } | ObservedState::Unknown { reason } => {
             return Err(Error::conflict(format!(
                 "the sandbox failed on its new worker: {reason}"

@@ -5,7 +5,7 @@ use std::{
 use capsid_client::Attachment;
 use capsid_error::Result;
 use capsid_model::{
-    NodeId, RouteId, WorkloadId,
+    NodeId, RouteId,
     certificate::IssuedCertificate,
     durable::ObjectCall,
     edge::{
@@ -13,6 +13,7 @@ use capsid_model::{
         calls::{Reply, RouteCall},
         passes::Entered,
     },
+    load::Wakes,
     private_network::Endpoint,
 };
 use tokio::sync::watch;
@@ -65,8 +66,9 @@ pub trait Upstream: Send + Sync + 'static {
     // `owner`, which holds its shard.
     fn connect_durable(&self, owner: Endpoint, call: ObjectCall) -> Connecting<'_>;
 
-    // Tells the controller that a request waits for a replica of the service.
-    fn wait(&self, workload: WorkloadId) -> Waiting;
+    // Tells the controller that a request waits for a replica of a service, or
+    // for a sandbox.
+    fn wait(&self, wakes: Wakes) -> Waiting;
 
     // What a route's requests used since it was last told.
     fn used(&self, route: RouteId, used: Used);

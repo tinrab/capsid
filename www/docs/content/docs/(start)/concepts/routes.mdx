@@ -1,6 +1,6 @@
 ---
 title: Routes
-description: How clients on the internet reach your services, functions, scripts, and durables by host name, with API keys and TLS.
+description: How clients on the internet reach your services, sandboxes, functions, scripts, and durables by host name, with API keys and TLS.
 ---
 
 A **route** gives something that runs in Capsid a host name that HTTP clients can call.
@@ -24,6 +24,8 @@ Programs written for OpenAI's API send their key the same way, so they work with
 | Option            | The request goes to                                                                                                                       |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `--service NAME`  | The ready replica with the fewest requests in progress, on the port of `--port`                                                           |
+| `--sandbox NAME`  | One [sandbox](/docs/concepts/instances), on the port of `--port`                                                                          |
+| `--screens`       | The [screen](/docs/guides/give-a-sandbox-a-screen) of the sandbox that the path names                                                     |
 | `--function NAME` | A new call of the [function](/docs/concepts/functions), with the JSON object of the body as its arguments                                 |
 | `--script NAME`   | The `fetch` handler of the [script](/docs/concepts/scripts)                                                                               |
 | `--durable NAME`  | One [durable](/docs/concepts/durables) of a class that a script backs. The first segment of the path is its key, unless you name a header |

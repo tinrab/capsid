@@ -100,30 +100,43 @@ pub fn detach_supervisor_session() -> io::Result<()> {
     }
 }
 
-// Moves this process into the user and network namespaces of `owner`, where
-// they differ from its own. Joining a user namespace needs a process with one
-// thread.
-pub fn join_namespaces(owner: &ProcessIdentity) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Namespace {
+    User,
+
+    Network,
+
+    // This process sees the files of the other one from then on.
+    Mount,
+}
+
+// Moves this process into the namespaces `kinds` of `owner`, in that order,
+// where they differ from its own. Joining a user or a mount namespace needs a
+// process with one thread.
+pub fn join_namespaces(owner: &ProcessIdentity, kinds: &[Namespace]) -> Result<()> {
     let directory = PathBuf::from(format!("/proc/{}/ns", owner.pid));
     let mut namespaces = Vec::new();
-    for (kind, name) in [
-        (LinkNameSpaceType::User, "user"),
-        (LinkNameSpaceType::Network, "net"),
-    ] {
-        namespaces.push((kind, name, File::open(directory.join(name))?));
+    for kind in kinds {
+        let (kind, name) = match kind {
+            Namespace::User => (LinkNameSpaceType::User, "user"),
+            Namespace::Network => (LinkNameSpaceType::Network, "net"),
+            Namespace::Mount => (LinkNameSpaceType::Mount, "mnt"),
+        };
+        let theirs = File::open(directory.join(name))?;
+        let ours = fs::metadata(Path::new(OWN_NAMESPACES).join(name))?;
+        namespaces.push((kind, theirs, ours));
     }
 
     // The descriptors name the owner's namespaces only if it was still the
     // owner after they were opened.
     if !process_is_live(owner)? {
         return Err(Error::internal(
-            "the process whose namespaces a unit joins has exited",
+            "the process whose namespaces a helper joins has exited",
         ));
     }
 
-    for (kind, name, namespace) in namespaces {
+    for (kind, namespace, ours) in namespaces {
         let theirs = namespace.metadata()?;
-        let ours = fs::metadata(Path::new(OWN_NAMESPACES).join(name))?;
         if (theirs.dev(), theirs.ino()) != (ours.dev(), ours.ino()) {
             thread::move_into_link_name_space(namespace.as_fd(), Some(kind))?;
         }

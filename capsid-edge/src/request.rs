@@ -38,6 +38,7 @@ use crate::{
     meter::{self, Meter},
     people::{self, Origin},
     refusal::Refusal,
+    screens,
     upstream::Upstream,
 };
 
@@ -116,6 +117,12 @@ fn speaks_http(protocol: &HeaderValue) -> bool {
     })
 }
 
+// What `path` has after the path of the route and a slash.
+pub(crate) fn below<'a>(route_path: &str, path: &'a str) -> Option<&'a str> {
+    path.strip_prefix(route_path.trim_end_matches('/'))?
+        .strip_prefix('/')
+}
+
 async fn handle(
     context: &Context,
     client: Client,
@@ -188,6 +195,10 @@ async fn handle(
         return function::answer(context, called, request).await;
     }
 
+    if matches!(route.to, Destination::Screens { .. }) {
+        return screens::answer(context, route, &path, request);
+    }
+
     let switch = hop::Switch::take(&mut request);
     // Requests inside such a connection would reach the replica past the routes
     // and their keys.
@@ -208,7 +219,7 @@ async fn handle(
     parts.version = Version::HTTP_11;
     let caller = caller.as_ref().map(|caller| caller.header.as_str());
     prepare(&mut parts.headers, &host, client, caller)?;
-    if let Destination::Service {
+    if let Destination::Replicas {
         script: Some(script),
         ..
     } = &route.to
@@ -262,7 +273,7 @@ async fn enter(
         .map(HeaderValue::as_bytes);
     let Admitted { stream, lease } = context
         .admission
-        .enter(upstream, route, sticky, deadline)
+        .enter(upstream, route, None, sticky, deadline)
         .await?;
     Ok((stream, Some(lease)))
 }

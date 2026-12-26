@@ -18,11 +18,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ApiKeyId, DurableClassId, FunctionId, Name, NodeId, PassId, ProjectId, ReporterId, RequestId,
-    RouteId, Validate, WorkloadId,
+    RouteId, Validate,
     certificate::CertificateState,
     durable::HEADER_PREFIX as DURABLE_HEADER_PREFIX,
     error::{Error, Result},
     identity::Jwks,
+    load::Wakes,
     metrics::Times,
     private_network::{Canary, Endpoint},
     time::UnixMillis,
@@ -84,6 +85,17 @@ pub enum Target {
         port: NonZeroU16,
     },
 
+    // A port of one sandbox, declared or not.
+    Sandbox {
+        sandbox: Name,
+
+        port: NonZeroU16,
+    },
+
+    // The screens of the project's sandboxes, each below the route's path at
+    // the sandbox's name.
+    Screens,
+
     Function {
         function: Name,
     },
@@ -111,6 +123,8 @@ impl fmt::Display for Target {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Service { service, port } => write!(formatter, "service/{service}:{port}"),
+            Self::Sandbox { sandbox, port } => write!(formatter, "sandbox/{sandbox}:{port}"),
+            Self::Screens => formatter.write_str("screens"),
             Self::Function { function } => write!(formatter, "function/{function}"),
             Self::Script { script } => write!(formatter, "script/{script}"),
             Self::Durable { durable, .. } => write!(formatter, "durable/{durable}"),
@@ -225,6 +239,12 @@ impl Validate for RouteSpec {
         {
             return Err(Error::invalid(
                 "a route to the API is public, has the path /, and no sticky header; the API checks each request itself",
+            ));
+        }
+
+        if self.target == Target::Screens && self.access == Access::Public {
+            return Err(Error::invalid(
+                "whoever sees a screen controls its sandbox, so a route to screens has the access people or key",
             ));
         }
 
@@ -639,23 +659,19 @@ pub struct TableRoute {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Destination {
-    Service {
-        workload: WorkloadId,
-
-        port: NonZeroU16,
-
-        backends: Vec<Endpoint>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        canary: Option<Canary>,
-
-        // Whether a request without a replica may wait for one.
-        wakes: bool,
+    // Of a service, or the one sandbox that the route names.
+    Replicas {
+        replicas: Replicas,
 
         // The script that requests reach, when the service is the project's
         // script host; the edge names it in the script header.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         script: Option<Name>,
+    },
+
+    // The screens of the project's sandboxes, by the sandbox's name.
+    Screens {
+        sandboxes: BTreeMap<Name, Replicas>,
     },
 
     Function {
@@ -679,6 +695,44 @@ pub enum Destination {
 
     // What the route names is gone, or isn't there yet.
     Missing,
+}
+
+impl Destination {
+    // Everything with a port that requests may reach through it.
+    pub fn replicas(&self) -> Vec<&Replicas> {
+        match self {
+            Self::Replicas { replicas, .. } => vec![replicas],
+            Self::Screens { sandboxes } => sandboxes.values().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn replicas_mut(&mut self) -> Vec<&mut Replicas> {
+        match self {
+            Self::Replicas { replicas, .. } => vec![replicas],
+            Self::Screens { sandboxes } => sandboxes.values_mut().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+// What takes requests on one port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Replicas {
+    pub port: NonZeroU16,
+
+    pub backends: Vec<Endpoint>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canary: Option<Canary>,
+
+    // Whether a request that finds none may wait for one, and what it wakes
+    // then.
+    pub waits: bool,
+
+    pub wakes: Wakes,
 }
 
 // Where the edge reads a durable's key from a request.
@@ -724,6 +778,11 @@ pub struct Exposed {
     pub backend: Endpoint,
 
     pub port: NonZeroU16,
+
+    // The route's author may run commands in the sandbox, so the port needs no
+    // declaration.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub attached: bool,
 
     pub max_concurrency: u32,
 }

@@ -2,6 +2,7 @@
 
 export const GUEST_SOCKET = "/run/capsid/capsid.sock";
 export const REQUEST_HEADER = "x-capsid-request-id";
+export const TCP_PROTOCOL = "capsid-tcp-v1";
 export const MAX_FILE_PIECE_BYTES = 1048576;
 export const MAX_PAYLOAD_BYTES = 1048576;
 export const MAX_PAYLOAD_PARTS = 100;
@@ -13,7 +14,7 @@ export const SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index";
 export const SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest";
 export const MAX_LEDGER_WAIT_MS = 30000;
 export const API_VERSION = 3;
-export const GUEST_PROTOCOL_VERSION = 13;
+export const GUEST_PROTOCOL_VERSION = 14;
 export const EXEC_PROTOCOL = "capsid-exec-v1";
 export const VERSION_HEADER = "x-capsid-api";
 export const PROJECT_HEADER = "x-capsid-project";

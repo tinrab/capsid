@@ -1,0 +1,31 @@
+[package]
+name = "capsid-screen"
+description = "The screens of Capsid sandboxes: a VNC client for pictures and input, and the page that shows one in a browser."
+version = "0.1.0-alpha.4"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-screen"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "vnc", "screen", "novnc"]
+categories = ["gui"]
+include.workspace = true
+
+[dependencies]
+base64.workspace = true
+capsid-core.workspace = true
+capsid-host.workspace = true
+futures-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+png.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

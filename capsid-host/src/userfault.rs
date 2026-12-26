@@ -8,7 +8,6 @@ use rustix::{
     fs::{Mode, OFlags, open},
     io::{self, Errno, read},
     ioctl::{Opcode, Updater, ioctl, opcode},
-    process,
 };
 
 use crate::{
@@ -68,7 +67,7 @@ const EVENT_REMOVE: u8 = 0x15;
 
 // Whether a VMM can create a userfaultfd for kernel and user faults alike,
 // as Firecracker does: a jailed one through the device the jailer makes, a
-// confined one through the device, the sysctl, or as root.
+// confined one, which has no capabilities, through the device or the sysctl.
 pub fn available(jailed: bool) -> bool {
     let device = fs::metadata(DEVICE).is_ok_and(|metadata| metadata.file_type().is_char_device());
     if jailed {
@@ -77,7 +76,6 @@ pub fn available(jailed: bool) -> bool {
 
     (device && open(DEVICE, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).is_ok())
         || fs::read_to_string(UNPRIVILEGED).is_ok_and(|value| value.trim() == "1")
-        || process::geteuid().is_root()
 }
 
 pub enum Event {

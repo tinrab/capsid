@@ -179,6 +179,27 @@ importers:
         specifier: ^2.11.13
         version: 2.11.14
 
+  capsid-screen/viewer:
+    devDependencies:
+      '@novnc/novnc':
+        specifier: 1.7.0
+        version: 1.7.0
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.11
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      oxfmt:
+        specifier: ^0.81.0
+        version: 0.81.0
+      oxlint:
+        specifier: ^1.96.0
+        version: 1.96.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
   examples/databases:
     devDependencies:
       '@capsidjs/sdk':
@@ -1052,6 +1073,9 @@ packages:
   '@mermaid-js/parser@2.0.1':
     resolution: {integrity: sha512-j37dj/h6p6pots1L7pLPPNuABEEu9WP4OYg9pW1g+nYG331j0+3canE9OagtYdytYvdSAMG+2fKU5cxep6LgjA==}
     engines: {node: '>=22.12.0'}
+
+  '@novnc/novnc@1.7.0':
+    resolution: {integrity: sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==}
 
   '@oozcitak/dom@2.0.2':
     resolution: {integrity: sha512-GjpKhkSYC3Mj4+lfwEyI1dqnsKTgwGy48ytZEhm4A/xnH/8z9M3ZVXKr/YGQi3uCLs1AEBS+x5T2JPiueEDW8w==}
@@ -4528,6 +4552,8 @@ snapshots:
   '@mermaid-js/parser@2.0.1':
     dependencies:
       '@chevrotain/types': 13.2.0
+
+  '@novnc/novnc@1.7.0': {}
 
   '@oozcitak/dom@2.0.2':
     dependencies:

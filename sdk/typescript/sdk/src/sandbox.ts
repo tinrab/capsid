@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Conflict, failure, Internal, NotFound, TimedOut, Unsupported } from './errors.ts';
+import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
   Creation,
@@ -50,7 +51,7 @@ const ATTACH_INTERVAL = 0.05;
 const LOG_WAIT = 2;
 
 // Polls `probe` until it returns a value, for at most `timeout` seconds.
-async function until<T>(
+export async function until<T>(
   timeout: number,
   what: string,
   probe: () => Promise<T | undefined>,
@@ -83,6 +84,28 @@ async function waitOperation(
   });
 }
 
+// Starts a run and returns once its instance was launched.
+export async function launch(transport: Transport, run: RunSpec): Promise<void> {
+  const requestId = randomUUID();
+  let reply = await transport.call<RunResponse>('POST', '/runs', {
+    body: { request_id: requestId, run },
+  });
+  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async () => {
+    if ('instance' in reply) {
+      return reply;
+    }
+    if (reply.state.kind === 'failed') {
+      throw new Internal(reply.state.reason);
+    }
+    if (reply.state.kind === 'cancelled') {
+      throw new Internal(`the run of ${run.name} was cancelled`);
+    }
+    reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
+    return undefined;
+  });
+  await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+}
+
 export interface CreateOptions {
   name?: string;
   cpus?: number;
@@ -96,6 +119,8 @@ export interface CreateOptions {
   lifetime?: number;
   // Seconds idle after which it sleeps until its next use.
   sleepAfter?: number;
+  // The image has a VNC server on port 5900, which a route with screens shows.
+  screen?: boolean;
   labels?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
@@ -407,7 +432,7 @@ export class Checkpoint {
 
 // A long-lived sandbox, by name or ID.
 export class Sandbox {
-  private readonly transport: Transport;
+  protected readonly transport: Transport;
 
   readonly name: string;
 
@@ -444,27 +469,11 @@ export class Sandbox {
       working_directory: options.workdir,
       lifetime_ms: milliseconds(options.lifetime),
       sleep_after_ms: milliseconds(options.sleepAfter),
+      screen: options.screen,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
     };
-    const requestId = randomUUID();
-    let reply = await transport.call<RunResponse>('POST', '/runs', {
-      body: { request_id: requestId, run },
-    });
-    const creation = await until(START_TIMEOUT, `the run of ${name}`, async () => {
-      if ('instance' in reply) {
-        return reply;
-      }
-      if (reply.state.kind === 'failed') {
-        throw new Internal(reply.state.reason);
-      }
-      if (reply.state.kind === 'cancelled') {
-        throw new Internal(`the run of ${name} was cancelled`);
-      }
-      reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
-      return undefined;
-    });
-    await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+    await launch(transport, run);
     const sandbox = new Sandbox(transport, name);
     await sandbox.waitRunning();
     return sandbox;
@@ -552,6 +561,12 @@ export class Sandbox {
     return started.attach();
   }
 
+  // An address of this machine that leads to a port in the sandbox, where a
+  // program has to listen on the loopback address. Close it when done.
+  forward(port: number): Promise<Forward> {
+    return Forward.listen(this.transport, this.route(`/tcp/${port}`));
+  }
+
   private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {
     const result = await this.transport.call<GuestResult>('GET', this.route('/logs'), {
       query: { offset, wait_ms: milliseconds(wait) },
@@ -594,7 +609,15 @@ export class Sandbox {
 
   // Captures the sandbox's memory and disks; it keeps running unless
   // `keepRunning` is false.
-  async checkpoint(options: { name?: string; keepRunning?: boolean } = {}): Promise<Checkpoint> {
+  checkpoint(options: { name?: string; keepRunning?: boolean } = {}): Promise<Checkpoint> {
+    return this.capture(options, ['creating', 'sealing', 'captured']);
+  }
+
+  // Waits until the checkpoint has left the states in `pending`.
+  private async capture(
+    options: { name?: string; keepRunning?: boolean },
+    pending: CheckpointRecord['state']['kind'][],
+  ): Promise<Checkpoint> {
     const created = await this.transport.call<CheckpointRecord>('POST', '/checkpoints', {
       body: {
         request_id: randomUUID(),
@@ -609,7 +632,7 @@ export class Sandbox {
       if (state.kind === 'failed') {
         throw new Internal(state.error);
       }
-      return state.kind === 'creating' || state.kind === 'captured' ? undefined : true;
+      return pending.includes(state.kind) ? undefined : true;
     });
     return checkpoint;
   }
@@ -617,7 +640,8 @@ export class Sandbox {
   // New sandboxes from a checkpoint of this one, which goes on running; the
   // checkpoint goes once they run.
   async fork(names: string[]): Promise<Sandbox[]> {
-    const checkpoint = await this.checkpoint();
+    // The forks start beside the sandbox, which they can before the files are sealed.
+    const checkpoint = await this.capture({}, ['creating', 'captured']);
     try {
       return await checkpoint.fork(names);
     } finally {

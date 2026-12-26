@@ -3,13 +3,19 @@ use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, OperationKind, RequestId, access,
+    InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId,
+    access::{self, MEMBER, Role},
     api::{CreateRequest, Creation},
+    edge::PutRouteRequest,
     time::UnixMillis,
 };
-use capsid_store::testing::{image_id, new_instance, spec};
+use capsid_store::testing::{image_id, new_instance, running_instance, spec};
+use serde_json::json;
 
-use crate::control::instances::Create;
+use crate::{
+    control::{edge::Put, instances::Create},
+    testing::caller,
+};
 
 pub(crate) fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
     execute(request, core.context()?)
@@ -119,6 +125,47 @@ fn test_a_token_names_an_image_by_digest_only_when_its_project_sees_a_name_for_i
     };
     if let Err(error) = dispatch(create(&other), &mut core) {
         assert!(!error.to_string().contains("not found"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn test_only_who_may_run_commands_in_a_sandbox_makes_a_route_to_it() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = StateRoot::new(temporary.path().join("node"));
+    let mut core = testing::core(&root)?;
+    let project = ProjectId::DEFAULT;
+    let router = Role {
+        name: "router".parse()?,
+        owner: None,
+        actions: vec!["route.*".parse()?, "instance.read".parse()?],
+        built_in: false,
+    };
+    core.store.put_role(None, &router)?;
+    let router = caller(&mut core.store, "router", project, "router")?;
+    let member = caller(&mut core.store, "member", project, MEMBER)?;
+    let sandbox = new_instance(RequestId::new(), spec("box"));
+    running_instance(&mut core.store, sandbox)?;
+    for target in [
+        json!({"kind": "sandbox", "sandbox": "box", "port": 3000}),
+        json!({"kind": "sandbox", "sandbox": "later", "port": 3000}),
+        json!({"kind": "screens"}),
+    ] {
+        for (caller, allowed) in [(&router, false), (&member, true)] {
+            let put = Put {
+                caller: caller.clone(),
+                name: "preview".parse()?,
+                request: PutRouteRequest {
+                    spec: serde_json::from_value(json!({"target": target}))?,
+                },
+            };
+            let refused = dispatch(put, &mut core).err();
+            assert_eq!(
+                refused.map(|error| error.category()),
+                (!allowed).then_some(Category::PermissionDenied),
+                "{target}"
+            );
+        }
     }
     Ok(())
 }

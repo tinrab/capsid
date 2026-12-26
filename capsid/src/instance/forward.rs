@@ -12,7 +12,10 @@ use capsid_host::{Shutdown, net::Acceptor};
 use capsid_model::{Instance, Selector, api::route};
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use tokio::{io, net::TcpListener};
+use tokio::{
+    io,
+    net::{TcpListener, TcpStream},
+};
 
 use crate::output::Output;
 
@@ -64,13 +67,7 @@ pub(crate) async fn forward(
     ports: Ports,
     output: Output,
 ) -> Result<()> {
-    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
-    if !instance.serves_traffic() {
-        return Err(Error::conflict(
-            "forward requires a running, ready instance",
-        ));
-    }
-
+    let instance = wake(client, target).await?;
     serve(
         ports.local,
         &format!("instance {} guest port {}", instance.id, ports.guest),
@@ -78,6 +75,18 @@ pub(crate) async fn forward(
         output,
     )
     .await
+}
+
+// The instance once it takes connections, awake if it slept.
+pub(crate) async fn wake(client: &Client, target: &Selector) -> Result<Instance> {
+    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
+    if !instance.serves_traffic() {
+        return Err(Error::conflict(format!(
+            "instance {} takes no connections; it has to run and be ready",
+            instance.spec.name
+        )));
+    }
+    Ok(instance)
 }
 
 // Relays each connection to a port of this host to what `connect` opens for
@@ -89,27 +98,45 @@ pub(crate) async fn serve(
     output: Output,
 ) -> Result<()> {
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port)).await?;
-    let mut shutdown = Shutdown::listen()?;
     output.progress(format_args!(
         "forwarding {} -> {destination}",
         listener.local_addr()?
     ));
+    relay(listener, destination, connect).await
+}
+
+// Relays each connection that `listener` takes to what `connect` opens for
+// it, until Ctrl-C.
+pub(crate) async fn relay(
+    listener: TcpListener,
+    destination: &str,
+    connect: impl AsyncFn() -> Result<Attachment>,
+) -> Result<()> {
+    listen(listener, destination, async |mut stream| {
+        let mut remote = connect().await?;
+        io::copy_bidirectional(&mut stream, &mut remote).await?;
+        Ok(())
+    })
+    .await
+}
+
+// Hands each connection to `carry`, several at once, until Ctrl-C.
+pub(crate) async fn listen(
+    listener: TcpListener,
+    destination: &str,
+    carry: impl AsyncFn(TcpStream) -> Result<()>,
+) -> Result<()> {
+    let mut shutdown = Shutdown::listen()?;
     let mut acceptor = Acceptor::new(listener, "forwarded port");
     let mut connections = FuturesUnordered::new();
     loop {
         tokio::select! {
             () = shutdown.requested() => return Ok(()),
             Some(()) = connections.next(), if !connections.is_empty() => {}
-            mut socket = acceptor.next(), if connections.len() < MAX_CONNECTIONS => {
-                let connect = &connect;
+            stream = acceptor.next(), if connections.len() < MAX_CONNECTIONS => {
+                let carry = &carry;
                 connections.push(async move {
-                    let result = async {
-                        let mut remote = connect().await?;
-                        io::copy_bidirectional(&mut socket, &mut remote).await?;
-                        Ok::<_, Error>(())
-                    }
-                    .await;
-                    if let Err(error) = result {
+                    if let Err(error) = carry(stream).await {
                         eprintln!("a connection to {destination}: {}", error.report());
                     }
                 });

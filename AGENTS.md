@@ -59,7 +59,7 @@ The layers, from the bottom:
 
 1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, `capsid-issuer`, and `capsid-screen`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-quorum`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, `capsid-edge`, and `capsid-announce`.
@@ -98,6 +98,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It writes and renews the workload identity files and the certificates of project authorities that a launch asks for.
   In a durable sandbox with storage it answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` itself from the key's database, and delivers the key's alarm through its worker.
   Its attachments stay open through the capture of a VM and close in a restored one.
+  In a VM, programs run in a mount namespace of their own, which `namespace` makes.
+  In a restored VM, `renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
   In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
@@ -125,7 +127,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-acme`: the ACME client the leader orders edge certificates with, over `instant-acme` and the workspace's `reqwest`: account registration, orders through TLS-ALPN-01, renewal information, and `Challenges`, the digests of the challenges waiting for an edge to answer.
 - `capsid-oidc`: the relying party the leader signs people in with: an OpenID Connect provider's discovery document and keys, the device authorization grant, the authorization code grant with PKCE for a sign-in in a browser, and RS256 and ES256 ID tokens checked on `aws-lc-rs`, with the claims that name a person and their groups.
   It fetches the metadata documents of OAuth clients whose IDs are URLs, only from public addresses.
-- `capsid-runtime`: the instance runtimes: Firecracker commands, through the jailer or, on a confined host, the `confine` task in `firecracker::confine`, which shuts the VMM in its VM directory with no capabilities, configuration with the balloon that gives freed guest memory back, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, with the systemd manager its attempts run under, and the boot `Artifact` records with their integrity checks.
+- `capsid-runtime`: the instance runtimes: Firecracker commands, through the jailer or, on a confined host, the `confine` task in `firecracker::confine`, which shuts the VMM in its VM directory with no capabilities, in `firecracker::lent` the host memory that a capture mounts in the namespace of a running VMM, configuration with the balloon that gives freed guest memory back, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, with the systemd manager its attempts run under, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
 - `capsid-task`: the command line of the internal helper tasks, `Task`, `AttemptTask` for the tasks that take only an attempt, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, a network helper, or the `join` task that a user unit starts in the worker's namespaces, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
@@ -134,6 +136,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
 - `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
+- `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port.
+  The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
 
 ### Storage and errors
 
@@ -184,7 +188,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring Firecracker VM state, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
-  In `opened` it keeps one plaintext copy of a checkpoint on a host that its forks and later restores hard-link, counted by its links and swept when idle; in `pages` the page server, a thread of the supervisor that fills a restore's memory from the sealed file through Firecracker's `Uffd` backend, the pieces the guest touches first, and zeros where the balloon took back a page it had placed; and in `transfer::lazy` the copy from a checkpoint's holder that a restore starts from before the memory has arrived.
+  In `opened` it keeps one plaintext copy of a checkpoint on a host that its forks and later restores hard-link, counted by its links and swept when idle, which for a capture exists before the sealed files do; in `pages` the page server, a thread of the supervisor that fills a restore's memory from the sealed file through Firecracker's `Uffd` backend, the pieces the guest touches first, and zeros where the balloon took back a page it had placed; and in `transfer::lazy` the copy from a checkpoint's holder that a restore starts from before the memory has arrived.
   Its `gate` module pauses and resumes the VM for captures, restores, and the lease, in a thread of its own for the lease.
   The supervisor seals a capture and opens a restore with the checkpoint's key, which the worker hands over through `capsid_attempt::keys`; its `keys` module keeps the host key that seals snapshots after a setup.
 - `capsid-transfer`: resumable extent transfers of artifact files between hosts, with their staging, the `Manifest` trait and generic folder fetch, upload, and receive, digest checks, and the sweep of fetched copies; checkpoints and volumes build on it.
@@ -202,7 +206,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct connections to workers under a controller's voucher, with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, in `ingress` the connections of proxies and publishers to replicas on other workers, and backend connections to a guest port.
-- `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
+- `capsid-edge`: the HTTP edge: routes by host and path to whatever has replicas, a service or one sandbox, in `screens` the pages of sandboxes with a screen, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
 - `capsid-announce`: the addresses that several edges share, on the edge's host: the `edge-address` helper that the worker tells each second what to announce and that undoes all of it when it ends, the configurations of BIRD for BGP and of keepalived for a floating address with what they report, the nftables table that lets only the edge's port in and passes packets of unknown connections to another edge, and the checks of `--edge-shared`.
   The leader's half, which tells each edge what to do and which one leaves first in a drain, is in `capsid-cluster`'s `edge::addresses`.
 
@@ -239,7 +243,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   What a host answers is untrusted, and never becomes part of a command.
   `capsid build` runs in the CLI: it imports the context as a bundle, starts a sandbox of the build image, streams `capsid-build` through exec, and copies the result out to import it.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
-  `capsid mcp`, in `mcp/`, serves sandboxes, their files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
+  `capsid browser`, in `browser/`, starts sandboxes of an image whose files are in `browser/image/`: Chromium on a screen, `driver.mjs`, which runs Playwright code on one lasting connection to it, and `client.mjs`, which `exec` runs as root to pass on code and to type secrets into pages of their host.
+  The TypeScript SDK makes the same launch itself, so the two change together.
+  `capsid mcp`, in `mcp/`, serves sandboxes, browsers, screens, files, and checkpoints as MCP tools over standard input and output with `rmcp`, through the same client and helpers as the commands; a failed tool answers with the failure body, and `exit.rs` gives each failure category its exit code.
+  `mcp/settings.rs` has what the person who connects an agent decides for it, the network and the secrets of sandboxes, from the options or from the query of the server's URL; no tool takes these from the model.
   `mcp/remote.rs` hands the same tools to the daemon, which serves them over HTTP with the client of each request.
 
 ### Other directories
@@ -251,7 +258,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `sdk/python`: the Python SDK, the `capsid` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.

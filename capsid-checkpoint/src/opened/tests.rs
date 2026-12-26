@@ -12,7 +12,7 @@ use capsid_runtime::firecracker::{
 };
 
 use super::*;
-use crate::fixtures::captured;
+use crate::fixtures::{captured, sealed_memory};
 
 fn state(temporary: &tempfile::TempDir) -> Result<StateRoot> {
     let root = StateRoot::new(temporary.path());
@@ -32,6 +32,15 @@ fn stage(root: &StateRoot, manifest: &Manifest) -> Result<PathBuf> {
     fs::write(stage.join(SNAPSHOT_MACHINE), b"vcpu state")?;
     fs::write(stage.join(PRIVATE_DISK), b"filesystem")?;
     Ok(stage)
+}
+
+fn keep_plaintext(root: &StateRoot, manifest: &Manifest) -> Result {
+    let stage = stage(root, manifest)?;
+    let files: Vec<_> = names(manifest)
+        .map(|name| (stage.join(&name), name))
+        .collect();
+    keep(root, manifest, &files)?;
+    Ok(())
 }
 
 fn vm(root: &StateRoot, name: &str) -> Result<PathBuf> {
@@ -56,7 +65,7 @@ fn test_restores_link_one_kept_capture() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = state(&temporary)?;
     let manifest = captured(&root)?;
-    keep(&root, &manifest, &stage(&root, &manifest)?)?;
+    keep_plaintext(&root, &manifest)?;
     let first = vm(&root, "first")?;
     let second = vm(&root, "second")?;
     link_into(&root, &manifest, &first)?;
@@ -82,7 +91,7 @@ fn test_a_removed_checkpoint_takes_its_copy_but_not_running_links() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = state(&temporary)?;
     let manifest = captured(&root)?;
-    keep(&root, &manifest, &stage(&root, &manifest)?)?;
+    keep_plaintext(&root, &manifest)?;
     let restored = vm(&root, "restored")?;
     link_into(&root, &manifest, &restored)?;
 
@@ -92,7 +101,7 @@ fn test_a_removed_checkpoint_takes_its_copy_but_not_running_links() -> Result {
     assert_eq!(fs::read(restored.join(RESTORE_MEMORY))?, b"guest memory");
 
     let other = captured(&root)?;
-    keep(&root, &other, &stage(&root, &other)?)?;
+    keep_plaintext(&root, &other)?;
     remove(&root, other.id)?;
     assert!(!directory(&root, other.id).exists());
     Ok(())
@@ -116,7 +125,7 @@ fn test_a_copy_is_opened_once_from_the_sealed_files() -> Result {
         )?;
     }
 
-    manifest.memory.size_bytes = fs::metadata(sealed.join(SNAPSHOT_MEMORY))?.len();
+    sealed_memory(&mut manifest)?.size_bytes = fs::metadata(sealed.join(SNAPSHOT_MEMORY))?.len();
     // The ledger keeps its directory private.
     fs::set_permissions(root.checkpoints(), fs::Permissions::from_mode(0o700))?;
     let lock = lock(&root, manifest.id)?;

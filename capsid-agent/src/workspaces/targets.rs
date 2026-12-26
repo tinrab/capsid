@@ -20,7 +20,7 @@ use rustix::{
 
 use crate::{
     platform,
-    workspaces::{RUNTIME, SESSIONS, TREE},
+    workspaces::{RUNTIME, SESSIONS, TREE, VIEW},
 };
 
 const OPEN_DIRECTORY: OFlags = OFlags::PATH
@@ -85,7 +85,20 @@ impl Tree {
             ));
         }
 
-        mount_bind(TREE, &destination_path)?;
+        // The view is read-only before it is mounted for the application, since
+        // a later remount doesn't reach the application's namespace.
+        fs::create_dir(VIEW)?;
+        mount_bind(TREE, VIEW)?;
+        mount_remount(
+            VIEW,
+            MountFlags::BIND
+                | MountFlags::RDONLY
+                | MountFlags::NODEV
+                | MountFlags::NOSUID
+                | MountFlags::NOEXEC,
+            "",
+        )?;
+        mount_bind(VIEW, &destination_path)?;
         // Reopen through the application root to obtain the new bind mount,
         // rather than the descriptor for the covered overlay directory.
         let visible = openat2(
@@ -94,15 +107,6 @@ impl Tree {
             OPEN_DIRECTORY,
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        )?;
-        mount_remount(
-            fd_path(&visible),
-            MountFlags::BIND
-                | MountFlags::RDONLY
-                | MountFlags::NODEV
-                | MountFlags::NOSUID
-                | MountFlags::NOEXEC,
-            "",
         )?;
         Ok(Self { writable, visible })
     }

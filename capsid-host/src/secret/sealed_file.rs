@@ -1,6 +1,13 @@
-use std::{fs::File, io, os::unix::fs::FileExt};
+use std::{
+    fs::File,
+    io,
+    num::NonZeroUsize,
+    os::unix::fs::{FileExt, MetadataExt},
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
+    thread,
+};
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, thread::JoinExt as _};
 use rustix::{
     fs::{SeekFrom, seek},
     io::Errno,
@@ -11,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::{
     conversion::to_usize,
     error::{Error, Result},
-    secret::{Context, ENVELOPE_OVERHEAD, MAX_SECRET_BYTES, SealingKey, Value},
+    secret::{Context, ENVELOPE_OVERHEAD, MAX_SECRET_BYTES, PreparedKey, SealingKey, Value},
 };
 
 // A sealed file is the magic, the plaintext length, the sealed map of which
@@ -29,6 +36,12 @@ const PREFIX_BYTES: u64 = PREFIX_LEN as u64;
 const OVERHEAD: u64 = ENVELOPE_OVERHEAD as u64;
 
 const SLOT_BYTES: u64 = PIECE_BYTES + OVERHEAD;
+
+static ZEROS: [u8; MAX_SECRET_BYTES] = [0; MAX_SECRET_BYTES];
+
+// The most threads that seal one file, which never take more than half of the
+// host's CPUs from its sandboxes.
+const MAX_THREADS: usize = 4;
 
 // File `file` of the artifact `artifact`, such as a checkpoint's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +137,8 @@ pub fn sealed_length(length: u64) -> u64 {
     Layout { length }.sealed_length()
 }
 
-// Seals `source` into `target`, which must be empty.
+// Seals `source` into `target`, which must be empty. It gives up once `target`
+// is removed.
 pub fn seal_file(
     key: &SealingKey,
     binding: FileBinding,
@@ -134,25 +148,26 @@ pub fn seal_file(
     let layout = Layout {
         length: source.metadata()?.len(),
     };
-    let mut map = vec![0; to_usize(layout.map_bytes(), "sealed map")?];
-    let mut buffer = Zeroizing::new(vec![0; MAX_SECRET_BYTES]);
-    for index in 0..layout.pieces() {
-        let offset = index * PIECE_BYTES;
-        let size = layout.piece_bytes(index);
-        if next_data(source, offset)?.is_none_or(|data| data >= offset + size) {
-            continue;
-        }
-
-        let piece = &mut buffer[..to_usize(size, "sealed piece")?];
-        source.read_exact_at(piece, offset)?;
-        if piece.iter().all(|byte| *byte == 0) {
-            continue;
-        }
-
-        map[to_usize(index / 8, "sealed map")?] |= 1 << (index % 8);
-        let sealed = key.seal(binding.piece(index, layout.length)?, piece)?;
-        target.write_all_at(&sealed, layout.slot(index))?;
-    }
+    let sealing = Sealing {
+        key: key.prepare()?,
+        binding,
+        source,
+        target,
+        layout,
+        next: AtomicU64::new(0),
+        map: (0..to_usize(layout.map_bytes(), "sealed map")?)
+            .map(|_| AtomicU8::new(0))
+            .collect(),
+    };
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads())
+            .map(|_| scope.spawn(|| sealing.run()))
+            .collect();
+        threads
+            .into_iter()
+            .try_for_each(|thread| thread.join_named("a thread that seals a file")?)
+    })?;
+    let map: Vec<u8> = sealing.map.into_iter().map(AtomicU8::into_inner).collect();
 
     target.write_all_at(MAGIC, 0)?;
     target.write_all_at(&layout.length.to_be_bytes(), len_u64(MAGIC.len()))?;
@@ -168,6 +183,74 @@ pub fn seal_file(
 
     target.set_len(layout.sealed_length())?;
     Ok(())
+}
+
+fn threads() -> usize {
+    let processors = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    (processors / 2).clamp(1, MAX_THREADS)
+}
+
+// The pieces of a file on their way into their slots, which several threads
+// take one after the other.
+struct Sealing<'a> {
+    key: PreparedKey,
+
+    binding: FileBinding,
+
+    source: &'a File,
+
+    target: &'a File,
+
+    layout: Layout,
+
+    next: AtomicU64,
+
+    map: Vec<AtomicU8>,
+}
+
+impl Sealing<'_> {
+    fn run(&self) -> Result<()> {
+        let mut plain = Zeroizing::new(vec![0; MAX_SECRET_BYTES]);
+        let mut sealed = Vec::new();
+        loop {
+            let index = self.next.fetch_add(1, Ordering::Relaxed);
+            if index >= self.layout.pieces() {
+                return Ok(());
+            }
+
+            if let Err(error) = self.piece(index, &mut plain, &mut sealed) {
+                // The other threads need not go on.
+                self.next.store(self.layout.pieces(), Ordering::Relaxed);
+                return Err(error);
+            }
+        }
+    }
+
+    fn piece(&self, index: u64, plain: &mut [u8], sealed: &mut Vec<u8>) -> Result<()> {
+        let offset = index * PIECE_BYTES;
+        let size = self.layout.piece_bytes(index);
+        if next_data(self.source, offset)?.is_none_or(|data| data >= offset + size) {
+            return Ok(());
+        }
+
+        let piece = &mut plain[..to_usize(size, "sealed piece")?];
+        self.source.read_exact_at(piece, offset)?;
+        if *piece == ZEROS[..piece.len()] {
+            return Ok(());
+        }
+
+        if self.target.metadata()?.nlink() == 0 {
+            return Err(Error::conflict(
+                "the file was removed while it was being sealed",
+            ));
+        }
+
+        let context = self.binding.piece(index, self.layout.length)?;
+        self.key.seal_into(context, piece, sealed)?;
+        self.target.write_all_at(sealed, self.layout.slot(index))?;
+        self.map[to_usize(index / 8, "sealed map")?].fetch_or(1 << (index % 8), Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 fn map_part(map: &[u8], index: u64) -> Result<&[u8]> {
@@ -193,7 +276,7 @@ fn next_data(file: &File, offset: u64) -> Result<Option<u64>> {
 pub struct SealedFile {
     file: File,
 
-    key: SealingKey,
+    key: PreparedKey,
 
     binding: FileBinding,
 
@@ -204,6 +287,7 @@ pub struct SealedFile {
 
 impl SealedFile {
     pub fn open(key: &SealingKey, binding: FileBinding, file: File) -> Result<Self> {
+        let key = key.prepare()?;
         let mut prefix = [0; PREFIX_LEN];
         file.read_exact_at(&mut prefix, 0).map_err(truncated)?;
         let layout = read_prefix(&prefix)?;
@@ -218,7 +302,7 @@ impl SealedFile {
             let part = PIECE_BYTES.min(len_u64(map_bytes) - len_u64(map.len()));
             let opened = read_envelope(
                 &file,
-                key,
+                &key,
                 binding.header(index, layout.length)?,
                 position,
                 part,
@@ -234,7 +318,7 @@ impl SealedFile {
 
         Ok(Self {
             file,
-            key: key.clone(),
+            key,
             binding,
             layout,
             map,
@@ -287,7 +371,7 @@ impl SealedFile {
 
 fn read_envelope(
     file: &File,
-    key: &SealingKey,
+    key: &PreparedKey,
     context: Context,
     position: u64,
     plaintext: u64,

@@ -24,13 +24,14 @@ use capsid_model::{
     certificate::IssuedCertificate,
     durable::{ObjectCall, shard_of},
     edge::{
-        Access, Destination, KEY_PREFIX, KeyGrant, KeySource, Limits, ShardRoute, Table, TableKey,
-        TableRoute, Used,
+        Access, Destination, KEY_PREFIX, KeyGrant, KeySource, Limits, Replicas, ShardRoute, Table,
+        TableKey, TableRoute, Used,
         calls::{Reply, RouteCall, Step},
         passes::{Entered, PassClaims},
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
     identity::{AttemptClaims, Claims, Jwks},
+    load::Wakes,
     private_network::Endpoint,
     time::UnixMillis,
 };
@@ -231,7 +232,7 @@ impl Upstream for Fake {
         })
     }
 
-    fn wait(&self, _workload: WorkloadId) -> Waiting {
+    fn wait(&self, _wakes: Wakes) -> Waiting {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         Box::new(Counted(Arc::clone(&self.waiting)))
     }
@@ -362,12 +363,14 @@ impl World {
             sticky_header: Some("x-conversation".into()),
             limits,
             spent: false,
-            to: Destination::Service {
-                workload: WorkloadId::new(),
-                port: NonZeroU16::MIN,
-                backends: backends.clone(),
-                canary: None,
-                wakes: true,
+            to: Destination::Replicas {
+                replicas: Replicas {
+                    port: NonZeroU16::MIN,
+                    backends: backends.clone(),
+                    canary: None,
+                    waits: true,
+                    wakes: Wakes::Workload(WorkloadId::new()),
+                },
                 script: None,
             },
         };

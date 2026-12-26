@@ -1,3 +1,5 @@
+mod browser;
+
 use std::{
     env, fs,
     io::{self, Write},
@@ -19,7 +21,7 @@ use clap::{Args, Subcommand};
 use url::Url;
 
 use crate::{
-    browser, context,
+    context,
     output::{self, Output, Table, or_dash},
 };
 

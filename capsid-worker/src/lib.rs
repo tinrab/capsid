@@ -26,7 +26,7 @@ use capsid_attempt::{
     keys::{self, KeyRequest, Keys, Lookup, NoKeys, Sealed},
     network::NetworkOptions,
 };
-use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger};
+use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger, opened};
 use capsid_core::{
     diagnostic::{Repeated, RepeatedBy},
     files, len_u64, procfs,
@@ -393,6 +393,7 @@ impl Worker {
 
         capsid_host::atomic_json(&root.storage_options(), &storage)?;
         ensure_host_key(&root)?;
+        opened::discard_earlier(&root)?;
         let journal = WorkerJournal::open(&root.worker_db())?;
         let budget = match budget {
             Some(budget) => budget,

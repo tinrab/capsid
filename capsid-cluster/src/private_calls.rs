@@ -6,7 +6,7 @@ use std::{
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, WorkloadId,
+    AttemptId,
     load::{Calls, Wakes},
 };
 use tokio::sync::watch;
@@ -55,8 +55,7 @@ impl CallCounter {
     }
 
     // The route has its own limit on how many may wait.
-    pub(crate) fn wait_at_edge(&self, workload: WorkloadId) -> WaitingCall {
-        let wakes = Wakes::Workload(workload);
+    pub(crate) fn wait_at_edge(&self, wakes: Wakes) -> WaitingCall {
         *lock(&self.0.calls).waiting.entry(wakes).or_default() += 1;
         self.0.changed.send_replace(());
         WaitingCall {

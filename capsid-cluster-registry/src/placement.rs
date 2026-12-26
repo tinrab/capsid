@@ -4,7 +4,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     NodeId,
     certificate::EdgeTls,
-    checkpoint::{Checkpoint, Manifest},
+    checkpoint::{Checkpoint, Manifest, State},
     cluster::Role,
 };
 use capsid_placement::{
@@ -132,12 +132,15 @@ pub fn restore_candidates(
     manifest: &Manifest,
 ) -> Result<Vec<Candidate>> {
     let copying = checkpoint.copy.as_ref().map(|copy| copy.node);
+    let sealing = checkpoint.state == State::Sealing;
     // A worker that has the files, or has begun to copy them, needs no more room
     // for them.
     Ok(placement_candidates(root, store)?
         .into_iter()
         .filter(|candidate| {
             candidate.report.has(Capability::Execution)
+                // Nobody else can read it before it is sealed.
+                && (!sealing || candidate.node == checkpoint.holder)
                 && (candidate.node == checkpoint.holder
                     || Some(candidate.node) == copying
                     || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())

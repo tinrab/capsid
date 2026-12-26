@@ -2,6 +2,7 @@
 
 GUEST_SOCKET = "/run/capsid/capsid.sock"
 REQUEST_HEADER = "x-capsid-request-id"
+TCP_PROTOCOL = "capsid-tcp-v1"
 MAX_FILE_PIECE_BYTES = 1048576
 MAX_PAYLOAD_BYTES = 1048576
 MAX_PAYLOAD_PARTS = 100

@@ -59,6 +59,7 @@ fn accept(id: CheckpointId, bytes: &[u8], expected: Option<&Manifest>) -> Result
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.id != id
         || manifest.version != versions::CHECKPOINT
+        || manifest.sealed.is_none()
         || expected.is_some_and(|expected| *expected != manifest)
     {
         return Err(Error::invalid(

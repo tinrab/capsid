@@ -32,7 +32,7 @@ use rustix::{
     process,
 };
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 pub use capsid_core::files::{read_private, read_private_at};
 pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
@@ -512,48 +512,22 @@ impl SealingKey {
         self.0.as_ref()
     }
 
-    fn aead(&self) -> Result<RandomizedNonceKey> {
-        Ok(RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())?)
+    fn prepare(&self) -> Result<PreparedKey> {
+        Ok(PreparedKey(RandomizedNonceKey::new(
+            &AES_256_GCM,
+            self.0.as_ref(),
+        )?))
     }
 
     pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
-        if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid(format!(
-                "a secret holds at most {MAX_SECRET_BYTES} bytes"
-            )));
-        }
-
-        let mut ciphertext = Zeroizing::new(plaintext.to_vec());
-        let nonce = self
-            .aead()?
-            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)?;
-        let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
-        envelope.extend_from_slice(HEADER);
-        envelope.extend_from_slice(nonce.as_ref());
-        envelope.extend_from_slice(&ciphertext);
+        let mut envelope = Vec::new();
+        self.prepare()?
+            .seal_into(context, plaintext, &mut envelope)?;
         Ok(envelope)
     }
 
     pub fn open(&self, context: Context, envelope: &[u8]) -> Result<Value> {
-        let overhead = HEADER.len() + NONCE_BYTES + TAG_BYTES;
-        if !(overhead..=overhead + MAX_SECRET_BYTES).contains(&envelope.len())
-            || &envelope[..HEADER.len()] != HEADER
-        {
-            return Err(Error::corrupt("a sealed secret is damaged"));
-        }
-
-        let nonce =
-            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])?;
-        let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
-        let length = self
-            .aead()?
-            .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
-            .map_err(|error| {
-                Error::corrupt("a sealed secret does not open under its key").with_source(error)
-            })?
-            .len();
-        plaintext.truncate(length);
-        Ok(Value::new(plaintext))
+        self.prepare()?.open(context, envelope)
     }
 
     // Seals another key under this one.
@@ -569,6 +543,63 @@ impl SealingKey {
     // this one, the volume's data key, with HKDF-SHA256.
     pub fn volume_cipher_key(&self) -> Result<Zeroizing<[u8; VOLUME_CIPHER_BYTES]>> {
         expand(self, VOLUME_CIPHER_INFO)
+    }
+}
+
+// A sealing key that is ready to seal and open many pieces.
+struct PreparedKey(RandomizedNonceKey);
+
+impl PreparedKey {
+    // Puts the envelope of `plaintext` into `envelope`, in place of what that
+    // held.
+    fn seal_into(&self, context: Context, plaintext: &[u8], envelope: &mut Vec<u8>) -> Result<()> {
+        if plaintext.len() > MAX_SECRET_BYTES {
+            return Err(Error::invalid(format!(
+                "a secret holds at most {MAX_SECRET_BYTES} bytes"
+            )));
+        }
+
+        // Growing it later would leave a copy of the plaintext behind.
+        envelope.clear();
+        envelope.reserve(ENVELOPE_OVERHEAD + plaintext.len());
+        envelope.extend_from_slice(HEADER);
+        envelope.extend_from_slice(&[0; NONCE_BYTES]);
+        envelope.extend_from_slice(plaintext);
+        let (header, body) = envelope.split_at_mut(HEADER.len() + NONCE_BYTES);
+        let sealed = self
+            .0
+            .seal_in_place_separate_tag(Aad::from(context.aad()), body);
+        let (nonce, tag) = match sealed {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                body.zeroize();
+                return Err(error.into());
+            }
+        };
+        header[HEADER.len()..].copy_from_slice(nonce.as_ref());
+        envelope.extend_from_slice(tag.as_ref());
+        Ok(())
+    }
+
+    fn open(&self, context: Context, envelope: &[u8]) -> Result<Value> {
+        if !(ENVELOPE_OVERHEAD..=ENVELOPE_OVERHEAD + MAX_SECRET_BYTES).contains(&envelope.len())
+            || &envelope[..HEADER.len()] != HEADER
+        {
+            return Err(Error::corrupt("a sealed secret is damaged"));
+        }
+
+        let nonce =
+            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])?;
+        let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
+        let length = self
+            .0
+            .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
+            .map_err(|error| {
+                Error::corrupt("a sealed secret does not open under its key").with_source(error)
+            })?
+            .len();
+        plaintext.truncate(length);
+        Ok(Value::new(plaintext))
     }
 }
 

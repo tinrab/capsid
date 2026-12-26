@@ -11,6 +11,7 @@ use crate::{
     admission::Admission,
     attempts::Attempts,
     refusal::Refusal,
+    request::below,
     upstream::{Connected, Upstream},
 };
 
@@ -24,16 +25,7 @@ pub(crate) fn key(
     headers: &HeaderMap,
 ) -> Result<String, Refusal> {
     let key = match source {
-        KeySource::Path => {
-            let below = if route_path == "/" {
-                Some(path)
-            } else {
-                path.strip_prefix(route_path)
-            };
-            below
-                .and_then(|below| below.strip_prefix('/'))
-                .and_then(|below| below.split('/').next())
-        }
+        KeySource::Path => below(route_path, path).and_then(|below| below.split('/').next()),
         KeySource::Header { header } => {
             let mut values = headers.get_all(header.as_str()).iter();
             match (values.next(), values.next()) {

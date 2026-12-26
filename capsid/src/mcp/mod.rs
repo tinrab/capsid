@@ -1,12 +1,18 @@
-mod exec;
+mod browser;
 mod input;
 pub(crate) mod remote;
+mod screen;
+mod settings;
 
-use std::{process::ExitCode, time::Duration};
+use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_client::Client;
-use capsid_core::{ErrorReport as _, len_u64, millis, uuid::Uuid};
+use capsid_core::{
+    ErrorReport as _, len_u64, millis,
+    units::{KIB, bytes_usize},
+    uuid::Uuid,
+};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
@@ -28,15 +34,22 @@ use rmcp::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::{runtime::Handle, task};
+use tokio::{runtime::Handle, sync::Semaphore, task};
 
 use crate::{
-    checkpoint,
+    checkpoint::{self, Until},
     cli::parse,
-    instance::{self, Change, create::RunArgs, files::Files},
+    instance::{
+        self, Change,
+        command::{self, Finished},
+        create::RunArgs,
+        files::Files,
+    },
     output::Output,
     version::VERSION,
 };
+
+pub(crate) use self::settings::Settings;
 
 const INSTRUCTIONS: &str = "\
 Capsid runs each sandbox in its own microVM. Start one with sandbox_run, running a command \
@@ -45,7 +58,26 @@ fs_* tools, which read and change one file at a time. A failed call returns \
 {\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and invalid_input are worth \
 reading before a retry. To try something risky, checkpoint_create first and checkpoint_restore \
 after, or sandbox_fork to get copies to try things in parallel. Remove what you started \
-with sandbox_remove and checkpoint_remove when you are done.";
+with sandbox_remove and checkpoint_remove when you are done.
+
+For the web, browser_start starts a browser in a sandbox of its own. Work in a loop: look, \
+act, and look again. browser_run with `return page.locator('body').ariaSnapshot()` says what \
+is on the page and what each thing is called, in less than its HTML or a picture; then act \
+on it by role and name, as in `await page.getByRole('button', {name: 'Search'}).click()`. \
+Use screen_shot and screen_act for what Playwright can't reach, such as a canvas, and for \
+any other sandbox with a screen. An idle browser sleeps, and the next call wakes it. \
+Before a step you can't take back, checkpoint_create or sandbox_fork the browser: a copy has \
+its tabs and sign-ins too. Where a page asks for a sign-in, a code, or a CAPTCHA, ask the \
+person to do it on the screen: first tell them where it is, which browser_start returned as \
+`screen`, then wait with page.waitForURL, with `timeout: 0` there and a long timeout_ms. \
+Never ask for a password in the conversation.";
+
+// What a model gets of each stream of a command: the end, where errors and
+// results are.
+const KEPT_BYTES: usize = bytes_usize(64 * KIB);
+
+// Pictures taken at once, each up to 25 MB until it is encoded; others wait.
+const MAX_PICTURES: usize = 8;
 
 // Progress of the CLI's helpers goes to stderr unless it's quiet; stdout
 // carries the protocol.
@@ -62,20 +94,36 @@ struct RunLine {
 
 // The tools over standard input and output act through the client of the
 // CLI that serves them; over HTTP each request brings the client of the
-// person who sent it.
+// person who sent it, and its settings in the URL.
 #[derive(Clone)]
 pub(crate) struct Tools {
-    client: Option<Client>,
+    served: Option<(Client, Settings)>,
+
+    pictures: Arc<Semaphore>,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            served: None,
+            pictures: Arc::new(Semaphore::new(MAX_PICTURES)),
+        }
+    }
 }
 
 // One tool call, through the client it acts with.
 struct Call {
     client: Client,
+
+    settings: Settings,
+
+    pictures: Arc<Semaphore>,
 }
 
-pub(crate) async fn run(client: &Client) -> Result<ExitCode> {
+pub(crate) async fn run(client: &Client, settings: Settings) -> Result<ExitCode> {
     let tools = Tools {
-        client: Some(client.clone()),
+        served: Some((client.clone(), settings)),
+        ..Tools::default()
     };
     let service = tools
         .serve(stdio())
@@ -91,7 +139,7 @@ pub(crate) async fn run(client: &Client) -> Result<ExitCode> {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Start a sandbox from an image and wait until it runs. Returns its name, ID, and attempt. Use this before any other sandbox_ or fs_ tool."
+        description = "Start a sandbox from an image and wait until it runs. Returns its name, ID, and attempt. Use this before any other sandbox_ or fs_ tool. It has a network only if the person who set up this server allowed one."
     )]
     async fn sandbox_run(
         &self,
@@ -364,6 +412,79 @@ impl Tools {
         )
         .await
     }
+
+    #[tool(
+        description = "Start Chromium on a screen in a sandbox of its own, and wait until it takes code. Returns `screen`, a link or a command with which the person watches it and takes over, such as to sign in, and `secrets`, what browser_fill can type and on which host. Needs a network, which only the person who set up this server can allow."
+    )]
+    async fn browser_start(
+        &self,
+        Parameters(input): Parameters<input::Browser>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, move |call| async move {
+            call.start_browser(input).await
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Run Playwright code in a browser. Look first with `return page.locator('body').ariaSnapshot()`, act by role and name, then look again; several steps that need no look fit in one call. Returns the code's `value`, what it logged, `error` if it threw, and the page's URL and title. Tabs, pages, and `state` stay between calls."
+    )]
+    async fn browser_run(
+        &self,
+        Parameters(input): Parameters<input::Code>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer_with(&extensions, move |call| async move {
+            call.run_code(input).await
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Type a secret, such as a password or a one-time code, into a field of the page in front, without seeing it. Works only on pages of the secret's host."
+    )]
+    async fn browser_fill(
+        &self,
+        Parameters(input): Parameters<input::Fill>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.fill(input).await },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Take a picture of a sandbox's screen: a browser's, or that of any sandbox with a VNC server on port 5900."
+    )]
+    async fn screen_shot(
+        &self,
+        Parameters(input): Parameters<input::Sandbox>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer_with(
+            &extensions,
+            move |call| async move { call.shoot(input).await },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Click, type, press keys, and scroll on a sandbox's screen, in the order given, and return a picture of it afterwards. Look at the picture before you act again; if the screen was still changing, take another with screen_shot."
+    )]
+    async fn screen_act(
+        &self,
+        Parameters(input): Parameters<input::Act>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer_with(
+            &extensions,
+            move |call| async move { call.act(input).await },
+        )
+        .await
+    }
 }
 
 // rmcp's handler macro writes async methods that answer at once.
@@ -407,44 +528,70 @@ struct Read {
 }
 
 impl Tools {
-    // Runs a tool's work on a blocking thread of its own. The CLI's helpers
-    // that it shares wait through async closures, whose futures rustc can't
-    // prove Send for every lifetime, as the tool router requires; a future
-    // that `block_on` drives needn't be Send.
     async fn answer<T: Serialize, F: Future<Output = Result<T>>>(
         &self,
         extensions: &Extensions,
         work: impl FnOnce(Call) -> F + Send + 'static,
     ) -> CallToolResult {
-        let client = match self.client(extensions) {
-            Ok(client) => client,
-            Err(error) => return reply::<()>(Err(error)),
-        };
-        let runtime = Handle::current();
-        task::spawn_blocking(move || reply(runtime.block_on(work(Call { client }))))
-            .await
-            .unwrap_or_else(|error| {
-                reply::<()>(Err(Error::internal("the tool stopped").with_source(error)))
-            })
+        self.answer_with(extensions, |call| async move {
+            Ok(vec![text(&work(call).await?)?])
+        })
+        .await
     }
 
-    fn client(&self, extensions: &Extensions) -> Result<Client> {
-        self.client
-            .clone()
-            .or_else(|| {
-                let parts = extensions.get::<Parts>()?;
-                parts.extensions.get::<Client>().cloned()
-            })
-            .ok_or_else(|| Error::internal("an MCP request came without a client to act with"))
+    // Runs a tool's work on a blocking thread of its own. The CLI's helpers
+    // that it shares wait through async closures, whose futures rustc can't
+    // prove Send for every lifetime, as the tool router requires; a future
+    // that `block_on` drives needn't be Send.
+    async fn answer_with<F: Future<Output = Result<Vec<ContentBlock>>>>(
+        &self,
+        extensions: &Extensions,
+        work: impl FnOnce(Call) -> F + Send + 'static,
+    ) -> CallToolResult {
+        let call = match self.call(extensions) {
+            Ok(call) => call,
+            Err(error) => return failure(&error),
+        };
+        let runtime = Handle::current();
+        task::spawn_blocking(move || match runtime.block_on(work(call)) {
+            Ok(content) => CallToolResult::success(content),
+            Err(error) => failure(&error),
+        })
+        .await
+        .unwrap_or_else(|error| failure(&Error::internal("the tool stopped").with_source(error)))
     }
+
+    fn call(&self, extensions: &Extensions) -> Result<Call> {
+        let (client, settings) = match &self.served {
+            Some(served) => served.clone(),
+            None => asked(extensions)?,
+        };
+        Ok(Call {
+            client,
+            settings,
+            pictures: Arc::clone(&self.pictures),
+        })
+    }
+}
+
+// The client and the settings that a request over HTTP brought.
+fn asked(extensions: &Extensions) -> Result<(Client, Settings)> {
+    let missing = || Error::internal("an MCP request came without a client to act with");
+    let parts = extensions.get::<Parts>().ok_or_else(missing)?;
+    let client = parts.extensions.get::<Client>().ok_or_else(missing)?;
+    Ok((client.clone(), Settings::from_url(&parts.uri)?))
 }
 
 impl Call {
     async fn run_sandbox(&self, input: input::Run) -> Result<Started> {
         let request_id = request_id(input.request_id.as_deref())?;
-        let line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {
+        let mut line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {
             Error::invalid("the sandbox's settings are invalid").with_source(error)
         })?;
+        line.run.egress = self.settings.egress;
+        line.run
+            .egress_policy
+            .clone_from(&self.settings.egress_policy);
         let creation = instance::create::launch(&self.client, line.run, QUIET).await?;
         Ok(Started {
             name: creation.instance.spec.name.to_string(),
@@ -471,14 +618,14 @@ impl Call {
             .collect())
     }
 
-    async fn exec(&self, input: input::Exec) -> Result<exec::Finished> {
+    async fn exec(&self, input: input::Exec) -> Result<Finished> {
         let timeout = input
             .timeout_ms
-            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_millis);
-        if timeout.is_zero() || timeout > exec::MAX_TIMEOUT {
+            .map_or(command::DEFAULT_TIMEOUT, Duration::from_millis);
+        if timeout.is_zero() || timeout > command::MAX_TIMEOUT {
             return Err(Error::invalid(format!(
                 "timeout_ms is from 1 to {}",
-                millis(exec::MAX_TIMEOUT)
+                millis(command::MAX_TIMEOUT)
             )));
         }
 
@@ -486,14 +633,16 @@ impl Call {
             .client
             .post_empty(&route::instance_wake(&input.sandbox))
             .await?;
-        let command = exec::Command {
+        let command = command::Command {
             argv: input.command,
             workdir: input.workdir,
             user: input.user,
             env: input.env,
+            stdin: None,
             timeout,
+            keep: KEPT_BYTES,
         };
-        exec::run(&self.client, &instance, command).await
+        command::run(&self.client, &instance, command).await
     }
 
     async fn inspect(&self, input: input::Sandbox) -> Result<Value> {
@@ -534,8 +683,13 @@ impl Call {
             name: None,
             keep_running: true,
         };
-        let record =
-            checkpoint::capture(&self.client, &capture, checkpoint::CREATE_TIMEOUT).await?;
+        let record = checkpoint::capture(
+            &self.client,
+            &capture,
+            Until::Forkable,
+            checkpoint::CREATE_TIMEOUT,
+        )
+        .await?;
         let fork = ForkRequest {
             request_id: step(request_id, 2),
             names: names.clone(),
@@ -655,8 +809,13 @@ impl Call {
             name: input.name,
             keep_running: input.keep_running.unwrap_or(true),
         };
-        let record =
-            checkpoint::capture(&self.client, &request, checkpoint::CREATE_TIMEOUT).await?;
+        let record = checkpoint::capture(
+            &self.client,
+            &request,
+            Until::Ready,
+            checkpoint::CREATE_TIMEOUT,
+        )
+        .await?;
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
         Ok(summary)
@@ -729,21 +888,18 @@ impl Call {
     }
 }
 
-// A tool's answer: its value as JSON, or the failure body that `capsid --json`
-// prints, marked as an error.
-fn reply<T: Serialize>(result: Result<T>) -> CallToolResult {
-    let value = result.and_then(|value| Ok(serde_json::to_string(&value)?));
-    match value {
-        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(error) => {
-            let body = FailureBody {
-                failure: error.category(),
-                reason: error.report().to_string().into(),
-            };
-            let text = serde_json::to_string(&body).unwrap_or_default();
-            CallToolResult::error(vec![ContentBlock::text(text)])
-        }
-    }
+fn text<T: Serialize>(value: &T) -> Result<ContentBlock> {
+    Ok(ContentBlock::text(serde_json::to_string(value)?))
+}
+
+// The failure body that `capsid --json` prints, marked as an error.
+fn failure(error: &Error) -> CallToolResult {
+    let body = FailureBody {
+        failure: error.category(),
+        reason: error.report().to_string().into(),
+    };
+    let text = serde_json::to_string(&body).unwrap_or_default();
+    CallToolResult::error(vec![ContentBlock::text(text)])
 }
 
 fn read_reply(data: Vec<u8>, end: bool) -> Read {
@@ -796,11 +952,7 @@ fn fork_names(source: &str, count: Option<u16>, request: RequestId) -> Result<Ve
 }
 
 fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
-    let mut line = vec![
-        "--detach".to_owned(),
-        "--request-id".to_owned(),
-        request_id.to_string(),
-    ];
+    let mut line = vec!["--detach".to_owned(), format!("--request-id={request_id}")];
     let options = [
         ("--name", input.name),
         ("--entrypoint", input.entrypoint),
@@ -814,17 +966,11 @@ fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
         ),
     ];
     for (flag, value) in options {
-        if let Some(value) = value {
-            line.extend([flag.to_owned(), value]);
-        }
+        line.extend(value.map(|value| format!("{flag}={value}")));
     }
 
-    for pair in input.env {
-        line.extend(["--env".to_owned(), pair]);
-    }
-
-    line.push(input.image);
-    line.push("--".to_owned());
+    line.extend(input.env.iter().map(|pair| format!("--env={pair}")));
+    line.extend([input.image, "--".to_owned()]);
     line.extend(input.command);
     line
 }

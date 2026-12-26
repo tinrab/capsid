@@ -20,8 +20,6 @@ pub struct Artifact {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Compatibility {
-    pub uid: u32,
-
     pub architecture: String,
 
     pub kernel: String,
@@ -51,22 +49,15 @@ pub struct Manifest {
 
     pub compatibility: Compatibility,
 
-    pub memory: Artifact,
-
-    pub machine_state: Artifact,
-
-    pub private_disk: Artifact,
-
     pub kernel: Artifact,
 
     pub runtime: Artifact,
 
     pub application: Artifact,
 
-    // The sealed copy of each mounted volume, in the order of the mounts; an
-    // idle checkpoint leaves its volumes where they are and has none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub volumes: Vec<Artifact>,
+    // The checkpoint's files, once they are sealed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<SealedFiles>,
 
     // When each volume that an idle checkpoint leaves was last written, in the
     // order of the mounts. The guest's memory expects them unchanged, and
@@ -84,13 +75,31 @@ pub struct Modified {
     pub nanoseconds: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SealedFiles {
+    pub memory: Artifact,
+
+    pub machine_state: Artifact,
+
+    pub private_disk: Artifact,
+
+    // The copy of each mounted volume, in the order of the mounts; an idle
+    // checkpoint leaves its volumes where they are and has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Artifact>,
+}
+
 impl Manifest {
-    // What a copy of the checkpoint takes.
+    // What a copy of the checkpoint takes, once its files are sealed.
     pub fn size_bytes(&self) -> u64 {
-        [&self.memory, &self.machine_state, &self.private_disk]
-            .into_iter()
-            .chain(&self.volumes)
-            .fold(0, |total, file| total.saturating_add(file.size_bytes))
+        self.sealed.as_ref().map_or(0, |sealed| {
+            [&sealed.memory, &sealed.machine_state, &sealed.private_disk]
+                .into_iter()
+                .chain(&sealed.volumes)
+                .fold(0, |total, file| total.saturating_add(file.size_bytes))
+        })
     }
 }
 
@@ -100,6 +109,10 @@ impl Manifest {
 #[cfg_attr(feature = "schema", schemars(rename = "CheckpointState"))]
 pub enum State {
     Creating,
+
+    // Its sandbox runs again, and forks start on the worker that holds it, while
+    // its files are sealed there.
+    Sealing,
 
     Captured,
 
@@ -131,6 +144,7 @@ named_enum! {
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StateKind {
         Creating = "creating",
+        Sealing = "sealing",
         Captured = "captured",
         Ready = "ready",
         Restoring = "restoring",
@@ -144,6 +158,7 @@ impl State {
     pub fn kind(&self) -> StateKind {
         match self {
             Self::Creating => StateKind::Creating,
+            Self::Sealing => StateKind::Sealing,
             Self::Captured => StateKind::Captured,
             Self::Ready => StateKind::Ready,
             Self::Restoring { .. } => StateKind::Restoring,
@@ -155,6 +170,7 @@ impl State {
 }
 
 impl State {
+    // Whether something still needs the files. The sealing ends with them.
     pub fn busy(&self) -> bool {
         matches!(
             self,

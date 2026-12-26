@@ -20,15 +20,15 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    browser,
     cli::{RequestArgs, TargetArgs, parse},
     output::{Output, Table, or_dash},
+    web_page,
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Create or change a route from a host name to a service, a function, a script, a durable class, or the cluster's API"
+        about = "Create or change a route from a host name to a service, a sandbox, the screens of sandboxes, a function, a script, a durable class, or the cluster's API"
     )]
     Put(Box<PutArgs>),
 
@@ -43,42 +43,58 @@ pub(crate) enum Command {
 }
 
 #[derive(Args)]
-pub(crate) struct PutArgs {
-    name: Name,
+#[group(required = true, multiple = false)]
+struct TargetFlags {
+    #[arg(long, requires = "port", help = "The service the route leads to")]
+    service: Option<Name>,
 
     #[arg(
         long,
         requires = "port",
-        conflicts_with_all = ["function", "script", "durable", "api"],
-        required_unless_present_any = ["function", "script", "durable", "api"], help = "The service the route leads to")]
-    service: Option<Name>,
+        help = "The sandbox the route leads to; needs `instance.exec` on it"
+    )]
+    sandbox: Option<Name>,
 
-    #[arg(long, help = "One of the service's `exposed_ports`")]
-    port: Option<NonZeroU16>,
+    #[arg(
+        long,
+        help = "The screens of the project's sandboxes that run with --screen, each at its sandbox's name below the route's path; needs --access people or key, and `instance.exec` on the project"
+    )]
+    screens: bool,
 
-    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"], help = "The function the route calls")]
+    #[arg(long, help = "The function the route calls")]
     function: Option<Name>,
 
     #[arg(
         long,
-        conflicts_with_all = ["port", "durable", "api"],
         help = "A script of the project, which the project's script host runs"
     )]
     script: Option<Name>,
 
     #[arg(
         long,
-        conflicts_with_all = ["port", "api"],
         help = "A durable class backed by a script; the key is the first path segment below the route's path"
     )]
     durable: Option<Name>,
 
     #[arg(
         long,
-        conflicts_with = "port",
         help = "The cluster's API, for clients and agents on the internet; needs --access public and a cluster administrator"
     )]
     api: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct PutArgs {
+    name: Name,
+
+    #[command(flatten)]
+    target: TargetFlags,
+
+    #[arg(
+        long,
+        help = "The port of --service, one of its `exposed_ports`, or any port of --sandbox"
+    )]
+    port: Option<NonZeroU16>,
 
     #[arg(
         long,
@@ -156,33 +172,44 @@ pub(crate) struct PutArgs {
     body: u32,
 }
 
+impl TargetFlags {
+    fn target(self, port: Option<NonZeroU16>, key_header: Option<String>) -> Result<Target> {
+        let given_port =
+            || port.ok_or_else(|| Error::invalid("--service and --sandbox need a --port"));
+        let target = if let Some(service) = self.service {
+            Target::Service {
+                service,
+                port: given_port()?,
+            }
+        } else if let Some(sandbox) = self.sandbox {
+            Target::Sandbox {
+                sandbox,
+                port: given_port()?,
+            }
+        } else if port.is_some() {
+            return Err(Error::invalid("--port goes with --service or --sandbox"));
+        } else if self.screens {
+            Target::Screens
+        } else if let Some(function) = self.function {
+            Target::Function { function }
+        } else if let Some(script) = self.script {
+            Target::Script { script }
+        } else if let Some(durable) = self.durable {
+            Target::Durable {
+                durable,
+                key_header,
+            }
+        } else {
+            Target::Api
+        };
+        Ok(target)
+    }
+}
+
 impl PutArgs {
     fn spec(self) -> Result<RouteSpec> {
         let limits = Limits::default();
-        let target = match (
-            self.service,
-            self.port,
-            self.function,
-            self.script,
-            self.durable,
-            self.api,
-        ) {
-            (Some(service), Some(port), None, None, None, false) => {
-                Target::Service { service, port }
-            }
-            (None, None, Some(function), None, None, false) => Target::Function { function },
-            (None, None, None, Some(script), None, false) => Target::Script { script },
-            (None, None, None, None, Some(durable), false) => Target::Durable {
-                durable,
-                key_header: self.key_header,
-            },
-            (None, None, None, None, None, true) => Target::Api,
-            _ => {
-                return Err(Error::invalid(
-                    "a route leads to --service and --port, to --function, to --script, to --durable, or to --api",
-                ));
-            }
-        };
+        let target = self.target.target(self.port, self.key_header)?;
         let spec = RouteSpec {
             host: self.host,
             path: self.path,
@@ -271,7 +298,7 @@ pub(crate) async fn open_url(
 ) -> Result<ExitCode> {
     let opened: Opened = client.post(route::ROUTE_PASSES, &OpenRoute { url }).await?;
     output.line(&opened, &opened.url)?;
-    if !print && !browser::open(&opened.url).await {
+    if !print && !web_page::open(&opened.url).await {
         output.progress("no browser could be opened here; follow the link within a minute");
     }
     Ok(ExitCode::SUCCESS)

@@ -434,7 +434,12 @@ impl WorkerJournal {
             .list_intents()?
             .into_iter()
             .flat_map(|intent| intent.checkpoints)
-            .filter(|record| matches!(record.state, State::Creating | State::Deleting))
+            .filter(|record| {
+                matches!(
+                    record.state,
+                    State::Creating | State::Sealing | State::Deleting
+                )
+            })
             .collect())
     }
 
@@ -882,7 +887,7 @@ fn holds_source(checkpoint: &Checkpoint) -> bool {
 
 fn continues(incoming: &Checkpoint, old: &Checkpoint) -> bool {
     match incoming.state {
-        State::Creating => true,
+        State::Creating | State::Sealing => true,
         State::Deleting => matches!(old.state, State::Deleting | State::Deleted),
         _ => false,
     }

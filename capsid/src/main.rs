@@ -73,6 +73,7 @@ mod usage;
 mod version;
 mod volume;
 mod wait;
+mod web_page;
 mod workload;
 mod workspace;
 

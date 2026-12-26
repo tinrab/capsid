@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- licenses -->
+<html lang="en" data-name="">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Screen</title>
+    <style>
+      /* style */
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong id="name"></strong>
+      <span id="status" role="status"></span>
+      <button id="again" type="button" hidden>Connect again</button>
+      <span class="space"></span>
+      <label><input id="view-only" type="checkbox" /> View only</label>
+      <button id="clipboard-toggle" type="button" aria-expanded="false" aria-controls="clipboard">
+        Clipboard
+      </button>
+    </header>
+    <section id="clipboard" hidden>
+      <label for="text">The sandbox's clipboard</label>
+      <textarea id="text" rows="4" spellcheck="false"></textarea>
+      <button id="send" type="button">Copy this into the sandbox</button>
+    </section>
+    <main id="screen"></main>
+    <script type="module">
+      /* script */
+    </script>
+  </body>
+</html>

@@ -26,7 +26,6 @@ fn manifest(bytes: u64) -> Result<Manifest> {
         after_setup: false,
         host_boot_id: capsid_host::boot_id()?,
         compatibility: Some(Compatibility {
-            uid: 0,
             architecture: String::new(),
             kernel: String::new(),
             cpu_digest: ContentDigest::of(b"cpu"),

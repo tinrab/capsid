@@ -19,6 +19,7 @@ from typing import Any, Self
 from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
 from capsid.errors import CapsidError, Internal, NotFound, TimedOut
+from capsid.forward import Forward
 from capsid.guest import _milliseconds, _segment
 from capsid.host import Cli, cli_failure
 
@@ -291,7 +292,8 @@ class Checkpoint:
             *placement,
             timeout=START_TIMEOUT,
         )
-        forks = [Sandbox(self.cli, name, self.source.workdir) for name in names]
+        source = self.source
+        forks = [type(source)(self.cli, name, source.workdir) for name in names]
         for fork in forks:
             fork._wait_running()
         return forks
@@ -353,6 +355,7 @@ class Sandbox:
         sleep_after: float | None = None,
         standby: str = "none",
         standby_every: float | None = None,
+        screen: bool = False,
         network: str | None = None,
         provide: Iterable[str] = (),
         allow: Iterable[str] = (),
@@ -367,9 +370,10 @@ class Sandbox:
         it sleeps until its next use. With `standby="asleep"` a second worker
         keeps a copy of it meanwhile, and with `"always"` also while it runs,
         saved every `standby_every` (seconds): if its worker is gone, it
-        resumes from there. It runs on a worker that has every label of `labels`,
-        or on `node`. `gpu` takes kinds and a number, as in
-        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        resumes from there. With `screen`, its image has a VNC server on port
+        5900, which a route with screens shows. It runs on a worker that has
+        every label of `labels`, or on `node`. `gpu` takes kinds and a number, as
+        in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
         `datasets` maps directories to datasets, and `volumes` maps directories to the project's volumes by name. On the private
         `network`, it provides the `provide` services and calls the `allow`
         ones, each as `SERVICE:PORT`.
@@ -405,6 +409,8 @@ class Sandbox:
             command += ["--label", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
+        if screen:
+            command.append("--screen")
         if sleep_after is not None:
             command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
         if standby != "none":
@@ -495,6 +501,14 @@ class Sandbox:
         )
         return process
 
+    def forward(self, port: int) -> Forward:
+        """An address of this machine that leads to a port in the sandbox.
+
+        The program has to listen on the sandbox's loopback address. Close the
+        `Forward`, or use it in a `with` block.
+        """
+        return Forward(self.cli.client(), self.name, port)
+
     def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""
         self.cli.output("cp", local, f"{self.name}:{self._path(remote)}")
@@ -521,12 +535,15 @@ class Sandbox:
         The sandbox pauses for the capture and resumes; with
         `keep_running=False` the capture stops it.
         """
-        command = ["checkpoint", "create", self.name]
-        if name is not None:
-            command += ["--name", name]
+        options = [] if name is None else ["--name", name]
         if keep_running:
-            command.append("--keep-running")
-        record = self.cli.json(*command, timeout=CHECKPOINT_TIMEOUT)
+            options.append("--keep-running")
+        return self._checkpoint(*options)
+
+    def _checkpoint(self, *options: str) -> Checkpoint:
+        record = self.cli.json(
+            "checkpoint", "create", self.name, *options, timeout=CHECKPOINT_TIMEOUT
+        )
         return Checkpoint(self.cli, record["id"], self)
 
     def fork(
@@ -544,7 +561,11 @@ class Sandbox:
         its own name and identity; connections do not carry over. Placement and
         `network` follow `Checkpoint.fork`.
         """
-        checkpoint = self.checkpoint()
+        # Forks on other workers read the sealed files.
+        beside = node is None and not spread
+        checkpoint = self._checkpoint(
+            "--keep-running", *(["--no-wait-sealed"] if beside else [])
+        )
         try:
             forks = checkpoint.fork(
                 n, names=names, node=node, spread=spread, network=network

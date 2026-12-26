@@ -101,6 +101,12 @@ pub(crate) struct CreateArgs {
     )]
     keep_running: bool,
 
+    #[arg(
+        long,
+        help = "Return once the sandbox runs again; until the checkpoint is ready, it can only be forked, on the same worker"
+    )]
+    no_wait_sealed: bool,
+
     #[command(flatten)]
     wait: WaitArgs,
 
@@ -178,8 +184,13 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
                 name: args.name,
                 keep_running: args.keep_running,
             };
+            let until = if args.no_wait_sealed {
+                Until::Forkable
+            } else {
+                Until::Ready
+            };
             let record = match args.wait.or(CREATE_TIMEOUT) {
-                Some(timeout) => capture(client, &request, timeout).await?,
+                Some(timeout) => capture(client, &request, until, timeout).await?,
                 None => client.post(route::CHECKPOINTS, &request).await?,
             };
             output.line(&record, record.id)?;
@@ -222,17 +233,36 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
     Ok(())
 }
 
+// How far a capture is waited for.
+#[derive(Clone, Copy)]
+pub(crate) enum Until {
+    // Forks can start beside the source, while the checkpoint is being sealed.
+    Forkable,
+
+    // It is stored, and good for anything.
+    Ready,
+}
+
 // Captures a checkpoint of a running instance, which stops it unless the
-// request keeps it running, and waits until the capture is stored.
+// request keeps it running.
 pub(crate) async fn capture(
     client: &Client,
     request: &CreateRequest,
+    until: Until,
     timeout: Duration,
 ) -> Result<Checkpoint> {
     let record: Checkpoint = client.post(route::CHECKPOINTS, request).await?;
-    let record = settle(client, record, request.request_id, timeout, |state| {
-        !matches!(state, State::Creating | State::Captured)
-    })
+    let record = settle(
+        client,
+        record,
+        request.request_id,
+        timeout,
+        |state| match state {
+            State::Creating | State::Captured => false,
+            State::Sealing => matches!(until, Until::Forkable),
+            _ => true,
+        },
+    )
     .await?;
     if let State::Failed { error, .. } = record.state {
         return Err(Error::internal(error));

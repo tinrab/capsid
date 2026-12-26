@@ -21,7 +21,7 @@ capsid-protocol.workspace = true
 capsid-relay.workspace = true
 clap.workspace = true
 httparse.workspace = true
-nix = { workspace = true, features = ["signal"] }
+nix = { workspace = true, features = ["sched", "signal"] }
 rustix = { workspace = true, features = [
     "fs",
     "pty",
@@ -30,6 +30,7 @@ rustix = { workspace = true, features = [
     "pipe",
     "event",
     "mount",
+    "net",
     "system",
     "thread",
     "time",

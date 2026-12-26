@@ -42,6 +42,10 @@ The sandbox pauses while its memory and disks are copied, then its programs cont
 Exec sessions and connections to its published ports stay open.
 Without `--keep-running`, the checkpoint stops the sandbox.
 
+The command waits until the checkpoint is encrypted and `ready`.
+With `--no-wait-sealed`, it returns as soon as the sandbox runs again, while the checkpoint is `sealing`.
+You can already fork it then, on the worker that has it.
+
 ## Make copies
 
 ```sh
@@ -147,8 +151,8 @@ with capsid.Sandbox.create(IMAGE) as original:
 ## Limits
 
 - A checkpoint that doesn't fit in the space for checkpoints is refused, with what it needs and what is free, and the sandbox keeps running. Remove old checkpoints, or start the daemon with a larger [`--checkpoint-storage`](/docs/guides/change-the-daemons-flags).
-- Connections to other machines break in a copy and after a restore, and the program has to connect again.
-- Copies start with the same memory, so anything random that your program generated before is the same in each.
+- Connections to other machines end in a copy and after a restore, and the program has to connect again.
+- Copies start with the same memory, so anything random that your program generated before is the same in each. Programs that use OpenSSL, such as those on Node, also draw the same random bytes afterwards, unless they [seed it again](/docs/architecture/checkpoints#random-numbers-in-copies).
 - A checkpoint contains secrets that were in memory. Its files are encrypted, and forks and restores wait while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is sealed.
 - A checkpoint works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
 - Sandboxes that were started with `--rm`, have shared workspaces or issued database credentials, or write a new dataset version can't be checkpointed.

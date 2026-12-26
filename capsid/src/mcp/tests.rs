@@ -12,6 +12,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
 use tokio::io;
 
 use super::remote;
@@ -59,14 +60,20 @@ impl Connect for FakeApi {
     }
 }
 
-async fn list_over_http(token: &str) -> testing::Result<serde_json::Value> {
-    let call = serde_json::json!({
+// The text of a tool's result over HTTP, and whether it is a failure.
+async fn call(
+    token: &str,
+    query: &str,
+    tool: &str,
+    arguments: Value,
+) -> testing::Result<(Value, bool)> {
+    let call = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": "sandbox_list", "arguments": {} },
+        "params": { "name": tool, "arguments": arguments },
     });
-    let mut request = Request::post(route::MCP)
+    let mut request = Request::post(format!("{}{query}", route::MCP))
         .header(header::HOST, "capsid.example")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
@@ -74,30 +81,42 @@ async fn list_over_http(token: &str) -> testing::Result<serde_json::Value> {
     let client = Client::connected(Arc::new(FakeApi), token.to_owned(), Some("web".into()));
     request.extensions_mut().insert(client);
     let response = remote::tools().serve(request).await;
-    let status = response.status();
+    assert_eq!(response.status(), StatusCode::OK);
     let bytes = body::to_bytes(response.into_body(), 1024 * 1024).await?;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&bytes)
-    );
-    Ok(serde_json::from_slice(&bytes)?)
+    let answer: Value = serde_json::from_slice(&bytes)?;
+    let result = &answer["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    Ok((serde_json::from_str(text)?, result["isError"] == true))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_tool_over_http_acts_with_the_requests_bearer_and_project() -> testing::Result {
-    let answer = list_over_http("secret").await?;
-    assert_eq!(answer["result"]["isError"], false, "{answer}");
-    assert_eq!(answer["result"]["content"][0]["text"], "[]", "{answer}");
+    let listed = call("secret", "", "sandbox_list", json!({})).await?;
+    assert_eq!(listed, (json!([]), false));
 
-    let refused = list_over_http("other").await?;
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    let body: serde_json::Value = serde_json::from_str(
-        refused["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default(),
-    )?;
-    assert_eq!(body["failure"], "unauthenticated");
+    let (body, refused) = call("other", "", "sandbox_list", json!({})).await?;
+    assert!(refused && body["failure"] == "unauthenticated", "{body}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_only_the_servers_url_gives_a_browser_a_network() -> testing::Result {
+    let start = async |query, arguments| -> testing::Result<Value> {
+        let (body, failed) = call("secret", query, "browser_start", arguments).await?;
+        assert!(failed, "{body}");
+        Ok(body["failure"].clone())
+    };
+    let named = json!({ "name": "reader" });
+    assert_eq!(start("", named.clone()).await?, "permission_denied");
+    assert_eq!(
+        start("?egress=none", named.clone()).await?,
+        "permission_denied"
+    );
+    assert_eq!(
+        start("?network=public", named.clone()).await?,
+        "invalid_input"
+    );
+    // The fake API refuses whatever the tool asks of it next.
+    assert_eq!(start("?egress=public", named).await?, "unauthenticated");
     Ok(())
 }

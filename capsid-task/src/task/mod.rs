@@ -42,6 +42,8 @@ const ROOT: &str = "root";
 
 const DEVICES: &str = "devices";
 
+const BYTES: &str = "bytes";
+
 // What follows it is the program a task runs, and its arguments.
 const PROGRAM: &str = "--";
 
@@ -97,6 +99,7 @@ named_enum! {
         PublishService = "publish-service",
         Confine = "confine",
         Join = "join",
+        LendMemory = "lend-memory",
         EdgeAddress = "edge-address",
     }
 }
@@ -154,6 +157,13 @@ pub enum Task {
         program: Vec<OsString>,
     },
 
+    // Mounts `bytes` of the host's memory in the VM directory of the VMM `owner`,
+    // for a snapshot of its guest.
+    LendMemory {
+        owner: ProcessIdentity,
+        bytes: u64,
+    },
+
     // Keeps the addresses that this host's edge shares with others, for as long
     // as the daemon holds its standard input.
     EdgeAddress,
@@ -170,6 +180,7 @@ impl Task {
             Self::Attempt { kind, .. } => return kind.as_str(),
             Self::Confine { .. } => TaskKind::Confine,
             Self::Join { .. } => TaskKind::Join,
+            Self::LendMemory { .. } => TaskKind::LendMemory,
             Self::EdgeAddress => TaskKind::EdgeAddress,
         };
         kind.as_str()
@@ -211,6 +222,14 @@ impl Task {
                 (DEVICES, devices.join(",").into()),
             ],
             Self::Join { owner: process, .. } => owner(process).to_vec(),
+            Self::LendMemory {
+                owner: process,
+                bytes,
+            } => {
+                let mut flags = vec![(BYTES, bytes.to_string().into())];
+                flags.extend(owner(process));
+                flags
+            }
             Self::EdgeAddress => Vec::new(),
         }
     }
@@ -265,6 +284,10 @@ impl Task {
             TaskKind::Join => Self::Join {
                 owner: flags.owner()?,
                 program: mem::take(&mut flags.program),
+            },
+            TaskKind::LendMemory => Self::LendMemory {
+                owner: flags.owner()?,
+                bytes: flags.take(BYTES)?,
             },
             TaskKind::EdgeAddress => Self::EdgeAddress,
         })

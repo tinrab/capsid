@@ -1,6 +1,7 @@
 mod api;
 mod config;
 mod confine;
+mod lent;
 
 use std::{
     fs::{self, File},
@@ -23,6 +24,7 @@ use capsid_task::{Invocation, Task};
 pub use config::{Drive, VmConfig};
 pub use confine::confine;
 use confine::{DEVICES, TUN, USERFAULTFD};
+pub use lent::{LentMemory, lend_memory};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 

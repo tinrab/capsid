@@ -1,20 +1,25 @@
 mod addresses;
 mod passes;
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    num::NonZeroU16,
+};
 
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
-    ApiKeyId, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId, Valid,
+    ApiKeyId, DesiredState, Instance, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId,
+    SCREEN_PORT, Valid,
     cluster::Labels,
     durable::{ClassState, DurableClass},
     edge::{
-        self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Route,
-        RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
+        self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Replicas,
+        Route, RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
     },
     event::{Detail, Kind as EventKind},
     function::Function,
+    load::Wakes,
     private_network::{Canary, Endpoint},
     profile::Terms,
     project::{Limit, Overrun, Project},
@@ -43,6 +48,9 @@ use crate::{
 
 pub use self::passes::{OPEN_ROUTE, Opener};
 
+// Of one project, in a route to its screens.
+const MAX_SCREENS: usize = 256;
+
 const LIST_ROUTES: &str = concat!(
     "
     SELECT record FROM edge_routes
@@ -63,6 +71,18 @@ const STORED_BYTES: &str = concat!(
     in_scope!("?1"),
     "
     )"
+);
+
+// The newest first.
+const LIST_WITH_SCREENS: &str = concat!(
+    "
+    SELECT record FROM instances
+    WHERE name IS NOT NULL
+        AND json_extract(record, '$.spec.screen') IS TRUE
+        AND (",
+    in_scope!("?1"),
+    ")
+    ORDER BY rowid DESC"
 );
 
 const LIST_ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
@@ -287,13 +307,6 @@ impl events::Evented for Routed<'_> {
     }
 }
 
-// The ready replicas of a service, and the part of them that an update tries.
-struct Serving {
-    backends: Vec<Endpoint>,
-
-    canary: Option<Canary>,
-}
-
 // The hosts of the routes that edges serve.
 pub(crate) fn served_hosts(connection: &Connection) -> Result<BTreeSet<String>> {
     let mut hosts = BTreeSet::new();
@@ -328,6 +341,14 @@ fn check_room(connection: &Connection, project: ProjectId) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn endpoint(instance: &Instance) -> Endpoint {
+    Endpoint {
+        instance: instance.id,
+        attempt: instance.attempt,
+        node: instance.worker,
+    }
 }
 
 fn delete(connection: &Connection, route: &Route, now: UnixMillis) -> Result<()> {
@@ -692,21 +713,24 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let mut ports: BTreeMap<_, Exposed> = BTreeMap::new();
         for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
-            let Destination::Service { port, backends, .. } = self.destination(&route)? else {
-                continue;
-            };
+            let attached = matches!(route.spec.target, Target::Sandbox { .. } | Target::Screens);
             let max_concurrency = route.spec.limits.max_concurrency;
-            for backend in backends.into_iter().filter(|backend| backend.node == node) {
-                ports
-                    .entry((backend, port))
-                    .and_modify(|old| {
-                        old.max_concurrency = old.max_concurrency.min(max_concurrency);
-                    })
-                    .or_insert(Exposed {
-                        backend,
-                        port,
-                        max_concurrency,
-                    });
+            for replicas in self.destination(&route)?.replicas() {
+                let here = replicas.backends.iter().filter(|known| known.node == node);
+                for backend in here {
+                    ports
+                        .entry((*backend, replicas.port))
+                        .and_modify(|old| {
+                            old.attached |= attached;
+                            old.max_concurrency = old.max_concurrency.min(max_concurrency);
+                        })
+                        .or_insert(Exposed {
+                            backend: *backend,
+                            port: replicas.port,
+                            attached,
+                            max_concurrency,
+                        });
+                }
             }
         }
         Ok(ports.into_values().collect())
@@ -722,6 +746,9 @@ impl ControllerStore {
                 find_callable(&tx, Scope::Project(route.project), function.as_str())?,
             )),
             Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
+            Target::Sandbox { .. } | Target::Screens => {
+                Err(StoreError::denied("the route leads to a sandbox"))
+            }
             Target::Script { .. } => Err(StoreError::denied("the route leads to a script")),
             Target::Durable { .. } => Err(StoreError::denied("the route leads to a durable class")),
             Target::Api => Err(StoreError::denied("the route leads to the API")),
@@ -780,14 +807,8 @@ impl ControllerStore {
                 let (Some(_), Some(workload)) = (found, host) else {
                     return Ok(Destination::Missing);
                 };
-                let admission = self.admission(&workload)?;
-                let Serving { backends, canary } = self.serving(&workload)?;
-                Ok(Destination::Service {
-                    workload: workload.id,
-                    port: CONTROL_PORT,
-                    backends,
-                    canary,
-                    wakes: (admission.hold || workload.desired_replicas > 0) && !admission.full,
+                Ok(Destination::Replicas {
+                    replicas: self.replicas(&workload, CONTROL_PORT)?,
                     script: Some(script.clone()),
                 })
             }
@@ -805,21 +826,69 @@ impl ControllerStore {
                     return Ok(Destination::Missing);
                 }
 
-                let admission = self.admission(&workload)?;
-                let Serving { backends, canary } = self.serving(&workload)?;
-                Ok(Destination::Service {
-                    workload: workload.id,
-                    port: *port,
-                    backends,
-                    canary,
-                    wakes: (admission.hold || workload.desired_replicas > 0) && !admission.full,
+                Ok(Destination::Replicas {
+                    replicas: self.replicas(&workload, *port)?,
                     script: None,
                 })
+            }
+            Target::Sandbox { sandbox, port } => {
+                let found: Option<Instance> =
+                    named::get_in(&self.connection, route.project, sandbox)?;
+                let Some(instance) = found else {
+                    return Ok(Destination::Missing);
+                };
+                Ok(Destination::Replicas {
+                    replicas: self.sandbox(&instance, *port)?,
+                    script: None,
+                })
+            }
+            Target::Screens => {
+                let scope = Scope::Project(route.project).glob();
+                let shown: Vec<Instance> =
+                    records::list(&self.connection, LIST_WITH_SCREENS, [scope])?;
+                let mut sandboxes = BTreeMap::new();
+                for instance in shown {
+                    if sandboxes.len() == MAX_SCREENS {
+                        break;
+                    }
+
+                    let replicas = self.sandbox(&instance, SCREEN_PORT)?;
+                    if replicas.waits || !replicas.backends.is_empty() {
+                        sandboxes.insert(instance.spec.name, replicas);
+                    }
+                }
+                Ok(Destination::Screens { sandboxes })
             }
         }
     }
 
-    fn serving(&self, workload: &Workload) -> Result<Serving> {
+    // One sandbox, which a request waits for while it starts or sleeps.
+    fn sandbox(&self, instance: &Instance, port: NonZeroU16) -> Result<Replicas> {
+        let backends = if instance.serves_traffic() {
+            vec![endpoint(instance)]
+        } else {
+            Vec::new()
+        };
+        let starts = instance.desired == DesiredState::Running && !instance.observed.stopped();
+        // A replica wakes by its workload.
+        let wakes = self
+            .replica_workload(instance.id)?
+            .map_or(Wakes::Instance(instance.id), |workload| {
+                Wakes::Workload(workload.id)
+            });
+        Ok(Replicas {
+            port,
+            backends,
+            canary: None,
+            waits: instance.sleep.is_some() || starts,
+            wakes,
+        })
+    }
+
+    // The ready replicas of a service, and the part of them that an update
+    // tries.
+    fn replicas(&self, workload: &Workload, port: NonZeroU16) -> Result<Replicas> {
+        let admission = self.admission(workload)?;
         let split = workload
             .update_status
             .as_ref()
@@ -839,20 +908,19 @@ impl ControllerStore {
                 tried.push(instance.id);
             }
 
-            backends.push(Endpoint {
-                instance: instance.id,
-                attempt: instance.attempt,
-                node: instance.worker,
-            });
+            backends.push(endpoint(&instance));
         }
 
         backends.sort_unstable();
-        Ok(Serving {
+        Ok(Replicas {
+            port,
             backends,
             canary: split.map(|split| Canary {
                 percent: split.percent,
                 backends: tried.into_iter().collect(),
             }),
+            waits: (admission.hold || workload.desired_replicas > 0) && !admission.full,
+            wakes: Wakes::Workload(workload.id),
         })
     }
 }

@@ -138,6 +138,10 @@ impl Processes {
         Ok(Self { stats, children })
     }
 
+    pub fn pids(&self) -> impl Iterator<Item = u32> {
+        self.stats.keys().copied()
+    }
+
     // None if the process that started then is gone.
     pub fn tree(&self, root: u32, start_ticks: u64, memory: Memory) -> Option<TreeUsage> {
         self.stats

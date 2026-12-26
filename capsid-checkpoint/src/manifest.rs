@@ -3,7 +3,7 @@ use std::{env::consts::ARCH, fs, path::Path};
 use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, outer_uid};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
     checkpoint::{self, Artifact, Compatibility, Manifest},
@@ -120,22 +120,37 @@ pub fn verify_manifest(
     Ok(())
 }
 
-// The files of a checkpoint with what its manifest records of each: the
-// memory, the machine state, the private disk, then each volume.
+// The names of a checkpoint's files: the memory, the machine state, the private
+// disk, then each volume.
+pub(crate) fn names(manifest: &Manifest) -> impl Iterator<Item = String> {
+    [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK]
+        .map(str::to_owned)
+        .into_iter()
+        .chain((0..volume_count(manifest)).map(volume_disk))
+}
+
+// How many volumes the checkpoint holds: one for each mount, or none if it left
+// them where they are.
+pub(crate) fn volume_count(manifest: &Manifest) -> usize {
+    if manifest.left_volumes.is_empty() {
+        manifest.spec.mounts.len()
+    } else {
+        0
+    }
+}
+
+// The sealed files of a checkpoint, with what its manifest records of each.
 pub fn files(manifest: &Manifest) -> Vec<(String, &Artifact)> {
-    let mut files = vec![
-        (SNAPSHOT_MEMORY.to_owned(), &manifest.memory),
-        (SNAPSHOT_MACHINE.to_owned(), &manifest.machine_state),
-        (PRIVATE_DISK.to_owned(), &manifest.private_disk),
-    ];
-    files.extend(
-        manifest
-            .volumes
-            .iter()
-            .enumerate()
-            .map(|(index, artifact)| (volume_disk(index), artifact)),
-    );
-    files
+    let Some(sealed) = &manifest.sealed else {
+        return Vec::new();
+    };
+    names(manifest)
+        .zip(
+            [&sealed.memory, &sealed.machine_state, &sealed.private_disk]
+                .into_iter()
+                .chain(&sealed.volumes),
+        )
+        .collect()
 }
 
 pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
@@ -164,7 +179,6 @@ pub fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Compatibility {
-        uid: outer_uid()?,
         architecture: ARCH.into(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()

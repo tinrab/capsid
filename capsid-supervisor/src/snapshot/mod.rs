@@ -26,7 +26,7 @@ use capsid_model::{
     time::BootId,
     versions,
 };
-use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network};
+use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network, checkpoint::Action};
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{
@@ -673,7 +673,12 @@ fn freeze(
     let checkpoint = CheckpointId::new();
     let mut prepared = false;
     let frozen = (|| {
-        let status = checkpoint::prepare(config, vm, checkpoint, true, gate)?;
+        let prepare = Action::Prepare {
+            checkpoint,
+            announced: true,
+            flush: false,
+        };
+        let status = checkpoint::guest(config, &Channel::in_directory(vm), prepare, gate)?;
         prepared = true;
         checkpoint::confirm_quiesced(config, &status, checkpoint)?;
         checkpoint::pause_and_snapshot(vm, STAGE, gate)?;

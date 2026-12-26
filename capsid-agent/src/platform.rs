@@ -1,10 +1,4 @@
-use std::{
-    ffi::{CStr, OsStr},
-    fs,
-    os::unix::ffi::OsStrExt as _,
-    path::Path,
-    sync::OnceLock,
-};
+use std::{fs, path::Path, sync::OnceLock};
 
 use capsid_guest::{Error, Result, boot};
 use capsid_protocol::boot::{
@@ -16,10 +10,6 @@ use rustix::system::{RebootCommand, reboot};
 pub(crate) const COPY_STATE: &str = ".capsid-copy";
 
 pub(crate) const IDENTITY_STATE: &str = ".capsid-identity";
-
-const VM_APPLICATION_ROOT: &CStr = c"/run/app";
-
-const CONTAINER_APPLICATION_ROOT: &CStr = c"/";
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
@@ -52,7 +42,10 @@ pub(crate) fn current() -> Platform {
 }
 
 pub(crate) fn application_root() -> &'static Path {
-    Path::new(OsStr::from_bytes(application_root_c().to_bytes()))
+    match current() {
+        Platform::Vm => Path::new("/run/app"),
+        Platform::Container | Platform::Gvisor | Platform::Host => Path::new("/"),
+    }
 }
 
 pub(crate) fn data_root() -> &'static Path {
@@ -69,13 +62,6 @@ pub(crate) fn upper_directory() -> Option<&'static Path> {
         Platform::Vm => Some(Path::new("/run/data/upper")),
         Platform::Gvisor => Some(Path::new(CONTAINER_UPPER)),
         Platform::Container | Platform::Host => None,
-    }
-}
-
-pub(crate) fn application_root_c() -> &'static CStr {
-    match current() {
-        Platform::Vm => VM_APPLICATION_ROOT,
-        Platform::Container | Platform::Gvisor | Platform::Host => CONTAINER_APPLICATION_ROOT,
     }
 }
 

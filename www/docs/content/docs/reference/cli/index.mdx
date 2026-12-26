@@ -59,6 +59,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid result`](/docs/reference/cli/sandboxes#capsid-result)                         | Print the result an instance's program left                                                                                                                                                                         |
 | [`capsid exec`](/docs/reference/cli/sandboxes#capsid-exec)                             | Run a command in a running sandbox, or attach to one that already runs there                                                                                                                                        |
 | [`capsid forward`](/docs/reference/cli/sandboxes#capsid-forward)                       | Forward a local port to a port in the guest until Ctrl-C                                                                                                                                                            |
+| [`capsid screen`](/docs/reference/cli/sandboxes#capsid-screen)                         | Show and control the screen of a sandbox in your browser until Ctrl-C                                                                                                                                               |
 | [`capsid start`](/docs/reference/cli/sandboxes#capsid-start)                           | Start a stopped instance, or wake a sleeping one                                                                                                                                                                    |
 | [`capsid stop`](/docs/reference/cli/sandboxes#capsid-stop)                             | Stop an instance; its files stay                                                                                                                                                                                    |
 | [`capsid sleep`](/docs/reference/cli/sandboxes#capsid-sleep)                           | Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or connection to one of its ports wakes it                                                         |
@@ -97,6 +98,17 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid bundle pull`](/docs/reference/cli/files#capsid-bundle-pull)     | Pull a bundle that `capsid bundle push` wrote to a registry                                 |
 | [`capsid bundle ls`](/docs/reference/cli/files#capsid-bundle-ls)         | List the bundles                                                                            |
 | [`capsid bundle rm`](/docs/reference/cli/files#capsid-bundle-rm)         | Remove a bundle                                                                             |
+
+## Browsers
+
+| Command                                                                         | What it does                                                                                           |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| [`capsid browser`](/docs/reference/cli/browsers#capsid-browser)                 | Browsers in sandboxes, for agents and the people who watch them                                        |
+| [`capsid browser build`](/docs/reference/cli/browsers#capsid-browser-build)     | Build the browser's image in the project; build it again for a newer Chromium                          |
+| [`capsid browser start`](/docs/reference/cli/browsers#capsid-browser-start)     | Start a sandbox with a browser, and wait until it takes commands                                       |
+| [`capsid browser connect`](/docs/reference/cli/browsers#capsid-browser-connect) | Forward a local port to the browser's DevTools until Ctrl-C, for Playwright, Puppeteer, or browser-use |
+| [`capsid browser run`](/docs/reference/cli/browsers#capsid-browser-run)         | Run Playwright code in the browser, from standard input or `--code`, and print its result as JSON      |
+| [`capsid browser fill`](/docs/reference/cli/browsers#capsid-browser-fill)       | Type one of the browser's secrets into a field, if the field is on the secret's host                   |
 
 ## Images
 
@@ -294,7 +306,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid script logs`](/docs/reference/cli/scripts-and-routes#capsid-script-logs)                           | Print the script's invocation records from every script host                                                                                                                                                                                         |
 | [`capsid script host`](/docs/reference/cli/scripts-and-routes#capsid-script-host)                           | Show the project's script host, which Capsid runs while the project has scripts, and change how it runs                                                                                                                                              |
 | [`capsid route`](/docs/reference/cli/scripts-and-routes#capsid-route)                                       | Routes from host names to services and functions                                                                                                                                                                                                     |
-| [`capsid route put`](/docs/reference/cli/scripts-and-routes#capsid-route-put)                               | Create or change a route from a host name to a service, a function, a script, a durable class, or the cluster's API                                                                                                                                  |
+| [`capsid route put`](/docs/reference/cli/scripts-and-routes#capsid-route-put)                               | Create or change a route from a host name to a service, a sandbox, the screens of sandboxes, a function, a script, a durable class, or the cluster's API                                                                                             |
 | [`capsid route ls`](/docs/reference/cli/scripts-and-routes#capsid-route-ls)                                 | List the routes                                                                                                                                                                                                                                      |
 | [`capsid route inspect`](/docs/reference/cli/scripts-and-routes#capsid-route-inspect)                       | Show a route                                                                                                                                                                                                                                         |
 | [`capsid route rm`](/docs/reference/cli/scripts-and-routes#capsid-route-rm)                                 | Remove a route                                                                                                                                                                                                                                       |
@@ -468,7 +480,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid dev forward`](/docs/reference/cli/development#capsid-dev-forward)   | Forward ports of an instance's box to this machine's loopback                                                      |
 | [`capsid dev open`](/docs/reference/cli/development#capsid-dev-open)         | Open a port of an instance's box in the browser                                                                    |
 | [`capsid api`](/docs/reference/cli/development#capsid-api)                   | Serve the daemon's API on a private local socket until standard input ends, for SDKs                               |
-| [`capsid mcp`](/docs/reference/cli/development#capsid-mcp)                   | Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent              |
+| [`capsid mcp`](/docs/reference/cli/development#capsid-mcp)                   | Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input and output, for an agent          |
 
 ## Clusters
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { Browser, type BrowserOptions } from './browser.ts';
 import { type ConnectOptions, type Connection, connect } from './connect.ts';
 import { Call, RemoteFunction } from './functions.ts';
 import type {
@@ -109,6 +110,16 @@ export class Client {
   // A sandbox by name or ID, without asking for it.
   sandbox(name: string): Sandbox {
     return new Sandbox(this.transport, name);
+  }
+
+  // Starts a browser at `url` and returns it once it takes commands.
+  startBrowser(url?: string, options: BrowserOptions = {}): Promise<Browser> {
+    return Browser.start(this.transport, url, options);
+  }
+
+  // A browser by name or ID, without asking for it.
+  browser(name: string): Browser {
+    return new Browser(this.transport, name);
   }
 
   // The project's sandboxes, and its other instances.

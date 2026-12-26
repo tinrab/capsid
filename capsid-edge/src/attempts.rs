@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use capsid_model::{
-    RouteId,
-    edge::{Destination, Table, TableRoute},
+    Name, RouteId,
+    edge::{Destination, Replicas, Table, TableRoute},
 };
 use tokio::{
     sync::watch,
@@ -48,6 +48,16 @@ impl Attempts {
             .iter()
             .find(|known| known.id == self.route)
             .map(|known| known.to.clone())
+    }
+
+    // What takes the requests now: the service or the sandbox that the route
+    // leads to, or the one whose screen it is.
+    pub(crate) fn replicas(&mut self, screen: Option<&Name>) -> Option<Replicas> {
+        match (self.destination()?, screen) {
+            (Destination::Replicas { replicas, .. }, None) => Some(replicas),
+            (Destination::Screens { mut sandboxes }, Some(name)) => sandboxes.remove(name),
+            _ => None,
+        }
     }
 
     // Returns when another attempt could succeed; `false` once the request has

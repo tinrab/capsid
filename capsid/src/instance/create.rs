@@ -102,6 +102,12 @@ pub(crate) struct RunArgs {
     environment: Vec<String>,
 
     #[arg(
+        long,
+        help = "The image has a VNC server on port 5900; a route with --screens shows it"
+    )]
+    screen: bool,
+
+    #[arg(
         long = "secret-env",
         value_name = "ENV=SECRET[@REVISION]",
         help = "A variable whose value is a secret of the project"
@@ -277,7 +283,7 @@ pub(crate) struct RunArgs {
         conflicts_with = "egress",
         help = "The egress policy of the instance, by name or ID:REVISION"
     )]
-    egress_policy: Option<String>,
+    pub(crate) egress_policy: Option<String>,
 
     #[arg(
         short = 'd',
@@ -531,6 +537,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         bundles: args.bundles,
         published_ports: args.published_ports,
         exposed_ports: Vec::new(),
+        screen: args.screen,
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
         durables: args.durables.into_iter().collect(),
@@ -644,10 +651,44 @@ async fn follow_to_end(
 }
 
 // Starts an instance that a command drives afterwards, and waits until it runs.
-async fn start(client: &Client, run: RunSpec, output: Output) -> Result<Instance> {
-    let creation = submit(client, RequestId::new(), run, output).await?;
+pub(crate) async fn start(
+    client: &Client,
+    request_id: RequestId,
+    run: RunSpec,
+    output: Output,
+) -> Result<Instance> {
+    let creation = submit(client, request_id, run, output).await?;
     wait_operation(client, creation.operation, output).await?;
     Ok(creation.instance)
+}
+
+// Waits until an instance that runs is ready too.
+pub(crate) async fn wait_ready(
+    client: &Client,
+    instance: InstanceId,
+    timeout: Duration,
+) -> Result<Instance> {
+    let path = route::instance(instance);
+    wait::until_changed(
+        client,
+        timeout,
+        async || {
+            let current: Instance = client.get(&path).await?;
+            if current.serves_traffic() {
+                return Ok(Some(current));
+            }
+
+            if !current.is_running() {
+                return Err(Error::conflict(format!(
+                    "{0} ended before it was ready; see `capsid logs {0}`",
+                    current.spec.name
+                )));
+            }
+            Ok(None)
+        },
+        || format!("instance {instance} runs but isn't ready; see `capsid logs {instance}`"),
+    )
+    .await
 }
 
 // Starts `run` for `work` to drive, then stops it, which removes a throwaway.
@@ -658,7 +699,7 @@ pub(crate) async fn with_sandbox<T>(
     output: Output,
     work: impl AsyncFnOnce(&Instance) -> Result<T>,
 ) -> Result<T> {
-    let sandbox = start(client, run, output).await?;
+    let sandbox = start(client, RequestId::new(), run, output).await?;
     let worked = work(&sandbox).await;
     let stopped = change(
         client,

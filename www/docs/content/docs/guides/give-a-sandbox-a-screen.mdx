@@ -1,0 +1,115 @@
+---
+title: Give a sandbox a screen
+description: Run a desktop program such as Blender in a Capsid sandbox, control it from your browser, and share its screen with your team.
+---
+
+In this guide, you run Blender in a sandbox and use it in a tab of your browser.
+Then you give your team a link to the screens of all sandboxes in the project.
+
+A sandbox has a screen if a VNC server in it listens on port 5900.
+Capsid adds nothing to the image, so the same steps work for any Linux program with a window.
+
+## Before you start
+
+- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that runs Firecracker.
+- 25 GiB of free disk on the host to build the image, and 4 GiB of memory to run it.
+- For the link, a cluster with an [edge](/docs/reference/route) that people [sign in](/docs/guides/sign-in-with-your-identity-provider) to.
+
+## Build the image
+
+The image has Blender, a small window manager, and TigerVNC, whose `Xvnc` is both the display and the VNC server.
+
+```sh
+mkdir studio
+cd studio
+```
+
+```dockerfile title="Dockerfile"
+FROM debian:trixie-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    blender libgl1-mesa-dri openbox tigervnc-standalone-server \
+  && rm -rf /var/lib/apt/lists/*
+RUN useradd --create-home artist
+COPY desktop /usr/local/bin/desktop
+USER artist
+WORKDIR /home/artist
+CMD ["sh", "/usr/local/bin/desktop"]
+```
+
+```sh title="desktop"
+#!/bin/sh
+export DISPLAY=:1
+Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -geometry 1280x800 &
+until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
+openbox &
+exec blender
+```
+
+`-SecurityTypes None` turns off the password, and `-localhost` lets only the sandbox itself connect.
+Capsid connects from inside, and checks who may see the screen.
+
+```sh
+capsid build . -t blender --egress public
+```
+
+The build downloads about 1 GiB of packages.
+
+## Open the screen
+
+```sh
+capsid run -d --name studio --screen \
+  --cpus 4 --memory-mib 4096 --writable-mib 4096 --sleep-after 10m \
+  blender
+capsid screen studio
+```
+
+`capsid screen` opens a page with Blender in your browser.
+Your mouse and keyboard control it until you press Ctrl+C in the terminal.
+The bar at the top sends text to the clipboard of the sandbox, and can stop your input so that you only watch.
+
+`--sleep-after 10m` lets the sandbox [sleep](/docs/guides/let-idle-sandboxes-sleep) ten minutes after the last screen closed.
+When you open the screen again, Blender is as you left it.
+
+To look without opening the page, write a picture:
+
+```sh
+capsid screen studio --shot studio.png
+```
+
+## Share the screens
+
+`--screen` in the launch puts the sandbox on every route to screens of its project.
+Make such a route once:
+
+```sh
+capsid route put screens --host screens.acme.example --screens --access people
+```
+
+Now anyone who signs in and has `route.act` in the project can open the sandbox by its name:
+
+```txt
+https://screens.acme.example/studio
+```
+
+Sandboxes that you start later with `--screen` get an address too.
+[Routes](/docs/reference/route#screens) has the rules.
+
+<Callout type="warn">
+  Whoever sees a screen controls it, and can do in the sandbox what its programs can. Keep screens
+  that only some people may use in a [project](/docs/concepts/projects) of their own.
+</Callout>
+
+## Clean up
+
+```sh
+capsid route rm screens
+capsid stop studio && capsid rm studio
+capsid image rm blender
+```
+
+## Next
+
+- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): Chromium with a screen, from one command.
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): copies of a sandbox keep its screen, each with its own.
+- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): Blender without a window, one job for each scene.

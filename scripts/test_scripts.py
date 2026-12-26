@@ -520,7 +520,7 @@ import time
 
 import capsid
 
-app = capsid.App("chat", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsid.App("llm", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 
 
 @app.cls(image="python", memory_mib=256, writable_mib=256)
@@ -591,7 +591,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
         and served.hexdigest() == digest,
     )
 
-    program = report.root / "chat.py"
+    program = report.root / "llm.py"
     program.write_text(CHAT)
     deployed = subprocess.run(
         [sys.executable, str(program)],
@@ -637,7 +637,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
     )
 
     def calls():
-        return session.json("function", "inspect", "chat-chat")["calls"]
+        return session.json("function", "inspect", "llm-chat")["calls"]
 
     known_calls = {call["id"] for call in calls()}
     with ask(assistant, "POST", body=json.dumps({"question": "long"})) as response:
@@ -664,7 +664,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
     for name in ("keeper", "assistant"):
         session.command("route", "rm", name)
         session.json("script", "rm", name)
-    session.command("function", "rm", "chat-chat")
+    session.command("function", "rm", "llm-chat")
     session.json("bucket", "rm", "answers", "--yes")
 
 
