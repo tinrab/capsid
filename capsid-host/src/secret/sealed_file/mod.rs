@@ -13,7 +13,7 @@ use std::{
 };
 
 use aws_lc_rs::digest::{self, SHA256};
-use capsid_core::thread::JoinExt as _;
+use capsid_core::{thread::JoinExt as _, units::bytes_usize};
 use capsid_protocol::ContentDigest;
 use rustix::{
     fs::{FallocateFlags, SeekFrom, fallocate, seek},
@@ -37,6 +37,8 @@ use crate::{
 // The most threads that seal one file, which never take more than half of the
 // host's CPUs from its sandboxes.
 const MAX_THREADS: usize = 4;
+
+static ZEROS: [u8; bytes_usize(PIECE_BYTES)] = [0; bytes_usize(PIECE_BYTES)];
 
 // File `file` of the artifact `artifact`, such as a checkpoint's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +250,7 @@ impl Sealing<'_> {
 
         let piece = &mut buffer[..to_usize(size, "sealed piece")?];
         self.source.read_exact_at(piece, offset)?;
-        Ok(piece.iter().any(|byte| *byte != 0).then_some(piece))
+        Ok((*piece != ZEROS[..piece.len()]).then_some(piece))
     }
 }
 

@@ -8,6 +8,7 @@ use capsid_model::{
     RequestId, Resources, RunSpec, Runtime, Validate, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
+    checkpoint::{PageCache, Settings},
     cluster::Labels,
     dataset, event, gpu, kms,
     ledger::Binding,
@@ -46,6 +47,34 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(420);
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 
 const NAME_DIGITS: usize = 8;
+
+// How checkpoints of a new sandbox are made.
+#[derive(Clone, Copy, Args)]
+pub(crate) struct CheckpointArgs {
+    #[arg(
+        long,
+        value_name = "WHAT",
+        default_value_t,
+        hide_default_value = true,
+        help = "What a checkpoint does with the files that the guest has cached: `drop` makes it smaller, `keep` the first reads after a restore faster; by default they are dropped if the sandbox stops or sleeps, and kept if it runs on"
+    )]
+    page_cache: PageCache,
+
+    #[arg(
+        long,
+        help = "Note which memory changes, so that a checkpoint of the running sandbox pauses it for less time; its last checkpoint stays on the worker meanwhile"
+    )]
+    track_changes: bool,
+}
+
+impl CheckpointArgs {
+    pub(crate) fn settings(self) -> Settings {
+        Settings {
+            page_cache: self.page_cache,
+            track_changes: self.track_changes,
+        }
+    }
+}
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -327,6 +356,9 @@ pub(crate) struct RunArgs {
     )]
     standby_every: Option<Duration>,
 
+    #[command(flatten)]
+    checkpoint: CheckpointArgs,
+
     #[arg(
         long = "init",
         value_name = "COMMAND",
@@ -550,6 +582,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         placement: args.placement.rules()?,
         priority: args.priority,
         preemptible: args.preemptible,
+        checkpoint: args.checkpoint.settings(),
         datasets: args.datasets,
         tags: Labels::from_pairs(args.tags)?,
     };

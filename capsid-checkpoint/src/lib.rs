@@ -7,6 +7,7 @@ pub mod ledger;
 mod manifest;
 pub mod opened;
 pub mod pages;
+mod reclaim;
 pub mod restore;
 pub mod transfer;
 

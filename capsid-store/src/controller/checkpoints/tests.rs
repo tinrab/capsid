@@ -56,6 +56,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
         instance: "session".into(),
         name: Some("parked".into()),
         keep_running: false,
+        page_cache: None,
     };
     let first = store.create_checkpoint(&create, NOW)?;
     assert_eq!(store.create_checkpoint(&create, NOW)?.id, first.id);
@@ -122,6 +123,7 @@ fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Res
             instance: "session".into(),
             name: Some("parked".into()),
             keep_running: false,
+            page_cache: None,
         },
         NOW,
     )?;
@@ -167,6 +169,7 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
             instance: "session".into(),
             name: Some("parked".into()),
             keep_running: false,
+            page_cache: None,
         },
         NOW,
     )?;
@@ -230,6 +233,7 @@ fn test_a_checkpoint_key_is_made_for_its_capture_rewrapped_and_reaped_with_it() 
             instance: "session".into(),
             name: Some("parked".into()),
             keep_running: false,
+            page_cache: None,
         },
         NOW,
     )?;
@@ -369,6 +373,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             instance: "session".into(),
             name: None,
             keep_running: true,
+            page_cache: None,
         },
         NOW,
     )?;
@@ -505,6 +510,7 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
         instance: instance.id.to_string(),
         name: None,
         keep_running,
+        page_cache: None,
     };
     assert!(store.create_checkpoint(&capture(true), NOW).is_err());
 
@@ -548,6 +554,7 @@ fn test_a_checkpoint_forks_beside_its_source_before_it_is_sealed() -> Result {
             instance: "session".into(),
             name: Some("parked".into()),
             keep_running: true,
+            page_cache: None,
         },
         NOW,
     )?;
@@ -584,6 +591,7 @@ fn test_a_failed_checkpoint_goes_with_its_instance_and_a_ready_one_keeps_it() ->
                 instance: "session".into(),
                 name: None,
                 keep_running: true,
+                page_cache: None,
             },
             NOW,
         )?;

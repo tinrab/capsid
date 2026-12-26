@@ -697,6 +697,7 @@ impl Call {
             instance: input.sandbox,
             name: None,
             keep_running: true,
+            page_cache: None,
         };
         let record = checkpoint::capture(
             &self.client,
@@ -823,6 +824,7 @@ impl Call {
             instance: input.sandbox,
             name: input.name,
             keep_running: input.keep_running.unwrap_or(true),
+            page_cache: None,
         };
         let record = checkpoint::capture(
             &self.client,

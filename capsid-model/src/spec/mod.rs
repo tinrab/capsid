@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeId, VolumeMount,
-    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca,
+    VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca, checkpoint,
     cluster::Labels,
     dataset,
     durable::MAX_CLASSES,
@@ -231,6 +231,9 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub checkpoint: checkpoint::Settings,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datasets: Vec<dataset::Mount>,
 
@@ -289,6 +292,7 @@ impl Launch {
             placement: Rules::default(),
             priority: Priority::default(),
             preemptible: false,
+            checkpoint: checkpoint::Settings::default(),
             datasets: Vec::new(),
             tags: Labels::default(),
         }
@@ -364,6 +368,7 @@ impl Validate for Launch {
             resources: &self.resources,
             runtime: self.runtime,
             placement: &self.placement,
+            checkpoint: self.checkpoint,
         }
         .check()
     }
@@ -426,6 +431,8 @@ struct Shared<'a, N> {
     runtime: Runtime,
 
     placement: &'a Rules,
+
+    checkpoint: checkpoint::Settings,
 }
 
 impl<N> Shared<'_, N> {
@@ -441,6 +448,14 @@ impl<N> Shared<'_, N> {
             shared_memory: self.resources.shm_mib.is_some(),
             published_ports: self.published_ports,
         })?;
+        if self.runtime != Runtime::Firecracker
+            && self.checkpoint != checkpoint::Settings::default()
+        {
+            return Err(Error::invalid(
+                "checkpoint settings are for a Firecracker sandbox",
+            ));
+        }
+
         self.resources.validate()?;
         self.placement.validate()?;
         self.check_process()?;
@@ -616,6 +631,7 @@ impl RunSpec {
             placement: launch.placement.clone(),
             priority: launch.priority,
             preemptible: launch.preemptible,
+            checkpoint: launch.checkpoint,
             datasets: launch.datasets.clone(),
             tags: launch.tags.clone(),
         })
@@ -811,6 +827,9 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "is_default")]
     pub preemptible: bool,
 
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub checkpoint: checkpoint::Settings,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datasets: Vec<dataset::Mount>,
 
@@ -829,8 +848,9 @@ impl InstanceSpec {
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
-    // has its own name, placement, tags, network attachment, volumes, and time
-    // to sleep after, and its screen is an entry in the edges' table.
+    // has its own name, placement, tags, network attachment, volumes, time to
+    // sleep after, and checkpoint settings, and its screen is an entry in the
+    // edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
@@ -841,6 +861,7 @@ impl InstanceSpec {
         expected.sleep_after_ms = self.sleep_after_ms;
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;
+        expected.checkpoint = self.checkpoint;
         // A replica's identity, like its name, is its own; the restored memory
         // holds the source's.
         for name in IDENTITY {
@@ -950,6 +971,7 @@ impl Validate for InstanceSpec {
             resources: &self.resources,
             runtime: self.runtime,
             placement: &self.placement,
+            checkpoint: self.checkpoint,
         }
         .check()
     }

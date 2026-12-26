@@ -11,7 +11,8 @@ use std::{
 };
 
 pub use api::{
-    MemorySource, VmState, create_snapshot, listens, load_snapshot, set_state, set_state_within,
+    MemorySource, VmState, balloon_mib, create_snapshot, listens, load_snapshot, set_balloon,
+    set_state, set_state_within,
 };
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd::Units, userfault};

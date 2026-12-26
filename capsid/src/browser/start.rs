@@ -21,7 +21,7 @@ use crate::{
     browser::build::NAME,
     cli::{RequestArgs, parse},
     egress,
-    instance::create,
+    instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
     volume,
@@ -142,6 +142,9 @@ pub(crate) struct StartArgs {
     )]
     sleep_after: Duration,
 
+    #[command(flatten)]
+    checkpoint: CheckpointArgs,
+
     #[arg(long, default_value_t = 2, help = "The browser's virtual CPUs")]
     cpus: u8,
 
@@ -254,6 +257,7 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
         None => args.egress.unwrap_or(EgressPolicy::Public),
     };
     launch.private_network = args.network.attachment();
+    launch.checkpoint = args.checkpoint.settings();
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,

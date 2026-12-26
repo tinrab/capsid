@@ -90,6 +90,17 @@ struct SnapshotLoad<'a> {
     vsock_override: VsockOverride<'a>,
 }
 
+#[derive(Serialize)]
+struct BalloonBody {
+    amount_mib: u64,
+}
+
+// no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
+#[derive(Deserialize)]
+struct BalloonStatistics {
+    actual_mib: u64,
+}
+
 // no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
 #[derive(Deserialize)]
 struct Fault {
@@ -119,6 +130,23 @@ pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
 
 pub fn set_state_within(socket: &Path, state: VmState, timeout: Duration) -> Result<()> {
     send(socket, "PATCH", "/vm", &VmStateBody { state }, timeout)
+}
+
+// Has the guest give up memory until its balloon holds `amount_mib`.
+pub fn set_balloon(socket: &Path, amount_mib: u64) -> Result<()> {
+    send(
+        socket,
+        "PATCH",
+        "/balloon",
+        &BalloonBody { amount_mib },
+        REQUEST_TIMEOUT,
+    )
+}
+
+// How much memory the balloon holds.
+pub fn balloon_mib(socket: &Path) -> Result<u64> {
+    let answer = request(socket, "GET", "/balloon/statistics", &[], REQUEST_TIMEOUT)?;
+    Ok(serde_json::from_slice::<BalloonStatistics>(&answer)?.actual_mib)
 }
 
 // The files need not survive a crash of the host: what has to is sealed into
@@ -172,20 +200,31 @@ fn send(
     body: &impl Serialize,
     timeout: Duration,
 ) -> Result<()> {
-    let bytes = serde_json::to_vec(body)?;
+    request(socket, method, path, &serde_json::to_vec(body)?, timeout)?;
+    Ok(())
+}
+
+// Makes one request and returns what it is answered.
+fn request(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let mut socket = UnixStream::connect(socket)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
     write!(
         socket,
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        bytes.len()
+        body.len()
     )?;
-    socket.write_all(&bytes)?;
+    socket.write_all(body)?;
     socket.flush()?;
     let (status, body) = read_response(socket)?;
     if (200..300).contains(&status) {
-        return Ok(());
+        return Ok(body);
     }
 
     let rejected = format!("the Firecracker API rejected {method} {path} with status {status}");

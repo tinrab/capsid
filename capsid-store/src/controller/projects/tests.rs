@@ -377,6 +377,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
             instance: "app".into(),
             name: None,
             keep_running: false,
+            page_cache: None,
         },
         UnixMillis::from_ms(1),
     )?;

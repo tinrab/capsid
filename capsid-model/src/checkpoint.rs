@@ -7,6 +7,43 @@ use crate::{
     RequestId, RuntimeMode, VolumeId, WorkloadId, access::Principal, placement::Rules, volume,
 };
 
+named_enum! {
+    // What a capture does with the files that the guest's kernel has cached.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum PageCache {
+        // Drops them if the sandbox stops, and keeps them if it runs on.
+        #[default]
+        Auto = "auto",
+        Drop = "drop",
+        Keep = "keep",
+    }
+}
+
+impl PageCache {
+    pub fn dropped(self, keep_running: bool) -> bool {
+        match self {
+            Self::Auto => !keep_running,
+            Self::Drop => true,
+            Self::Keep => false,
+        }
+    }
+}
+
+// How checkpoints of a sandbox are made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "CheckpointSettings"))]
+pub struct Settings {
+    #[serde(skip_serializing_if = "is_default")]
+    pub page_cache: PageCache,
+
+    // Has the hypervisor note which memory changes, so a capture takes only that.
+    #[serde(skip_serializing_if = "is_default")]
+    pub track_changes: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -260,6 +297,10 @@ pub struct Checkpoint {
     #[serde(default, skip_serializing_if = "is_default")]
     pub keep_running: bool,
 
+    // What was asked for this one in place of the sandbox's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_cache: Option<PageCache>,
+
     // The volumes it mounted, in the order of its mounts, which a fork gets
     // copies of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -338,6 +379,10 @@ pub struct CreateRequest {
     // The sandbox goes on after the capture instead of stopping.
     #[serde(default, skip_serializing_if = "is_default")]
     pub keep_running: bool,
+
+    // In place of the sandbox's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_cache: Option<PageCache>,
 }
 
 // A new instance whose first attempt starts from the checkpoint; the source

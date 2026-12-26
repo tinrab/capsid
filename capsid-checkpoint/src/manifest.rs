@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{self, Artifact, Compatibility, Manifest},
+    checkpoint::{self, Artifact, Compatibility, Manifest, PageCache},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -60,6 +60,9 @@ pub struct CaptureIntent {
     pub purpose: checkpoint::Purpose,
 
     pub keep_running: bool,
+
+    // In place of the sandbox's own setting.
+    pub page_cache: Option<PageCache>,
 }
 
 // A capture that left its sandbox running, which the worker can't tell from

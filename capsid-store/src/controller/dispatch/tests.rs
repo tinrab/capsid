@@ -355,6 +355,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             instance: "remote".into(),
             name: Some("parked".into()),
             keep_running: false,
+            page_cache: None,
         },
         UnixMillis::from_ms(1),
     )?;

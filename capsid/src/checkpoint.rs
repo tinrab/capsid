@@ -7,7 +7,8 @@ use capsid_model::{
     IdempotentRequest, Name, OperationState, RequestId, Selector,
     api::{Creation, route},
     checkpoint::{
-        Checkpoint, CreateRequest, Export, ForkRequest, Manifest, RestoreReply, ShareRequest, State,
+        Checkpoint, CreateRequest, Export, ForkRequest, Manifest, PageCache, RestoreReply,
+        ShareRequest, State,
     },
 };
 use clap::{Args, Subcommand};
@@ -103,6 +104,12 @@ pub(crate) struct CreateArgs {
 
     #[arg(
         long,
+        help = "What to do with the files that the guest has cached: `drop` makes the checkpoint smaller, `keep` the first reads after a restore faster; by default as `capsid run --page-cache` says"
+    )]
+    page_cache: Option<PageCache>,
+
+    #[arg(
+        long,
         help = "Return once the sandbox runs again; until the checkpoint is ready, it can only be forked, on the same worker"
     )]
     no_wait_sealed: bool,
@@ -183,6 +190,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
                 instance: args.instance.to_string(),
                 name: args.name,
                 keep_running: args.keep_running,
+                page_cache: args.page_cache,
             };
             let until = if args.no_wait_sealed {
                 Until::Forkable

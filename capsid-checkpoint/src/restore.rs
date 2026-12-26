@@ -41,6 +41,7 @@ use crate::{
     manifest::{validate, verify_manifest, volume_count},
     opened,
     pages::{PageServer, Pieces},
+    reclaim,
     transfer::{self, lazy},
 };
 
@@ -336,6 +337,8 @@ pub fn resume(
         MemorySource::File(&memory)
     };
     firecracker::load_snapshot(&api, &file(RESTORE_MACHINE), source, &file(VSOCK_SOCKET))?;
+    // The capture may have taken the guest's free memory.
+    reclaim::give_back(vm)?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     gate.start()?;

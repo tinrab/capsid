@@ -678,6 +678,7 @@ fn freeze(
             checkpoint,
             announced: true,
             flush: false,
+            drop_cache: false,
         };
         let status = checkpoint::guest(config, &Channel::in_directory(vm), prepare, gate)?;
         prepared = true;

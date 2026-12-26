@@ -12,8 +12,8 @@ use capsid_model::{
     OperationKind, OperationState, ProjectId, RequestId, Runtime,
     access::Principal,
     checkpoint::{
-        Checkpoint, CheckpointRoute, Copied, CreateRequest, Export, Fill, Purpose, ReplicaOf,
-        RestoreSource, State,
+        Checkpoint, CheckpointRoute, Copied, CreateRequest, Export, Fill, PageCache, Purpose,
+        ReplicaOf, RestoreSource, State,
     },
     dataset,
     event::{Detail, Kind as EventKind},
@@ -51,6 +51,7 @@ enum Receipt {
         checkpoint: CheckpointId,
         name: Option<String>,
         keep_running: bool,
+        page_cache: Option<PageCache>,
     },
     Restore {
         selector: String,
@@ -369,9 +370,11 @@ fn replayed_creation(
                 checkpoint,
                 name,
                 keep_running,
+                page_cache,
             } if selector == request.instance
                 && name == request.name
-                && keep_running == request.keep_running =>
+                && keep_running == request.keep_running
+                && page_cache == request.page_cache =>
             {
                 Some(checkpoint)
             }
@@ -793,6 +796,7 @@ pub(crate) fn insert(
         copy: None,
         purpose,
         keep_running: request.keep_running,
+        page_cache: request.page_cache,
         // An in-place checkpoint leaves its volumes where they are.
         volumes: if purpose.in_place() {
             Vec::new()
@@ -830,6 +834,7 @@ pub(crate) fn insert(
             checkpoint: record.id,
             name: record.name.clone(),
             keep_running: request.keep_running,
+            page_cache: request.page_cache,
         },
         now,
     )?;
@@ -1178,6 +1183,7 @@ impl ControllerStore {
                 instance: instance.id.to_string(),
                 name: None,
                 keep_running: false,
+                page_cache: None,
             },
             instance,
             None,

@@ -44,7 +44,7 @@ use crate::{
     keys,
     ledger::{self, Reservation},
     manifest::{CaptureIntent, compatibility, validate, volume_count},
-    opened,
+    opened, reclaim,
 };
 
 const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
@@ -173,6 +173,10 @@ pub fn stage(
         .map_or_else(|| stage.clone(), LentMemory::path);
     let status = prepare(config, vm, intent, gate)?;
     confirm_quiesced(config, &status, intent.id)?;
+    if let Some(free_mib) = status.free_mib {
+        reclaim::take_free(vm, free_mib);
+    }
+
     pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
     let mut files = vec![
         (snapshot.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
@@ -376,6 +380,9 @@ fn prepare(
     intent: &CaptureIntent,
     gate: &Gate,
 ) -> Result<Status> {
+    let page_cache = intent
+        .page_cache
+        .unwrap_or(config.spec.checkpoint.page_cache);
     guest(
         config,
         &Channel::in_directory(vm),
@@ -383,6 +390,7 @@ fn prepare(
             checkpoint: intent.id,
             announced: intent.purpose != Purpose::Save,
             flush: intent.purpose.in_place(),
+            drop_cache: page_cache.dropped(intent.keep_running),
         },
         gate,
     )
@@ -426,6 +434,7 @@ pub fn release(
     gate: &Gate,
 ) -> Result<()> {
     gate.release()?;
+    reclaim::give_back(vm)?;
     let cancel = Action::Cancel {
         checkpoint,
         captured,

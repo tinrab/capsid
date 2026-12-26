@@ -295,6 +295,7 @@ fn admitted(
     let Meminfo {
         total_mib: total_memory,
         available_mib: available_memory,
+        ..
     } = procfs::meminfo()?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)

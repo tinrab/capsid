@@ -37,6 +37,7 @@ impl Barrier {
                 source_attempt: attempt,
                 attempt,
                 phase: Phase::Preparing,
+                free_mib: None,
             },
             pause: Pause::default(),
         }
