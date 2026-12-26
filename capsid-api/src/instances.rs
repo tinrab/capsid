@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use axum::{
     Json,
@@ -21,7 +21,7 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_model::{
-    Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
+    Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId, Runtime,
     access::ObjectKind,
     admission::Operation as AdmissionOperation,
     api::{
@@ -43,7 +43,7 @@ use tokio::{
 
 use crate::{
     ApiState, PeerSocket,
-    access::{Routes, collection, record},
+    access::{Access, Routes, collection, record},
     admission,
     attachments::{self, Client},
     control::instances::{self as control, StartReply},
@@ -560,8 +560,13 @@ async fn pending(state: ApiState) -> Result<Json<Vec<Pending>>> {
     state.reply(control::ListPending).await
 }
 
+async fn runtimes(state: ApiState) -> Result<Json<BTreeSet<Runtime>>> {
+    state.reply(control::Runtimes).await
+}
+
 pub(crate) fn routes() -> Routes {
     Routes::new()
+        .route(route::RUNTIMES, Access::Authenticated, get(runtimes))
         .route(
             route::INSTANCES,
             collection(ObjectKind::Instance),

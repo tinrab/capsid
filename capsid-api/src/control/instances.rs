@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
@@ -12,7 +14,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, SleepReason, Valid,
+    OperationKind, RequestId, Runtime, SleepReason, Valid,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::{Class, Pending},
@@ -54,6 +56,20 @@ impl Request for ReserveUpload {
     // Dropping a disconnected receiver also drops its reservation.
     fn run(self, context: Context<'_>) -> Result<UploadAllocation> {
         context.admission.reserve_upload(self.bytes)
+    }
+}
+
+// The runtimes that the online workers offer between them.
+pub(crate) struct Runtimes;
+
+impl Request for Runtimes {
+    type Reply = BTreeSet<Runtime>;
+
+    fn run(self, context: Context<'_>) -> Result<BTreeSet<Runtime>> {
+        Ok(placement_candidates(context.root, context.store)?
+            .into_iter()
+            .flat_map(|candidate| candidate.report.runtimes)
+            .collect())
     }
 }
 

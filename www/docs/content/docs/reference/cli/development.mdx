@@ -46,7 +46,7 @@ capsid dev run [OPTIONS] [COMMAND]...
 | `-i`, `--instance INSTANCE`   |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default      |
 | `--each GLOB`                 | none                   |           | Run once per uploaded file that this glob matches; \{\} is the path, \{stem\} its name without the extension |
 | `--each-line FILE`            | none                   |           | Run once per line of this file, or of standard input for -; \{\} is the line                                 |
-| `--batch N`                   | `1`                    | 1 or more | Give each run up to N files or lines; an argument that is just \{\} becomes one argument for each            |
+| `--batch N`                   | `1`                    | 1 or more | Give each run up to N files or lines; an argument that is exactly \{\} becomes one argument for each         |
 | `--count N`                   | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                               |
 | `--out OUT`                   | none                   |           | A directory of the tree that the runs write, which starts empty; what they wrote is downloaded into it       |
 | `--concurrency CONCURRENCY`   |                        | 1 or more | How many runs at once; the most a group allows by default                                                    |

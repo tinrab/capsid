@@ -16,7 +16,7 @@ use crate::{
             CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, HOST_RECORD, RELEASES, SYSTEM_PATH, UNITS,
             WORKER_UNIT,
         },
-        packages::{KVM, OS_RELEASE, SYSTEMD, TOOLS, debian_like},
+        packages::{KVM, NO_ISOLATION, OS_RELEASE, RUNSC, SYSTEMD, TOOLS, debian_like},
         record::HostRecord,
         request::membership,
     },
@@ -102,7 +102,8 @@ fn script() -> String {
         "PATH={SYSTEM_PATH}
 echo arch=$(uname -m)
 [ -d {SYSTEMD} ] && echo systemd=
-[ -e {KVM} ] && echo kvm=
+(: <> {KVM}) 2>/dev/null && echo isolation=
+command -v {RUNSC} >/dev/null && echo isolation=
 sed -n 's/^ID\\(_LIKE\\)\\{{0,1\\}}=/os=ID=/p' {OS_RELEASE}
 for tool in {tools}; do command -v $tool >/dev/null || echo missing=$tool; done
 [ -L {CURRENT} ] && echo current=$(basename \"$(readlink {CURRENT})\")
@@ -162,7 +163,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
 
     let mut arch = "";
     let mut systemd = false;
-    let mut kvm = false;
+    let mut isolation = false;
     let mut debian = false;
     let mut missing = Vec::new();
     for line in lines.lines() {
@@ -172,7 +173,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
         match key {
             "arch" => arch = value,
             "systemd" => systemd = true,
-            "kvm" => kvm = true,
+            "isolation" => isolation = true,
             "os" => debian |= debian_like(value),
             "missing" => missing.push(value),
             "current" => probe.current = Some(printable(value.as_bytes())),
@@ -200,10 +201,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
     };
     problem(arch != ARCHITECTURE, "it isn't an x86-64 host".to_owned());
     problem(!systemd, "it doesn't run systemd".to_owned());
-    problem(
-        !kvm,
-        "it has no /dev/kvm; turn on virtualization, or nested virtualization for a VM".to_owned(),
-    );
+    problem(!isolation, format!("it {NO_ISOLATION}"));
     problem(
         !debian && !missing.is_empty(),
         format!(

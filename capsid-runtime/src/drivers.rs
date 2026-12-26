@@ -113,7 +113,9 @@ impl Drivers {
                 .clone()
                 .map(RuntimeConfig::Firecracker)
                 .ok_or_else(|| {
-                    Error::unsupported("this worker is not configured for the firecracker runtime")
+                    Error::unsupported(
+                        "this worker does not offer the firecracker runtime, which needs KVM; ask for another one, such as --runtime gvisor",
+                    )
                 }),
             Runtime::Gvisor => self
                 .gvisor

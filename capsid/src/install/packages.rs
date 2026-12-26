@@ -1,10 +1,16 @@
-use std::{env::consts::ARCH, fs, io, path::Path, process::Command};
+use std::{
+    env::consts::ARCH,
+    fs::{self, OpenOptions},
+    io,
+    path::Path,
+    process::Command,
+};
 
 use capsid_error::{Error, Result};
 use capsid_model::release;
 use rustix::process::geteuid;
 
-use crate::install::layout::{FORWARDING, SYSTEM_PATH};
+use crate::install::layout::{SYSCTL, SYSTEM_PATH};
 
 // The host's tools a daemon runs, and the Debian and Ubuntu package of each.
 pub(crate) const TOOLS: [(&str, &str); 9] = [
@@ -25,7 +31,18 @@ pub(crate) const SYSTEMD: &str = "/run/systemd/system";
 
 pub(crate) const KVM: &str = "/dev/kvm";
 
+// What runs sandboxes on a host without KVM.
+pub(crate) const RUNSC: &str = "runsc";
+
+pub(crate) const NO_ISOLATION: &str = "has neither a working /dev/kvm nor gVisor; turn on virtualization, or nested virtualization for a VM, or put gVisor's runsc in /usr/local/bin";
+
 const IP_FORWARD: &str = "/proc/sys/net/ipv4/ip_forward";
+
+const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
+
+// gVisor maps the memory of a large sandbox in many pieces, and the default of
+// some distributions is too low for that.
+const MAP_COUNT: u64 = 1_048_576;
 
 // What a host must have before anything is installed on it.
 pub(crate) fn check_host() -> Result<()> {
@@ -39,12 +56,16 @@ pub(crate) fn check_host() -> Result<()> {
         ));
     }
 
-    if !Path::new(KVM).try_exists()? {
-        return Err(Error::unsupported(
-            "the host has no /dev/kvm; turn on virtualization, or nested virtualization for a VM",
-        ));
+    if !has_kvm() && !on_path(RUNSC) {
+        return Err(Error::unsupported(format!("the host {NO_ISOLATION}")));
     }
     Ok(())
+}
+
+// The device can be there on a host that has no virtualization, and then
+// doesn't open.
+pub(crate) fn has_kvm() -> bool {
+    OpenOptions::new().read(true).write(true).open(KVM).is_ok()
 }
 
 pub(crate) fn require_root() -> Result<()> {
@@ -116,10 +137,19 @@ pub(crate) fn debian_like(os_release: &str) -> bool {
     })
 }
 
-// VMs reach the network through the host, which has to forward their packets,
-// now and after a reboot.
-pub(crate) fn forward_ipv4() -> Result<()> {
-    fs::write(FORWARDING, "net.ipv4.ip_forward = 1\n")?;
+// Sets what sandboxes need of the kernel, now and after a reboot. They reach
+// the network through the host, which has to forward their packets.
+pub(crate) fn set_sysctls() -> Result<()> {
+    let current: u64 = fs::read_to_string(MAX_MAP_COUNT)?
+        .trim()
+        .parse()
+        .map_err(|error| Error::internal("vm.max_map_count is no number").with_source(error))?;
+    let map_count = current.max(MAP_COUNT);
+    fs::write(
+        SYSCTL,
+        format!("net.ipv4.ip_forward = 1\nvm.max_map_count = {map_count}\n"),
+    )?;
     fs::write(IP_FORWARD, "1\n")?;
+    fs::write(MAX_MAP_COUNT, format!("{map_count}\n"))?;
     Ok(())
 }

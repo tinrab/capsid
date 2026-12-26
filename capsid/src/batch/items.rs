@@ -214,7 +214,7 @@ fn substitute(argument: &str, index: usize, items: &[String]) -> Result<String> 
         [] => Ok(argument),
         [item] => Ok(argument.replace(STEM, &stem(item)).replace(ITEM, item)),
         _ => Err(Error::invalid(format!(
-            "{argument:?} has room for one item; with --batch, the items need an argument that is just {{}}"
+            "{argument:?} has room for one item; with --batch, the items need an argument that is exactly {{}}"
         ))),
     }
 }

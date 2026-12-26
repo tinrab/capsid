@@ -32,6 +32,7 @@ pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
 routes! {
     paths {
         HEALTH = "/v1/health";
+        RUNTIMES = "/v1/runtimes";
         INSTANCES = "/v1/instances";
         RUNS = "/v1/runs";
         VOLUMES = "/v1/volumes";

@@ -196,7 +196,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         },
         remedy: None,
     });
-    inspect_gvisor(options, mode, report);
+    let gvisor = inspect_gvisor(options, mode, report);
 
     if options.host_runtime {
         report.checks.push(Check::from_result(
@@ -223,8 +223,8 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
 
     report.checks.push(Check::from_result(
         "kvm",
-        probe_kvm(),
-        "Expose usable /dev/kvm and grant the worker access; a VPS may require nested virtualization.",
+        probe_kvm(gvisor),
+        "Expose usable /dev/kvm and grant the worker access; a VPS may require nested virtualization. Without it, a host runs sandboxes in gVisor, once runsc is on PATH.",
     ));
     match mode {
         RuntimeMode::Jailed => inspect_jailed(options, report),
@@ -360,14 +360,16 @@ fn inspect_docker(socket: &Path, report: &mut DoctorReport) {
     ));
 }
 
-// gVisor is optional, so a host without `runsc` passes.
-fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut DoctorReport) {
+// Whether gVisor works. It is optional, so a host without `runsc` passes.
+fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut DoctorReport) -> bool {
     let Some(runsc) = options.runsc.clone().or_else(Gvisor::locate) else {
-        return;
+        return false;
     };
+    let probed = Gvisor::probe(&runsc, mode);
+    let works = probed.is_ok();
     report.checks.push(Check::from_result(
         "gvisor",
-        Gvisor::probe(&runsc, mode)
+        probed
             .map(|version| format!("{version}; {}", runsc.display()))
             .map_err(failed("gVisor")),
         "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
@@ -377,6 +379,7 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
         memory_maps(),
         "Set vm.max_map_count to 1048576, for example in /etc/sysctl.d; gVisor maps the memory of a large model in many pieces.",
     ));
+    works
 }
 
 fn memory_maps() -> Result<String, ProbeError> {
@@ -394,8 +397,15 @@ fn memory_maps() -> Result<String, ProbeError> {
     Ok(format!("vm.max_map_count is {count}"))
 }
 
-fn probe_kvm() -> Result<String, ProbeError> {
-    let kvm = kvm_ioctls::Kvm::new().map_err(failed("open /dev/kvm"))?;
+fn probe_kvm(gvisor: bool) -> Result<String, ProbeError> {
+    let kvm = match kvm_ioctls::Kvm::new() {
+        Err(error) if gvisor => {
+            return Ok(format!(
+                "/dev/kvm doesn't open ({error}), so sandboxes run only in gVisor"
+            ));
+        }
+        opened => opened.map_err(failed("open /dev/kvm"))?,
+    };
     let version = kvm.get_api_version();
     if version != KVM_API_VERSION {
         return Err(ProbeError::Unmet(format!(

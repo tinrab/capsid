@@ -59,7 +59,7 @@ pub(crate) struct BatchArgs {
         value_name = "N",
         requires = "items",
         default_value = "1",
-        help = "Give each run up to N files or lines; an argument that is just {} becomes one argument for each"
+        help = "Give each run up to N files or lines; an argument that is exactly {} becomes one argument for each"
     )]
     batch: NonZeroU16,
 

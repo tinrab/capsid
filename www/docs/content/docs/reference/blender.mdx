@@ -60,6 +60,7 @@ The copy leaves out what [snapshots](/docs/reference/dev-file#snapshots) leave o
 | `--offline-mode`       | Blender doesn't try to reach the internet. Not with `--egress public`        |
 
 A run has 1 CPU, 2 GiB of memory, and 2 GiB of disk space unless you ask for more, and no network.
+It's a Firecracker VM, or a gVisor sandbox if it has a GPU or none of the online workers has KVM.
 
 ## GPUs
 

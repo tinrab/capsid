@@ -33,8 +33,8 @@ use crate::{
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
-            CURRENT_GUEST_ASSETS, ETC, FORWARDING, HOST_RECORD, OPT, RELEASES, STORAGE,
-            SYSTEM_PATH, UNITS, WORKER_STATE, WORKER_UNIT,
+            CURRENT_GUEST_ASSETS, ETC, HOST_RECORD, OPT, RELEASES, STORAGE, SYSCTL, SYSTEM_PATH,
+            UNITS, WORKER_STATE, WORKER_UNIT,
         },
         record::HostRecord,
         request::{Join, Request},
@@ -322,11 +322,17 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
 
     output.progress("checking the host's packages");
     let packages = packages::install_missing()?;
-    packages::forward_ipv4()?;
+    packages::set_sysctls()?;
     release::place(&source, &release, Path::new(RELEASES))?;
     release::make_current(&release.version)?;
     private_directory(Path::new(ETC))?;
     request::seal(&request)?;
+
+    if !packages::has_kvm() {
+        output.progress(
+            "warning: the host has no KVM, so it runs only sandboxes that ask for gVisor with --runtime gvisor",
+        );
+    }
 
     output.progress("running capsid doctor");
     doctor(previous.is_some(), output).await?;
@@ -457,7 +463,7 @@ fn purge() -> Result<()> {
         fs::remove_dir_all(directory).ignore_not_found()?;
     }
 
-    for file in [COMMAND_LINK, FORWARDING] {
+    for file in [COMMAND_LINK, SYSCTL] {
         fs::remove_file(file).ignore_not_found()?;
     }
     Ok(())

@@ -10,7 +10,7 @@ Firecracker stays the default, and a sandbox asks for another one with `--runtim
 ## Before you start
 
 You need root on a host that was set up as in [Installation](/docs/installation).
-`capsid install` requires `/dev/kvm`, even if you only want gVisor or Docker.
+If the host has no KVM, put `runsc` on it [before you install Capsid](#hosts-without-kvm).
 
 On a worker of a cluster, the steps are the same, and the service is `capsid-worker` instead of `capsid`.
 
@@ -24,19 +24,12 @@ Install gVisor's `runsc` in a directory on the daemon's `PATH`, such as `/usr/lo
 
 ```sh
 url=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
-curl -fLO "$url/runsc" -O "$url/runsc.sha512"
-sha512sum -c runsc.sha512
-sudo install -m 755 runsc /usr/local/bin/runsc
+curl -fLO "$url/gvisor.tar.zstd" -O "$url/gvisor.tar.zstd.sha512"
+sha512sum -c gvisor.tar.zstd.sha512
+sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
 ```
 
-gVisor maps memory in many pieces, and `capsid doctor` requires `vm.max_map_count` to be at least 262,144.
-Some distributions, such as Debian 12, have a lower default.
-Raise it if `sysctl vm.max_map_count` shows less:
-
-```sh
-echo 'vm.max_map_count = 1048576' | sudo tee /etc/sysctl.d/91-gvisor.conf
-sudo sysctl -p /etc/sysctl.d/91-gvisor.conf
-```
+The archive also has a directory `gvisor-bin` with programs that `runsc` starts, which has to stay beside it.
 
 The daemon looks for `runsc` when it starts, so restart it:
 
@@ -56,6 +49,22 @@ journalctl -u capsid | grep gvisor
 
 To keep `runsc` somewhere else, name it with [`capsid install -- --runsc PATH`](/docs/guides/change-the-daemons-flags).
 The daemon then refuses to start if that program doesn't work.
+
+### Hosts without KVM
+
+Many rented VMs have no KVM, since their provider doesn't pass virtualization on to them.
+Capsid works there with gVisor alone.
+Unpack gVisor into `/usr/local/bin` as above, then [install Capsid](/docs/installation#install).
+
+Sandboxes on such a host have to ask for gVisor:
+
+```sh
+sudo capsid run --rm --runtime gvisor docker.io/library/alpine:3.22 -- dmesg
+```
+
+[`capsid blender run`](/docs/reference/blender) uses gVisor there without being asked.
+[Some features need Firecracker](/docs/architecture/runtimes#what-works-in-which-runtime), such as checkpoints and sleep.
+`capsid build`, `capsid dev`, and `capsid browser` start Firecracker VMs too, so they need a host with KVM.
 
 ## Docker
 
@@ -96,7 +105,7 @@ Then take the runtimes away:
 ```sh
 sudo capsid project rm legacy
 sudo capsid profile rm with-docker
-sudo rm /usr/local/bin/runsc /etc/sysctl.d/91-gvisor.conf
+sudo rm -r /usr/local/bin/{runsc,gvisor-bin,containerd-shim-runsc-v1}
 sudo capsid install
 ```
 
