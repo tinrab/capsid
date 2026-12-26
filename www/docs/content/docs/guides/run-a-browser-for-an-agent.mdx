@@ -150,14 +150,14 @@ The agent's code runs in the same browser and is signed in from then on.
 
 For someone else to sign in, send them a link to the screen: `capsid link create reader --control`.
 
-An agent can wait for you.
-This command returns when you have left the sign-in page:
+An agent can ask for it, and wait for you:
 
 ```sh
-capsid browser run reader --timeout 5m --code '
-  await page.waitForURL((url) => !url.pathname.startsWith("/login"), { timeout: 0 });
-'
+capsid browser ask reader "Please sign in to Hacker News."
 ```
+
+The question shows on the screen with a **Done** button.
+The command returns when you click it, and fails if you don't within 5 minutes.
 
 To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
 

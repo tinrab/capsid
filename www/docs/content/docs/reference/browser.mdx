@@ -21,6 +21,7 @@ capsid browser connect shopper
 | [`connect`](/docs/reference/cli/browsers#capsid-browser) | Forwards a port of your machine to the DevTools protocol until Ctrl+C                           |
 | [`run`](/docs/reference/cli/browsers#capsid-browser)     | Runs [Playwright code](#code) in the sandbox                                                    |
 | [`fill`](/docs/reference/cli/browsers#capsid-browser)    | Types a [secret](#secrets) into a field                                                         |
+| [`ask`](/docs/reference/cli/browsers#capsid-browser)     | [Asks a person](#questions) on the screen, and waits until they click **Done**                  |
 
 A browser is an instance like any other.
 It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes.
@@ -28,7 +29,7 @@ It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-
 ## The image
 
 `capsid browser build` builds the image from files in the `capsid` program, in a sandbox of the project.
-It has Chromium from Debian 13 in all its languages, TigerVNC, the window manager openbox, fonts for most scripts, Node, `ffmpeg`, and `playwright-core`.
+It has Chromium from Debian 13 in all its languages, TigerVNC, the window manager openbox, fonts for most scripts, Node, `ffmpeg`, `yad`, and `playwright-core`.
 Nothing updates it, so build it again to get a newer Chromium.
 Browsers that run keep the image they started with.
 
@@ -127,6 +128,21 @@ It exits with 1 if the code failed.
   Code can also wait for it with `page.waitForEvent('download')`.
 - Code runs as the user `browser`, so it can read the profile and can't read the files of the secrets.
 
+## Questions
+
+`capsid browser ask BROWSER MESSAGE` shows a message at the top right of the browser's screen, with a **Done** button, and waits until someone clicks it.
+The command succeeds if they do, and fails if they close the message or don't answer in time.
+The SDKs have it as `browser.ask`, and [the MCP server](/docs/reference/mcp#browsers-and-screens) as `browser_ask`.
+
+**Rules**
+
+- A message has up to 500 characters and shows as plain text.
+- It waits 5 minutes, or up to 10 with `--timeout`.
+- A new message takes the place of one that still waits, whose command then fails.
+- Whoever answers needs the screen with the mouse, such as with `capsid screen`, a [route](/docs/reference/route#screens), or a link made with `--control`.
+- Code in the browser's sandbox can click the button too, so a click doesn't prove that a person agreed.
+  Where it has to, ask in the program that runs the agent.
+
 ## Profiles
 
 `--profile NAME` mounts the volume `NAME` as Chromium's profile.
@@ -161,12 +177,12 @@ If the project has no such volume, `start` creates one of 4 GiB.
 
 ## Access
 
-| Command                                 | Needs                                                                        |
-| --------------------------------------- | ---------------------------------------------------------------------------- |
-| `capsid browser build`                  | What [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) needs   |
-| `capsid browser start`                  | What `capsid run` needs, and `volume.write` for a profile that doesn't exist |
-| `capsid browser connect`, `run`, `fill` | `instance.exec` on the browser                                               |
-| `capsid link create`                    | `instance.exec` on the browser, and a route to screens in the project        |
+| Command                                        | Needs                                                                        |
+| ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| `capsid browser build`                         | What [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) needs   |
+| `capsid browser start`                         | What `capsid run` needs, and `volume.write` for a profile that doesn't exist |
+| `capsid browser connect`, `run`, `fill`, `ask` | `instance.exec` on the browser                                               |
+| `capsid link create`                           | `instance.exec` on the browser, and a route to screens in the project        |
 
 [Roles](/docs/reference/roles) lists the actions of each role.
 

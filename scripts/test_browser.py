@@ -14,8 +14,10 @@ whoever connected it gave it a network.
 import http.client
 import json
 import struct
+import time
 import urllib.parse
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import browser_site
 from acceptance_arguments import BROWSER_IMAGE, suite_parser
@@ -41,6 +43,9 @@ import capsid
 SCREENS = "screens.apps.example"
 SECRET = 'hunter2 "quoted"'
 RETURN_KEY = 0xFF0D
+
+# Where the button of a short question is on the screen.
+DONE = (1200, 130)
 
 # An app that only sandboxes on its private network can reach.
 APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
@@ -423,6 +428,32 @@ def policy(report, session, start):
         )
 
 
+def asked(report, session, edge, mcp):
+    """An agent waits for a person, who clicks Done on the browser's screen."""
+
+    def ask(timeout):
+        question = {"message": "Sign in, please.", "timeout_ms": timeout}
+        return mcp.answer("browser_ask", sandbox="helper", **question)["done"]
+
+    unanswered = ask(1000)
+    link = session.json("link", "create", "helper", "--control")
+    screen = Screen(
+        edge, "{0.path}?{0.query}".format(urllib.parse.urlsplit(link["url"]))
+    )
+    shot = report.directory / "question.png"
+    with ThreadPoolExecutor() as pool:
+        answer = pool.submit(ask, 60_000)
+        while not answer.done():
+            time.sleep(1)
+            session.command("screen", "helper", "--shot", shot)
+            screen.click(*DONE)
+    screen.socket.close()
+    report.check(
+        "an agent asks a person, and goes on when they click Done",
+        answer.result() and not unanswered,
+    )
+
+
 def proxied(report, session, start):
     """All of a browser's connections come from its proxy, whose password no
     program in the sandbox sees."""
@@ -475,7 +506,7 @@ def proxied(report, session, start):
     )
 
 
-def agent(report, session):
+def agent(report, session, edge):
     log = (report.directory / "mcp.log").open("wb")
     report.defer(log.close)
     offline = Mcp(session, log)
@@ -532,6 +563,7 @@ def agent(report, session):
         signed_in["title"] == "Signed in"
         and color(size[0] // 2, size[1] * 3 // 4) != COLOR,
     )
+    asked(report, session, edge, mcp)
     mcp.answer("sandbox_remove", sandbox="helper")
     mcp.close()
 
@@ -584,7 +616,7 @@ def main():
         private(report, session, start, cli)
         policy(report, session, start)
         proxied(report, session, start)
-        agent(report, session)
+        agent(report, session, edge)
         report.succeed()
 
 

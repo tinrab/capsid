@@ -274,13 +274,14 @@ client.close();
 
 A `Browser` has everything that a [`Sandbox`](#sandboxes) has, `fork` returns browsers, and it also has these methods:
 
-| Method                     | Meaning                                                                                                                                   |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `run(code, { timeout })`   | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`               |
-| `fill(selector, secret)`   | Types a secret into a field, or throws `Conflict` if the field is on another host                                                         |
-| `screenshot({ fullPage })` | Returns the page in front as a PNG in a `Buffer`                                                                                          |
-| `cdpUrl()`                 | Returns an address on this machine for tools that speak the DevTools protocol, such as `connectOverCDP`. It stays open until `disconnect` |
-| `disconnect()`             | Closes the address of `cdpUrl`                                                                                                            |
+| Method                      | Meaning                                                                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(code, { timeout })`    | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`                          |
+| `fill(selector, secret)`    | Types a secret into a field, or throws `Conflict` if the field is on another host                                                                    |
+| `ask(message, { timeout })` | [Asks a person](/docs/reference/browser#questions) on the screen, and returns whether they clicked **Done** within `timeout` seconds, 300 by default |
+| `screenshot({ fullPage })`  | Returns the page in front as a PNG in a `Buffer`                                                                                                     |
+| `cdpUrl()`                  | Returns an address on this machine for tools that speak the DevTools protocol, such as `connectOverCDP`. It stays open until `disconnect`            |
+| `disconnect()`              | Closes the address of `cdpUrl`                                                                                                                       |
 
 Code that fails throws `BrowserError`, a `Conflict` whose `result` has what the code logged before.
 

@@ -143,21 +143,35 @@ class Browser(Sandbox):
         `console`, and may `await` and `return`. Code that throws, or takes
         longer than `timeout` (seconds), raises `BrowserError`.
         """
-        limit = f"{_milliseconds(timeout)}ms"
-        ran = self.cli._run(
-            ["browser", "run", self.name, "--timeout", limit],
-            timeout + CLI_GRACE,
-            input=code.encode(),
-            capture_output=True,
-        )
-        if not ran.stdout:
-            raise cli_failure(ran.stderr.decode(errors="replace"), ran.returncode)
-        answer = json.loads(ran.stdout)
+        answer = self._call("run", timeout, self.name, input=code.encode())
         error = answer.pop("error", None)
         result = BrowserResult(**answer)
         if error is not None:
             raise BrowserError(error, result)
         return result
+
+    def _call(self, command, timeout, *arguments, input=None):
+        # The command also prints an answer when it fails for what happened in
+        # the browser.
+        limit = f"{_milliseconds(timeout)}ms"
+        ran = self.cli._run(
+            ["browser", command, "--timeout", limit, "--", *arguments],
+            timeout + CLI_GRACE,
+            input=input,
+            capture_output=True,
+        )
+        if not ran.stdout:
+            raise cli_failure(ran.stderr.decode(errors="replace"), ran.returncode)
+        return json.loads(ran.stdout)
+
+    def ask(self, message: str, *, timeout: float = 300) -> bool:
+        """Ask whoever has the browser's screen to do something, and wait for them.
+
+        The message, of up to 500 characters, shows on the screen with a Done
+        button. Returns whether someone clicked it within `timeout` (seconds, up
+        to 600). A new question takes the place of one that still waits.
+        """
+        return self._call("ask", timeout, self.name, message)["done"]
 
     def fill(self, selector: str, secret: str) -> None:
         """Type a secret of `start` into the field that matches a Playwright selector.

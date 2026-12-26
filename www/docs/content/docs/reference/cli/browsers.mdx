@@ -104,3 +104,20 @@ capsid browser fill [OPTIONS] <TARGET> <SELECTOR> <SECRET>
 | `TARGET`   | required | The browser; it wakes if it sleeps                                   |
 | `SELECTOR` | required | A Playwright selector of the field, such as 'input\[type=password\]' |
 | `SECRET`   | required | The name that `--secret` gave the secret                             |
+
+### capsid browser ask
+
+Ask whoever has the browser's screen to do something, and wait until they click Done; fails if nobody does.
+
+```txt
+capsid browser ask [OPTIONS] <TARGET> <MESSAGE>
+```
+
+| Argument  | Default  | Meaning                                      |
+| --------- | -------- | -------------------------------------------- |
+| `TARGET`  | required | The browser; it wakes if it sleeps           |
+| `MESSAGE` | required | What they should do, in up to 500 characters |
+
+| Option              | Meaning                                    |
+| ------------------- | ------------------------------------------ |
+| `--timeout TIMEOUT` | How long to wait, up to 10m; 5m by default |

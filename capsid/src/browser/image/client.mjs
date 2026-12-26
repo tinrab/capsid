@@ -1,7 +1,7 @@
 // What `capsid exec` runs as root for `capsid browser`: it hands code to the
-// driver, types secrets into pages, and keeps their values out of what it
-// prints. Only root reads the secrets.
-import { spawnSync } from 'node:child_process';
+// driver, asks people on the screen, types secrets into pages, and keeps their
+// values out of what it prints. Only root reads the secrets.
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -22,6 +22,15 @@ const GRACE_MS = 5_000;
 const FILL_TIMEOUT_MS = 10_000;
 
 const START_TIMEOUT_MS = 30_000;
+
+const BROWSER_UID = 1000;
+
+const MAX_QUESTION = 500;
+
+const COLUMNS = 44;
+
+// What yad exits with when its window is closed instead of answered.
+const CLOSED = 252;
 
 // The host that each secret of the launch is for, by the secret's name here.
 const hosts = JSON.parse(process.env.BROWSER_SECRETS ?? '{}');
@@ -156,10 +165,70 @@ async function fill(name, selector) {
   return { value: null, log: [], url: frame.url(), title: await page.title() };
 }
 
+// Lines that fit the window, which doesn't wrap them itself.
+function wrapped(text) {
+  const wide = (character) => character >= '\u1100';
+  const width = (part) => [...part].reduce((sum, one) => sum + (wide(one) ? 2 : 1), 0);
+  const lines = [];
+  for (const paragraph of text.split('\n')) {
+    let line = '';
+    // Scripts without spaces can break anywhere.
+    for (const word of paragraph.match(/[^\x00-\u10ff]|[^\s\u1100-\u{10ffff}]{1,44}|\s+/gu) ?? []) {
+      if (width(line + word) > COLUMNS) {
+        lines.push(line.trimEnd());
+        line = word.trimStart();
+      } else {
+        line += word;
+      }
+    }
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
+
+// Shows the question on the screen until someone clicks Done, closes it, or the
+// time is up. A new question takes the place of the one before.
+async function ask(timeout) {
+  const question = (await text(process.stdin)).replace(/[^\P{Cc}\n]/gu, ' ').trim();
+  if (question === '' || [...question].length > MAX_QUESTION) {
+    throw new Error(`a question has 1 to ${MAX_QUESTION} characters`);
+  }
+  spawnSync('pkill', ['-x', '-u', String(BROWSER_UID), 'yad']);
+  const window = spawn(
+    'yad',
+    [
+      // yad reads backslash escapes in its text.
+      `--text=${wrapped(question).replaceAll('\\', '\\\\')}`,
+      ...['--title=Your turn', '--button=Done:0', '--no-markup', '--no-escape', '--no-focus'],
+      ...['--on-top', '--sticky', '--skip-taskbar', '--fixed', '--borders=12'],
+      // Below Chromium's address, which says what site this is about.
+      ...['--posx=-24', '--posy=72'],
+    ],
+    {
+      env: { DISPLAY: ':1', HOME: '/home/browser', LC_ALL: 'C.UTF-8', PATH: process.env.PATH },
+      uid: BROWSER_UID,
+      gid: BROWSER_UID,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout,
+    },
+  );
+  const complaint = text(window.stderr);
+  const [status, signal] = await once(window, 'exit');
+  if (signal === null && status !== 0 && status !== CLOSED) {
+    throw new Error(`the screen can't show the question: ${(await complaint).trim()}`);
+  }
+  return { value: status === 0, log: [], url: '', title: '' };
+}
+
+const commands = {
+  run: (timeout) => run(Number(timeout)),
+  fill,
+  ask: (timeout) => ask(Number(timeout)),
+};
+
 const [command, ...parameters] = process.argv.slice(2);
 try {
-  const work = command === 'run' ? run(Number(parameters[0])) : fill(...parameters);
-  print(await work);
+  print(await commands[command](...parameters));
 } catch (error) {
   print({ value: null, log: [], error: String(error.message), url: '', title: '' });
 }

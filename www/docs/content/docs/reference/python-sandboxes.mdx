@@ -219,6 +219,7 @@ It also has these:
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `run(code, timeout=60)`       | Runs [Playwright code](/docs/reference/browser#code), and returns a `BrowserResult` with `value`, `log`, `url`, and `title`                            |
 | `fill(selector, secret)`      | Types a secret into a field, or raises `Conflict` if the field is on another host                                                                      |
+| `ask(message, timeout=300)`   | [Asks a person](/docs/reference/browser#questions) on the screen, and returns whether they clicked **Done** within `timeout` seconds                   |
 | `screenshot(full_page=False)` | Returns the page in front as the bytes of a PNG                                                                                                        |
 | `cdp_url`                     | An address on this machine for tools that speak the DevTools protocol, such as `Browser(cdp_url=...)` of browser-use. It stays open until `disconnect` |
 | `disconnect()`                | Closes the address of `cdp_url`                                                                                                                        |

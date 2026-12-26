@@ -235,6 +235,22 @@ export class Browser extends Sandbox {
     return result as BrowserResult<T>;
   }
 
+  // Shows `message`, of up to 500 characters, on the browser's screen with a Done
+  // button, and returns whether someone clicked it within `timeout` seconds, 300
+  // by default and up to 600. A new question takes the place of one that waits.
+  async ask(message: string, options: { timeout?: number } = {}): Promise<boolean> {
+    const timeout = options.timeout ?? 300;
+    const { error, value } = await this.call(
+      ['ask', String(milliseconds(timeout))],
+      timeout,
+      message,
+    );
+    if (error !== undefined) {
+      throw new InvalidInput(error);
+    }
+    return value === true;
+  }
+
   // Types a secret of `start` into the field that matches a Playwright
   // selector; a field on another host than the secret's throws `Conflict`.
   async fill(selector: string, secret: string): Promise<void> {

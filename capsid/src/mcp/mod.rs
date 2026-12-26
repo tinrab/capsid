@@ -69,7 +69,7 @@ any other sandbox with a screen. An idle browser sleeps, and the next call wakes
 Before a step you can't take back, checkpoint_create or sandbox_fork the browser: a copy has \
 its tabs and sign-ins too. Where a page asks for a sign-in, a code, or a CAPTCHA, ask the \
 person to do it on the screen: first tell them where it is, which browser_start returned as \
-`screen`, then wait with page.waitForURL, with `timeout: 0` there and a long timeout_ms. \
+`screen`, then call browser_ask, which shows them what to do and waits until they click Done. \
 Never ask for a password in the conversation.";
 
 // What a model gets of each stream of a command: the end, where errors and
@@ -452,6 +452,21 @@ impl Tools {
         self.answer(
             &extensions,
             move |call| async move { call.fill(input).await },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Ask the person to do something on the browser's screen, such as to sign in, and wait until they click Done there. Tell them where the screen is before you call this. Returns `done`; if it is false, the time was up or they closed the question. Then look at the page to see what they did. It is no proof of an approval."
+    )]
+    async fn browser_ask(
+        &self,
+        Parameters(input): Parameters<input::Question>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(
+            &extensions,
+            move |call| async move { call.ask(input).await },
         )
         .await
     }

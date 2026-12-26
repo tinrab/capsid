@@ -50,17 +50,39 @@ pub(crate) async fn run(
     code: String,
     timeout: Duration,
 ) -> Result<(Instance, Answer)> {
-    if timeout.is_zero() || timeout > MAX_TIMEOUT {
-        return Err(Error::invalid(format!(
-            "the code may take at most {} seconds",
-            MAX_TIMEOUT.as_secs()
-        )));
-    }
-
+    check_timeout(timeout, "the code may take")?;
     let browser = forward::wake(client, target).await?;
     let argv = ["run".to_owned(), millis(timeout).to_string()];
     let answer = call(client, &browser, argv, Some(code.into_bytes()), timeout).await?;
     Ok((browser, answer))
+}
+
+// Shows a question on the browser's screen, and answers whether someone clicked
+// Done before the time was up.
+pub(crate) async fn ask(
+    client: &Client,
+    target: &Selector,
+    question: String,
+    timeout: Duration,
+) -> Result<bool> {
+    check_timeout(timeout, "a question can wait")?;
+    let browser = forward::wake(client, target).await?;
+    let argv = ["ask".to_owned(), millis(timeout).to_string()];
+    let answer = call(client, &browser, argv, Some(question.into_bytes()), timeout).await?;
+    match answer.error {
+        Some(error) => Err(Error::invalid(error)),
+        None => Ok(answer.value == Value::Bool(true)),
+    }
+}
+
+fn check_timeout(timeout: Duration, what: &str) -> Result<()> {
+    if timeout.is_zero() || timeout > MAX_TIMEOUT {
+        return Err(Error::invalid(format!(
+            "{what} at most {} seconds",
+            MAX_TIMEOUT.as_secs()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) async fn fill(
