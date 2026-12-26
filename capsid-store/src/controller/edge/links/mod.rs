@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     Instance, InstanceId, LinkId, ProjectId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     edge::{
         Route, Target,
-        links::{CreateLink, DEVTOOLS_SEGMENT, LinkClaims, LinkKind},
+        links::{CreateLink, DEVTOOLS_SEGMENT, LinkClaims, LinkKind, LiveLink},
     },
     time::UnixMillis,
 };
@@ -27,12 +27,20 @@ const USE_SCREEN: Action = Action::new(ObjectKind::Instance, Verb::Exec);
 // Edges learn of those that were withdrawn, so the leader checks them all.
 const MAX_LINKS: u64 = 4096;
 
-const INSERT_LINK: &str =
-    "INSERT INTO screen_links (id, project, expires_at, record) VALUES (?1, ?2, ?3, ?4)";
+const INSERT_LINK: &str = "INSERT INTO screen_links (id, project, instance, expires_at, record)
+     VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const UPDATE_LINK: &str = "UPDATE screen_links SET record = ?2 WHERE id = ?1";
 
 const COUNT_LINKS: &str = "SELECT COUNT(*) FROM screen_links WHERE project = ?1";
 
 const LIST_LIVE_LINKS: &str = "SELECT record FROM screen_links WHERE expires_at > ?1 ORDER BY id";
+
+const LIST_LIVE_LINKS_OF_INSTANCE: &str =
+    "SELECT record FROM screen_links WHERE instance = ?1 AND expires_at > ?2 ORDER BY id";
+
+const FIND_LIVE_LINK: &str =
+    "SELECT record FROM screen_links WHERE id = ?1 AND instance = ?2 AND expires_at > ?3";
 
 const DELETE_EXPIRED_LINKS: &str = "DELETE FROM screen_links WHERE expires_at <= ?1";
 
@@ -45,11 +53,35 @@ struct StoredLink {
 
     instance: InstanceId,
 
+    kind: LinkKind,
+
     opener: Opener,
+
+    created_at: UnixMillis,
+
+    expires_at: UnixMillis,
+
+    // Someone ended it. Edges have to refuse it until its time is up, so the
+    // record stays that long.
+    withdrawn: bool,
+}
+
+impl From<StoredLink> for LiveLink {
+    fn from(link: StoredLink) -> Self {
+        Self {
+            id: link.id,
+            kind: link.kind,
+            created_by: link.opener.principal,
+            created_at: link.created_at,
+            expires_at: link.expires_at,
+        }
+    }
 }
 
 // Where a link leads, and what lets its holder in.
 pub struct MadeLink {
+    pub id: LinkId,
+
     pub host: String,
 
     pub path: String,
@@ -106,7 +138,11 @@ impl ControllerStore {
             id,
             project,
             instance: instance.id,
+            kind,
             opener,
+            created_at: now,
+            expires_at,
+            withdrawn: false,
         };
         let tx = self.connection.write()?;
         records::execute(&tx, DELETE_EXPIRED_LINKS, [now])?;
@@ -116,12 +152,19 @@ impl ControllerStore {
         records::execute(
             &tx,
             INSERT_LINK,
-            params![id, project, expires_at, records::encode(&link)?],
+            params![
+                id,
+                project,
+                instance.id,
+                expires_at,
+                records::encode(&link)?
+            ],
         )?;
         tx.commit()?;
 
         let screen = format!("{}/{name}", route.spec.path.trim_end_matches('/'));
         Ok(MadeLink {
+            id,
             host: route.host,
             path: match kind {
                 LinkKind::View | LinkKind::Control => screen,
@@ -130,6 +173,43 @@ impl ControllerStore {
             signed,
             expires_at,
         })
+    }
+
+    // The links to the sandbox that still work.
+    pub fn list_links(&self, instance: InstanceId, now: UnixMillis) -> Result<Vec<LiveLink>> {
+        let links: Vec<StoredLink> = records::list(
+            &self.connection,
+            LIST_LIVE_LINKS_OF_INSTANCE,
+            params![instance, now],
+        )?;
+        let mut live = Vec::new();
+        for link in links {
+            if self.link_works(&link, now)? {
+                live.push(link.into());
+            }
+        }
+        Ok(live)
+    }
+
+    // Edges end its connections with the next table they get.
+    pub fn remove_link(
+        &mut self,
+        instance: InstanceId,
+        id: LinkId,
+        now: UnixMillis,
+    ) -> Result<LiveLink> {
+        let tx = self.connection.write()?;
+        let mut link: StoredLink = records::find(
+            &tx,
+            FIND_LIVE_LINK,
+            params![id, instance, now],
+            Resource::Link,
+            id,
+        )?;
+        link.withdrawn = true;
+        records::execute(&tx, UPDATE_LINK, params![id, records::encode(&link)?])?;
+        tx.commit()?;
+        Ok(link.into())
     }
 
     fn route_to_screens(&self, project: ProjectId) -> Result<Option<Route>> {
@@ -149,14 +229,20 @@ impl ControllerStore {
     pub(crate) fn withdrawn_links(&self, now: UnixMillis) -> Result<BTreeSet<LinkId>> {
         let mut withdrawn = BTreeSet::new();
         for link in records::list::<StoredLink>(&self.connection, LIST_LIVE_LINKS, [now])? {
-            let instance = Object {
-                kind: ObjectKind::Instance,
-                id: link.instance.to_string(),
-            };
-            if !self.admits(&link.opener, USE_SCREEN, &instance, link.project, now)? {
+            if !self.link_works(&link, now)? {
                 withdrawn.insert(link.id);
             }
         }
         Ok(withdrawn)
+    }
+
+    // Nobody ended it, and who made it may still use the screen.
+    fn link_works(&self, link: &StoredLink, now: UnixMillis) -> Result<bool> {
+        let instance = Object {
+            kind: ObjectKind::Instance,
+            id: link.instance.to_string(),
+        };
+        Ok(!link.withdrawn
+            && self.admits(&link.opener, USE_SCREEN, &instance, link.project, now)?)
     }
 }

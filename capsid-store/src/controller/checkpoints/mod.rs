@@ -78,15 +78,14 @@ const CHECKPOINT_EXISTS_ON_WORKER: &str = "
         WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND state <> 'deleted'
     )";
 
-// A checkpoint that Capsid took, being deleted, no longer holds its instance,
-// which it was only ever restored into, and a replica's checkpoint never restores
-// into its instance; the reaper keeps the row while a checkpoint names it.
+// A failed checkpoint and one being deleted can't be restored into their
+// instance, and a replica's never is; the reaper keeps the instance's row while
+// a checkpoint names it.
 const PINS_INSTANCE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
-        WHERE instance = ?1 AND state <> 'deleted'
+        WHERE instance = ?1 AND state NOT IN ('failed', 'deleting', 'deleted')
             AND json_extract(record, '$.replica') IS NULL
-            AND NOT (state = 'deleting' AND COALESCE(json_extract(record, '$.purpose'), 'kept') <> 'kept')
     )";
 
 const LIST_IN_PLACE: &str = "
@@ -95,9 +94,7 @@ const LIST_IN_PLACE: &str = "
         AND json_extract(record, '$.purpose') IN ('sleep', 'idle', 'move')
     ORDER BY rowid";
 
-// An in-place checkpoint is deleted after its sandbox resumed from it, so its
-// deletion leaves the running instance alone; it still pins the instance
-// until the files are gone. A save gives way to any operation.
+// A save gives way to any operation.
 const OPERATION_BUSY: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
@@ -107,7 +104,6 @@ const OPERATION_BUSY: &str = "
                 state IN ('creating', 'sealing', 'captured')
                 AND COALESCE(json_extract(record, '$.purpose'), 'kept') <> 'save'
             )
-            OR (state = 'deleting' AND COALESCE(json_extract(record, '$.purpose'), 'kept') = 'kept')
         )
     )";
 
@@ -889,6 +885,17 @@ pub(crate) fn drop_save(connection: &Connection, id: CheckpointId) -> Result<()>
 // when it went away.
 pub(crate) fn drop_sleep(connection: &Connection, id: CheckpointId) -> Result<()> {
     drop_record(connection, find(connection, id)?)
+}
+
+// What is left of captures that failed goes with their instance.
+pub(crate) fn drop_failed(connection: &Connection, instance: InstanceId) -> Result<()> {
+    for record in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS_OF_INSTANCE, [instance])?
+    {
+        if matches!(record.state, State::Failed { .. }) {
+            drop_record(connection, record)?;
+        }
+    }
+    Ok(())
 }
 
 // Ends a restore on a worker that went away in the middle of it.

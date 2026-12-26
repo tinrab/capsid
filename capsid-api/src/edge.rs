@@ -5,13 +5,13 @@ use axum::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, Valid,
+    LinkId, Name, Valid,
     access::ObjectKind,
     api::route,
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
         ApiKey, CreateKeyRequest, CreatedKey, Entrance, PutRouteRequest, Route,
-        links::{CreateLink, LINK_PARAMETER, Link, LinkKind},
+        links::{CreateLink, LINK_PARAMETER, Link, LinkKind, LiveLink},
         passes::{Address, ENTER_PATH, OpenRoute, Opened, TICKET_PARAMETER},
     },
 };
@@ -115,9 +115,21 @@ async fn create_link(
         url = url.replacen("http", "ws", 1);
     }
     Ok(Json(Link {
+        id: made.id,
         url: format!("{url}?{LINK_PARAMETER}={}", made.signed),
         expires_at: made.expires_at,
     }))
+}
+
+async fn list_links(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<LiveLink>>> {
+    state.reply(control::ListLinks { target }).await
+}
+
+async fn remove_link(
+    state: ApiState,
+    Path((target, id)): Path<(String, LinkId)>,
+) -> Result<Json<LiveLink>> {
+    state.reply(control::RemoveLink { target, id }).await
 }
 
 async fn list_keys(state: ApiState) -> Result<Json<Vec<ApiKey>>> {
@@ -183,7 +195,12 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::INSTANCE_LINKS,
             record(ObjectKind::Instance).exec(),
-            post(create_link),
+            get(list_links).post(create_link),
+        )
+        .route(
+            route::INSTANCE_LINK_REMOVE,
+            record(ObjectKind::Instance).exec(),
+            post(remove_link),
         )
         .route(
             route::API_KEYS,

@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
-import { Conflict, failure, Internal, NotFound, TimedOut, Unsupported } from './errors.ts';
+import {
+  Conflict,
+  failure,
+  Internal,
+  InvalidInput,
+  NotFound,
+  TimedOut,
+  Unsupported,
+} from './errors.ts';
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
@@ -11,8 +19,8 @@ import type {
   FsReply,
   GuestResult,
   Instance,
-  Link,
   LinkKind,
+  Link as LinkRecord,
   Operation,
   RestoreReply,
   RunResponse,
@@ -115,6 +123,10 @@ export interface CreateOptions {
   writableMib?: number;
   runtime?: RunSpec['runtime'];
   egress?: RunSpec['egress'];
+  // The private network it joins, by name or ID.
+  network?: string;
+  // The services of the network that it calls, each as `SERVICE:PORT`.
+  allow?: string[];
   env?: Record<string, string>;
   workdir?: string;
   // Seconds after which the sandbox stops, even if this process is gone.
@@ -126,6 +138,21 @@ export interface CreateOptions {
   labels?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
+}
+
+// How a run joins the private network that its options name.
+export function attachment(options: {
+  network?: string;
+  allow?: string[];
+}): RunSpec['private_network'] {
+  const { network, allow } = options;
+  if (network !== undefined) {
+    return { network, allow };
+  }
+  if (allow !== undefined) {
+    throw new InvalidInput('`allow` names services of a private network, so it needs `network`');
+  }
+  return undefined;
 }
 
 export interface ExecOptions {
@@ -369,6 +396,39 @@ export class Files {
   }
 }
 
+// A link to a sandbox's screen or DevTools, which lets whoever has its URL in.
+export class Link {
+  private readonly transport: Transport;
+
+  private readonly sandbox: string;
+
+  readonly id: string;
+
+  readonly url: string;
+
+  readonly expiresAt: Date;
+
+  constructor(transport: Transport, sandbox: string, made: LinkRecord) {
+    this.transport = transport;
+    this.sandbox = sandbox;
+    this.id = made.id;
+    this.url = made.url;
+    this.expiresAt = new Date(made.expires_at);
+  }
+
+  // Ends the link and the connections it opened, if its time isn't up yet.
+  async remove(): Promise<void> {
+    const route = `/instances/${segment(this.sandbox)}/links/${segment(this.id)}/remove`;
+    try {
+      await this.transport.call('POST', route);
+    } catch (error) {
+      if (!(error instanceof NotFound)) {
+        throw error;
+      }
+    }
+  }
+}
+
 // A checkpoint of a sandbox, to fork new sandboxes from or restore it to.
 export class Checkpoint {
   private readonly transport: Transport;
@@ -425,7 +485,7 @@ export class Checkpoint {
     );
   }
 
-  // Removes the checkpoint, and returns once its sandbox can be removed too.
+  // Removes the checkpoint, and returns once it is gone.
   async remove(): Promise<void> {
     await this.transport.call('POST', this.route('/remove'), {
       body: { request_id: randomUUID() },
@@ -471,6 +531,7 @@ export class Sandbox {
       },
       runtime: options.runtime ?? 'firecracker',
       egress: options.egress ?? 'none',
+      private_network: attachment(options),
       environment: options.env ?? {},
       working_directory: options.workdir,
       lifetime_ms: milliseconds(options.lifetime),
@@ -573,17 +634,17 @@ export class Sandbox {
     return Forward.listen(this.transport, this.route(`/tcp/${port}`));
   }
 
-  // A URL that opens the sandbox's screen to whoever has it for `ttl` seconds,
-  // an hour by default and up to 12. The holder of a `view` link only watches,
+  // A link whose URL opens the sandbox's screen to whoever has it for `ttl`
+  // seconds, an hour by default and up to 12, or until it is removed. The holder of a `view` link only watches,
   // that of a `control` link uses the mouse and the keyboard too, and a
   // `devtools` link is the address of a browser for Playwright's
   // `connectOverCDP`. Pages of the origins in `embed` may show the screen in a
   // frame. The project needs a route to its screens.
-  async link(kind: LinkKind, options: { ttl?: number; embed?: string[] } = {}): Promise<string> {
-    const { url } = await this.transport.call<Link>('POST', this.route('/links'), {
+  async link(kind: LinkKind, options: { ttl?: number; embed?: string[] } = {}): Promise<Link> {
+    const made = await this.transport.call<LinkRecord>('POST', this.route('/links'), {
       body: { kind, ttl_ms: milliseconds(options.ttl), embed: options.embed },
     });
-    return url;
+    return new Link(this.transport, this.name, made);
   }
 
   private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {

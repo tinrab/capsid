@@ -2,7 +2,7 @@ use capsid_cluster_registry::placement::edge_tls;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ApiKeyId, Name, RequestId, Valid,
+    ApiKeyId, LinkId, Name, RequestId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
@@ -201,6 +201,36 @@ impl Request for CreateLink {
             self.caller.into(),
             context.wall,
         )?)
+    }
+}
+
+pub(crate) struct ListLinks {
+    pub target: String,
+}
+
+impl Request for ListLinks {
+    type Reply = Vec<links::LiveLink>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<links::LiveLink>> {
+        let instance = context.store.find_instance(&self.target)?;
+        Ok(context.store.list_links(instance.id, context.wall)?)
+    }
+}
+
+pub(crate) struct RemoveLink {
+    pub target: String,
+
+    pub id: LinkId,
+}
+
+impl Request for RemoveLink {
+    type Reply = links::LiveLink;
+
+    fn run(self, context: Context<'_>) -> Result<links::LiveLink> {
+        let instance = context.store.find_instance(&self.target)?;
+        Ok(context
+            .store
+            .remove_link(instance.id, self.id, context.wall)?)
     }
 }
 

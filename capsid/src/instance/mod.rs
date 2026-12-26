@@ -107,9 +107,10 @@ pub(crate) enum Command {
     Screen(screen::ScreenArgs),
 
     #[command(
-        about = "Print a link that opens a sandbox's screen, or its browser's DevTools, to whoever has it, for an hour by default"
+        subcommand,
+        about = "Make, list, and end links that open a sandbox's screen, or its browser's DevTools, to whoever has them"
     )]
-    Link(link::LinkArgs),
+    Link(link::Command),
 
     #[command(about = "Start a stopped instance, or wake a sleeping one")]
     Start {
@@ -187,7 +188,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Fs(args) => files::run(args, client, output).await,
         Command::Forward(args) => forward::run(args, client, output).await,
         Command::Screen(args) => screen::run(args, client, output).await,
-        Command::Link(args) => link::run(args, client, output).await,
+        Command::Link(command) => link::run(command, client, output).await,
         Command::Ps => list(client, output).await,
         Command::Cancel { request } => cancel(client, request, output).await,
         Command::Inspect {

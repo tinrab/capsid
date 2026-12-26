@@ -54,21 +54,21 @@ You can attach from another process than the one that created the sandbox.
 
 ## Methods of a sandbox
 
-| Method                                                         | Meaning                                                                                                                          |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `exec(*argv, ...)`                                             | Runs a command, waits for it, and returns its [`Process`](#processes)                                                            |
-| `spawn(*argv, ...)`                                            | Starts a command, and returns its `Process` at once                                                                              |
-| `upload(local, remote)`                                        | Copies a file or directory into the sandbox                                                                                      |
-| `download(remote, local)`                                      | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                  |
-| `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                              |
-| `checkpoint(name=None, keep_running=True)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops |
-| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                              |
-| `link(kind, ttl, embed)`                                       | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`        |
-| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                  |
-| `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                   |
-| `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                    |
-| `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                           |
-| `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                 |
+| Method                                                         | Meaning                                                                                                                                                                                          |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exec(*argv, ...)`                                             | Runs a command, waits for it, and returns its [`Process`](#processes)                                                                                                                            |
+| `spawn(*argv, ...)`                                            | Starts a command, and returns its `Process` at once                                                                                                                                              |
+| `upload(local, remote)`                                        | Copies a file or directory into the sandbox                                                                                                                                                      |
+| `download(remote, local)`                                      | Copies a file or directory out of the sandbox, to a path that doesn't exist yet                                                                                                                  |
+| `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                                                                                              |
+| `checkpoint(name=None, keep_running=True)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops                                                                 |
+| `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                                                                                              |
+| `link(kind, ttl, embed)`                                       | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`. The `Link` has `url`, `id`, `expires_at`, and `remove()`, which ends it |
+| `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                  |
+| `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                                                                                   |
+| `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                                                                                    |
+| `stop()`                                                       | Stops the sandbox, and keeps its files                                                                                                                                                           |
+| `remove()`                                                     | Stops the sandbox, and removes it with its files                                                                                                                                                 |
 
 A sandbox has the attributes `name`, `workdir`, and [`fs`](#files).
 
@@ -198,6 +198,8 @@ with capsid.Browser.start("https://example.com", profile="research") as browser:
 | `secrets`       | none             |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}` |
 | `egress`        | `"public"`       | `"none"`, `"public"`                  | What the browser can reach on the internet                                  |
 | `egress_policy` | none             |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`         |
+| `network`       | none             |                                       | A private network to join                                                   |
+| `allow`         | none             |                                       | Services that the browser opens there, as `SERVICE:PORT`                    |
 | `window_size`   | `(1280, 800)`    |                                       | The width and height of the screen                                          |
 | `extensions`    | `()`             | up to 4                               | Directories here with unpacked Chromium extensions                          |
 | `timezone`      | UTC              | an IANA time zone                     | The time zone of the browser                                                |

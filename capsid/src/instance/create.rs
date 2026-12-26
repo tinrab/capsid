@@ -5,15 +5,14 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
-    RequestId, Resources, RunSpec, Runtime, Selector, Validate, VolumeMountRequest,
-    WorkspaceMountRequest,
+    RequestId, Resources, RunSpec, Runtime, Validate, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
     cluster::Labels,
     dataset, event, gpu, kms,
     ledger::Binding,
     placement::Priority,
-    private_network::{Attachment, Caller, HttpRule, Inspection, ServicePort},
+    private_network::{Attachment, Caller, HttpRule, ServicePort},
     project::parse_mib,
     restart::Policy,
     run::{self, RunResponse, RunStage},
@@ -38,6 +37,7 @@ use crate::{
         wait_operation,
     },
     output::Output,
+    private_network::AttachmentArgs,
     secret, wait,
 };
 
@@ -237,8 +237,8 @@ pub(crate) struct RunArgs {
     )]
     workspaces: Vec<WorkspaceMountRequest>,
 
-    #[arg(long, help = "The private network to join")]
-    network: Option<Selector>,
+    #[command(flatten)]
+    network: AttachmentArgs,
 
     #[arg(
         long = "private-service",
@@ -247,14 +247,6 @@ pub(crate) struct RunArgs {
         help = "A service of the network that the instance provides; repeat for several"
     )]
     private_services: Vec<ServicePort>,
-
-    #[arg(
-        long = "allow-service",
-        requires = "network",
-        value_name = "NAME:PORT",
-        help = "A service of the network that the instance may call; repeat for several"
-    )]
-    allowed_services: Vec<ServicePort>,
 
     #[arg(
         long = "allow-caller",
@@ -480,21 +472,12 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         Some(policy) => egress::selection(client, policy).await?,
         None => args.egress.unwrap_or_default(),
     };
-    let private_network = match &args.network {
-        Some(network) => {
-            let Inspection { network, .. } = client.get(&route::network(network)).await?;
-            let attachment = Attachment {
-                network: network.id,
-                provide: args.private_services,
-                allow: args.allowed_services,
-                callers: args.allowed_callers,
-                http: args.http_rules,
-            };
-            network.validate_attachment(&attachment)?;
-            Some(attachment.into())
-        }
-        None => None,
-    };
+    let private_network = args.network.attachment().map(|attachment| Attachment {
+        provide: args.private_services,
+        callers: args.allowed_callers,
+        http: args.http_rules,
+        ..attachment
+    });
     let readiness = match (args.readiness_http, args.readiness_file) {
         (Some(value), _) => Some(Probe::http(&value)?),
         (_, Some(path)) => Some(Probe::File { path }),

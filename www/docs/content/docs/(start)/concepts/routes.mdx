@@ -68,7 +68,7 @@ A route with `--access people` also lets in the browsers of people who may open 
 `capsid open URL` gives a browser [a pass](/docs/reference/route#people) for 12 hours.
 
 A route to screens also accepts [links](/docs/reference/route#links).
-`capsid link NAME` makes one, which opens the screen of one sandbox to whoever has it, for up to 12 hours.
+`capsid link create` makes one, which opens the screen of one sandbox to whoever has it, for up to 12 hours.
 
 Your program never sees the key, the token, or the pass.
 It gets the header `capsid-caller` instead, such as `key=phone-app`, which clients can't set.

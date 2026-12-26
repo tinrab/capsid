@@ -4,7 +4,7 @@ import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
 import type { RunSpec } from './generated/api.ts';
 import { segment } from './route.ts';
-import { launch, Sandbox, until } from './sandbox.ts';
+import { attachment, launch, Sandbox, until } from './sandbox.ts';
 import { milliseconds } from './time.ts';
 import type { Transport } from './transport.ts';
 
@@ -50,6 +50,10 @@ export interface BrowserOptions {
   secrets?: Record<string, BrowserSecret>;
   // `public` by default.
   egress?: RunSpec['egress'];
+  // The private network it joins, by name or ID.
+  network?: string;
+  // The services of the network that it opens, each as `SERVICE:PORT`.
+  allow?: string[];
   // The size of the screen, which the window fills; 1280 × 800 by default.
   windowSize?: { width: number; height: number };
   // Unpacked Chromium extensions, as the IDs that `capsid bundle import` gives
@@ -148,6 +152,7 @@ export class Browser extends Sandbox {
         writable_mib: options.writableMib ?? 4096,
       },
       egress: options.egress ?? 'public',
+      private_network: attachment(options),
       sleep_after_ms: milliseconds(options.sleepAfter ?? 600),
       secrets: {
         files: Object.fromEntries(secrets.map(([key, { secret }]) => [key, secret])),

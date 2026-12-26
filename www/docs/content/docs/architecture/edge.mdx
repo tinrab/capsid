@@ -89,7 +89,8 @@ If there's no screen, the edge closes the WebSocket with the reason, which the p
 
 A [link](/docs/reference/route#links) to a screen is a token that the leader signs with the key of the workload identity tokens, and that has a type of its own.
 It names the host, the sandbox by its ID, what it opens, and when it ends, so the edge checks it without a request to a controller.
-The leader keeps who made each link, and lists in the table those whose maker may no longer use the sandbox.
+The leader keeps who made each link.
+It lists in the table the links that someone ended, until they would have ended anyway, and those whose maker may no longer use the sandbox.
 The edge refuses these links and ends their connections.
 
 For a link to view, the edge reads what the browser sends: it passes on requests for pictures, drops clipboard text, and closes the connection at the first key, click, or unknown message.

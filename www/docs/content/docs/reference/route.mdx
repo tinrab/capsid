@@ -218,12 +218,12 @@ In your browser, you see the screen and control it with your mouse and keyboard.
 
 ### Links
 
-`capsid link` prints a URL that opens one sandbox to whoever has it, without a sign-in or a key:
+`capsid link create` prints a URL that opens one sandbox to whoever has it, without a sign-in or a key:
 
 ```sh
-capsid link studio --view
-capsid link studio --control --ttl 8h --embed https://app.acme.example
-capsid link reader --devtools
+capsid link create studio --view
+capsid link create studio --control --ttl 8h --embed https://app.acme.example
+capsid link create reader --devtools
 ```
 
 | Option       | What the link opens                                                                                   |
@@ -234,17 +234,20 @@ capsid link reader --devtools
 | `--ttl`      | How long the link works: 1 hour by default, from 1 minute to 12 hours                                 |
 | `--embed`    | An origin whose pages may show the screen in a frame. Repeat it for up to four. Not with `--devtools` |
 
+`capsid link ls studio` lists the links that still work, with who made them, and `capsid link rm studio ID` ends one.
+Capsid doesn't keep the URLs, so the list doesn't have them.
+
 **Rules**
 
 - The sandbox needs a screen, and its project a route to screens, with either `--access`.
-- Making a link needs `instance.exec` on the sandbox.
+- Making, listing, and ending links needs `instance.exec` on the sandbox.
 - A link can be used many times and by many people at once.
 - When a link ends, connections opened with it end too.
 - The link also ends once whoever made it signs out, or loses their token or `instance.exec` on the sandbox.
-  No command ends a single link earlier.
 - A link is for that sandbox alone.
   Another one that takes its name later needs a new link.
 - A project has at most 4,096 links at a time.
+  One that you ended early still counts until the end of its `--ttl`.
 - Whoever watches a screen also gets the text that programs copy to the sandbox's clipboard.
 
 ## Functions

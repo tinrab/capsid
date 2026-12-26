@@ -6898,15 +6898,23 @@
           "minimum": 0,
           "type": "integer"
         },
+        "id": {
+          "$ref": "#/$defs/LinkId"
+        },
         "url": {
           "type": "string"
         }
       },
       "required": [
+        "id",
         "url",
         "expires_at"
       ],
       "type": "object"
+    },
+    "LinkId": {
+      "format": "uuid",
+      "type": "string"
     },
     "LinkKind": {
       "enum": [
@@ -6915,6 +6923,38 @@
         "devtools"
       ],
       "type": "string"
+    },
+    "LiveLink": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_by": {
+          "$ref": "#/$defs/Principal"
+        },
+        "expires_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/LinkId"
+        },
+        "kind": {
+          "$ref": "#/$defs/LinkKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "created_by",
+        "created_at",
+        "expires_at"
+      ],
+      "type": "object"
     },
     "Manifest": {
       "additionalProperties": false,

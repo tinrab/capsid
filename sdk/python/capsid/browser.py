@@ -60,6 +60,8 @@ class Browser(Sandbox):
         secrets: Mapping[str, str] | None = None,
         egress: str = "public",
         egress_policy: str | None = None,
+        network: str | None = None,
+        allow: Iterable[str] = (),
         window_size: tuple[int, int] | None = None,
         extensions: Iterable[str | Path] = (),
         timezone: str | None = None,
@@ -77,7 +79,8 @@ class Browser(Sandbox):
         `profile` names a volume that keeps cookies, logins, and history,
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
-        is typed into. `extensions` are directories here with unpacked Chromium
+        is typed into. On the private `network`, it opens the `allow` services,
+        each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are directories here with unpacked Chromium
         extensions. `record` keeps videos of the screen in the sandbox's
         `/var/lib/recordings`. After `sleep_after` (seconds) idle the browser
         sleeps until its next use.
@@ -92,6 +95,9 @@ class Browser(Sandbox):
             command += ["--egress", egress]
         else:
             command += ["--egress-policy", egress_policy]
+        if network is not None:
+            command += ["--network", network]
+        command += [flag for port in allow for flag in ("--allow-service", port)]
         if profile is not None:
             command += ["--profile", profile]
         for key, value in (secrets or {}).items():

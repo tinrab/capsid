@@ -32,6 +32,7 @@ export {
   type ExecOptions,
   type ExecResult,
   Files,
+  Link,
   Process,
   Sandbox,
 } from './sandbox.ts';

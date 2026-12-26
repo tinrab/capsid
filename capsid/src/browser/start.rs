@@ -23,6 +23,7 @@ use crate::{
     egress,
     instance::create,
     output::Output,
+    private_network::AttachmentArgs,
     volume,
 };
 
@@ -94,6 +95,9 @@ pub(crate) struct StartArgs {
         help = "The egress policy of the browser, by name or ID:REVISION"
     )]
     pub(crate) egress_policy: Option<String>,
+
+    #[command(flatten)]
+    network: AttachmentArgs,
 
     #[arg(
         long,
@@ -249,6 +253,7 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
         Some(policy) => egress::selection(client, policy).await?,
         None => args.egress.unwrap_or(EgressPolicy::Public),
     };
+    launch.private_network = args.network.attachment();
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,

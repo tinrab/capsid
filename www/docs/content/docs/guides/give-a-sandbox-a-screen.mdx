@@ -105,24 +105,25 @@ Sandboxes that you start later with `--screen` get an address too.
 For someone who can't sign in, such as a customer, make a link to one sandbox:
 
 ```sh
-capsid link studio --view
+capsid link create studio --view
 ```
 
 Whoever has the URL watches the screen for an hour, and can't use it.
 `--control` instead of `--view` gives them the mouse and the keyboard, and `--ttl 8h` a longer time.
+`capsid link ls studio` shows the links that work, and `capsid link rm studio ID` ends one, for everyone who has it open.
 
 A page of your own can show the screen, if the link names the page's origin:
 
 ```sh
-capsid link studio --view --embed https://app.acme.example
+capsid link create studio --view --embed https://app.acme.example
 ```
 
 ```html
 <iframe src="https://screens.acme.example/studio?link=…" width="1280" height="860"></iframe>
 ```
 
-An app makes such a link for each visitor with `sandbox.link('view', { embed: [origin] })` in the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes), or with `box.link("view", embed=[origin])` in the [Python SDK](/docs/reference/python-sandboxes).
-[Routes](/docs/reference/route#links) says when a link ends.
+An app makes and ends such links for its visitors with `sandbox.link('view', { embed: [origin] })` in the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes), or with `box.link("view", embed=[origin])` in the [Python SDK](/docs/reference/python-sandboxes).
+[Routes](/docs/reference/route#links) has the rules for links.
 
 ## Clean up
 

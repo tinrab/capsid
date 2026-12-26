@@ -124,7 +124,7 @@ To drive the browser from a machine without `capsid`, such as a server of your a
 The project needs a [route to its screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens):
 
 ```sh
-capsid link reader --devtools --ttl 8h
+capsid link create reader --devtools --ttl 8h
 ```
 
 ```txt
@@ -148,7 +148,7 @@ capsid screen reader
 Type your name and password on the screen.
 The agent's code runs in the same browser and is signed in from then on.
 
-For someone else to sign in, send them a link to the screen: `capsid link reader --control`.
+For someone else to sign in, send them a link to the screen: `capsid link create reader --control`.
 
 An agent can wait for you.
 This command returns when you have left the sign-in page:

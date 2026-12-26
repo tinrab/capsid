@@ -4,8 +4,9 @@
 A person opens the screen of a sleeping browser through the edge and signs in
 there; whoever has a link to a browser watches its screen, uses it, or speaks to
 its DevTools; copies of the browser and a later one with the same profile are
-signed in too; a policy keeps a browser on one host, or behind a proxy; and a
-secret goes only into pages of its host. A recording shows what was on the
+signed in too; a policy keeps a browser on one host, or behind a proxy, and
+another opens only an app on its private network; and a secret goes only into
+pages of its host. A recording shows what was on the
 screen. An agent drives a browser over MCP, by code and by its screen, once
 whoever connected it gave it a network.
 """
@@ -40,6 +41,9 @@ import capsid
 SCREENS = "screens.apps.example"
 SECRET = 'hunter2 "quoted"'
 RETURN_KEY = 0xFF0D
+
+# An app that only sandboxes on its private network can reach.
+APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
 
 # Where the middle of the password field is on the screen.
 FIELD = """
@@ -219,6 +223,11 @@ class DevTools:
         return json.loads(self.socket.receive())["result"]
 
 
+def address(link):
+    """What a client asks the edge for to use a link."""
+    return "{0.path}?{0.query}".format(urllib.parse.urlsplit(link.url))
+
+
 def links(report, session, edge, api, browser, other):
     """A link does what its kind says, for one sandbox, while its maker may."""
     credentials = report.root / "links.json"
@@ -230,8 +239,7 @@ def links(report, session, edge, api, browser, other):
     cli = capsid.Cli(binary=str(session.capsid), credentials=credentials)
     made = capsid.Sandbox(cli, browser.name)
     view, control, devtools = (
-        "{0.path}?{0.query}".format(urllib.parse.urlsplit(made.link(kind)))
-        for kind in ("view", "control", "devtools")
+        address(made.link(kind)) for kind in ("view", "control", "devtools")
     )
     browser.run(
         "await page.evaluate(() => {"
@@ -251,6 +259,15 @@ def links(report, session, edge, api, browser, other):
     report.check(
         "a link to view ends at the first click, and one to control clicks",
         ended == "This link only shows the screen." and untouched == 0,
+    )
+
+    lent = made.link("view")
+    watched = Screen(edge, address(lent))
+    lent.remove()
+    ending(watched.socket)
+    report.check(
+        "a link that its maker ends also ends its connections",
+        refusal(Screen, edge, address(lent)) == 403,
     )
 
     client = DevTools(edge, devtools)
@@ -276,6 +293,27 @@ def links(report, session, edge, api, browser, other):
 
 def title(browser):
     return browser.run("return 0").title
+
+
+def private(report, session, start, cli):
+    """A browser with no way out opens an app on its private network."""
+    session.command("network", "create", "shop", "--service", "web:80")
+    app = capsid.Sandbox.create(
+        "browser", network="shop", provide=["web:80"], egress="none", cli=cli
+    )
+    with app:
+        app.spawn("node", "-e", APP)
+        with start(
+            "inside", network="shop", allow=["web:80"], egress="none"
+        ) as browser:
+            opened = browser.run(
+                "await page.goto('http://web/', { timeout: 30_000 });"
+                "return page.textContent('body');"
+            )
+    report.check(
+        "a browser without egress opens an app on its private network",
+        opened.value == "inside",
+    )
 
 
 def copies(report, browser):
@@ -543,6 +581,7 @@ def main():
                 report["kept"] == "Signed in",
             )
             secrets(report, browser)
+        private(report, session, start, cli)
         policy(report, session, start)
         proxied(report, session, start)
         agent(report, session)

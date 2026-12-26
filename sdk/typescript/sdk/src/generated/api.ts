@@ -1402,10 +1402,21 @@ export type Limits = {
 
 export type Link = {
   expires_at: number;
+  id: LinkId;
   url: string;
 };
 
+export type LinkId = string;
+
 export type LinkKind = "view" | "control" | "devtools";
+
+export type LiveLink = {
+  created_at: number;
+  created_by: Principal;
+  expires_at: number;
+  id: LinkId;
+  kind: LinkKind;
+};
 
 export type Manifest = {
   application: Artifact;

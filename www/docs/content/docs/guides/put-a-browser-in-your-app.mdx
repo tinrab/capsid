@@ -116,7 +116,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
-import { type Browser, Client, NotFound } from '@capsidjs/sdk';
+import { type Browser, Client, type Link, NotFound } from '@capsidjs/sdk';
 import { agent } from './agent.ts';
 
 const ORIGIN = 'http://localhost:4000';
@@ -153,6 +153,9 @@ class Desk {
   // What the agent waits for the person to do.
   private asked: string | null = null;
 
+  // The links with the mouse and the keyboard, which end when the person is done.
+  private lent: Link[] = [];
+
   // Continues the agent once the person is done.
   handBack = () => {};
 
@@ -169,10 +172,13 @@ class Desk {
 
   // Links the screen, with the mouse and the keyboard only while the agent asks.
   private async show(): Promise<void> {
-    const screen = this.asked
-      ? await this.browser.link('control', { ttl: 600, embed: [ORIGIN] })
+    const link = this.asked
+      ? await this.browser.link('control', { ttl: 3600, embed: [ORIGIN] })
       : await this.browser.link('view', { ttl: 28_800, embed: [ORIGIN] });
-    this.tell({ screen, ask: this.asked });
+    if (this.asked) {
+      this.lent.push(link);
+    }
+    this.tell({ screen: link.url, ask: this.asked });
   }
 
   private async ask(reason: string): Promise<void> {
@@ -183,6 +189,7 @@ class Desk {
     await promise;
     this.asked = null;
     await this.show();
+    await Promise.all(this.lent.splice(0).map((link) => link.remove()));
   }
 
   async open(response: ServerResponse): Promise<void> {
@@ -246,8 +253,7 @@ The [profile](/docs/guides/keep-a-browser-signed-in#keep-a-profile) keeps the si
 
 `show` decides what the person can do.
 A link of the kind `view` shows the screen and takes no input.
-While the agent asks, the page gets a `control` link, which ends after 10 minutes.
-Someone who takes longer gets another one by reloading the page.
+While the agent asks, the page gets a `control` link, which `ask` ends once the person is done.
 `embed` lists the origins whose pages may have the screen in a frame.
 
 `Desk` keeps the conversation in memory, so "now do the same for Tuesday" works as the next task.

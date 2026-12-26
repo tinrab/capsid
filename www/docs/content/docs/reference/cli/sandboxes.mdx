@@ -45,8 +45,8 @@ capsid run [OPTIONS] <IMAGE> [-- <ARGV>...]
 | `--dataset NAME[:VERSION]=/TARGET`                  | none                   |                                           | A dataset to read, the newest version unless one is named; NAME:new writes a new version, published if the program ends well                                                                               |
 | `--workspace workspace=NAME,target=/PATH[,mode=rw]` | none                   |                                           | Mount a shared workspace; repeat for several                                                                                                                                                               |
 | `--network NETWORK`                                 | none                   |                                           | The private network to join                                                                                                                                                                                |
-| `--private-service NAME:PORT`                       | none                   |                                           | A service of the network that the instance provides; repeat for several                                                                                                                                    |
 | `--allow-service NAME:PORT`                         | none                   |                                           | A service of the network that the instance may call; repeat for several                                                                                                                                    |
+| `--private-service NAME:PORT`                       | none                   |                                           | A service of the network that the instance provides; repeat for several                                                                                                                                    |
 | `--allow-caller ALLOWED_CALLERS`                    | none                   |                                           | Who may call the services this instance provides, as workload/NAME or instance/NAME; without one, every caller that allows them may                                                                        |
 | `--http-rule HTTP_RULES`                            | none                   |                                           | An HTTP rule for a provided port, as 'SERVICE:PORT \[METHOD,…\] PATH \[CALLER,…\]'; a port with rules admits only the requests they match                                                                  |
 | `--egress EGRESS`                                   | `$CAPSID_EGRESS`       |                                           | `none` unless `--local`, which gives public egress                                                                                                                                                         |
@@ -215,10 +215,14 @@ capsid screen [OPTIONS] <TARGET>
 
 ## capsid link
 
-Print a link that opens a sandbox's screen, or its browser's DevTools, to whoever has it, for an hour by default.
+Make, list, and end links that open a sandbox's screen, or its browser's DevTools, to whoever has them.
+
+### capsid link create
+
+Make a link that opens a sandbox's screen, or the DevTools of its browser, to whoever has it.
 
 ```txt
-capsid link [OPTIONS] <--view|--control|--devtools> <TARGET>
+capsid link create [OPTIONS] <--view|--control|--devtools> <TARGET>
 ```
 
 | Argument | Default  | Meaning                                    |
@@ -236,6 +240,27 @@ capsid link [OPTIONS] <--view|--control|--devtools> <TARGET>
 **Rules**
 
 - One of `--view`, `--control`, or `--devtools` is required.
+
+### capsid link ls
+
+List the links to a sandbox that still work.
+
+```txt
+capsid link ls [OPTIONS] <TARGET>
+```
+
+### capsid link rm
+
+End a link, and the connections it opened.
+
+```txt
+capsid link rm [OPTIONS] <TARGET> <ID>
+```
+
+| Argument | Default  | Meaning                                     |
+| -------- | -------- | ------------------------------------------- |
+| `TARGET` | required | The sandbox the link leads to               |
+| `ID`     | required | The link's ID, as `capsid link ls` shows it |
 
 ## capsid start
 

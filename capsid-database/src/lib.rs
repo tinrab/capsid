@@ -194,6 +194,7 @@ named_enum! {
         IdentityKey = "identity key",
         Route = "route",
         RoutePass = "route pass",
+        Link = "link",
         SharedAddress = "shared address",
         KmsKey = "KMS key",
         Authority = "certificate authority",
