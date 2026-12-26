@@ -72,6 +72,7 @@
     "---Run Capsid---",
     "use-capsid-from-another-machine",
     "change-the-daemons-flags",
+    "fit-more-sandboxes-on-a-host",
     "add-a-runtime",
     "run-capsid-without-root",
     "sign-in-with-your-identity-provider",

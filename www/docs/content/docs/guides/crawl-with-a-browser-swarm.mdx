@@ -156,6 +156,7 @@ capsid function result CALL_ID
 If your hosts don't have room for all of them, the rest wait, and `capsid pending` lists them.
 
 To get more room, [add workers](/docs/guides/add-workers).
+A [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host) doesn't help here, because the sandboxes of functions reserve all of their memory.
 The code stays the same.
 If a worker fails, its pages are visited again on another one after about 40 seconds.
 

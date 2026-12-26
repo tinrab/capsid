@@ -195,28 +195,28 @@ with capsid.Browser.start("https://example.com", profile="research") as browser:
 
 `Browser.start(url=None, ...)` starts a browser, and returns it once the page has loaded:
 
-| Argument                      | Default           | Range                                 | Meaning                                                                                  |
-| ----------------------------- | ----------------- | ------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `name`                        | `browser-…`       |                                       | The sandbox's name                                                                       |
-| `profile`                     | none              |                                       | A volume that keeps cookies and logins, created if it's missing                          |
-| `secrets`                     | none              |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}`              |
-| `egress`                      | `"public"`        | `"none"`, `"public"`                  | What the browser can reach on the internet                                               |
-| `egress_policy`               | none              |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`                      |
-| `network`                     | none              |                                       | A private network to join                                                                |
-| `allow`                       | none              |                                       | Services that the browser opens there, as `SERVICE:PORT`                                 |
-| `window_size`                 | `(1280, 800)`     |                                       | The width and height of the screen                                                       |
-| `extensions`                  | `()`              | up to 4                               | Directories here with unpacked Chromium extensions                                       |
-| `timezone`                    | UTC               | an IANA time zone                     | The time zone of the browser                                                             |
-| `language`                    | `"en-US"`         | a language tag                        | The language of the browser, and what it asks sites for                                  |
-| `record`                      | `False`           |                                       | Whether to [record the screen](/docs/reference/browser#recordings)                       |
-| `sleep_after`                 | 600 (10 minutes)  | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                                   |
-| `page_cache`, `track_changes` | `"auto"`, `False` | as for a sandbox                      | How [checkpoints are made](/docs/reference/sleep-and-standby#how-checkpoints-are-made)   |
-| `cpus`                        | 2                 |                                       | Virtual CPUs                                                                             |
-| `memory_mib`                  | 2,048             |                                       | Memory in MiB                                                                            |
-| `memory_reserve_mib`          | all of it         | 128 to `memory_mib`                   | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once) |
-| `writable_mib`                | 4,096             |                                       | Disk space for changed files, in MiB                                                     |
-| `image`                       | `"browser"`       |                                       | The image                                                                                |
-| `cli`                         | `Cli.default()`   |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use                 |
+| Argument                      | Default               | Range                                 | Meaning                                                                                  |
+| ----------------------------- | --------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `name`                        | `browser-…`           |                                       | The sandbox's name                                                                       |
+| `profile`                     | none                  |                                       | A volume that keeps cookies and logins, created if it's missing                          |
+| `secrets`                     | none                  |                                       | What `fill` types, such as `{"PASSWORD": "shop-password@shop.example.com"}`              |
+| `egress`                      | `"public"`            | `"none"`, `"public"`                  | What the browser can reach on the internet                                               |
+| `egress_policy`               | none                  |                                       | An [egress policy](/docs/reference/egress), which replaces `egress`                      |
+| `network`                     | none                  |                                       | A private network to join                                                                |
+| `allow`                       | none                  |                                       | Services that the browser opens there, as `SERVICE:PORT`                                 |
+| `window_size`                 | `(1280, 800)`         |                                       | The width and height of the screen                                                       |
+| `extensions`                  | `()`                  | up to 4                               | Directories here with unpacked Chromium extensions                                       |
+| `timezone`                    | UTC                   | an IANA time zone                     | The time zone of the browser                                                             |
+| `language`                    | `"en-US"`             | a language tag                        | The language of the browser, and what it asks sites for                                  |
+| `record`                      | `False`               |                                       | Whether to [record the screen](/docs/reference/browser#recordings)                       |
+| `sleep_after`                 | 600 (10 minutes)      | 60 to 2,592,000 (1 minute to 30 days) | Idle seconds before the browser sleeps                                                   |
+| `page_cache`, `track_changes` | `"auto"`, `False`     | as for a sandbox                      | How [checkpoints are made](/docs/reference/sleep-and-standby#how-checkpoints-are-made)   |
+| `cpus`                        | 2                     |                                       | Virtual CPUs                                                                             |
+| `memory_mib`                  | 2,048                 |                                       | Memory in MiB                                                                            |
+| `memory_reserve_mib`          | 1,024, or all of less | 128 to `memory_mib`                   | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once) |
+| `writable_mib`                | 4,096                 |                                       | Disk space for changed files, in MiB                                                     |
+| `image`                       | `"browser"`           |                                       | The image                                                                                |
+| `cli`                         | `Cli.default()`       |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use                 |
 
 A `Browser` has everything that a [`Sandbox`](#methods-of-a-sandbox) has, `fork` returns browsers, and `Browser.attach(name)` finds one that runs.
 It also has these:

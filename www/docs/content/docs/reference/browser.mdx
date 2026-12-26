@@ -188,9 +188,9 @@ If the project has no such volume, `start` creates one of 4 GiB.
 
 ## Limits
 
-| What                        | Limit                                                 |
-| --------------------------- | ----------------------------------------------------- |
-| The time for code           | 10 minutes                                            |
-| The answer of code, as JSON | 256 KiB                                               |
-| The text in `log`           | 65,536 characters                                     |
-| Defaults of a browser       | 2 vCPUs, 2 GiB of memory, and 4 GiB for changed files |
+| What                        | Limit                                                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| The time for code           | 10 minutes                                                                                                                              |
+| The answer of code, as JSON | 256 KiB                                                                                                                                 |
+| The text in `log`           | 65,536 characters                                                                                                                       |
+| Defaults of a browser       | 2 vCPUs, 2 GiB of memory with 1 GiB [reserved](/docs/architecture/workers#promising-memory-more-than-once), and 4 GiB for changed files |

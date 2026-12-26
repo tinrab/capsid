@@ -34,6 +34,9 @@ const PROFILE_DIRECTORY: &str = "/home/browser/profile";
 
 const PROFILE_MIB: u64 = 4 * KIB;
 
+// About what a browser with one page uses.
+const RESERVE_MIB: u32 = 1024;
+
 // The user that Chromium runs as.
 const BROWSER_UID: u32 = 1000;
 
@@ -153,7 +156,7 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
-        help = "The memory that the browser has for sure, all of it by default; on a worker with `--memory-overcommit`, more browsers fit with less"
+        help = "The memory that the browser has for sure, 1024 by default or all of less; on a worker with `--memory-overcommit`, more browsers fit with less"
     )]
     memory_reserve_mib: Option<u32>,
 
@@ -267,7 +270,10 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
-        memory_reserve_mib: args.memory_reserve_mib,
+        memory_reserve_mib: Some(
+            args.memory_reserve_mib
+                .unwrap_or_else(|| RESERVE_MIB.min(args.memory_mib)),
+        ),
         writable_mib: args.writable_mib,
         ..Resources::default()
     };

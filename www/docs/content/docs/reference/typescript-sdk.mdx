@@ -255,26 +255,26 @@ client.close();
 `client.startBrowser(url, options)` starts a browser, and returns it once the page has loaded.
 `client.browser(name)` returns a `Browser` by name, without checking that it exists.
 
-| Option of `BrowserOptions` | Default          | Meaning                                                                                                   |
-| -------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
-| `name`                     | `browser-…`      | The sandbox's name                                                                                        |
-| `profile`                  | none             | A volume that keeps cookies and logins, created if it's missing                                           |
-| `secrets`                  | none             | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
-| `egress`                   | `'public'`       | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
-| `network`                  | none             | A [private network](/docs/reference/private-network) to join, by name or ID                               |
-| `allow`                    | none             | The services of the network that the browser opens, such as `['todo:3000']`                               |
-| `windowSize`               | 1280 × 800       | The `{ width, height }` of the screen                                                                     |
-| `extensions`               | `[]`             | Up to four unpacked Chromium extensions, as the IDs that `capsid bundle import` gives their directories   |
-| `timezone`                 | UTC              | The time zone of the browser, such as `'Europe/Berlin'`                                                   |
-| `language`                 | `'en-US'`        | The language of the browser, and what it asks sites for                                                   |
-| `record`                   | `false`          | Whether to [record the screen](/docs/reference/browser#recordings)                                        |
-| `sleepAfter`               | 600 (10 minutes) | Idle seconds before the browser sleeps                                                                    |
-| `cpus`                     | 2                | Virtual CPUs                                                                                              |
-| `memoryMib`                | 2,048            | Memory in MiB                                                                                             |
-| `memoryReserveMib`         | all of it        | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once)                  |
-| `writableMib`              | 4,096            | Disk space for changed files, in MiB                                                                      |
-| `image`                    | `'browser'`      | The image                                                                                                 |
-| `spec`                     | none             | Any other field of the run, as for `createSandbox`                                                        |
+| Option of `BrowserOptions` | Default               | Meaning                                                                                                   |
+| -------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `name`                     | `browser-…`           | The sandbox's name                                                                                        |
+| `profile`                  | none                  | A volume that keeps cookies and logins, created if it's missing                                           |
+| `secrets`                  | none                  | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
+| `egress`                   | `'public'`            | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
+| `network`                  | none                  | A [private network](/docs/reference/private-network) to join, by name or ID                               |
+| `allow`                    | none                  | The services of the network that the browser opens, such as `['todo:3000']`                               |
+| `windowSize`               | 1280 × 800            | The `{ width, height }` of the screen                                                                     |
+| `extensions`               | `[]`                  | Up to four unpacked Chromium extensions, as the IDs that `capsid bundle import` gives their directories   |
+| `timezone`                 | UTC                   | The time zone of the browser, such as `'Europe/Berlin'`                                                   |
+| `language`                 | `'en-US'`             | The language of the browser, and what it asks sites for                                                   |
+| `record`                   | `false`               | Whether to [record the screen](/docs/reference/browser#recordings)                                        |
+| `sleepAfter`               | 600 (10 minutes)      | Idle seconds before the browser sleeps                                                                    |
+| `cpus`                     | 2                     | Virtual CPUs                                                                                              |
+| `memoryMib`                | 2,048                 | Memory in MiB                                                                                             |
+| `memoryReserveMib`         | 1,024, or all of less | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once)                  |
+| `writableMib`              | 4,096                 | Disk space for changed files, in MiB                                                                      |
+| `image`                    | `'browser'`           | The image                                                                                                 |
+| `spec`                     | none                  | Any other field of the run, as for `createSandbox`                                                        |
 
 A `Browser` has everything that a [`Sandbox`](#sandboxes) has, `fork` returns browsers, and it also has these methods:
 
