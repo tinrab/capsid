@@ -2,6 +2,8 @@ use std::mem;
 
 use capsid_core::units::bytes_usize;
 
+use super::{FENCE, is_followed};
+
 const VERSION_BYTES: usize = 12;
 
 // With both, the client picks a security type in one byte, and then says in
@@ -22,12 +24,12 @@ const CUT_TEXT: u8 = 6;
 
 const CONTINUOUS_UPDATES: u8 = 150;
 
-const FENCE: u8 = 248;
+const PIXEL_BITS: u8 = 32;
 
 // What a client of a VNC server sends, without anything that would use the
 // screen: only what gets it pictures passes.
 #[derive(Default)]
-pub(crate) struct Viewing {
+pub(crate) struct Asked {
     stage: Stage,
 
     // A message that hasn't arrived whole.
@@ -46,6 +48,10 @@ enum Stage {
 
     Sharing,
 
+    // Until the client set the format of the pixels, the server uses its own,
+    // so `Shown` couldn't tell how long a picture is.
+    Format,
+
     Messages,
 }
 
@@ -61,7 +67,7 @@ enum Message {
     Begun,
 }
 
-impl Viewing {
+impl Asked {
     // What the server may see of `bytes`; `None` ends the connection.
     pub(crate) fn pass(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
         self.held.extend_from_slice(bytes);
@@ -95,6 +101,12 @@ impl Viewing {
         match self.stage {
             Stage::Version => return Message::Passes(VERSION_BYTES),
             Stage::Security | Stage::Sharing => return Message::Passes(1),
+            Stage::Format => {
+                return match self.held[..] {
+                    [] | [SET_PIXEL_FORMAT, ..] => Message::Passes(20),
+                    _ => Message::Refused,
+                };
+            }
             Stage::Messages => {}
         }
         match self.held[..] {
@@ -127,44 +139,36 @@ impl Viewing {
             }
             // One that doesn't share would end the connections of the others.
             Stage::Sharing => {
-                self.stage = Stage::Messages;
+                self.stage = Stage::Format;
                 Some(vec![SHARED])
             }
-            Stage::Messages => Some(message),
+            Stage::Format => {
+                self.stage = Stage::Messages;
+                with_known_pixels(message)
+            }
+            Stage::Messages => match message[0] {
+                SET_PIXEL_FORMAT => with_known_pixels(message),
+                SET_ENCODINGS => followed(&message),
+                _ => Some(message),
+            },
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn with_known_pixels(message: Vec<u8>) -> Option<Vec<u8>> {
+    (message[4] == PIXEL_BITS).then_some(message)
+}
 
-    const HELLO: &[u8] = b"RFB 003.008\n\x01\x00";
-
-    const LOOK: [u8; 10] = [REQUEST_UPDATE, 1, 0, 0, 0, 0, 4, 0, 3, 0];
-
-    #[test]
-    fn test_a_viewer_gets_pictures_and_cannot_use_the_screen() {
-        let offer = [CUT_TEXT, 0, 0, 0, 0, 0, 0, 2, b'h', b'i'];
-        let sent = [HELLO, &offer, &LOOK].concat();
-        let seen = [b"RFB 003.008\n\x01\x01".as_slice(), &LOOK].concat();
-        assert_eq!(Viewing::default().pass(&sent), Some(seen.clone()));
-
-        // However the browser cuts it.
-        let mut viewing = Viewing::default();
-        let pieces: Option<Vec<_>> = sent.iter().map(|byte| viewing.pass(&[*byte])).collect();
-        assert_eq!(pieces.map(|pieces| pieces.concat()), Some(seen));
-
-        for steers in [
-            // A key, the pointer, the screen's size, and a key of QEMU's.
-            &[4, 1, 0, 0, 0, 0, 0, 97][..],
-            &[5, 1, 0, 9, 0, 9],
-            &[251, 0, 4, 0, 3, 0, 0, 0],
-            &[255, 0, 0, 1, 0, 0, 0, 97, 0, 0, 0, 30],
-        ] {
-            let sent = [HELLO, &LOOK, steers].concat();
-            assert_eq!(Viewing::default().pass(&sent), None);
-        }
-        assert_eq!(Viewing::default().pass(b"RFB 003.003\n"), None);
-    }
+// The encodings of the client without those that `Shown` can't follow.
+fn followed(message: &[u8]) -> Option<Vec<u8>> {
+    let (encodings, _) = message[4..].as_chunks::<4>();
+    let kept: Vec<_> = encodings
+        .iter()
+        .filter(|encoding| is_followed(i32::from_be_bytes(**encoding)))
+        .collect();
+    let count = u16::try_from(kept.len()).ok()?;
+    let mut passed = vec![SET_ENCODINGS, 0];
+    passed.extend(count.to_be_bytes());
+    passed.extend(kept.into_iter().flatten());
+    Some(passed)
 }

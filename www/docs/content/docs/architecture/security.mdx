@@ -81,7 +81,7 @@ A route to screens is never public, and making one needs `instance.exec`.
 
 A [link](/docs/reference/route#links) gives one sandbox to whoever has its URL, so treat it like a password, though one that ends.
 A link to view can't press a key or move the mouse, because the edge drops the connection, not the page.
-Its holder sees everything on the screen and the text that programs copy.
+Its holder sees everything on the screen, but not what someone copies there, such as a password from a password manager, because the edge drops the clipboard too.
 A link to DevTools is worth more than one to control: it reads the cookies of every site that the browser is signed in to.
 Only pages of the origins in `--embed` can show a screen in a frame, so another site can't put it under a page of its own and catch your clicks.
 

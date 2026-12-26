@@ -228,7 +228,7 @@ capsid link create reader --devtools
 
 | Option       | What the link opens                                                                                   |
 | ------------ | ----------------------------------------------------------------------------------------------------- |
-| `--view`     | The page of the screen, without mouse and keyboard                                                    |
+| `--view`     | The page of the screen, without mouse, keyboard, and clipboard                                        |
 | `--control`  | The page of the screen, with mouse, keyboard, and clipboard                                           |
 | `--devtools` | A `wss` address of the [browser's](/docs/reference/browser) DevTools protocol, for programs           |
 | `--ttl`      | How long the link works: 1 hour by default, from 1 minute to 12 hours                                 |
@@ -248,7 +248,7 @@ Capsid doesn't keep the URLs, so the list doesn't have them.
   Another one that takes its name later needs a new link.
 - A project has at most 4,096 links at a time.
   One that you ended early still counts until the end of its `--ttl`.
-- Whoever watches a screen also gets the text that programs copy to the sandbox's clipboard.
+- A link with `--view` doesn't pass on the text that programs copy to the sandbox's clipboard, and one with `--control` does.
 
 ## Functions
 

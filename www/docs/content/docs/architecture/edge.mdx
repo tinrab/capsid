@@ -84,7 +84,7 @@ For a [route to screens](/docs/reference/route#screens), the table has each sand
 The edge answers a request for the page itself, and the page opens a WebSocket to the same address.
 Then the edge asks for the sandbox as for any other replica, waits while it wakes, and copies bytes between the WebSocket and port 5900.
 
-The edge doesn't read what the VNC server sends; the page in the browser does.
+The page in the browser reads what the VNC server sends, and the edge doesn't, unless the page only watches.
 If there's no screen, the edge closes the WebSocket with the reason, which the page shows.
 
 A [link](/docs/reference/route#links) to a screen is a token that the leader signs with the key of the workload identity tokens, and that has a type of its own.
@@ -93,7 +93,11 @@ The leader keeps who made each link.
 It lists in the table the links that someone ended, until they would have ended anyway, and those whose maker may no longer use the sandbox.
 The edge refuses these links and ends their connections.
 
-For a link to view, the edge reads what the browser sends: it passes on requests for pictures, drops clipboard text, and closes the connection at the first key, click, or unknown message.
+For a link to view, the edge reads both directions.
+From the browser it passes on requests for pictures, drops clipboard text, and closes the connection at the first key, click, or unknown message.
+From the VNC server it passes on pictures and drops clipboard text.
+To find where a picture ends without decoding it, the edge takes out of the browser's list of encodings those that don't say how long they are, such as Tight, so the server sends ZRLE instead.
+It also closes the connection if the server sends something that it doesn't know.
 
 DevTools connections go to a relay in the browser's image, on port 9223.
 The relay finds Chromium's current address, which changes when Chromium starts again, and sends a WebSocket ping every minute, so that Capsid doesn't end the connection of a program that waits.

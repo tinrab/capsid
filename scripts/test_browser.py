@@ -47,6 +47,18 @@ RETURN_KEY = 0xFF0D
 # Where the button of a short question is on the screen.
 DONE = (1200, 130)
 
+COPIED = b"copied in the browser"
+
+# Copies a text as a person does, since a page without TLS has no clipboard.
+COPY = """
+await page.evaluate(() => {
+  const field = document.body.appendChild(document.createElement('textarea'));
+  field.value = 'copied in the browser';
+  field.select();
+});
+await page.keyboard.press('Control+c');
+"""
+
 # An app that only sandboxes on its private network can reach.
 APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
 
@@ -78,6 +90,23 @@ class Screen:
         assert self.read(4) == bytes(4)
         self.socket.send(b"\x01")
         self.size = struct.unpack("!HH", self.read(4))
+
+    def look(self):
+        """Asks for the whole picture, with four bytes a pixel."""
+        colors = struct.pack("!BBBBHHHBBBxxx", 32, 24, 0, 1, 255, 255, 255, 0, 8, 16)
+        self.socket.send(bytes(4) + colors)
+        self.socket.send(struct.pack("!BBHHHH", 3, 0, 0, 0, *self.size))
+
+    def drain(self):
+        """All that came so far, which the frames of the WebSocket leave legible."""
+        self.socket.sock.setblocking(False)
+        try:
+            while data := self.socket.sock.recv(1 << 16):
+                self.received += data
+        except BlockingIOError:
+            pass
+        self.socket.sock.setblocking(True)
+        return self.received
 
     def read(self, length):
         while len(self.received) < length:
@@ -265,6 +294,20 @@ def links(report, session, edge, api, browser, other):
         "a link to view ends at the first click, and one to control clicks",
         ended == "This link only shows the screen." and untouched == 0,
     )
+
+    used, watched = Screen(edge, control), Screen(edge, view)
+    browser.run(COPY)
+    session.wait(lambda: COPIED in used.drain(), 30)
+    # The picture comes after the text would have.
+    watched.look()
+    picture = watched.size[0] * watched.size[1] * 4
+    session.wait(lambda: len(watched.drain()) > picture, 30)
+    report.check(
+        "a link to view shows the screen without what someone copied",
+        COPIED not in watched.drain(),
+    )
+    for screen in (used, watched):
+        screen.socket.close()
 
     lent = made.link("view")
     watched = Screen(edge, address(lent))
