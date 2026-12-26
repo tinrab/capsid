@@ -35,12 +35,13 @@ use crate::{
         instance::{network::Wiring, prebuild::Seed},
         instance_name, preview,
         push::{GIT_DIRECTORY, VERSION_FILE, git, version_mark},
-        quote, snapshot, tags, workload_spec,
+        quote, tags,
     },
     instance::shell,
     output::{Output, Table, or_dash},
     project::{PURGE_TIMEOUT, purged},
-    workload::follow,
+    tree,
+    workload::{follow, single},
 };
 
 // Where the box sees the snapshot it starts from, to copy into `/work`.
@@ -161,7 +162,7 @@ pub(crate) async fn up(
     ensure_project(client, found, &target).await?;
     let runtime = found.runtime(args.gpu.is_some());
     let image = build::build(&target.client, found, &lock, runtime, output).await?;
-    let version = snapshot::take(&target.client, found, output).await?;
+    let version = tree::take(&target.client, &found.tree()?, output).await?;
     // Forks below mount the instance's snapshots.
     share_sources(&target.client, found).await?;
 
@@ -334,7 +335,7 @@ struct Start<'a> {
 // A box workload: the launch with a volume for the working directory.
 fn box_spec(name: &str, found: &Found, launch: Launch) -> Result<Spec> {
     let environment = &found.file.environment;
-    let mut spec = workload_spec(name.parse()?, Kind::Service, None, launch);
+    let mut spec = single(name.parse()?, Kind::Service, None, launch);
     spec.template.volumes = BTreeMap::from([(
         "work".parse()?,
         Claim {

@@ -213,6 +213,7 @@ A snapshot leaves out:
 - `.git`;
 - what `.gitignore` files in the tree and `.git/info/exclude` name, even if git tracks the file;
 - what `[sync] exclude` names;
+- for `capsid dev run`, the directory that `--out` names;
 - sockets, pipes, and devices.
 
 It ignores your global `.gitignore` and the ignore files of directories above the tree.

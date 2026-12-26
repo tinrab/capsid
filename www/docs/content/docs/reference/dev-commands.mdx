@@ -44,27 +44,45 @@ A [push](#pushes) brings a box that runs up to date.
 A run is a sandbox with the environment's image and a snapshot of the tree.
 What it writes is lost when it ends, except for the directory that `--out` names.
 
-With `--each` or `--count`, the command **fans out**: it starts a [job group](/docs/concepts/jobs#many-jobs-at-once) with one job for each file or number.
+With one of these options, the command **fans out**: it starts a [job group](/docs/concepts/jobs#many-jobs-at-once) with one job for each item.
 
-| Placeholder or variable | Set in        | Value                                                        |
-| ----------------------- | ------------- | ------------------------------------------------------------ |
-| `{}`                    | `--each`      | The path of the job's file, relative to the root of the tree |
-| `{stem}`                | `--each`      | The name of that file without its directory and extension    |
-| `{index}`               | every fan-out | The job's number, from 0                                     |
-| `CAPSID_INDEX`          | every fan-out | The same number, as an environment variable                  |
-| `CAPSID_COUNT`          | every fan-out | The number of jobs, as an environment variable               |
+| Option             | The items                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------- |
+| `--each GLOB`      | The files of the snapshot that the pattern matches                                                |
+| `--each-line FILE` | The lines of a file on your machine, or of standard input for `-`, without empty or repeated ones |
+| `--count N`        | None; the command runs N times                                                                    |
+
+`--batch N` gives each job up to N files or lines instead of one, which helps when the program is slow to start.
+
+| Placeholder or variable | Set in                     | Value                                                                     |
+| ----------------------- | -------------------------- | ------------------------------------------------------------------------- |
+| `{}`                    | `--each` and `--each-line` | The path of the job's file, relative to the root of the tree, or its line |
+| `{stem}`                | `--each` and `--each-line` | The last part of that path without its extension                          |
+| `{index}`               | every fan-out              | The job's number, from 0                                                  |
+| `CAPSID_INDEX`          | every fan-out              | The same number, as an environment variable                               |
+| `CAPSID_COUNT`          | every fan-out              | The number of jobs, as an environment variable                            |
+
+An argument that is only `{}` or `{stem}` becomes one argument for each item of the batch.
+Inside a longer argument, such as `out/{stem}.png`, there is room for one item, so that needs batches of one.
 
 **Rules**
 
-- A group has at most 2,048 jobs, and 256 of them run at once, or as many as `--concurrency` allows.
+- A fan-out has at most 2,048 jobs, or 1,000 with `--out`, and 256 of them run at once, or as many as `--concurrency` allows.
+  With more items than that, the error says which `--batch` fits.
+- A job's command has at most 128 arguments, its items included.
+- With `--each` or `--each-line`, the command has to hold `{}`, `{stem}`, or `{index}`.
+- If a job fails, the command names its items, and the other jobs go on.
 - `--each` matches files of the snapshot, so a file that the snapshot leaves out gets no job.
   `*` doesn't match a `/`, and a glob that matches no file is an error.
 - The jobs of a fan-out can be [preempted](/docs/concepts/jobs), and a single run is urgent, so it starts before them.
 - `--out` takes a directory relative to the root of the tree.
+  It's empty when a run starts: the snapshot leaves out what your copy of it holds, so only what the run wrote comes back.
+  On your machine, files that the run didn't write stay as they are.
   It doesn't work with `runtime = "docker"`, which can't write a new version of a dataset.
   A single run downloads it only if the command succeeded.
   A fan-out downloads the files of each job when that job ends.
 - If two jobs write different contents to one path, `capsid dev run` fails with `conflict` and keeps the copy it downloaded last.
+  Every copy then stays in the dataset `dev-out-NAME`; otherwise its versions are removed once they are downloaded.
 - Capsid publishes the output of a run within 2 minutes after it ended, or the command fails.
 - Ctrl-C during a fan-out asks whether to cancel the group.
   If you don't, it keeps running, and `capsid dev run --attach GROUP` follows it again.

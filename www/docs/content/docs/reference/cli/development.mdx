@@ -41,26 +41,29 @@ Run a command on a snapshot of the working tree, once or once per input.
 capsid dev run [OPTIONS] [COMMAND]...
 ```
 
-| Option                        | Default                | Values    | Meaning                                                                                                             |
-| ----------------------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------- |
-| `-i`, `--instance INSTANCE`   |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default             |
-| `--each EACH`                 | none                   |           | Run once per file of the snapshot that this glob matches; \{\} is the path, \{stem\} its name without the extension |
-| `--count COUNT`               | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                                      |
-| `--gpu GPU`                   | none                   |           | GPUs, such as any or h100-80gb:1; the run takes gVisor unless the file names a runtime                              |
-| `--out OUT`                   | none                   |           | A directory of the tree that the runs write; what they wrote is downloaded into it                                  |
-| `--local`                     | none                   |           | Run on this machine, through the daemon that `run --local` uses                                                     |
-| `--guest-assets GUEST_ASSETS` | `$CAPSID_GUEST_ASSETS` |           | The guest asset bundle a `--local` run starts                                                                       |
-| `--concurrency CONCURRENCY`   |                        | 1 or more | How many runs at once; the most a group allows by default                                                           |
-| `--retries RETRIES`           | `0`                    |           | How many times a failed run is tried again                                                                          |
-| `--egress EGRESS`             | `public`               |           | What the runs may reach; the profile still bounds it                                                                |
-| `--attach ATTACH`             | none                   |           | Follow a fanned-out run that an earlier Ctrl-C left running, by its group's name                                    |
+| Option                        | Default                | Values    | Meaning                                                                                                      |
+| ----------------------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| `-i`, `--instance INSTANCE`   |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default      |
+| `--each GLOB`                 | none                   |           | Run once per uploaded file that this glob matches; \{\} is the path, \{stem\} its name without the extension |
+| `--each-line FILE`            | none                   |           | Run once per line of this file, or of standard input for -; \{\} is the line                                 |
+| `--batch N`                   | `1`                    | 1 or more | Give each run up to N files or lines; an argument that is just \{\} becomes one argument for each            |
+| `--count N`                   | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                               |
+| `--out OUT`                   | none                   |           | A directory of the tree that the runs write, which starts empty; what they wrote is downloaded into it       |
+| `--concurrency CONCURRENCY`   |                        | 1 or more | How many runs at once; the most a group allows by default                                                    |
+| `--retries RETRIES`           | `0`                    |           | How many times a failed run is tried again                                                                   |
+| `--attach GROUP`              | none                   |           | Follow a fanned-out run that an earlier Ctrl-C left running, by its group's name                             |
+| `--gpu GPU`                   | none                   |           | GPUs, such as any or h100-80gb:1; the run takes gVisor unless the file names a runtime                       |
+| `--local`                     | none                   |           | Run on this machine, through the daemon that `run --local` uses                                              |
+| `--guest-assets GUEST_ASSETS` | `$CAPSID_GUEST_ASSETS` |           | The guest asset bundle a `--local` run starts                                                                |
+| `--egress EGRESS`             | `public`               |           | What the runs may reach; the profile still bounds it                                                         |
 
 **Rules**
 
 - `--instance` can't be used with `--local`.
-- `--each` can't be used with `--count`, `--local`, or `--attach`.
-- `--count` can't be used with `--local` or `--attach`.
-- `--local` can't be used with `--attach`.
+- `--each` can't be used with `--count`, `--attach`, or `--local`.
+- `--each-line` can't be used with `--count`, `--attach`, or `--local`.
+- `--count` can't be used with `--attach` or `--local`.
+- `--attach` can't be used with `--local`.
 
 ### capsid dev up
 

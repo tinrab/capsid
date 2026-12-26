@@ -25,12 +25,56 @@ fn test_the_walk_skips_git_ignored_and_excluded_paths() -> Result {
     fs::write(root.join("scene.blend1"), "backup")?;
     fs::write(root.join(".env.example"), "A=1")?;
 
-    let tree = walk(root, &["renders/".to_owned(), "*.blend1".to_owned()], None)?;
+    let selection = Selection {
+        exclude: vec!["renders/".to_owned(), "*.blend1".to_owned()],
+        ..Selection::default()
+    };
+    let tree = walk(root, &selection, None)?;
     assert_eq!(
         names(&tree),
         [".env.example", ".gitignore", "src", "src/main.rs"]
     );
     Ok(())
+}
+
+#[test]
+fn test_the_walk_takes_only_the_chosen_paths_without_the_output() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    for path in ["tools/models/out", "tools/other", "assets/models"] {
+        fs::create_dir_all(root.join(path))?;
+        fs::write(root.join(path).join("file"), path)?;
+    }
+
+    let mut selection = Selection {
+        only: vec!["tools/models/".to_owned(), "assets".to_owned()],
+        output: Some("assets/models/".to_owned()),
+        ..Selection::default()
+    };
+    let tree = walk(root, &selection, None)?;
+    assert_eq!(
+        names(&tree),
+        [
+            "assets",
+            "tools",
+            "tools/models",
+            "tools/models/out",
+            "tools/models/out/file"
+        ]
+    );
+
+    selection.only = vec!["tools/missing".to_owned()];
+    assert!(walk(root, &selection, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn test_a_path_of_the_tree_is_relative_and_stays_inside() {
+    assert!(check_path("renders/", "--out").is_ok());
+    assert!(check_path("out/frames", "--out").is_ok());
+    for path in ["", "/tmp", "../up", "a/../b", "./renders"] {
+        assert!(check_path(path, "--out").is_err(), "{path}");
+    }
 }
 
 #[test]
@@ -45,7 +89,7 @@ fn test_links_stay_links_and_executables_keep_their_bit() -> Result {
     symlink("/etc/passwd", root.join("outside"))?;
     symlink("missing", root.join("dangling"))?;
 
-    let tree = walk(root, &[], None)?;
+    let tree = walk(root, &Selection::default(), None)?;
     assert_eq!(names(&tree), ["README", "bin", "bin/run.sh", "run"]);
     assert!(matches!(
         tree.manifest.entries["bin/run.sh"],

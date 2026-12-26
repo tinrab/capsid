@@ -15,11 +15,11 @@ use crate::{
         instance::{InstanceArgs, Target, awake_replica, target},
         preview,
         push::{self, git},
-        quote, snapshot, tree_path,
+        quote,
     },
     instance::{exec, forward, shell},
     output::Output,
-    route,
+    route, tree,
 };
 
 // How often `dev sync --watch` looks for changes, and how long the tree must
@@ -137,9 +137,9 @@ pub(crate) async fn sync(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let exclude = found.file.sync.exclude.clone();
+    let selection = found.selection();
     // Before the push, so that an edit made during it is pushed next.
-    let mut pushed = snapshot::fingerprint(&found.root, &exclude)?;
+    let mut pushed = tree::fingerprint(&found.root, &selection)?;
     push_to_box(&target, found, output).await?;
     let mut shutdown = Shutdown::listen()?;
     output.progress(format_args!(
@@ -152,7 +152,7 @@ pub(crate) async fn sync(
             () = time::sleep(WATCH_INTERVAL) => {}
         }
 
-        let mut current = snapshot::fingerprint(&found.root, &exclude)?;
+        let mut current = tree::fingerprint(&found.root, &selection)?;
         if current == pushed {
             continue;
         }
@@ -160,7 +160,7 @@ pub(crate) async fn sync(
         // Wait for the editor to finish writing.
         loop {
             time::sleep(WATCH_SETTLE_DELAY).await;
-            let settled = snapshot::fingerprint(&found.root, &exclude)?;
+            let settled = tree::fingerprint(&found.root, &selection)?;
             if settled == current {
                 break;
             }
@@ -187,7 +187,7 @@ pub(crate) async fn pull(
         .ok_or_else(|| Error::invalid("the path to pull is not UTF-8"))?
         .trim_end_matches('/')
         .to_owned();
-    tree_path(&relative, "the path to pull")?;
+    tree::check_path(&relative, "the path to pull")?;
     let target = target(client, args.selected.instance).await?;
     let box_ = find_box(&target).await?;
     let source = format!("{}/{relative}", found.file.environment.working_directory);

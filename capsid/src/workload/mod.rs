@@ -2,19 +2,20 @@ mod autoscale;
 mod display;
 pub(crate) mod follow;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{collections::BTreeMap, path::PathBuf, process::ExitCode};
 
 use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    JobRunId, Name, RequestId, RevisionId, Selector,
+    JobRunId, Launch, Name, RequestId, RevisionId, Selector,
     api::route,
-    job::{RetryRequest, Run as JobRun},
+    job::{RetryRequest, Run as JobRun, Settings},
     relocation::Relocation,
     workload::{
-        ActionRequest, ActionStarted, DeployPlan, DeployRequest, Expectation, Inspection,
+        ActionRequest, ActionStarted, DeployPlan, DeployRequest, Expectation, Inspection, Kind,
         MAX_REPLICAS, PlanRequest, PromoteRequest, RemoveRequest, RevisionInspection,
-        RollbackRequest, ScaleRequest, Spec, State, TrafficRequest, UpdateState, Workload,
+        RollbackRequest, ScaleRequest, Spec, State, Template, TrafficRequest, UpdateState,
+        Workload,
     },
 };
 use clap::{Args, Subcommand};
@@ -487,4 +488,29 @@ async fn list(client: &Client, output: Output) -> Result<()> {
     display::workload_rows(&mut table, &workloads);
     output.table(&workloads, table)?;
     Ok(())
+}
+
+// One replica of `launch` as a workload of `kind`.
+pub(crate) fn single(name: Name, kind: Kind, job: Option<Settings>, launch: Launch) -> Spec {
+    Spec {
+        failover: Default::default(),
+        autoscale: None,
+        disruption: Default::default(),
+        replicas: 1,
+        template: Template {
+            name,
+            kind,
+            tcp: Default::default(),
+            job,
+            update: Default::default(),
+            volumes: BTreeMap::new(),
+            ordering: Default::default(),
+            actions: BTreeMap::new(),
+            launch,
+            seed: None,
+            sleep_after_ms: None,
+            standby: None,
+            standby_every_ms: None,
+        },
+    }
 }

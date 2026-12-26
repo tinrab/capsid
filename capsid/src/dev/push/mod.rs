@@ -29,9 +29,11 @@ use tokio::time;
 
 use crate::{
     dataset,
-    dev::{Found, cache_directory, quote, snapshot},
+    dev::{Found, quote},
+    home::cache_directory,
     instance::{exec, files::Files, shell},
     output::Output,
+    tree,
 };
 
 // The file of the box's tree that says which snapshots the box may hold, one
@@ -172,7 +174,7 @@ pub(crate) async fn push(
     // Held until the box has the snapshot, so the later of two pushes also has
     // the newer tree.
     let _lock = lock(box_.id, output).await?;
-    let version = snapshot::take(client, found, output).await?;
+    let version = tree::take(client, &found.tree()?, output).await?;
     let root = &found.file.environment.working_directory;
     let files = Files::of(client, box_)?;
     let mut marks = read_marks(&files, root).await?;

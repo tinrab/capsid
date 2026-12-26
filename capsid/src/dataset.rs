@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_client::{Client, Query};
-use capsid_core::{IgnoreNotFound, Scratch, len_u64};
+use capsid_core::{Category, IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -214,6 +214,27 @@ async fn put(
     .await?;
     output.line(&version, format_args!("{dataset}:{}", version.number))?;
     Ok(())
+}
+
+// Creates the dataset `name` in the client's project unless it is there.
+pub(crate) async fn ensure(client: &Client, name: &Selector) -> Result<()> {
+    let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
+    if datasets
+        .iter()
+        .any(|dataset| dataset.name.as_str() == name.as_str())
+    {
+        return Ok(());
+    }
+
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        name: name.as_str().parse()?,
+    };
+    match client.post::<_, Dataset>(route::DATASETS, &request).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.category() == Category::Conflict => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 // Publishes `manifest` as a new version once `send` sent each file the

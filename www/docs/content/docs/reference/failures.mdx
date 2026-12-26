@@ -77,7 +77,7 @@ These commands exit with 1 for a negative answer:
 | `capsid recovery inspect`                     | Something still uses the state directory    |
 | `capsid durable fetch`, `capsid script fetch` | The response's status isn't from 200 to 399 |
 | `capsid job-group wait`                       | The job group failed                        |
-| `capsid dev run` with `--each` or `--count`   | A job failed or was cancelled               |
+| `capsid dev run` with a fan-out               | A job failed or was cancelled               |
 
 ## Read a failure
 

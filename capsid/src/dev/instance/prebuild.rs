@@ -29,9 +29,10 @@ use crate::{
             network::{find_network, like_network},
             no_project, share_sources, target,
         },
-        preview, snapshot, tags,
+        preview, tags,
     },
     output::Output,
+    tree,
     workload::follow,
 };
 
@@ -206,7 +207,7 @@ pub(crate) async fn prebuild(
         return Ok(ExitCode::SUCCESS);
     }
 
-    let version = snapshot::take(client, found, output).await?;
+    let version = tree::take(client, &found.tree()?, output).await?;
     let name = format!("{PREBUILD}-{key}-{}", version.number);
     if older
         .iter()

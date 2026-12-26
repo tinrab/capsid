@@ -22,8 +22,7 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::task;
 
 use crate::{
-    dataset::{newest_manifest, publish, send_file},
-    dev::snapshot::ensure_dataset,
+    dataset::{ensure, newest_manifest, publish, send_file},
     image::{PREPARATION_TIMEOUT, wait_preparation},
     output::Output,
     version::VERSION,
@@ -221,7 +220,7 @@ fn fetch_error(url: &str, error: reqwest::Error) -> Error {
 // fetching from the caches only the archives its newest version lacks.
 pub(crate) async fn store(client: &Client, nix: &LockedNix, output: Output) -> Result<Stored> {
     let dataset: Selector = STORE_DATASET.parse()?;
-    ensure_dataset(client, &dataset).await?;
+    ensure(client, &dataset).await?;
     // The archives are shared with the projects below, which check every one
     // against their own lock.
     let _: Dataset = client
