@@ -5,7 +5,10 @@ use capsid_host::secret::{Context, SealingKey, Value};
 use capsid_identity::workload::{self, NewKey};
 use capsid_model::{
     AuthorityEpoch, Instance,
-    edge::passes::{PASS_TTL, PassClaims},
+    edge::{
+        links::LinkClaims,
+        passes::{PASS_TTL, PassClaims},
+    },
     identity::{
         AttemptClaims, Claims, Discovery, Jwks, Key, KeyKind, KeyState, RotateRequest, Settings,
         SettingsUpdate, Status,
@@ -392,13 +395,26 @@ impl ControllerStore {
     }
 
     pub(crate) fn sign_pass(&self, root: &SealingKey, claims: &PassClaims) -> Result<String> {
-        let authority = self.authority_epoch();
-        let signer = signer(&self.connection, root, authority, KeyKind::Token)?;
+        let Signer { id, private, .. } = self.token_signer(root)?;
         Ok(workload::sign_pass(
-            signer.private.expose(),
-            &signer.id.to_string(),
+            private.expose(),
+            &id.to_string(),
             claims,
         )?)
+    }
+
+    pub(crate) fn sign_link(&self, root: &SealingKey, claims: &LinkClaims) -> Result<String> {
+        let Signer { id, private, .. } = self.token_signer(root)?;
+        Ok(workload::sign_link(
+            private.expose(),
+            &id.to_string(),
+            claims,
+        )?)
+    }
+
+    fn token_signer(&self, root: &SealingKey) -> Result<Signer> {
+        let authority = self.authority_epoch();
+        signer(&self.connection, root, authority, KeyKind::Token)
     }
 
     // An X.509 certificate naming the instance's SPIFFE ID, with its key and

@@ -120,6 +120,20 @@ With `capsid screen reader` in a third terminal, you see what the agent does, an
 
 Playwright connects with `chromium.connectOverCDP(url)`, Puppeteer with `puppeteer.connect({ browserURL: url })`, and Playwright MCP with `--cdp-endpoint`.
 
+To drive the browser from a machine without `capsid`, such as a server of your app, use a link to its DevTools instead of `capsid browser connect`.
+The project needs a [route to its screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens):
+
+```sh
+capsid link reader --devtools --ttl 8h
+```
+
+```txt
+wss://screens.acme.example/reader/devtools?link=…
+```
+
+Pass it to browser-use as `cdp_url`, to Playwright's `connectOverCDP`, to Puppeteer as `browserWSEndpoint`, or to Playwright MCP as `--cdp-endpoint`.
+It wakes the browser if that sleeps, and keeps it awake while the program is connected.
+
 ## Sign in for the agent
 
 Open the sign-in page, and then the screen:
@@ -131,6 +145,8 @@ capsid screen reader
 
 Type your name and password on the screen.
 The agent's code runs in the same browser and is signed in from then on.
+
+For someone else to sign in, send them a link to the screen: `capsid link reader --control`.
 
 An agent can wait for you.
 This command returns when you have left the sign-in page:

@@ -15,6 +15,6 @@ RUN mkdir -p /opt/browser/node_modules/playwright-core \
   && install -d -o browser -g browser /home/browser/profile /home/browser/Downloads \
   && install -d -o recorder -g recorder /var/lib/recordings
 COPY policy.json /etc/chromium/policies/managed/capsid.json
-COPY start client.mjs driver.mjs tabs.mjs /opt/browser/
+COPY start client.mjs driver.mjs relay.mjs tabs.mjs /opt/browser/
 WORKDIR /home/browser
 ENTRYPOINT ["sh", "/opt/browser/start"]

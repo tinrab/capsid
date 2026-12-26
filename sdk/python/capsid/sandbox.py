@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterable, Mapping
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
@@ -508,6 +508,25 @@ class Sandbox:
         `Forward`, or use it in a `with` block.
         """
         return Forward(self.cli.client(), self.name, port)
+
+    def link(
+        self,
+        kind: Literal["view", "control", "devtools"],
+        *,
+        ttl: float = 3600,
+        embed: Iterable[str] = (),
+    ) -> str:
+        """A URL that opens the sandbox's screen to whoever has it for `ttl` seconds, up to 12 hours.
+
+        The holder of a `view` link only watches, and that of a `control` link
+        uses the mouse and the keyboard too. A `devtools` link is the address of
+        a browser for Playwright's `connect_over_cdp`. Pages of the origins in
+        `embed` may show the screen in a frame. The project needs a route to its
+        screens.
+        """
+        path = f"/instances/{_segment(self.name)}/links"
+        body = {"kind": kind, "ttl_ms": _milliseconds(ttl), "embed": list(embed)}
+        return self.cli.client().call("POST", path, body=body)["url"]
 
     def upload(self, local: str | os.PathLike[str], remote: str) -> None:
         """Copy a local file or directory into the sandbox."""

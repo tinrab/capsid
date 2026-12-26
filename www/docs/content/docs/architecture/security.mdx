@@ -75,9 +75,15 @@ The page around it comes from Capsid, with a policy that lets the browser run on
 From the sandbox it gets pixels and text for the clipboard, so a hostile sandbox can't use the pass that opened the page.
 Capsid's own client, which takes screenshots, checks the size of every picture against the screen's before it reads it, and refuses screens above 3840 × 2160.
 
-Whoever sees a screen controls it, so it's worth as much as a shell in the sandbox.
+Whoever opens a screen through a route controls it, so it's worth as much as a shell in the sandbox.
 A route to screens is never public, and making one needs `instance.exec`.
 `capsid screen` serves the page on your own machine, where other users could reach its port, so its address has 32 random bytes.
+
+A [link](/docs/reference/route#links) gives one sandbox to whoever has its URL, so treat it like a password, though one that ends.
+A link to view can't press a key or move the mouse, because the edge drops the connection, not the page.
+Its holder sees everything on the screen and the text that programs copy.
+A link to DevTools is worth more than one to control: it reads the cookies of every site that the browser is signed in to.
+Only pages of the origins in `--embed` can show a screen in a frame, so another site can't put it under a page of its own and catch your clicks.
 
 A [recording](/docs/reference/browser#recordings) of a browser helps you find out what an agent did, but it proves nothing.
 Code in the browser can't change the files, but it can end the program that is the screen and start another in its place.

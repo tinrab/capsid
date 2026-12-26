@@ -10,7 +10,7 @@ use aws_lc_rs::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{
-    edge::passes::PassClaims,
+    edge::{links::LinkClaims, passes::PassClaims},
     identity::{ALGORITHM, Claims, Jwk, Jwks},
     time::UnixMillis,
 };
@@ -39,9 +39,11 @@ const MAX_TOKEN_BYTES: usize = bytes_usize(8 * KIB);
 
 const TOKEN_TYPE: &str = "JWT";
 
-// The same key signs both, and a sandbox picks the audience of its tokens, so
-// only the type keeps a token from passing for a person's pass.
+// The same key signs all three, and a sandbox picks the audience of its tokens,
+// so only the type keeps a token from passing for a person's pass or for a link.
 const PASS_TYPE: &str = "capsid-pass+jwt";
+
+const LINK_TYPE: &str = "capsid-link+jwt";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +120,11 @@ pub fn sign_token(private: &[u8], kid: &str, claims: &Claims) -> Result<String> 
 // Lets a browser through the routes for people on one host.
 pub fn sign_pass(private: &[u8], kid: &str, claims: &PassClaims) -> Result<String> {
     sign(private, kid, PASS_TYPE, claims)
+}
+
+// Lets whoever has it use one sandbox's screen or DevTools.
+pub fn sign_link(private: &[u8], kid: &str, claims: &LinkClaims) -> Result<String> {
+    sign(private, kid, LINK_TYPE, claims)
 }
 
 // A compact JWS (RFC 7515) over `claims`, signed with ES256.
@@ -197,6 +204,15 @@ pub fn verify_pass(pass: &str, keys: &Jwks, now: UnixMillis) -> Result<PassClaim
     let claims: PassClaims = verify(pass, keys, PASS_TYPE)?;
     if claims.exp <= now.as_secs() {
         return Err(Error::denied("the pass has expired"));
+    }
+    Ok(claims)
+}
+
+// The claims of a link that is live at `now`.
+pub fn verify_link(link: &str, keys: &Jwks, now: UnixMillis) -> Result<LinkClaims> {
+    let claims: LinkClaims = verify(link, keys, LINK_TYPE)?;
+    if claims.exp <= now.as_secs() {
+        return Err(Error::denied("the link has expired"));
     }
     Ok(claims)
 }

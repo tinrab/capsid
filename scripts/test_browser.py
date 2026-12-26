@@ -2,8 +2,9 @@
 """Drive browsers in sandboxes through the Python SDK, on a site of the suite's own.
 
 A person opens the screen of a sleeping browser through the edge and signs in
-there; copies of the browser and a later one with the same profile are signed in
-too; a policy keeps a browser on one host, or behind a proxy; and a secret goes
+there; whoever has a link to a browser watches its screen, uses it, or speaks to
+its DevTools; copies of the browser and a later one with the same profile are
+signed in too; a policy keeps a browser on one host, or behind a proxy; and a secret goes
 only into pages of its host. A recording shows what was on the screen. An agent
 drives a browser over MCP, by code and by its screen, once whoever connected it
 gave it a network.
@@ -21,7 +22,7 @@ from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_network import reenter_namespace
 from acceptance_report import digest
 from acceptance_suite import suite
-from acceptance_websocket import Refused, WebSocket
+from acceptance_websocket import Closed, Refused, WebSocket
 from browser_site import (
     COLOR,
     OTHER,
@@ -53,13 +54,13 @@ class Screen:
     """A VNC client on the WebSocket of a screen's page, as far as a person's
     clicks and typing need one."""
 
-    def __init__(self, port, name, cookie):
+    def __init__(self, port, path, cookie=""):
         headers = {
             "Host": SCREENS,
             "Origin": f"http://{SCREENS}",
             "Cookie": cookie,
         }
-        self.socket = WebSocket(port, f"/{name}", headers, timeout=90)
+        self.socket = WebSocket(port, path, headers, timeout=90)
         self.received = b""
         assert self.read(12).startswith(b"RFB 003.")
         self.socket.send(b"RFB 003.008\n")
@@ -164,11 +165,7 @@ def screens(report, session, edge, browser):
     session.wait(
         lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
     )
-    try:
-        Screen(edge, browser.name, "")
-        refused = None
-    except Refused as error:
-        refused = error.status
+    refused = refusal(Screen, edge, f"/{browser.name}")
     report.check(
         "without a pass nobody reaches a screen, and it sleeps on",
         refused == 401
@@ -176,7 +173,7 @@ def screens(report, session, edge, browser):
     )
 
     link = session.command("open", "--print", page).strip()
-    screen = Screen(edge, browser.name, follow(link)[2])
+    screen = Screen(edge, f"/{browser.name}", follow(link)[2])
     screen.click(x, y)
     focused = "return page.evaluate(() => document.activeElement.tagName)"
     session.wait(lambda: browser.run(focused).value == "INPUT", 30)
@@ -188,6 +185,92 @@ def screens(report, session, edge, browser):
         screen.size == size
         # A wake that failed would have booted another browser.
         and session.inspect(browser.name).get("sleep_error") is None,
+    )
+
+
+def refusal(connect, *arguments):
+    """The status that a connection is refused with, if it is."""
+    try:
+        connect(*arguments).socket.close()
+    except Refused as error:
+        return error.status
+    return None
+
+
+def ending(socket):
+    """Why the server closes a socket; nothing if it cuts it."""
+    try:
+        while True:
+            socket.receive()
+    except Closed as closed:
+        return closed.reason
+    except ConnectionError:
+        return ""
+
+
+class DevTools:
+    """A client of the protocol that Playwright speaks to a browser."""
+
+    def __init__(self, port, path):
+        self.socket = WebSocket(port, path, {"Host": SCREENS}, timeout=30)
+
+    def call(self, method):
+        self.socket.send(json.dumps({"id": 1, "method": method}))
+        return json.loads(self.socket.receive())["result"]
+
+
+def links(report, session, edge, api, browser, other):
+    """A link does what its kind says, for one sandbox, while its maker may."""
+    credentials = report.root / "links.json"
+    node = session.json("whoami")["controller"]
+    session.command(
+        *("token", "create", "links"),
+        *("--credentials", credentials, "--server", f"{node}={api}"),
+    )
+    cli = capsid.Cli(binary=str(session.capsid), credentials=credentials)
+    made = capsid.Sandbox(cli, browser.name)
+    view, control, devtools = (
+        "{0.path}?{0.query}".format(urllib.parse.urlsplit(made.link(kind)))
+        for kind in ("view", "control", "devtools")
+    )
+    browser.run(
+        "await page.evaluate(() => {"
+        " window.clicks = 0; addEventListener('mousedown', () => { clicks += 1; }); });"
+    )
+    clicks = "return page.evaluate(() => clicks)"
+
+    watched = Screen(edge, view)
+    middle = [side // 2 for side in watched.size]
+    watched.click(*middle)
+    ended = ending(watched.socket)
+    untouched = browser.run(clicks).value
+    used = Screen(edge, control)
+    used.click(*middle)
+    session.wait(lambda: browser.run(clicks).value == 1, 30)
+    used.socket.close()
+    report.check(
+        "a link to view ends at the first click, and one to control clicks",
+        ended == "This link only shows the screen." and untouched == 0,
+    )
+
+    client = DevTools(edge, devtools)
+    version = client.call("Browser.getVersion")["product"]
+    refused = [
+        refusal(Screen, edge, view.replace(browser.name, other.name, 1)),
+        refusal(DevTools, edge, view.replace("?", "/devtools?")),
+        refusal(Screen, edge, devtools.replace("/devtools", "")),
+    ]
+    report.check(
+        "a program speaks to the browser's DevTools, and a link opens nothing else",
+        version.startswith("Chrome/") and refused == [403] * 3,
+    )
+
+    session.command("token", "revoke", "links")
+    ending(client.socket)
+    refused = [refusal(Screen, edge, control), refusal(DevTools, edge, devtools)]
+    report.check(
+        "links end once their maker's token is revoked",
+        refused == [403] * 2,
     )
 
 
@@ -420,7 +503,7 @@ def main():
         internet = World(DNS, WEB, PROXY)
         report.defer(internet.close)
         internet.serve(report.directory / "site.log", browser_site.__file__)
-        edge = unused_port()
+        edge, api = unused_port(), free_endpoint()
         seal = seal_key(args.capsid, report.root / "seal.key")
         session = CliSession(
             args.capsid,
@@ -428,7 +511,7 @@ def main():
             report.directory,
             args.assets,
             daemon_args=(
-                *("--edge", f"127.0.0.1:{edge}", "--api-listen", free_endpoint()),
+                *("--edge", f"127.0.0.1:{edge}", "--api-listen", api),
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
             default_egress=None,
@@ -449,6 +532,7 @@ def main():
             screens(report, session, edge, first)
             copies(report, first)
             with start("viewer") as viewer:
+                links(report, session, edge, api, first, viewer)
                 recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)

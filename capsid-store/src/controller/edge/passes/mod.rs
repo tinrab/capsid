@@ -4,7 +4,7 @@ use capsid_database::{Resource, Result, records};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     PassId, ProjectId,
-    access::{Action, Object, ObjectKind, Principal, Subject, Verb},
+    access::{Action, Object, ObjectKind, Verb},
     edge::{
         Route, covers,
         passes::{Address, Entered, PASS_TTL, PassClaims, TICKET_TTL},
@@ -16,8 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{
     ControllerStore,
-    access::Holder,
-    edge::{LIST_ALL_ROUTES, may_have},
+    edge::{LIST_ALL_ROUTES, Opener, may_have},
 };
 
 pub const OPEN_ROUTE: Action = Action::new(ObjectKind::Route, Verb::Act);
@@ -37,18 +36,6 @@ const LIST_LIVE_PASSES: &str = "SELECT record FROM route_passes WHERE expires_at
 
 const DELETE_EXPIRED_PASSES: &str = "DELETE FROM route_passes WHERE expires_at <= ?1";
 
-// Who opens an address, as their API request named them.
-pub struct Opener {
-    pub principal: Principal,
-
-    // `None` for root.
-    pub subject: Option<Subject>,
-
-    pub groups: Vec<Subject>,
-
-    pub expires_at: Option<UnixMillis>,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pass {
@@ -61,13 +48,7 @@ struct Pass {
     // Where the browser goes once it has the pass.
     path: String,
 
-    principal: Principal,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    subject: Option<Subject>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    groups: Vec<Subject>,
+    opener: Opener,
 
     expires_at: UnixMillis,
 
@@ -100,18 +81,13 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<UnixMillis> {
         let Address { host, path } = address;
-        let longest = now + PASS_TTL;
         let pass = Pass {
             id: PassId::new(),
             project,
             host,
             path,
-            principal: opener.principal,
-            subject: opener.subject,
-            groups: opener.groups,
-            expires_at: opener
-                .expires_at
-                .map_or(longest, |expires| expires.min(longest)),
+            expires_at: opener.until(now + PASS_TTL),
+            opener,
             entered_at: None,
         };
         let until = now + TICKET_TTL;
@@ -149,7 +125,7 @@ impl ControllerStore {
         else {
             return Ok(None);
         };
-        if !self.admits(&pass, now)? {
+        if !self.opens(&pass, now)? {
             return Ok(None);
         }
 
@@ -161,7 +137,7 @@ impl ControllerStore {
                 iat: now.as_secs(),
                 exp: pass.expires_at.as_secs(),
                 project: pass.project,
-                principal: pass.principal.clone(),
+                principal: pass.opener.principal.clone(),
             },
         )?;
         pass.entered_at = Some(now);
@@ -185,28 +161,16 @@ impl ControllerStore {
     pub(crate) fn withdrawn_passes(&self, now: UnixMillis) -> Result<BTreeSet<PassId>> {
         let mut withdrawn = BTreeSet::new();
         for pass in records::list::<Pass>(&self.connection, LIST_LIVE_PASSES, [now])? {
-            if pass.entered_at.is_some() && !self.admits(&pass, now)? {
+            if pass.entered_at.is_some() && !self.opens(&pass, now)? {
                 withdrawn.insert(pass.id);
             }
         }
         Ok(withdrawn)
     }
 
-    // Whether the one who opened the address still may. A token that was
-    // revoked holds no role, while a person keeps theirs without a session.
-    fn admits(&self, pass: &Pass, now: UnixMillis) -> Result<bool> {
-        if let Principal::Person { session, .. } = &pass.principal
-            && self.live_session(*session, now)?.is_none()
-        {
-            return Ok(false);
-        }
-
-        let holder = pass.subject.as_ref().map(|subject| Holder {
-            subject,
-            groups: &pass.groups,
-        });
+    fn opens(&self, pass: &Pass, now: UnixMillis) -> Result<bool> {
         let project = Object::project(pass.project);
-        self.holds(holder, OPEN_ROUTE, &project, Some(pass.project), now)
+        self.admits(&pass.opener, OPEN_ROUTE, &project, pass.project, now)
     }
 }
 

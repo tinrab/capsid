@@ -526,6 +526,9 @@ const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 // Where the VNC server of a sandbox with a screen listens, on its loopback.
 pub const SCREEN_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(5899);
 
+// Where a browser's image passes clients of links on to its DevTools.
+pub const DEVTOOLS_RELAY_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(9222);
+
 // How long a call waits for the sandbox that it wakes.
 pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
 

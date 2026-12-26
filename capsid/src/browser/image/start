@@ -87,6 +87,7 @@ keep screen &
 until [ -S /tmp/.X11-unix/X1 ]; do sleep 0.1; done
 keep as browser openbox &
 keep as browser node /opt/browser/driver.mjs "$@" &
+keep as browser node /opt/browser/relay.mjs &
 
 recording=
 if [ -n "${BROWSER_RECORD-}" ]; then

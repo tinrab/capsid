@@ -556,9 +556,10 @@ const SECRET_SETTINGS: [&str; 2] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 19] = [
+const LEFTOVERS: [&str; 20] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
+    "DELETE FROM screen_links WHERE project = ?1",
     "DELETE FROM counters WHERE project = ?1",
     "DELETE FROM prices WHERE project = ?1",
     "DELETE FROM budget_marks WHERE project = ?1",

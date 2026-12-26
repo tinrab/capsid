@@ -1,5 +1,6 @@
 pub mod addresses;
 pub mod calls;
+pub mod links;
 pub mod passes;
 
 use std::{
@@ -17,8 +18,8 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiKeyId, DurableClassId, FunctionId, Name, NodeId, PassId, ProjectId, ReporterId, RequestId,
-    RouteId, Validate,
+    ApiKeyId, DurableClassId, FunctionId, InstanceId, LinkId, Name, NodeId, PassId, ProjectId,
+    ReporterId, RequestId, RouteId, Validate,
     certificate::CertificateState,
     durable::HEADER_PREFIX as DURABLE_HEADER_PREFIX,
     error::{Error, Result},
@@ -596,12 +597,17 @@ pub struct Table {
     // By the SHA-256 digest of the secret.
     pub keys: BTreeMap<String, TableKey>,
 
-    // What signs the identity tokens of sandboxes, and the passes of people.
+    // What signs the identity tokens of sandboxes, the passes of people, and
+    // links.
     pub identity: Jwks,
 
     // The passes that no longer let anyone in, though their time isn't up.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub withdrawn: BTreeSet<PassId>,
+
+    // The same for links.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub withdrawn_links: BTreeSet<LinkId>,
 
     // The SHA-256 digest of the chain of each host's ACME certificate, which
     // edges fetch from the leader.
@@ -671,7 +677,7 @@ pub enum Destination {
 
     // The screens of the project's sandboxes, by the sandbox's name.
     Screens {
-        sandboxes: BTreeMap<Name, Replicas>,
+        sandboxes: BTreeMap<Name, Shown>,
     },
 
     Function {
@@ -702,7 +708,9 @@ impl Destination {
     pub fn replicas(&self) -> Vec<&Replicas> {
         match self {
             Self::Replicas { replicas, .. } => vec![replicas],
-            Self::Screens { sandboxes } => sandboxes.values().collect(),
+            Self::Screens { sandboxes } => {
+                sandboxes.values().map(|shown| &shown.replicas).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -710,10 +718,23 @@ impl Destination {
     pub fn replicas_mut(&mut self) -> Vec<&mut Replicas> {
         match self {
             Self::Replicas { replicas, .. } => vec![replicas],
-            Self::Screens { sandboxes } => sandboxes.values_mut().collect(),
+            Self::Screens { sandboxes } => sandboxes
+                .values_mut()
+                .map(|shown| &mut shown.replicas)
+                .collect(),
             _ => Vec::new(),
         }
     }
+}
+
+// A sandbox with a screen, which a link names by its ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Shown {
+    pub instance: InstanceId,
+
+    pub replicas: Replicas,
 }
 
 // What takes requests on one port.

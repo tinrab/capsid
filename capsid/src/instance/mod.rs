@@ -5,6 +5,7 @@ pub(crate) mod exec;
 pub(crate) mod files;
 pub(crate) mod forward;
 mod group_logs;
+mod link;
 pub(crate) mod local;
 pub(crate) mod logs;
 pub(crate) mod screen;
@@ -105,6 +106,11 @@ pub(crate) enum Command {
     #[command(about = "Show and control the screen of a sandbox in your browser until Ctrl-C")]
     Screen(screen::ScreenArgs),
 
+    #[command(
+        about = "Print a link that opens a sandbox's screen, or its browser's DevTools, to whoever has it, for an hour by default"
+    )]
+    Link(link::LinkArgs),
+
     #[command(about = "Start a stopped instance, or wake a sleeping one")]
     Start {
         #[arg(short = 'a', long, help = "Follow the output until the attempt ends")]
@@ -181,6 +187,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Fs(args) => files::run(args, client, output).await,
         Command::Forward(args) => forward::run(args, client, output).await,
         Command::Screen(args) => screen::run(args, client, output).await,
+        Command::Link(args) => link::run(args, client, output).await,
         Command::Ps => list(client, output).await,
         Command::Cancel { request } => cancel(client, request, output).await,
         Command::Inspect {

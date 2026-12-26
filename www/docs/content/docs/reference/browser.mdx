@@ -33,20 +33,21 @@ Browsers that run keep the image they started with.
 
 A project below can start browsers from the image if you [share it](/docs/reference/cli/images).
 
-| In the sandbox            | What it is                                                 |
-| ------------------------- | ---------------------------------------------------------- |
-| Port 5900                 | The screen over VNC. It accepts only the loopback          |
-| Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback |
-| `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume    |
-| `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`  |
-| `/var/lib/recordings`     | The [recordings](#recordings) of the screen                |
+| In the sandbox            | What it is                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| Port 5900                 | The screen over VNC. It accepts only the loopback                                            |
+| Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback                                   |
+| Port 9223                 | The DevTools protocol for [links](/docs/reference/route#links). It accepts only the loopback |
+| `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume                                      |
+| `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`                                    |
+| `/var/lib/recordings`     | The [recordings](#recordings) of the screen                                                  |
 
 Chromium runs as the user `browser` with its own sandbox on, and starts again with the same tabs if it dies.
 
 **Rules**
 
-- The network can't reach either port.
-  `capsid screen`, `capsid browser connect`, and [routes to screens](/docs/reference/route#screens) connect to them from inside the sandbox.
+- The network can't reach these ports.
+  `capsid screen`, `capsid browser connect`, and [routes to screens](/docs/reference/route#screens) with their links connect to them from inside the sandbox.
 - Chromium's password manager, its translation of pages, and its sign-in are off.
 - Pages have WebGL, drawn on the CPU.
 
@@ -160,6 +161,7 @@ If the project has no such volume, `start` creates one of 4 GiB.
 | `capsid browser build`                  | What [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) needs   |
 | `capsid browser start`                  | What `capsid run` needs, and `volume.write` for a profile that doesn't exist |
 | `capsid browser connect`, `run`, `fill` | `instance.exec` on the browser                                               |
+| `capsid link`                           | `instance.exec` on the browser, and a route to screens in the project        |
 
 [Roles](/docs/reference/roles) lists the actions of each role.
 

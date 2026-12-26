@@ -3,7 +3,7 @@ use capsid_host::secret::Keyring;
 use capsid_identity::workload::verify_pass;
 use capsid_model::{
     RequestId, Valid,
-    access::{DEVELOPER, Relationship, VIEWER},
+    access::{DEVELOPER, Principal, Relationship, Subject, VIEWER},
     oidc::Session,
 };
 

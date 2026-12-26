@@ -18,6 +18,9 @@ pub(crate) enum Refusal {
     NoRoute,
     Unauthorized,
     Origin,
+    Link,
+    Socket,
+    Devtools,
     Rate,
     Spent,
     TooLarge,
@@ -43,13 +46,15 @@ impl Refusal {
 
     pub(crate) fn status(self) -> StatusCode {
         match self {
-            Self::Invalid | Self::Arguments | Self::Key => StatusCode::BAD_REQUEST,
+            Self::Invalid | Self::Arguments | Self::Key | Self::Socket => StatusCode::BAD_REQUEST,
             Self::NoRoute => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Origin => StatusCode::FORBIDDEN,
+            Self::Origin | Self::Link => StatusCode::FORBIDDEN,
             Self::Rate | Self::Spent => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Busy | Self::Unavailable | Self::Moving => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::Unavailable | Self::Moving | Self::Devtools => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::Failed => StatusCode::BAD_GATEWAY,
             Self::TimedOut => StatusCode::GATEWAY_TIMEOUT,
             Self::Raised => StatusCode::INTERNAL_SERVER_ERROR,
@@ -69,6 +74,13 @@ impl Refusal {
             Self::Unauthorized => r#"{"error":{"message":"the route needs a valid API key"}}"#,
             Self::Origin => {
                 r#"{"error":{"message":"the request comes from a page of another host"}}"#
+            }
+            Self::Link => {
+                r#"{"error":{"message":"the link has ended, or doesn't open this address"}}"#
+            }
+            Self::Socket => r#"{"error":{"message":"this address takes only a WebSocket"}}"#,
+            Self::Devtools => {
+                r#"{"error":{"message":"nothing answers for DevTools in the sandbox: it runs no browser of capsid browser start, or still starts"}}"#
             }
             Self::Rate => r#"{"error":{"message":"the API key has made too many requests"}}"#,
             Self::Spent => r#"{"error":{"message":"the budget for requests is used up"}}"#,
@@ -97,7 +109,7 @@ impl Refusal {
             Self::Unauthorized => {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
-            Self::Rate | Self::Busy | Self::Unavailable | Self::Moving => {
+            Self::Rate | Self::Busy | Self::Unavailable | Self::Moving | Self::Devtools => {
                 headers.insert(header::RETRY_AFTER, RETRY_AFTER_SECONDS);
             }
             _ => {}

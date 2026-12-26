@@ -8,6 +8,7 @@ MAX_DESCRIPTION = 160
 LANGUAGES = {
     "dockerfile",
     "http",
+    "html",
     "ini",
     "js",
     "json",

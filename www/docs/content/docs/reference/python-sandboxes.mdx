@@ -63,6 +63,7 @@ You can attach from another process than the one that created the sandbox.
 | `commit(name)`                                                 | Saves the sandbox's changed files as an image, and returns its name                                                              |
 | `checkpoint(name=None, keep_running=True)`                     | Saves the memory, processes, and files, and returns a [`Checkpoint`](#checkpoints). With `keep_running=False`, the sandbox stops |
 | `fork(n=1, names=None, node=None, spread=False, network=None)` | Starts `n` copies of the running sandbox, as [`Checkpoint.fork`](#checkpoints) does                                              |
+| `link(kind, ttl, embed)`                                       | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `"view"`, `"control"`, or `"devtools"`        |
 | `forward(port)`                                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                  |
 | `move(node=None)`                                              | Moves the sandbox to another node, with its memory and volumes                                                                   |
 | `inspect()`                                                    | Returns the sandbox's record, as a dictionary                                                                                    |

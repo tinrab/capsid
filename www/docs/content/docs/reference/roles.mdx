@@ -122,18 +122,19 @@ These work only in a role that is granted on the cluster.
 
 ### Requests that need more than one action
 
-| Request                                  | Needs                                                                        |
-| ---------------------------------------- | ---------------------------------------------------------------------------- |
-| Commit a sandbox to an image             | `instance.exec` and `image.write`                                            |
-| Share an image with the whole cluster    | `image.write` on the cluster                                                 |
-| Put a route in front of a durable class  | `route.write` and `durable.read` on the class                                |
-| Put a route in front of a sandbox        | `route.write` and `instance.exec` on the sandbox                             |
-| Put a route in front of screens          | `route.write` and `instance.exec` on the project                             |
-| Put a route in front of Capsid's own API | `route.write` and `cluster.write`                                            |
-| `capsid object rm --force`               | `object.write`, and `kind.write` on the kind in the project that declares it |
-| `capsid price set`                       | `project.write` on the project above, or on the cluster                      |
-| `capsid events`                          | `read` on the kind of each event; you don't see the others                   |
-| `capsid token create`                    | `token.write`, and what [granting](#granting) the token's role needs         |
+| Request                                                 | Needs                                                                        |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Commit a sandbox to an image                            | `instance.exec` and `image.write`                                            |
+| Share an image with the whole cluster                   | `image.write` on the cluster                                                 |
+| Put a route in front of a durable class                 | `route.write` and `durable.read` on the class                                |
+| Put a route in front of a sandbox                       | `route.write` and `instance.exec` on the sandbox                             |
+| Put a route in front of screens                         | `route.write` and `instance.exec` on the project                             |
+| Make a [link](/docs/reference/route#links) to a sandbox | `instance.exec` on the sandbox                                               |
+| Put a route in front of Capsid's own API                | `route.write` and `cluster.write`                                            |
+| `capsid object rm --force`                              | `object.write`, and `kind.write` on the kind in the project that declares it |
+| `capsid price set`                                      | `project.write` on the project above, or on the cluster                      |
+| `capsid events`                                         | `read` on the kind of each event; you don't see the others                   |
+| `capsid token create`                                   | `token.write`, and what [granting](#granting) the token's role needs         |
 
 ## Where a grant applies
 

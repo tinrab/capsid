@@ -142,20 +142,21 @@ client.close();
 A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 `name` is the name or ID that it was made with, which is the ID for a fork.
 
-| Method                              | Meaning                                                                                                                |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `exec(argv, options)`               | Runs a command, waits for it, and returns an `ExecResult`                                                              |
-| `spawn(argv, options)`              | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                 |
-| `shell(argv, options)`              | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                     |
-| `logs({ offset, wait })`            | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                       |
-| `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                      |
-| `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops |
-| `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                              |
-| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                        |
-| `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                            |
-| `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record              |
-| `stop()`                            | Stops the sandbox, and keeps its files                                                                                 |
-| `remove()`                          | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                |
+| Method                              | Meaning                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`               | Runs a command, waits for it, and returns an `ExecResult`                                                                 |
+| `spawn(argv, options)`              | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                    |
+| `shell(argv, options)`              | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                        |
+| `logs({ offset, wait })`            | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                          |
+| `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                         |
+| `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops    |
+| `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                                 |
+| `link(kind, { ttl, embed })`        | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'` |
+| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                           |
+| `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                               |
+| `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                 |
+| `stop()`                            | Stops the sandbox, and keeps its files                                                                                    |
+| `remove()`                          | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                   |
 
 `exec`, `spawn`, and `shell` take the command as an array, and these options:
 
