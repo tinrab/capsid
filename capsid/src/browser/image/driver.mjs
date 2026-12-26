@@ -1,11 +1,17 @@
 // Runs Playwright code for `client.mjs` on one lasting connection to Chromium,
 // so `state` and what the code left in it stay between calls.
-import { rmSync } from 'node:fs';
+import { linkSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { join, parse } from 'node:path';
 import { inspect, stripVTControlCharacters } from 'node:util';
 import { connect, front } from './tabs.mjs';
 
 const SOCKET = '/run/browser/driver.sock';
+
+const DOWNLOADS = '/home/browser/Downloads';
+
+// Where Playwright keeps downloads, under names of its own, on the same disk.
+const ARTIFACTS = '/home/browser/.cache/downloads';
 
 const MAX_ANSWER_BYTES = 256 * 1024;
 
@@ -24,12 +30,35 @@ const state = {};
 
 let connecting;
 
+let chromium;
+
+// Gives a finished download its own name, as Chromium does without Playwright.
+async function keep(download) {
+  const path = await download.path();
+  const { name, ext } = parse(download.suggestedFilename());
+  for (let copy = 0; ; copy += 1) {
+    const file = copy === 0 ? `${name}${ext}` : `${name} (${copy})${ext}`;
+    try {
+      linkSync(path, join(DOWNLOADS, file));
+      return;
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        throw error;
+      }
+    }
+  }
+}
+
 async function connected() {
   let browser = await connecting?.catch(() => undefined);
   if (!browser?.isConnected()) {
-    connecting = connect();
+    rmSync(ARTIFACTS, { recursive: true, force: true });
+    connecting = connect({ artifactsDir: ARTIFACTS });
     browser = await connecting;
-    browser.contexts()[0].setDefaultTimeout(ACTION_TIMEOUT_MS);
+    chromium = await browser.newBrowserCDPSession();
+    const [context] = browser.contexts();
+    context.setDefaultTimeout(ACTION_TIMEOUT_MS);
+    context.on('download', (download) => keep(download).catch(console.error));
   }
   return browser;
 }
@@ -50,6 +79,12 @@ function recorder(log) {
 
 async function evaluate(code, log) {
   const browser = await connected();
+  // Another Playwright that connected meanwhile has taken over the downloads.
+  await chromium.send('Browser.setDownloadBehavior', {
+    behavior: 'allowAndName',
+    downloadPath: ARTIFACTS,
+    eventsEnabled: true,
+  });
   const page = await front(browser);
   const call = new AsyncFunction('page', 'context', 'browser', 'state', 'console', code);
   const value = await call(page, page.context(), browser, state, recorder(log));

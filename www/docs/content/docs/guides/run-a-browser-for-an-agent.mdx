@@ -72,6 +72,8 @@ capsid browser run reader --code 'return page.locator("body").ariaSnapshot();'
 `--screenshot page.png` also writes a picture of the screen.
 [The reference](/docs/reference/browser#code) lists what else the code can use.
 
+What a page downloads is in `/home/browser/Downloads`, and `capsid cp reader:/home/browser/Downloads .` copies it to your machine.
+
 ## Connect browser-use
 
 Tools that speak the DevTools protocol connect through a port on your machine:

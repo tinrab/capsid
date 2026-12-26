@@ -5,12 +5,13 @@ const ENDPOINT = 'http://127.0.0.1:9222';
 
 const CONNECT_TIMEOUT_MS = 15_000;
 
-// Connects to Chromium, which may just be starting.
-export async function connect() {
+// Connects to Chromium, which may just be starting. Without `noDefaults`,
+// Playwright also takes over its downloads.
+export async function connect(options) {
   const deadline = Date.now() + CONNECT_TIMEOUT_MS;
   for (;;) {
     try {
-      return await chromium.connectOverCDP(ENDPOINT, { isLocal: true, noDefaults: true });
+      return await chromium.connectOverCDP(ENDPOINT, { isLocal: true, ...options });
     } catch (error) {
       if (Date.now() > deadline) {
         throw new Error('Chromium does not answer', { cause: error });

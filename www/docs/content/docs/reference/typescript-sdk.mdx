@@ -255,6 +255,10 @@ client.close();
 | `profile`                  | none             | A volume that keeps cookies and logins, created if it's missing                                           |
 | `secrets`                  | none             | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
 | `egress`                   | `'public'`       | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
+| `windowSize`               | 1280 × 800       | The `{ width, height }` of the screen                                                                     |
+| `extensions`               | `[]`             | Up to four unpacked Chromium extensions, as the IDs that `capsid bundle import` gives their directories   |
+| `timezone`                 | UTC              | The time zone of the browser, such as `'Europe/Berlin'`                                                   |
+| `language`                 | `'en-US'`        | The language of the browser, and what it asks sites for                                                   |
 | `sleepAfter`               | 600 (10 minutes) | Idle seconds before the browser sleeps                                                                    |
 | `cpus`                     | 2                | Virtual CPUs                                                                                              |
 | `memoryMib`                | 2,048            | Memory in MiB                                                                                             |

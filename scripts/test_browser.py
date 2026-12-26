@@ -105,6 +105,26 @@ def pixels(png):
     return (width, height), lambda x, y: tuple(rows[y][x * 3 : x * 3 + 3])
 
 
+def playwright(report, browser):
+    """What ordinary Playwright code and pages expect of a browser."""
+    webgl = browser.run(
+        "return page.evaluate(() =>"
+        " document.createElement('canvas').getContext('webgl') !== null)"
+    ).value
+    saved = browser.run(
+        "const [download] = await Promise.all([page.waitForEvent('download'),"
+        " page.evaluate(() => { location.href = '/receipt'; })]);"
+        "await download.saveAs('/tmp/receipt'); return download.suggestedFilename();"
+    ).value
+    report.check(
+        "a page has WebGL, and code gets the file that a page downloads",
+        webgl
+        and browser.fs.read("/tmp/receipt").decode() == browser_site.RECEIPT
+        and browser.fs.read(f"/home/browser/Downloads/{saved}").decode()
+        == browser_site.RECEIPT,
+    )
+
+
 def screens(report, session, edge, browser):
     """What a program draws shows on the screen, and a person's typing arrives
     in the program, through the edge and from sleep."""
@@ -349,6 +369,7 @@ def main():
 
         secret = {"PASSWORD": "shop-password@localhost"}
         with start("one", profile="ana", secrets=secret) as browser:
+            playwright(report, browser)
             screens(report, session, edge, browser)
             copies(report, browser)
         with start("two", profile="ana", secrets=secret) as browser:

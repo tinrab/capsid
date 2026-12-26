@@ -5,6 +5,11 @@
 set -eu
 export DISPLAY=:1 HOME=/home/browser
 
+if [ -n "${TZ-}" ] && [ ! -f "/usr/share/zoneinfo/$TZ" ]; then
+  echo "there is no time zone $TZ" >&2
+  exit 1
+fi
+
 # A stop signals the whole process group of this script. In sessions of their
 # own, the programs outlive the signal, so that Chromium, which gets it from the
 # trap below, can still write what its processes hold.
@@ -21,9 +26,12 @@ keep() {
 
 screen() {
   rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
-  as_browser Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -geometry 1280x800 -depth 24
+  as_browser Xvnc :1 -rfbport 5900 -localhost -SecurityTypes None -depth 24 \
+    -geometry "${BROWSER_WINDOW_SIZE:-1280x800}"
 }
 
+# Pages are drawn on the CPU, so WebGL needs the renderer that Chromium calls
+# unsafe: it runs what shaders compile to in Chromium's GPU process.
 # Chromium takes nothing after `--` for an option of its own.
 chromium() {
   # A Chromium that was killed, maybe in another sandbox, still holds the
@@ -32,7 +40,8 @@ chromium() {
   as_browser chromium \
     --user-data-dir="$HOME/profile" --remote-debugging-port=9222 \
     --no-first-run --no-default-browser-check --hide-crash-restore-bubble \
-    --disable-background-networking --password-store=basic --start-maximized $restore -- "$@"
+    --disable-background-networking --password-store=basic --start-maximized \
+    --enable-unsafe-swiftshader $options $restore -- "$@"
 }
 
 install -d -m 0700 -o browser -g browser /run/browser
@@ -46,6 +55,18 @@ keep as_browser node /opt/browser/driver.mjs "$@" &
 # it is terminated, so a stop interrupts it and waits.
 stopping=
 restore=
+options=
+if [ -n "${BROWSER_LANGUAGE-}" ]; then
+  LANGUAGE=$(echo "$BROWSER_LANGUAGE" | tr - _)
+  export LANGUAGE
+  options=--accept-lang=$BROWSER_LANGUAGE
+  # Whoever reads de-AT also reads German from elsewhere.
+  case $BROWSER_LANGUAGE in *-*) options=$options,${BROWSER_LANGUAGE%%-*} ;; esac
+fi
+for extension in /opt/browser/extensions/*/; do
+  [ ! -f "$extension/manifest.json" ] || extensions="${extensions:+$extensions,}$extension"
+done
+options="$options ${extensions:+--load-extension=$extensions}"
 [ $# -gt 0 ] || set -- about:blank
 trap 'stopping=1; kill -INT "$browser"' TERM
 while [ -z "$stopping" ]; do

@@ -10,7 +10,8 @@
 
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple, Self
 
 from capsid.errors import Conflict
@@ -59,6 +60,10 @@ class Browser(Sandbox):
         secrets: Mapping[str, str] | None = None,
         egress: str = "public",
         egress_policy: str | None = None,
+        window_size: tuple[int, int] | None = None,
+        extensions: Iterable[str | Path] = (),
+        timezone: str | None = None,
+        language: str | None = None,
         sleep_after: float = 600,
         cpus: int = 2,
         memory_mib: int = 2048,
@@ -71,7 +76,8 @@ class Browser(Sandbox):
         `profile` names a volume that keeps cookies, logins, and history,
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
-        is typed into. After `sleep_after` (seconds) idle the browser sleeps
+        is typed into. `extensions` are directories here with unpacked
+        Chromium extensions. After `sleep_after` (seconds) idle the browser sleeps
         until its next use.
         """
         cli = cli or Cli.default()
@@ -88,6 +94,14 @@ class Browser(Sandbox):
             command += ["--profile", profile]
         for key, value in (secrets or {}).items():
             command += ["--secret", f"{key}={value}"]
+        if window_size is not None:
+            command += ["--window-size", "{}x{}".format(*window_size)]
+        for extension in extensions:
+            command += ["--extension", extension]
+        if timezone is not None:
+            command += ["--timezone", timezone]
+        if language is not None:
+            command += ["--language", language]
         if url is not None:
             command += ["--", url]
         cli.json(*command, timeout=START_TIMEOUT)

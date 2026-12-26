@@ -144,7 +144,7 @@ async function fill(name, selector) {
   if (host === undefined) {
     throw new Error(`the browser has no secret ${name}`);
   }
-  const browser = await connect();
+  const browser = await connect({ noDefaults: true });
   const page = await front(browser);
   // The element belongs to its document, so a page that navigates away
   // between the check and the typing gets nothing.

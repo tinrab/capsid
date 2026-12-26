@@ -17,11 +17,17 @@ SIGN_IN = f"""<!doctype html><title>Sign in</title>
 <body style="background: rgb{COLOR}">
 <form method="post"><input name="password" type="password"></form>"""
 
+RECEIPT = "one kettle"
+
 SIGNED_IN = "<!doctype html><title>Signed in</title><p>Welcome back."
 
 
 class Shop(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/receipt":
+            attachment = {"Content-Disposition": 'attachment; filename="receipt.txt"'}
+            self.answer(200, RECEIPT, attachment)
+            return
         cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
         signed_in = "session" in cookie and cookie["session"].value == "ana"
         self.answer(200, SIGNED_IN if signed_in else SIGN_IN)

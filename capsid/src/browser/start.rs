@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::{Category, millis, units::KIB};
@@ -7,12 +7,15 @@ use capsid_model::{
     EgressPolicy, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
     VolumeMountRequest,
     api::route,
+    bundle::Mount,
     edge,
     image::ImageInspection,
     volume::{Filesystem, Spec as VolumeSpec},
 };
 use capsid_protocol::{Probe, secrets::SecretBinding};
+use capsid_screen::{MAX_HEIGHT, MAX_WIDTH};
 use clap::Args;
+use tokio::fs;
 
 use crate::{
     browser::build::NAME,
@@ -33,8 +36,24 @@ const PROFILE_MIB: u64 = 4 * KIB;
 // The user that Chromium runs as.
 const BROWSER_UID: u32 = 1000;
 
+const EXTENSION_MANIFEST: &str = "manifest.json";
+
+// Where the start script looks for unpacked extensions.
+const EXTENSIONS_DIRECTORY: &str = "/opt/browser/extensions";
+
 // Tells the program that types secrets which host each is for.
 const HOSTS_VARIABLE: &str = "BROWSER_SECRETS";
+
+// What the start script reads.
+const WINDOW_SIZE_VARIABLE: &str = "BROWSER_WINDOW_SIZE";
+
+const LANGUAGE_VARIABLE: &str = "BROWSER_LANGUAGE";
+
+const TIME_ZONE_VARIABLE: &str = "TZ";
+
+const MIN_WINDOW_SIDE: u16 = 200;
+
+const MAX_LANGUAGE_BYTES: usize = 35;
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -73,6 +92,35 @@ pub(crate) struct StartArgs {
         help = "The egress policy of the browser, by name or ID:REVISION"
     )]
     pub(crate) egress_policy: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "WIDTHxHEIGHT",
+        value_parser = window_size,
+        help = "The size of the screen, which the window fills; 1280x800 by default"
+    )]
+    window_size: Option<String>,
+
+    #[arg(
+        long = "extension",
+        value_name = "DIRECTORY",
+        help = "Load the unpacked Chromium extension in a directory here; repeat for several"
+    )]
+    extensions: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "ZONE",
+        help = "The time zone of the browser, such as Europe/Berlin; UTC by default"
+    )]
+    timezone: Option<String>,
+
+    #[arg(
+        long,
+        value_parser = language,
+        help = "The language of the browser and what it asks sites for, such as de-DE; en-US by default"
+    )]
+    language: Option<String>,
 
     #[arg(
         long,
@@ -120,6 +168,36 @@ pub(crate) fn secret(value: &str) -> Result<(String, Secret)> {
         host: host.to_owned(),
     };
     Ok((name.to_owned(), secret))
+}
+
+fn window_size(value: &str) -> Result<String> {
+    let sides = value.split_once('x').and_then(|(width, height)| {
+        Some((width.parse::<u16>().ok()?, height.parse::<u16>().ok()?))
+    });
+    match sides {
+        Some((width, height))
+            if (MIN_WINDOW_SIDE..=MAX_WIDTH).contains(&width)
+                && (MIN_WINDOW_SIDE..=MAX_HEIGHT).contains(&height) =>
+        {
+            Ok(format!("{width}x{height}"))
+        }
+        _ => Err(Error::invalid(format!(
+            "a window size is WIDTHxHEIGHT, from {MIN_WINDOW_SIDE}x{MIN_WINDOW_SIDE} to {MAX_WIDTH}x{MAX_HEIGHT}"
+        ))),
+    }
+}
+
+fn language(value: &str) -> Result<String> {
+    let valid = value.len() <= MAX_LANGUAGE_BYTES
+        && value
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    if !valid {
+        return Err(Error::invalid(format!(
+            "invalid language {value:?}: a language is a tag such as de or de-DE"
+        )));
+    }
+    Ok(value.to_owned())
 }
 
 pub(crate) async fn start(client: &Client, args: StartArgs, output: Output) -> Result<Instance> {
@@ -175,6 +253,31 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
             target: PROFILE_DIRECTORY.to_owned(),
             read_only: false,
         }];
+    }
+
+    for (index, directory) in args.extensions.iter().enumerate() {
+        if !fs::try_exists(directory.join(EXTENSION_MANIFEST)).await? {
+            return Err(Error::invalid(format!(
+                "{} has no {EXTENSION_MANIFEST}, which every Chromium extension has",
+                directory.display()
+            )));
+        }
+
+        launch.bundles.push(Mount {
+            bundle: client.import_bundle(directory).await?.id,
+            target: format!("{EXTENSIONS_DIRECTORY}/{index}"),
+        });
+    }
+
+    let settings = [
+        (WINDOW_SIZE_VARIABLE, args.window_size),
+        (TIME_ZONE_VARIABLE, args.timezone),
+        (LANGUAGE_VARIABLE, args.language),
+    ];
+    for (variable, value) in settings {
+        if let Some(value) = value {
+            launch.environment.insert(variable.to_owned(), value);
+        }
     }
 
     let mut hosts = BTreeMap::new();

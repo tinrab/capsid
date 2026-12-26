@@ -17,9 +17,9 @@ const VERSION: &[u8; 12] = b"RFB 003.008\n";
 
 const NO_AUTHENTICATION: u8 = 1;
 
-const MAX_WIDTH: u16 = 3840;
+pub const MAX_WIDTH: u16 = 3840;
 
-const MAX_HEIGHT: u16 = 2160;
+pub const MAX_HEIGHT: u16 = 2160;
 
 // Of a name, a reason, or a clipboard, which nothing here keeps.
 const MAX_TEXT_BYTES: u64 = MIB;
