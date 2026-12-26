@@ -17,6 +17,7 @@
     "storage",
     "checkpoints",
     "scripts",
+    "browsers",
     "---On many hosts---",
     "replication",
     "cluster-network",

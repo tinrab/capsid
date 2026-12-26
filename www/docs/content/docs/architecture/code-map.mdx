@@ -52,6 +52,8 @@ flowchart TB
 | Volumes and datasets                 | `capsid-volume` and `capsid-dataset`                                                    |
 | Shared workspaces                    | `capsid-workspace-host` on workers, `capsid-workspace` in the guest that serves them    |
 | Pulling and unpacking images         | `capsid-registry`, `capsid-image`, and `capsid-preparation`                             |
+| Browsers                             | `capsid/src/browser/`, with the image in `image/`                                       |
+| The page of a screen                 | `capsid-screen`, with noVNC from `capsid-screen/viewer/`                                |
 | Development environments             | `capsid/src/dev/`, with `capsid-nix` for the packages                                   |
 | Secrets and the keyring              | `capsid-host/src/secret/`, and `capsid-store/src/controller/`                           |
 | KMS keys and certificate authorities | `capsid-kms` and `capsid-identity`                                                      |

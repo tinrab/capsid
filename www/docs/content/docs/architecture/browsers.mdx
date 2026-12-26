@@ -1,0 +1,115 @@
+---
+title: Browsers
+description: Which programs run in a browser sandbox, how code and secrets get to Chromium, how the sign-ins are saved, and what happens when a part crashes.
+---
+
+A [browser](/docs/concepts/browsers) is an ordinary Firecracker instance of the image `browser`.
+The controller and the workers know nothing about browsers: the image has the programs that drive Chromium, and the CLI and the SDKs run one of them through `capsid exec`.
+Only [links](/docs/reference/route#links) treat it as more than a sandbox with a screen: one for DevTools connects to the relay's port.
+
+```mermaid
+flowchart LR
+  cli["capsid browser run"] -->|"exec"| client
+
+  subgraph vm["VM"]
+    client["Client, as root"] -->|"socket"| driver["Driver"]
+    driver -->|"DevTools"| chromium["Chromium"]
+    relay["Relay"] -->|"DevTools"| chromium
+    chromium --> screen["VNC server"]
+  end
+
+  edge["Edge"] --> relay
+  edge --> screen
+```
+
+## The programs in the sandbox
+
+A shell script starts all of them and starts each again when it ends.
+The script runs as root, and the programs as two other users:
+
+| Program    | User       | What it does                                                                                 |
+| ---------- | ---------- | -------------------------------------------------------------------------------------------- |
+| Xvnc       | `browser`  | The screen, as an X server that speaks VNC on port 5900                                      |
+| openbox    | `browser`  | The window manager, which keeps Chromium's window as large as the screen                     |
+| Chromium   | `browser`  | The browser, with its own sandbox on and the DevTools protocol on port 9222                  |
+| The driver | `browser`  | Runs Playwright code on one connection to Chromium that lasts                                |
+| The relay  | `browser`  | Gives the DevTools protocol an address on port 9223 for [links](/docs/reference/route#links) |
+| ffmpeg     | `recorder` | Records the screen, if you asked for it                                                      |
+
+All ports are on the loopback, so nothing on the network reaches them.
+Capsid connects to them through the [guest agent](/docs/architecture/guest-agent).
+
+The instance is ready when the driver has made its socket.
+The driver does that once the first page has loaded, or after 10 seconds.
+
+## How code runs
+
+1. `capsid browser run` wakes the browser if it sleeps, and runs the client in it as root, with the code on standard input.
+2. The client passes the code to the driver over a Unix socket.
+3. The driver looks up which tab is in front, and runs the code as the body of a function with that tab as `page`.
+4. The answer goes back as JSON, with what the code returned and what it wrote to `console`.
+   The client replaces the values of the browser's secrets in it, and prints it.
+
+The driver lasts, so its `state` and its listeners do too.
+A program started for each call would have to connect to Chromium and find every tab each time, and couldn't leave anything for the next call.
+
+Code runs beside Chromium instead of on your machine.
+Each step of Playwright is several messages to Chromium, which would otherwise all cross the network.
+Tools that need the connection itself get it through `capsid browser connect` or the relay.
+
+Code that never yields blocks the driver.
+The client waits 5 seconds longer than the code may take, then kills the driver, which starts again with an empty `state`.
+
+## How a secret is typed
+
+The driver runs code that a model wrote, so it must not have the secrets.
+They are [files that only root can read](/docs/concepts/secrets-and-identity), and `capsid browser fill` doesn't involve the driver.
+
+The client, which runs as root, connects to Chromium itself and finds the field.
+It checks that the field's frame is on the host that the secret is for, over HTTPS, and then types the value into that element.
+An element belongs to its document: if the page goes elsewhere between the check and the typing, the element is gone and nothing gets the value.
+
+For a secret that starts with `otpauth://totp/`, the client computes the current code and types that.
+
+## How sign-ins are saved
+
+Chromium keeps the latest cookies in memory and writes them to its profile every 30 seconds, and when it quits.
+It writes them when it's interrupted (`SIGINT`), and not when it's terminated (`SIGTERM`), which is what stopping an instance sends.
+So the script takes the `SIGTERM`, interrupts Chromium, and waits until it has quit.
+Chromium runs in a session of its own, so the signal for the script's group doesn't reach it first.
+
+A profile that was in use when a VM died still has Chromium's lock files, which name a machine that is gone.
+The script removes them before each start.
+The volume can be mounted by one instance at a time, so no other Chromium can be using it.
+
+A sleep or a checkpoint doesn't involve any of this: Chromium is saved with its memory, and never quits.
+After the restore, Chromium and the sites connect to each other again.
+
+## How the screen is recorded
+
+ffmpeg reads the screen five times a second and writes MP4 in fragments, so a file is playable without its end.
+It runs as a user of its own, so that code in the browser can't end it or change its files.
+
+When the browser wakes from a sleep, the clock jumps.
+The script notices that and starts the next file, so a video never has a picture that lasts for hours.
+
+## When a part fails
+
+| What fails | What happens                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------- |
+| Chromium   | It starts again after a second, and opens the tabs of its last session. What was typed into pages is lost      |
+| The driver | It starts again, and `state` is empty. The call that ran gets an error                                         |
+| The relay  | Connections through links end, and work again after a second                                                   |
+| The screen | Chromium ends with it. Both start again, and Chromium opens its tabs                                           |
+| The script | The instance ends, as when any main program does                                                               |
+| The host   | What Chromium hadn't written to its profile is lost: up to 30 seconds of cookies, and 5 seconds of a recording |
+
+## Where the code is
+
+| Where                          | What it holds                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `capsid/src/browser/`          | The commands, and the options of a launch                                                                                  |
+| `capsid/src/browser/image/`    | The Dockerfile, the script `start`, `driver.mjs`, `client.mjs`, and `relay.mjs`, which are built into the `capsid` program |
+| `sdk/python`, `sdk/typescript` | The same launch and calls. The Python SDK runs `capsid browser`, and the TypeScript SDK makes the launch itself            |
+| `capsid-screen`                | The page that shows a screen, and the client that takes pictures and sends input                                           |
+| `capsid-edge/src/screens.rs`   | Screens and DevTools at a [route](/docs/architecture/edge); `links.rs` checks the links to them                            |

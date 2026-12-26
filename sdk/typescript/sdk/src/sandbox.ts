@@ -425,10 +425,14 @@ export class Checkpoint {
     );
   }
 
+  // Removes the checkpoint, and returns once its sandbox can be removed too.
   async remove(): Promise<void> {
     await this.transport.call('POST', this.route('/remove'), {
       body: { request_id: randomUUID() },
     });
+    await until(CHECKPOINT_TIMEOUT, `removal of ${this.id}`, async () =>
+      (await this.inspect()).state.kind === 'deleted' ? true : undefined,
+    );
   }
 }
 

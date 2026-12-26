@@ -145,7 +145,7 @@ export class FakeDaemon {
 
   private readonly checkpoints = new Map<
     string,
-    { id: string; instance: string; files: Map<string, Buffer> }
+    { id: string; instance: string; files: Map<string, Buffer>; removed: boolean }
   >();
 
   private readonly calls = new Map<string, Call>();
@@ -348,7 +348,9 @@ export class FakeDaemon {
         return this.checkpointAction(second, third, body);
       case 'GET checkpoints':
         if (second === undefined) {
-          return [...this.checkpoints.values()].map((found) => this.checkpoint(found));
+          return [...this.checkpoints.values()]
+            .filter((found) => !found.removed)
+            .map((found) => this.checkpoint(found));
         }
         return this.checkpoint(this.findCheckpoint(second));
       case 'POST functions':
@@ -585,12 +587,12 @@ export class FakeDaemon {
     return checkpoint;
   }
 
-  private checkpoint(checkpoint: { id: string; instance: string }): Json {
+  private checkpoint(checkpoint: { id: string; instance: string; removed: boolean }): Json {
     return {
       id: checkpoint.id,
       project: this.project,
       instance: checkpoint.instance,
-      state: { kind: 'ready' },
+      state: { kind: checkpoint.removed ? 'deleted' : 'ready' },
       export: 'ready',
     };
   }
@@ -602,7 +604,12 @@ export class FakeDaemon {
   ): unknown {
     if (id === undefined) {
       const sandbox = this.find(String(body.instance));
-      const checkpoint = { id: randomUUID(), instance: sandbox.id, files: new Map(sandbox.files) };
+      const checkpoint = {
+        id: randomUUID(),
+        instance: sandbox.id,
+        files: new Map(sandbox.files),
+        removed: false,
+      };
       this.checkpoints.set(checkpoint.id, checkpoint);
       if (body.keep_running === false) {
         sandbox.state = 'stopped';
@@ -628,8 +635,9 @@ export class FakeDaemon {
       case 'export':
         return this.checkpoint(checkpoint);
       case 'remove':
-        this.checkpoints.delete(id);
-        return { ...this.checkpoint(checkpoint), state: { kind: 'deleted' } };
+        checkpoint.removed = true;
+        checkpoint.files.clear();
+        return this.checkpoint(checkpoint);
       default:
         throw notFound(`checkpoint action ${action}`);
     }

@@ -18,6 +18,7 @@ The other parts of Capsid run sandboxes in different ways, or decide what they k
 | Call your Python code on other hosts                               | A [function](/docs/concepts/functions)                                                  |
 | Answer many small HTTP requests                                    | A [script](/docs/concepts/scripts)                                                      |
 | Keep state for each user or chat room                              | A [durable](/docs/concepts/durables)                                                    |
+| Let a program or an agent use websites                             | A [browser](/docs/concepts/browsers), with `capsid browser`                             |
 | Run a repository's code with more cores or GPUs than you have      | A [development environment](/docs/concepts/development-environments), with `capsid dev` |
 | Keep one program's files on a disk                                 | A [volume](/docs/concepts/storage)                                                      |
 | Give many sandboxes the same large files, such as a model          | A [dataset](/docs/concepts/datasets)                                                    |
@@ -43,6 +44,7 @@ The other parts of Capsid run sandboxes in different ways, or decide what they k
 | [Durable](/docs/concepts/durables)                                 | One running object or sandbox for each key, with state that stays                |
 | [Pool](/docs/concepts/pools)                                       | Sandboxes that are started and wait for somebody to claim them                   |
 | [GPU](/docs/concepts/gpus)                                         | An NVIDIA GPU of a host, which a sandbox can have to itself                      |
+| [Browser](/docs/concepts/browsers)                                 | A sandbox with Chromium, which code drives and people can watch                  |
 | [Development environment](/docs/concepts/development-environments) | What a repository's code needs to run, described in `capsid.toml`                |
 
 ## What is kept

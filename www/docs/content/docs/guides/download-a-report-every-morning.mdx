@@ -1,0 +1,205 @@
+---
+title: Download a report every morning
+description: Run a browser on a schedule with the sign-in that you made once, store the file it downloads in a bucket, and renew the sign-in when it ends.
+---
+
+In this guide, a job opens a website every morning at six with the sign-in that you saved, clicks a download link, and stores the file in a bucket.
+Nothing of yours has to be running at that time, and no model takes part.
+
+`billing.example.com` stands for the site, which has a page of reports with a link named "Download CSV".
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- 2 GiB of free memory on the host while the job runs.
+- An account on a site that keeps you signed in after the browser quits.
+
+## Sign in once
+
+```sh
+capsid browser start billing https://billing.example.com/sign-in --profile billing
+capsid screen billing
+```
+
+Sign in on the screen, and press Ctrl+C in the terminal afterwards.
+If the page has a box such as "Stay signed in", tick it, since the [profile](/docs/reference/browser#profiles) keeps only cookies with an expiry date.
+
+While the browser runs, try the steps of the job on it:
+
+```sh
+capsid browser run billing --code '
+  await page.goto("https://billing.example.com/reports");
+  await page.getByRole("link", { name: "Download CSV" }).click();
+'
+capsid exec billing -- ls /home/browser/Downloads
+```
+
+Then remove the browser.
+The volume `billing` keeps the sign-in, and one browser at a time can use it.
+
+```sh
+capsid stop billing && capsid rm billing
+```
+
+## Write the job
+
+```sh
+capsid bucket create usage
+```
+
+```toml title="usage-report.toml"
+name = "usage-report"
+kind = "job"
+image = "browser"
+entrypoint = "node"
+argv = ["--input-type=module", "--eval", '''
+import { createReadStream } from 'node:fs';
+import { chromium } from '/opt/browser/node_modules/playwright-core/index.mjs';
+
+const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
+const page = await browser.contexts()[0].newPage();
+await page.goto('https://billing.example.com/reports');
+if (page.url().includes('/sign-in')) {
+  throw new Error('the site wants a new sign-in');
+}
+
+const [download] = await Promise.all([
+  page.waitForEvent('download'),
+  page.getByRole('link', { name: 'Download CSV' }).click(),
+]);
+const day = new Date().toISOString().slice(0, 10);
+const stored = await fetch(
+  `http://127.0.0.1:7377/v1/buckets/usage/objects?key=${day}.csv`,
+  {
+    method: 'PUT',
+    headers: { 'content-type': 'text/csv' },
+    body: createReadStream(await download.path()),
+    duplex: 'half',
+  },
+);
+if (!stored.ok) {
+  throw new Error(`the bucket answered ${stored.status}`);
+}
+console.log(`stored ${day}.csv`);
+process.exit(0);
+''']
+user = "browser"
+egress = "public"
+screen = true
+
+[[sidecars]]
+name = "browser"
+argv = ["sh", "/opt/browser/start"]
+user = "root"
+readiness = { kind = "file", path = "/run/browser/driver.sock" }
+
+[[mounts]]
+volume = "billing"
+target = "/home/browser/profile"
+
+[[buckets]]
+name = "usage"
+access = "write"
+
+[resources]
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
+
+[job]
+schedule = "0 6 * * *"
+timezone = "Europe/Berlin"
+timeout_ms = 600000
+retry = "on_failure"
+max_attempts = 3
+backoff_ms = 60000
+```
+
+The browser runs beside the program as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars), and mounts the profile.
+The program connects to it on port 9222 and has all of [Playwright](https://playwright.dev/docs/api/class-page).
+It writes to the bucket through the [guest API](/docs/reference/guest-api-buckets), which needs no credentials in the file.
+
+The program has to run as the user `browser`, as Chromium does.
+Otherwise Chromium can't write to the directory that Playwright makes for the download.
+
+A run that failed starts again after a minute, up to three times in all.
+Each writes to the same key, so a day has one file.
+
+## Deploy it
+
+```sh
+capsid deploy usage-report.toml
+```
+
+This also runs the job once, and returns when it's done.
+Look at the file:
+
+```sh
+capsid bucket object ls usage
+capsid bucket object get usage 2026-12-26.csv -
+```
+
+```txt
+day,cost
+2026-12-25,12.40
+```
+
+The day in the key is in UTC.
+
+## Read what a run printed
+
+```sh
+capsid workload runs usage-report
+capsid workload inspect usage-report --json | grep -o '"instance": *"[^"]*"' | sort -u
+```
+
+Use the ID that the second command prints as `INSTANCE`:
+
+```sh
+capsid logs INSTANCE | grep -v '^\[browser\]'
+```
+
+```txt
+stored 2026-12-26.csv
+```
+
+The lines that `grep` leaves out are from Chromium and its helpers.
+They have errors that don't matter to the job.
+
+To see the page of a run that hangs, open its screen while it runs, with `capsid screen INSTANCE`.
+
+## Sign in again when the session ends
+
+Sites end a session after some weeks.
+The job then fails with this line in its output:
+
+```txt
+Error: the site wants a new sign-in
+```
+
+Between two runs, the volume is free.
+Start a browser with it, sign in, and run the job again:
+
+```sh
+capsid browser start billing https://billing.example.com/sign-in --profile billing
+capsid screen billing
+capsid stop billing && capsid rm billing
+capsid workload retry usage-report
+```
+
+`capsid events --follow --kind job_run` prints each run that fails, for a program of yours that should tell you.
+
+## Clean up
+
+```sh
+capsid workload rm usage-report
+capsid volume rm billing --yes
+capsid bucket rm usage --yes
+rm usage-report.toml
+```
+
+## Next
+
+- [Schedule a cron job](/docs/guides/schedule-cron-jobs): schedules, runs, and how to change a job.
+- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): read the reports from other sandboxes.
+- [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): for a site whose pages change too often for fixed steps.
