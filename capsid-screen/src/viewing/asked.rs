@@ -1,14 +1,10 @@
 use std::mem;
 
-use capsid_core::units::bytes_usize;
-
-use super::{FENCE, is_followed};
-
-const VERSION_BYTES: usize = 12;
+use super::{FENCE, SILENT_VERSION, VERSION_BYTES, cut_text_bytes, is_followed};
 
 // With both, the client picks a security type in one byte, and then says in
 // another whether it shares the screen.
-const VERSIONS: [&[u8]; 2] = [b"RFB 003.007\n", b"RFB 003.008\n"];
+const VERSIONS: [&[u8]; 2] = [SILENT_VERSION, b"RFB 003.008\n"];
 
 const NO_AUTHENTICATION: u8 = 1;
 
@@ -22,7 +18,7 @@ const REQUEST_UPDATE: u8 = 3;
 
 const CUT_TEXT: u8 = 6;
 
-const CONTINUOUS_UPDATES: u8 = 150;
+const SET_CONTINUOUS_UPDATES: u8 = 150;
 
 const PIXEL_BITS: u8 = 32;
 
@@ -114,14 +110,11 @@ impl Asked {
             [SET_ENCODINGS, _, high, low, ..] => {
                 Message::Passes(4 + 4 * usize::from(u16::from_be_bytes([high, low])))
             }
-            [REQUEST_UPDATE | CONTINUOUS_UPDATES, ..] => Message::Passes(10),
+            [REQUEST_UPDATE | SET_CONTINUOUS_UPDATES, ..] => Message::Passes(10),
             [FENCE, _, _, _, _, _, _, _, length, ..] => Message::Passes(9 + usize::from(length)),
             // A viewer that only watches offers its clipboard too, which must
-            // not end its connection. An extended one has a negative length.
-            [CUT_TEXT, _, _, _, a, b, c, d, ..] => {
-                let length = i32::from_be_bytes([a, b, c, d]).unsigned_abs();
-                Message::Skipped(8 + bytes_usize(u64::from(length)))
-            }
+            // not end its connection.
+            [CUT_TEXT, _, _, _, a, b, c, d, ..] => Message::Skipped(cut_text_bytes([a, b, c, d])),
             [] | [SET_ENCODINGS | FENCE | CUT_TEXT, ..] => Message::Begun,
             _ => Message::Refused,
         }

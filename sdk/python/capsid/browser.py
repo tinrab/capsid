@@ -82,11 +82,11 @@ class Browser(Sandbox):
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
         is typed into. On the private `network`, it opens the `allow` services,
-        each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are directories here with unpacked Chromium
-        extensions. `record` keeps videos of the screen in the sandbox's
-        `/var/lib/recordings`. After `sleep_after` (seconds) idle the browser
-        sleeps until its next use. `page_cache` and `track_changes` are those of
-        `Sandbox.create`.
+        each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are
+        directories here with unpacked Chromium extensions. `record` keeps videos
+        of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
+        (seconds) idle the browser sleeps until its next use. `page_cache` and
+        `track_changes` are those of `Sandbox.create`.
         """
         cli = cli or Cli.default()
         name = name or f"browser-{uuid.uuid4().hex[:12]}"

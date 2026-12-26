@@ -651,11 +651,11 @@ export class Sandbox {
   }
 
   // A link whose URL opens the sandbox's screen to whoever has it for `ttl`
-  // seconds, an hour by default and up to 12, or until it is removed. The holder of a `view` link only watches,
-  // that of a `control` link uses the mouse and the keyboard too, and a
-  // `devtools` link is the address of a browser for Playwright's
-  // `connectOverCDP`. Pages of the origins in `embed` may show the screen in a
-  // frame. The project needs a route to its screens.
+  // seconds, an hour by default and up to 12, or until it is removed. The holder
+  // of a `view` link only watches, that of a `control` link uses the mouse and
+  // the keyboard too, and a `devtools` link is the address of a browser for
+  // Playwright's `connectOverCDP`. Pages of the origins in `embed` may show the
+  // screen in a frame. The project needs a route to its screens.
   async link(kind: LinkKind, options: { ttl?: number; embed?: string[] } = {}): Promise<Link> {
     const made = await this.transport.call<LinkRecord>('POST', this.route('/links'), {
       body: { kind, ttl_ms: milliseconds(options.ttl), embed: options.embed },

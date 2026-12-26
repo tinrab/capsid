@@ -33,8 +33,8 @@ impl PageCache {
 // How checkpoints of a sandbox are made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "CheckpointSettings"))]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     pub page_cache: PageCache,

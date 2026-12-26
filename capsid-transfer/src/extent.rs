@@ -97,17 +97,17 @@ fn write_header(reply: &mut Vec<u8>, kind: u8, length: u64) {
 
 // A reply from `read_extent`, taken apart.
 #[derive(Debug)]
-pub struct Extent<'a> {
+pub(crate) struct Extent<'a> {
     // The offset after it.
-    pub next: u64,
+    pub(crate) next: u64,
 
     // Its data, by offset.
-    pub data: Vec<(u64, &'a [u8])>,
+    pub(crate) data: Vec<(u64, &'a [u8])>,
 }
 
 impl<'a> Extent<'a> {
     // Reads the reply to a request at `offset` of a file of `size` bytes.
-    pub fn parse(offset: u64, size: u64, mut reply: &'a [u8]) -> Result<Self> {
+    pub(crate) fn parse(offset: u64, size: u64, mut reply: &'a [u8]) -> Result<Self> {
         let invalid = || Error::invalid("invalid transfer reply");
         let mut extent = Self {
             next: offset,

@@ -330,7 +330,7 @@ impl Context {
     // The root of a sealed file, the one numbered `file` of the artifact
     // `artifact`, whose plaintext is `length` bytes. The artifact's key is its
     // own, so no cluster is bound.
-    pub fn file_root(artifact: Uuid, file: u8, length: u64) -> Result<Self> {
+    pub(crate) fn file_root(artifact: Uuid, file: u8, length: u64) -> Result<Self> {
         identity(artifact)?;
         Ok(Self {
             purpose: Purpose::FileRoot,

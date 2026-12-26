@@ -6,7 +6,7 @@ mod staging;
 mod sweep;
 
 pub use capsid_host::{FETCHED, MANIFEST};
-pub use extent::{EXTENT_BYTES, Extent, Part, read_extent, read_extent_from};
+pub use extent::{EXTENT_BYTES, Part, read_extent, read_extent_from};
 pub use files::{
     inspect_artifact, inspect_sealed, modified, open_file, read_manifest, set_modified,
 };

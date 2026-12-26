@@ -2,14 +2,8 @@ use capsid_core::units::bytes_usize;
 
 use super::{
     COPY_RECTANGLE, CURSOR, DESKTOP_NAME, DESKTOP_SIZE, EXTENDED_DESKTOP_SIZE, FENCE,
-    LAST_RECTANGLE, RAW, ZRLE,
+    LAST_RECTANGLE, RAW, SILENT_VERSION, VERSION_BYTES, ZRLE, cut_text_bytes,
 };
-
-const VERSION_BYTES: usize = 12;
-
-// The last version in which a server that asks for no password doesn't say
-// that the client is welcome.
-const SILENT_VERSION: &[u8] = b"RFB 003.007\n";
 
 const RECTANGLE_BYTES: usize = 12;
 
@@ -158,10 +152,8 @@ fn message(held: &[u8]) -> Message {
             Some(6 + 6 * usize::from(u16::from_be_bytes([*high, *low])))
         }
         [BELL | END_OF_CONTINUOUS_UPDATES, ..] => Some(1),
-        // An extended one has a negative length.
         [CUT_TEXT, _, _, _, a, b, c, d, ..] => {
-            let length = i32::from_be_bytes([*a, *b, *c, *d]).unsigned_abs();
-            return Message::Dropped(8 + bytes_usize(u64::from(length)));
+            return Message::Dropped(cut_text_bytes([*a, *b, *c, *d]));
         }
         [FENCE, _, _, _, _, _, _, _, length, ..] => Some(9 + usize::from(*length)),
         [] | [UPDATE | COLOR_MAP | CUT_TEXT | FENCE, ..] => None,

@@ -5,7 +5,15 @@
 mod asked;
 mod shown;
 
+use capsid_core::units::bytes_usize;
+
 pub(crate) use self::{asked::Asked, shown::Shown};
+
+const VERSION_BYTES: usize = 12;
+
+// The last version in which a server that asks for no password doesn't say
+// that the client is welcome.
+const SILENT_VERSION: &[u8] = b"RFB 003.007\n";
 
 const FENCE: u8 = 248;
 
@@ -47,6 +55,13 @@ fn is_followed(encoding: i32) -> bool {
             | -32..=-23
             | -256..=-247
     )
+}
+
+// The length of the message with a clipboard of `length`, which is negative for
+// an extended one.
+fn cut_text_bytes(length: [u8; 4]) -> usize {
+    let text = i32::from_be_bytes(length).unsigned_abs();
+    8 + bytes_usize(u64::from(text))
 }
 
 #[cfg(test)]

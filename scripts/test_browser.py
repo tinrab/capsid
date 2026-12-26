@@ -6,9 +6,9 @@ there; whoever has a link to a browser watches its screen, uses it, or speaks to
 its DevTools; copies of the browser and a later one with the same profile are
 signed in too; a policy keeps a browser on one host, or behind a proxy, and
 another opens only an app on its private network; and a secret goes only into
-pages of its host. A recording shows what was on the
-screen. An agent drives a browser over MCP, by code and by its screen, once
-whoever connected it gave it a network.
+pages of its host. A recording shows what was on the screen. An agent drives a
+browser over MCP, by code and by its screen, once whoever connected it gave it a
+network.
 """
 
 import http.client
@@ -257,9 +257,9 @@ class DevTools:
         return json.loads(self.socket.receive())["result"]
 
 
-def address(link):
+def address(url):
     """What a client asks the edge for to use a link."""
-    return "{0.path}?{0.query}".format(urllib.parse.urlsplit(link.url))
+    return "{0.path}?{0.query}".format(urllib.parse.urlsplit(url))
 
 
 def links(report, session, edge, api, browser, other):
@@ -273,7 +273,7 @@ def links(report, session, edge, api, browser, other):
     cli = capsid.Cli(binary=str(session.capsid), credentials=credentials)
     made = capsid.Sandbox(cli, browser.name)
     view, control, devtools = (
-        address(made.link(kind)) for kind in ("view", "control", "devtools")
+        address(made.link(kind).url) for kind in ("view", "control", "devtools")
     )
     browser.run(
         "await page.evaluate(() => {"
@@ -310,12 +310,12 @@ def links(report, session, edge, api, browser, other):
         screen.socket.close()
 
     lent = made.link("view")
-    watched = Screen(edge, address(lent))
+    watched = Screen(edge, address(lent.url))
     lent.remove()
     ending(watched.socket)
     report.check(
         "a link that its maker ends also ends its connections",
-        refusal(Screen, edge, address(lent)) == 403,
+        refusal(Screen, edge, address(lent.url)) == 403,
     )
 
     client = DevTools(edge, devtools)
@@ -480,9 +480,7 @@ def asked(report, session, edge, mcp):
 
     unanswered = ask(1000)
     link = session.json("link", "create", "helper", "--control")
-    screen = Screen(
-        edge, "{0.path}?{0.query}".format(urllib.parse.urlsplit(link["url"]))
-    )
+    screen = Screen(edge, address(link["url"]))
     shot = report.directory / "question.png"
     with ThreadPoolExecutor() as pool:
         answer = pool.submit(ask, 60_000)

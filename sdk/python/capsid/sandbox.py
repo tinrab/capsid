@@ -400,13 +400,14 @@ class Sandbox:
         resumes from there. `page_cache` (`"auto"`, `"drop"`, or `"keep"`) says
         what its checkpoints do with the files that the guest has cached, and
         with `track_changes` a checkpoint that it runs on from pauses it for less
-        time. With `screen`, its image has a VNC server on port
-        5900, which a route with screens shows. It runs on a worker that has
-        every label of `labels`, or on `node`. `gpu` takes kinds and a number, as
-        in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
-        `datasets` maps directories to datasets, and `volumes` maps directories to the project's volumes by name. On the private
-        `network`, it provides the `provide` services and calls the `allow`
-        ones, each as `SERVICE:PORT`.
+        time. With `screen`, its image has a VNC server on port 5900, which a
+        route with screens shows. It runs on a worker that has every label of
+        `labels`, or on `node`. `gpu` takes kinds and a number, as in
+        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        `datasets` maps directories to datasets, and `volumes` maps directories
+        to the project's volumes by name. On the private `network`, it provides
+        the `provide` services and calls the `allow` ones, each as
+        `SERVICE:PORT`.
         """
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
@@ -549,14 +550,15 @@ class Sandbox:
         *,
         ttl: float = 3600,
         embed: Iterable[str] = (),
-    ) -> "Link":
+    ) -> Link:
         """A `Link`, whose `url` opens the sandbox's screen to whoever has it.
 
-        It works for `ttl` seconds, up to 12 hours, or until its `remove()`. The holder of a `view` link
-        only watches, and that of a `control` link uses the mouse and the
-        keyboard too. A `devtools` link is the address of a browser for
-        Playwright's `connect_over_cdp`. Pages of the origins in `embed` may show
-        the screen in a frame. The project needs a route to its screens.
+        It works for `ttl` seconds, up to 12 hours, or until its `remove()`. The
+        holder of a `view` link only watches, and that of a `control` link uses
+        the mouse and the keyboard too. A `devtools` link is the address of a
+        browser for Playwright's `connect_over_cdp`. Pages of the origins in
+        `embed` may show the screen in a frame. The project needs a route to its
+        screens.
         """
         path = f"/instances/{_segment(self.name)}/links"
         body = {"kind": kind, "ttl_ms": _milliseconds(ttl), "embed": list(embed)}
