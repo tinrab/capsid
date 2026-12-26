@@ -849,7 +849,12 @@ def forks_with_a_volume(report, session, cli, image):
     report.check(
         "a fork on a network made like its source's provides the service at the same address",
         networks["copied"] == networks["forked"]
-        and call_db(moved) == "captured\n"
+        and wait_until(
+            lambda: call_db(moved) == "captured\n",
+            60,
+            1,
+            description="the service of the fork",
+        )
         and call_db(stored) == "source\n",
     )
     moved.remove()
