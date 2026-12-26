@@ -312,7 +312,7 @@ Only Firecracker sandboxes have [checkpoints](/docs/concepts/checkpoints).
 | `restore()`   | Returns the sandbox that the checkpoint was taken from to it, and runs it from there                                          |
 | `export()`    | Copies the checkpoint to the controllers, so it outlives its worker                                                           |
 | `inspect()`   | Returns the checkpoint's record                                                                                               |
-| `remove()`    | Removes the checkpoint. Sandboxes that started from it keep running                                                           |
+| `remove()`    | Removes the checkpoint, and returns once it's gone. Sandboxes that started from it keep running                               |
 
 ## Functions
 

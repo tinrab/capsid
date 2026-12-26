@@ -198,7 +198,82 @@ capsid result INSTANCE | jq
 
 For another task, change `name` and the arguments in `agent.toml`, and deploy it again.
 Without the second argument, the answer is text.
-To run many tasks, a few at a time, put them in a [job group](/docs/guides/run-a-batch-of-jobs).
+
+## Give it many tasks
+
+A [job group](/docs/guides/run-a-batch-of-jobs) runs many tasks, a few at a time.
+Each task is a job with a manifest of its own, so write a template.
+This one looks up a country, with `COUNTRY` in place of its name:
+
+```toml title="country.toml"
+name = "country-COUNTRY"
+kind = "job"
+image = "browser-agent"
+entrypoint = "/opt/agent/bin/python"
+argv = [
+    "/opt/agent.py",
+    "Find the capital and the currency of COUNTRY on https://en.wikipedia.org.",
+    """
+    {
+      "type": "object",
+      "properties": {
+        "capital": { "type": "string" },
+        "currency": { "type": "string" }
+      },
+      "required": ["capital", "currency"]
+    }
+    """,
+]
+user = "browser"
+environment = { HOME = "/home/browser", ANONYMIZED_TELEMETRY = "false", BROWSER_USE_UPDATE_CHECK = "false" }
+egress = { restricted = { id = "POLICY_ID", revision = 1 } }
+screen = true
+
+[[sidecars]]
+name = "browser"
+argv = ["sh", "/opt/browser/start"]
+user = "root"
+readiness = { kind = "file", path = "/run/browser/driver.sock" }
+
+[resources]
+vcpus = 2
+memory_mib = 3072
+writable_mib = 4096
+
+[job]
+timeout_ms = 1800000
+```
+
+`capsid job-group submit` has no `--egress-policy`, so the manifest names the policy by its ID.
+Fill in both, and submit a job for each country:
+
+```sh
+capsid job-group create countries --concurrency 2
+policy=$(capsid egress inspect browser-agent --json | jq -r .reference.id)
+for country in france japan kenya; do
+  sed "s/COUNTRY/$country/; s/POLICY_ID/$policy/" country.toml > "country-$country.toml"
+  capsid job-group submit countries "country-$country.toml"
+done
+capsid job-group wait countries --timeout 1h
+```
+
+Two agents work at a time, with 3 GiB of memory each.
+`wait` exits with 1 if one of the tasks failed.
+
+Then put the answers into one file, with the name of the job in each line:
+
+```sh
+capsid job-group inspect countries --json | jq -r '.members[] | "\(.name) \(.instance)"' |
+  while read -r name instance; do
+    capsid result "$instance" | jq -c --arg name "$name" '{ name: $name } + .'
+  done > countries.jsonl
+```
+
+A line has the fields of your schema after the name:
+
+```json
+{ "name": "country-france", "capital": "Paris", "currency": "euro" }
+```
 
 ## Watch it
 
@@ -220,6 +295,7 @@ The browser then uses the proxy, and the requests to the model don't.
 
 ```sh
 capsid workload rm front-page
+capsid job-group rm countries
 for name in browser-agent browser-agent-model; do
   capsid egress rm "$(capsid egress inspect $name --json | jq -r '.reference | "\(.id):\(.revision)"')"
 done
@@ -232,5 +308,6 @@ The image `browser-agent` stays until `capsid image prune --all`, which removes 
 ## Next
 
 - [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): one browser that stays, for an agent outside
+- [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): an agent of your own, which your users watch
 - [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, and passwords that the agent can't read
 - [Egress policy](/docs/reference/egress): every field and limit

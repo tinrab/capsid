@@ -1,0 +1,257 @@
+---
+title: Test a web app in a browser
+description: Sign in once, start every Playwright test in its own copy of the browser and the app, and open the browser of a test that failed.
+---
+
+In this guide, you run Playwright tests against a web app, and each test gets its own copy of the app and of a browser that is signed in.
+The tests run at the same time and can't see each other's data.
+The browser of a failed test stays, so you can look at it and use it.
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- 8 GiB of free memory on the host.
+- Node 24 or newer.
+- A checkout of the repository in `./capsid`, with [the TypeScript SDK built](/docs/guides/run-untrusted-code#run-it-from-typescript).
+
+```sh
+npm init -y && npm pkg set type=module
+npm install -D @playwright/test ./capsid/sdk/typescript/sdk
+```
+
+The tests drive the browsers in the sandboxes, so you don't need `npx playwright install`.
+
+## Get an app to test
+
+This one keeps a to-do list in memory, behind a sign-in:
+
+```js title="server.mjs"
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
+
+const items = [];
+
+createServer(async (request, response) => {
+  const signedIn = request.headers.cookie?.includes('user=ana');
+  if (request.method === 'POST') {
+    const form = new URLSearchParams(await text(request));
+    if (request.url === '/sign-in' && form.get('password') === 'test') {
+      response.setHeader('set-cookie', 'user=ana; Max-Age=86400');
+    } else if (signedIn && form.get('item')) {
+      items.push(form.get('item'));
+    }
+    response.writeHead(303, { location: '/' }).end();
+    return;
+  }
+  response.setHeader('content-type', 'text/html');
+  response.end(
+    signedIn
+      ? `<h1>To do</h1>
+        <ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>
+        <form method="post"><input name="item" aria-label="Item"><button>Add</button></form>`
+      : `<form method="post" action="/sign-in">
+          <input name="password" type="password" aria-label="Password"><button>Sign in</button>
+        </form>`,
+  );
+}).listen(3000);
+```
+
+## Start it once
+
+The setup runs before the first test.
+It starts the app inside the browser's sandbox, signs in, and saves the sandbox as a [checkpoint](/docs/concepts/checkpoints):
+
+```ts title="setup.ts"
+import { readFile } from 'node:fs/promises';
+import { Client } from '@capsidjs/sdk';
+
+// Runs once, before the first test. What it returns runs after the last one.
+export default async function setup() {
+  const client = await Client.connect();
+  const browser = await client.startBrowser(undefined, { name: 'todo-setup', egress: 'none' });
+  await browser.exec(['mkdir', '-p', '/srv/todo']);
+  await browser.fs.write('/srv/todo/server.mjs', await readFile('server.mjs'));
+  await browser.spawn(['node', '/srv/todo/server.mjs']);
+  await browser.run(`
+    await page.goto('http://localhost:3000');
+    await page.getByLabel('Password').fill('test');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await page.getByRole('heading', { name: 'To do' }).waitFor();
+  `);
+  const start = await browser.checkpoint({ keepRunning: false });
+  process.env.TODO_START = start.id;
+
+  return async () => {
+    await start.remove();
+    await browser.remove();
+    client.close();
+  };
+}
+```
+
+The checkpoint has the memory of both programs: the app with its data, and the browser with its cookies and the open page.
+With `egress: 'none'`, neither can reach the internet.
+
+## Give each test a copy
+
+This replaces the `page` of Playwright's tests with the page of a copy:
+
+```ts title="browser.ts"
+import { chromium, test as base } from '@playwright/test';
+import { Client } from '@capsidjs/sdk';
+
+export { expect } from '@playwright/test';
+
+export const test = base.extend<object, { client: Client }>({
+  client: [
+    async ({}, use) => {
+      const client = await Client.connect();
+      await use(client);
+      client.close();
+    },
+    { scope: 'worker' },
+  ],
+  // The page of a copy that only this test uses.
+  page: async ({ client }, use, info) => {
+    const name = `todo-${info.testId.slice(-12)}-${info.retry}`;
+    await client.checkpoint(process.env.TODO_START!).fork([name]);
+    const copy = client.browser(name);
+    const browser = await chromium.connectOverCDP(await copy.cdpUrl());
+    const [page] = browser.contexts()[0].pages();
+    await use(page);
+
+    await browser.close();
+    if (info.status === info.expectedStatus) {
+      await copy.remove();
+    } else {
+      await copy.disconnect();
+      console.log(`kept the browser of "${info.title}": capsid screen ${name}`);
+    }
+  },
+});
+```
+
+`fork` starts a sandbox from the checkpoint, and `cdpUrl` gives its browser an address on your machine.
+A copy is removed after its test, unless the test failed.
+
+## Write the tests
+
+They are ordinary Playwright tests, except that they import `test` from `browser.ts`:
+
+```ts title="todo.spec.ts"
+import { expect, test } from './browser.ts';
+
+test('starts empty', async ({ page }) => {
+  await expect(page.getByRole('listitem')).toHaveCount(0);
+});
+
+test('adds an item', async ({ page }) => {
+  await page.getByLabel('Item').fill('Buy milk');
+  await page.getByRole('button', { name: 'Add' }).click();
+  await expect(page.getByRole('listitem')).toHaveText(['Buy milk']);
+});
+
+test('keeps an item after a reload', async ({ page }) => {
+  await page.getByLabel('Item').fill('Water the plants');
+  await page.getByRole('button', { name: 'Add' }).click();
+  await page.reload();
+  await expect(page.getByRole('listitem')).toHaveText(['Water the plants']);
+});
+
+test('removes an item', async ({ page }) => {
+  await page.getByLabel('Item').fill('Pay rent');
+  await page.getByRole('button', { name: 'Add' }).click();
+  await page.getByRole('listitem').getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByRole('listitem')).toHaveCount(0);
+});
+```
+
+```ts title="playwright.config.ts"
+import { defineConfig } from '@playwright/test';
+
+export default defineConfig({
+  globalSetup: './setup.ts',
+  workers: 3,
+  timeout: 20_000,
+  fullyParallel: true,
+});
+```
+
+`workers` is how many tests run at once.
+Each one needs 2 GiB of the host's memory.
+
+## Run them
+
+```sh
+npx playwright test
+```
+
+```txt
+  ✓  2 todo.spec.ts:13:1 › keeps an item after a reload (2.9s)
+  ✓  1 todo.spec.ts:3:1 › starts empty (2.9s)
+  ✓  3 todo.spec.ts:7:1 › adds an item (3.3s)
+kept the browser of "removes an item": capsid screen todo-a355aac3c97e-0
+  ✘  4 todo.spec.ts:20:1 › removes an item (20.0s)
+```
+
+Every test starts with an empty list and signed in, whatever the others did.
+The time of a test includes the start of its copy.
+
+The last one fails, because the app has no button to remove an item.
+
+## Look at the test that failed
+
+```sh
+capsid screen todo-a355aac3c97e-0
+```
+
+This opens the browser as the test left it: signed in, with "Pay rent" in the list.
+Your mouse and keyboard work there, and so do the developer tools in Chromium's menu.
+The app still runs next to it, so `capsid exec` can read its files and processes.
+
+When you're done, remove it:
+
+```sh
+capsid stop todo-a355aac3c97e-0 && capsid rm todo-a355aac3c97e-0
+```
+
+## Test your own app
+
+If your app is one program with its files, copy it into the sandbox as `setup.ts` does.
+If it needs packages or a database, install them into a sandbox of the image `browser` once, [save that as an image](/docs/guides/run-a-browser-agent-as-a-job#make-the-image), and pass its name as `image` to `startBrowser`.
+The setup then has to start your programs, fill in test data, and sign in.
+
+An app that runs in other sandboxes can be on a [private network](/docs/guides/connect-services).
+Let the browser call it there, here a service `todo` on the network `staging`:
+
+```ts
+const browser = await client.startBrowser('http://todo:3000', {
+  egress: 'none',
+  spec: { private_network: { network: 'staging', allow: ['todo:3000'] } },
+});
+```
+
+Copies of this browser all call the same app, so its data is shared between the tests.
+
+## Run them in CI
+
+The machine that runs the tests needs Node and an account on your cluster.
+Create a [token](/docs/concepts/access) in a project for tests, and name its credentials file in `CAPSID_CREDENTIALS`.
+
+Names are unique in a project.
+If two runs can overlap, give each its own project, or `todo-setup` and the copies of the second run collide with the first.
+A run that is killed leaves its browsers behind, which `capsid ps` lists.
+
+## Clean up
+
+```sh
+rm -r server.mjs setup.ts browser.ts todo.spec.ts playwright.config.ts test-results
+```
+
+The tests removed their sandboxes and the checkpoint themselves.
+
+## Next
+
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): the same for programs without a browser.
+- [Branch a database](/docs/guides/branch-a-database): a copy of a larger database for each test.
+- [TypeScript SDK](/docs/reference/typescript-sdk#browsers): every option of `startBrowser`.

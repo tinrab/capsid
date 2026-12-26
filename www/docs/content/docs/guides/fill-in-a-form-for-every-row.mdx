@@ -1,0 +1,215 @@
+---
+title: Fill in a form for every row
+description: Type the rows of a CSV file into a website, several at a time, from copies of one signed-in browser, and finish the rows that failed by hand.
+---
+
+In this guide, you place an order in a web shop for each row of a CSV file.
+You sign in once, and each row gets a copy of the signed-in browser, so several run at the same time and no cart has two orders in it.
+A row that fails keeps its browser open at the step where it failed.
+
+The same program works for invoices, registrations, or any other site that has a form and no API.
+Check that the site's terms allow it.
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- 8 GiB of free memory on the host.
+- [The Python SDK](/docs/guides/deploy-python-functions#install-the-sdk), on a machine whose `capsid` command reaches the daemon.
+
+## Get the rows
+
+The shop is [Sauce Demo](https://www.saucedemo.com), a public site for practicing with test tools.
+It sells no hoverboard, so one row fails:
+
+```txt title="orders.csv"
+number,product,first_name,last_name,postal_code
+1001,Sauce Labs Backpack,Ana,Horvat,10000
+1002,Sauce Labs Bike Light,Ben,Fischer,10115
+1003,Sauce Labs Onesie,Chloe,Martin,75011
+1004,Sauce Labs Hoverboard,Dan,Novak,11000
+1005,Sauce Labs Bolt T-Shirt,Eva,Rossi,20121
+1006,Sauce Labs Fleece Jacket,Finn,Olsen,0150
+```
+
+## Find the steps in the page
+
+Start a browser, and try the steps on it one by one:
+
+```sh
+capsid browser start form https://www.saucedemo.com
+capsid browser run form --code 'return page.locator("body").ariaSnapshot()'
+```
+
+The answer names the fields and the buttons as `getByRole` and `getByPlaceholder` find them.
+`capsid screen form` shows you the same page.
+Remove the browser when you know all the steps:
+
+```sh
+capsid stop form && capsid rm form
+```
+
+## Write the program
+
+```python title="orders.py"
+import csv
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import capsid
+
+# Each browser takes up to 2 GiB of the host's memory.
+BROWSERS = 3
+RESULTS = Path("results.jsonl")
+WRITING = threading.Lock()
+
+SIGN_IN = """
+await page.getByPlaceholder("Username").fill("standard_user");
+await page.getByPlaceholder("Password").fill("secret_sauce");
+await page.getByRole("button", { name: "Login" }).click();
+await page.waitForURL("**/inventory.html");
+"""
+
+# ORDER is a row of the file, which this gets as an object.
+FILL_IN = """
+const order = ORDER;
+await page.goto("https://www.saucedemo.com/inventory.html");
+await page.locator(".inventory_item", { hasText: order.product })
+  .getByRole("button", { name: "Add to cart" }).click();
+await page.goto("https://www.saucedemo.com/checkout-step-one.html");
+await page.getByPlaceholder("First Name").fill(order.first_name);
+await page.getByPlaceholder("Last Name").fill(order.last_name);
+await page.getByPlaceholder("Zip/Postal Code").fill(order.postal_code);
+await page.getByRole("button", { name: "Continue" }).click();
+const products = await page.locator(".inventory_item_name").allInnerTexts();
+if (products.join() !== order.product) {
+  throw new Error(`the order has ${products}`);
+}
+const total = await page.locator(".summary_total_label").innerText();
+await page.getByRole("button", { name: "Finish" }).click();
+await page.getByText("Thank you for your order!").waitFor();
+return total;
+"""
+
+
+def finished():
+    if not RESULTS.exists():
+        return set()
+    return {json.loads(line)["number"] for line in RESULTS.read_text().splitlines()}
+
+
+def main():
+    done = finished()
+    with open("orders.csv", newline="") as file:
+        orders = [row for row in csv.DictReader(file) if row["number"] not in done]
+
+    browser = capsid.Browser.start("https://www.saucedemo.com")
+    browser.run(SIGN_IN)
+    signed_in = browser.checkpoint()
+
+    def place(order):
+        [copy] = signed_in.fork(names=[f"order-{order['number']}"])
+        try:
+            total = copy.run(FILL_IN.replace("ORDER", json.dumps(order), 1)).value
+        except capsid.BrowserError as error:
+            reason = str(error).splitlines()[0]
+            return f"failed, see `capsid screen {copy.name}`: {reason}"
+        copy.remove()
+        result = {"number": order["number"], "total": total}
+        with WRITING, RESULTS.open("a") as results:
+            results.write(json.dumps(result) + "\n")
+        return total
+
+    with ThreadPoolExecutor(BROWSERS) as pool:
+        for order, answer in zip(orders, pool.map(place, orders), strict=True):
+            print(order["number"], answer, flush=True)
+
+    signed_in.remove()
+    browser.remove()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`signed_in` is a [checkpoint](/docs/concepts/checkpoints) of the browser after the sign-in, and `fork` starts a copy of it for one row.
+The code compares the cart with the row before it clicks **Finish**, and returns the total that the shop shows.
+
+`run` waits up to a minute, and each step up to 10 seconds.
+
+## Run it
+
+Try it with one row in the file first.
+Then run all of them:
+
+```sh
+python3 orders.py
+```
+
+```txt
+1001 Total: $32.39
+1002 Total: $10.79
+1003 Total: $8.63
+1004 failed, see `capsid screen order-1004`: conflict: locator.click: Timeout 10000ms exceeded.
+1005 Total: $17.27
+1006 Total: $53.99
+```
+
+`results.jsonl` has a line for each order that was placed:
+
+```json
+{ "number": "1003", "total": "Total: $8.63" }
+```
+
+## Finish the row that failed
+
+```sh
+capsid screen order-1004
+```
+
+The page shows the list of products, where the program looked for a hoverboard.
+You can place the order yourself on this screen, with what the shop has instead.
+
+If the row was wrong, correct it in the file, remove the browser, and start the program again:
+
+```sh
+capsid stop order-1004 && capsid rm order-1004
+python3 orders.py
+```
+
+It skips the orders that are in `results.jsonl`.
+
+An order is placed before its line is written.
+If the program is killed between the two, the next run places that order twice, so compare the shop's own list of orders with the file after a crash.
+
+## Attach a file
+
+If the form takes a file, copy it into the browser's sandbox before you run the code:
+
+```python
+copy.fs.write("/tmp/invoice.pdf", Path("invoice.pdf").read_bytes())
+copy.run('await page.locator("input[type=file]").setInputFiles("/tmp/invoice.pdf")')
+```
+
+## Sign in to a real site
+
+The password of the practice shop is public, so it's in the program.
+For your own account, [store the password as a secret](/docs/guides/keep-a-browser-signed-in#let-the-agent-type-a-password) and type it with `browser.fill`, or sign in yourself on the browser's screen.
+
+All copies share one session of the site.
+Some sites end a session that is used from several browsers at once; with these, set `BROWSERS` to 1.
+
+## Clean up
+
+```sh
+rm orders.py orders.csv results.jsonl
+```
+
+The program removes its browser, the checkpoint, and the copies whose rows succeeded.
+
+## Next
+
+- [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): when the steps differ from row to row, let a model find them.
+- [Browse through a proxy](/docs/guides/browse-through-a-proxy): use the address that the site knows.
+- [Browsers in the Python SDK](/docs/reference/python-sandboxes#browsers): everything that `Browser` can do.

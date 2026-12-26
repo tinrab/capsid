@@ -139,7 +139,7 @@ capsid browser run reader --code '
 
 ```sh
 capsid stop buyer && capsid rm buyer
-capsid volume rm shopping
+capsid volume rm shopping --yes
 capsid egress rm "$(capsid egress inspect shop --json | jq -r '.reference | "\(.id):\(.revision)"')"
 capsid secret rm shop-password
 rm shop.json
@@ -149,5 +149,6 @@ rm shop.json
 
 - [Browser](/docs/reference/browser): profiles, secrets, and the limits.
 - [Browse through a proxy](/docs/guides/browse-through-a-proxy): visit sites from another address.
+- [Download a report every morning](/docs/guides/download-a-report-every-morning): use a profile on a schedule.
 - [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): how a policy works, and API keys that stay outside.
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): how to change a secret, and who can use it.

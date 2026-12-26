@@ -1,0 +1,74 @@
+---
+title: Browsers
+description: What a browser in a Capsid sandbox is, how agents and people share it, what it keeps, and what hosted browser services have that it doesn't.
+---
+
+A **browser** is a sandbox with Chromium in it, which code drives and people can watch and use.
+Use one when a program or an agent has to work in websites: sign in, click, fill in forms, download files, or test your own app.
+
+```sh
+capsid browser build
+capsid browser start shopper https://example.com
+capsid browser run shopper --code 'return page.title()'
+capsid screen shopper
+```
+
+`build` makes the image once for a project.
+`run` runs [Playwright](https://playwright.dev/docs/api/class-page) code next to the browser, and `screen` opens it in a tab of yours.
+
+## Who drives it
+
+An agent sends code with `capsid browser run`, the SDKs, or the [MCP tools](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser).
+Libraries such as browser-use, Playwright, and Puppeteer connect to its DevTools protocol instead.
+A library can also run in the same sandbox, as in [a job](/docs/guides/run-a-browser-agent-as-a-job).
+
+A person sees the same tabs on the screen, and can use the mouse and the keyboard at any time.
+That's how you sign in for an agent, or solve what it's stuck on.
+A [link](/docs/guides/give-a-sandbox-a-screen#give-someone-a-link) gives the screen to someone without an account, or to a page of [your own app](/docs/guides/put-a-browser-in-your-app).
+
+## What it keeps
+
+A browser is an [instance](/docs/concepts/instances) in a VM, so it does what other instances do:
+
+- It [sleeps](/docs/concepts/instances#sleeping) after 10 idle minutes and gives its memory back. The next command or visitor wakes it, with its tabs and what was typed into them.
+- A [checkpoint](/docs/concepts/checkpoints) saves it as it runs, and each fork continues signed in, on the same page. That's how several work at once from one sign-in.
+- It reaches only what its [egress](/docs/concepts/networking#out) allows. That can be a list of sites, or everything through a proxy of yours.
+
+When you remove a browser, its cookies and files are gone.
+A **profile** keeps the cookies, the storage of sites, and the history in a [volume](/docs/concepts/storage), for browsers that you start later.
+One browser at a time can use a profile.
+
+## Passwords
+
+An agent can type a password that it can't read.
+You store the password as a [secret](/docs/concepts/secrets-and-identity) and name the one host it's for, and Capsid types it into pages of that host only.
+It does the same with one-time codes.
+[Keep a browser signed in](/docs/guides/keep-a-browser-signed-in#what-this-protects-and-what-it-doesnt) says what this doesn't protect against.
+
+## If you know a hosted browser service
+
+| There                          | In Capsid                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| A session                      | A browser. It has no time limit, and sleeps while nobody uses it                                                                |
+| A live view                    | A [link](/docs/reference/route#links) to its screen, to view or to control                                                      |
+| A CDP address                  | `capsid browser connect`, or a link to its DevTools                                                                             |
+| A profile or context           | A [profile](/docs/reference/browser#profiles)                                                                                   |
+| A recording                    | [`--record`](/docs/reference/browser#recordings)                                                                                |
+| Uploads and downloads          | `capsid cp`, `capsid fs`, or a [bucket](/docs/concepts/buckets)                                                                 |
+| A proxy in a country           | Your own proxy, [named in the egress policy](/docs/guides/browse-through-a-proxy)                                               |
+| A task that an agent does      | [A job](/docs/guides/run-a-browser-agent-as-a-job) with browser-use and your key for a model, which returns JSON in your schema |
+| Hiding from bot detection      | Nothing                                                                                                                         |
+| Solving CAPTCHAs automatically | Nothing. A person can solve them on the screen                                                                                  |
+
+Capsid brings no proxies and no agent of its own.
+Its Chromium is Debian's, and it doesn't pretend to be something else, so some sites refuse it.
+
+Each browser takes 2 GiB of memory while it's awake.
+For the text of many pages, [headless browsers](/docs/guides/crawl-with-a-browser-swarm) need less.
+
+## Next
+
+- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): start one, drive it, and copy it.
+- [Test a web app in a browser](/docs/guides/test-a-web-app-in-a-browser), [put a browser in your app](/docs/guides/put-a-browser-in-your-app), or [fill in a form for every row](/docs/guides/fill-in-a-form-for-every-row).
+- [Browser](/docs/reference/browser): the image, the code, and the limits.
+- [How a browser sandbox works](/docs/architecture/browsers): the programs in it.
