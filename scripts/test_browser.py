@@ -4,10 +4,10 @@
 A person opens the screen of a sleeping browser through the edge and signs in
 there; whoever has a link to a browser watches its screen, uses it, or speaks to
 its DevTools; copies of the browser and a later one with the same profile are
-signed in too; a policy keeps a browser on one host, or behind a proxy; and a secret goes
-only into pages of its host. A recording shows what was on the screen. An agent
-drives a browser over MCP, by code and by its screen, once whoever connected it
-gave it a network.
+signed in too; a policy keeps a browser on one host, or behind a proxy; and a
+secret goes only into pages of its host. A recording shows what was on the
+screen. An agent drives a browser over MCP, by code and by its screen, once
+whoever connected it gave it a network.
 """
 
 import http.client
@@ -391,7 +391,9 @@ def proxied(report, session, start):
     for name, password in (("proxy", PROXY_PASSWORD), ("wrong", "wrong")):
         secret = session.json("secret", "put", name, input=password)["reference"]
         put_policy(
-            *(report, session, name),
+            report,
+            session,
+            name,
             permissions="any",
             via={
                 "proxy": {"host": "proxy.capsid.test", "port": PROXY_PORT},

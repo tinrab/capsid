@@ -155,10 +155,10 @@ pub(crate) fn reaches_any_host(connection: &Connection, selection: EgressPolicy)
         EgressPolicy::None => Ok(false),
         EgressPolicy::Public | EgressPolicy::Brokered(_) => Ok(true),
         EgressPolicy::Restricted(reference) => {
-            let definition = resolve_any(connection, reference)?.definition;
-            Ok(
-                matches!(definition, Definition::Policy(policy) if policy.permissions == Permissions::Any),
-            )
+            Ok(match resolve_any(connection, reference)?.definition {
+                Definition::Policy(policy) => policy.permissions == Permissions::Any,
+                Definition::Broker(_) => false,
+            })
         }
     }
 }

@@ -9,7 +9,11 @@ use capsid_model::{
     edge::{Destination, Shown, TableRoute, links::DEVTOOLS_SEGMENT},
 };
 use capsid_screen::{Input, Socket};
-use hyper::{Method, Request, Response, Uri, Version, body::Incoming, header};
+use hyper::{
+    Method, Request, Response, Uri, Version,
+    body::Incoming,
+    header::{self, HeaderValue},
+};
 use tokio::{io, time::Instant};
 
 use crate::{
@@ -195,7 +199,7 @@ async fn debug(
 
     parts
         .headers
-        .insert(header::HOST, header::HeaderValue::from_static("localhost"));
+        .insert(header::HOST, HeaderValue::from_static("localhost"));
 
     let clock = Clock::start(SCREEN_TIMEOUT, None);
     let Admitted { stream, lease } = context

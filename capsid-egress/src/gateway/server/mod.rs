@@ -56,6 +56,7 @@ use crate::{
     gateway::{
         AUTHORITY_TIMEOUT, Authority, Metered, broker,
         request::{self, Handling, MAX_HEADERS, Prepared},
+        tls,
     },
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
@@ -210,13 +211,10 @@ pub async fn serve<A: Authority>(
 
     let deadline = initial.deadline(snapshot.grant.expires_at)?;
     let via = snapshot.policy.via.clone();
+    let uses_tls = !snapshot.brokers.is_empty() || via.as_ref().is_some_and(|via| via.tls);
     let upstreams = Upstreams {
         resolver,
-        tls: if snapshot.brokers.is_empty() && !via.as_ref().is_some_and(|via| via.tls) {
-            None
-        } else {
-            Some(broker::connector()?)
-        },
+        tls: uses_tls.then(tls::connector).transpose()?,
         brokers: snapshot.brokers.clone(),
         proxy: listener.proxy.clone(),
         via,
@@ -571,10 +569,11 @@ impl<A: Authority> Owner<A> {
             Handling::Tunnel => {
                 let upstream = if let Some(via) = &self.upstreams.via {
                     let (proxy, login) = self.dial(id, &target, via, deadline).await?;
-                    match via::tunnel(&self.drivers, proxy, &destination, login).await? {
-                        Some(tunnel) => tunnel,
-                        None => return Ok(self.refused()),
-                    }
+                    let tunnel = via::tunnel(&self.drivers, proxy, &destination, login).await?;
+                    let Some(tunnel) = tunnel else {
+                        return Ok(self.refused());
+                    };
+                    tunnel
                 } else {
                     Box::new(self.dispatch(id, &target, &destination, deadline).await?)
                 };
@@ -583,21 +582,20 @@ impl<A: Authority> Owner<A> {
                 Ok(response(StatusCode::OK, ""))
             }
             Handling::Forward => {
-                let Some(via) = &self.upstreams.via else {
+                let (upstream, uri) = if let Some(via) = &self.upstreams.via {
+                    let (proxy, login) = self.dial(id, &target, via, deadline).await?;
+                    if let Some(login) = login {
+                        headers.insert(header::PROXY_AUTHORIZATION, login);
+                    }
+                    (proxy, request.uri().clone())
+                } else {
                     let upstream = self.dispatch(id, &target, &destination, deadline).await?;
-                    let reply =
-                        exchange(&self.drivers, Box::new(upstream), request, origin, headers)
-                            .await?;
-                    return Ok(self.passed(reply));
+                    (Box::new(upstream) as Attachment, origin)
                 };
-                let (proxy, login) = self.dial(id, &target, via, deadline).await?;
-                if let Some(login) = login {
-                    headers.insert(header::PROXY_AUTHORIZATION, login);
-                }
-
-                let absolute = request.uri().clone();
-                let reply = exchange(&self.drivers, proxy, request, absolute, headers).await?;
-                if reply.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                let reply = exchange(&self.drivers, upstream, request, uri, headers).await?;
+                if self.upstreams.via.is_some()
+                    && reply.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED
+                {
                     return Ok(self.refused());
                 }
                 Ok(self.passed(reply))
@@ -634,7 +632,7 @@ impl<A: Authority> Owner<A> {
             .tls
             .as_ref()
             .ok_or_else(|| Error::internal("upstream TLS unavailable"))?;
-        let stream = broker::connect(connector, &destination.host, upstream).await?;
+        let stream = tls::connect(connector, &destination.host, upstream).await?;
         Ok(Box::new(stream))
     }
 

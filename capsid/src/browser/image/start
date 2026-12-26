@@ -1,13 +1,12 @@
 #!/bin/sh
-# Runs the screen, a window manager, Chromium, and the driver behind `capsid
-# browser run`, all as the user `browser`, and a recorder of the screen as
-# another one, and starts each again when it ends.
+# Runs the screen, a window manager, Chromium, the driver behind `capsid browser
+# run`, and the relay behind `capsid link --devtools` as the user `browser`, and a
+# recorder of the screen as the user `recorder`. Each starts again when it ends.
 # The arguments are the pages that Chromium opens first.
 set -eu
 export DISPLAY=:1 HOME=/home/browser
 
-# 1 GiB.
-RECORDINGS_BYTES=1073741824
+RECORDINGS_BYTES=$((1 << 30))
 
 if [ -n "${TZ-}" ] && [ ! -f "/usr/share/zoneinfo/$TZ" ]; then
   echo "there is no time zone $TZ" >&2
@@ -100,6 +99,7 @@ fi
 stopping=
 restore=
 options=
+extensions=
 if [ -n "${BROWSER_LANGUAGE-}" ]; then
   LANGUAGE=$(echo "$BROWSER_LANGUAGE" | tr - _)
   export LANGUAGE

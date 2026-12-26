@@ -1,14 +1,16 @@
 // Gives the DevTools protocol of Chromium an address that stays the same, for
 // `capsid link --devtools`: Chromium's own has an ID in it that changes with
 // each start, and takes no client that comes through another host.
-import http from 'node:http';
+import { createServer, request as send } from 'node:http';
 
 const CHROMIUM = 'http://127.0.0.1:9222';
+
 const PORT = 9223;
 
 // Capsid ends a connection that carries nothing for 5 minutes, as that of a
 // client that waits.
 const PING_INTERVAL_MS = 60_000;
+
 const PING = Buffer.from([0x89, 0]);
 
 // Follows the WebSocket frames that Chromium sends, for a ping to go between
@@ -43,12 +45,17 @@ class Frames {
 
 function headerLength(header) {
   const code = header.length < 2 ? 0 : header[1] & 0x7f;
-  return code === 127 ? 10 : code === 126 ? 4 : 2;
+  if (code === 127) {
+    return 10;
+  }
+  return code === 126 ? 4 : 2;
 }
 
 function payloadLength(header) {
   const code = header[1] & 0x7f;
-  if (code === 127) return Number(header.readBigUInt64BE(2));
+  if (code === 127) {
+    return Number(header.readBigUInt64BE(2));
+  }
   return code === 126 ? header.readUInt16BE(2) : code;
 }
 
@@ -61,13 +68,15 @@ async function join(request, client, head) {
   const { pathname } = new URL((await version.json()).webSocketDebuggerUrl);
   // Chromium refuses other hosts than its own, and pages.
   const { host, origin, ...headers } = request.headers;
-  const asked = http.request(`${CHROMIUM}${pathname}`, { headers });
+  const asked = send(`${CHROMIUM}${pathname}`, { headers });
   asked.on('error', () => refuse(client));
   asked.on('response', () => refuse(client));
   asked.on('upgrade', ({ rawHeaders }, browser, first) => {
     const frames = new Frames();
     const pinging = setInterval(() => {
-      if (frames.between) client.write(PING);
+      if (frames.between) {
+        client.write(PING);
+      }
     }, PING_INTERVAL_MS);
     for (const [one, other] of [
       [client, browser],
@@ -94,7 +103,7 @@ async function join(request, client, head) {
   asked.end();
 }
 
-const server = http.createServer((_, response) => response.writeHead(426).end());
+const server = createServer((_, response) => response.writeHead(426).end());
 server.on('upgrade', (request, client, head) => {
   client.on('error', () => client.destroy());
   join(request, client, head).catch(() => refuse(client));

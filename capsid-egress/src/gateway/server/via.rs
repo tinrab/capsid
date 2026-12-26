@@ -39,10 +39,9 @@ pub(crate) fn authorization(
     pair.push(b':');
     pair.extend_from_slice(password);
     let encoded = Zeroizing::new(STANDARD.encode(&pair));
-    let mut value = HeaderValue::from_str(&Zeroizing::new(format!("Basic {}", encoded.as_str())))
-        .map_err(|error| {
-        Error::internal("invalid proxy credential header").with_source(error)
-    })?;
+    let basic = Zeroizing::new(format!("Basic {}", encoded.as_str()));
+    let mut value = HeaderValue::from_str(&basic)
+        .map_err(|error| Error::internal("invalid proxy credential header").with_source(error))?;
     value.set_sensitive(true);
     Ok(value)
 }

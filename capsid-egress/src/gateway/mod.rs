@@ -2,6 +2,7 @@ mod broker;
 mod credit;
 mod request;
 mod server;
+mod tls;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 

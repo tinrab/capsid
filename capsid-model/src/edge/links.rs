@@ -10,7 +10,7 @@ use crate::{
     time::UnixMillis,
 };
 
-// What has the link in the query of its URL.
+// The parameter in the query of a URL that holds the link.
 pub const LINK_PARAMETER: &str = "link";
 
 // What follows the sandbox's name in the path of a link to its DevTools.
