@@ -171,7 +171,7 @@ pub(crate) async fn enter<B>(
             StatusCode::FORBIDDEN,
             "This link no longer works",
             "A link works once, and for a minute. Get another one with:",
-            &url,
+            Some(&url),
         ));
     };
     welcome(&entered, origin)
@@ -238,17 +238,23 @@ pub(crate) fn sign_in<B>(
         StatusCode::UNAUTHORIZED,
         "This page is for people of the project",
         "If you are one of them, open it from a terminal:",
-        &format!("{}{path}", origin.url()),
+        Some(&format!("{}{path}", origin.url())),
     )
 }
 
-fn page(status: StatusCode, title: &str, text: &str, url: &str) -> Response<ResponseBody> {
-    // The command goes into a shell, and the page into a browser.
-    let url = url.replace('\'', "%27").replace('\\', "%5C");
-    let url = url
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+// For a browser with a link to a screen that opens nothing.
+pub(crate) fn ended_link() -> Response<ResponseBody> {
+    page(
+        StatusCode::FORBIDDEN,
+        "This link no longer works",
+        "Its time is up, or whoever made it may no longer use the sandbox. Ask them for another one.",
+        None,
+    )
+}
+
+// With the command that opens a page, if one does.
+fn page(status: StatusCode, title: &str, text: &str, url: Option<&str>) -> Response<ResponseBody> {
+    let command = url.map_or_default(command);
     answer(
         status,
         format!(
@@ -259,9 +265,19 @@ fn page(status: StatusCode, title: &str, text: &str, url: &str) -> Response<Resp
              body {{ font: 1rem/1.5 system-ui, sans-serif; max-width: 40rem; margin: 15vh auto; padding: 0 1rem }} \
              h1 {{ font-size: 1.25rem }} \
              pre {{ white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid; padding: .75rem }}</style>\n\
-             <h1>{title}</h1>\n<p>{text}</p>\n<pre>capsid open '{url}'</pre>\n</html>\n"
+             <h1>{title}</h1>\n<p>{text}</p>\n{command}</html>\n"
         ),
     )
+}
+
+fn command(url: &str) -> String {
+    // It goes into a shell, and the page into a browser.
+    let url = url.replace('\'', "%27").replace('\\', "%5C");
+    let url = url
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!("<pre>capsid open '{url}'</pre>\n")
 }
 
 fn answer(status: StatusCode, html: String) -> Response<ResponseBody> {

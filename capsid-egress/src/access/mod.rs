@@ -1,14 +1,19 @@
+mod permission;
+mod via;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, named_enum, range, string_newtype, units::HOUR_MS};
+use capsid_core::{Failure, range, string_newtype, units::HOUR_MS};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use hyper::{Uri, header::HeaderValue};
+pub use permission::{DestinationPattern, HostPattern, Operation, Permission, Permissions};
 use serde::{Deserialize, Serialize};
+pub use via::{Login, Via};
 
 use crate::error::{Error, Result};
 
@@ -196,22 +201,6 @@ pub struct Entry {
     pub definition: Definition,
 }
 
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-    pub enum Operation {
-        Http = "http",
-        Connect = "connect",
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Permission {
-    pub destination: Destination,
-
-    pub operation: Operation,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -240,7 +229,10 @@ impl Limits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub permissions: Vec<Permission>,
+    pub permissions: Permissions,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub brokers: BTreeMap<String, PolicyReference>,
@@ -265,22 +257,30 @@ impl Policy {
             }
         }
 
-        if self.permissions.len() > MAX_PERMISSIONS {
-            return Err(Error::invalid("too many restricted destinations"));
+        if let Permissions::Only(permissions) = &self.permissions {
+            if permissions.len() > MAX_PERMISSIONS {
+                return Err(Error::invalid("too many restricted destinations"));
+            }
+
+            if has_duplicates(permissions) {
+                return Err(Error::invalid(
+                    "duplicate restricted destination permission",
+                ));
+            }
         }
 
-        if has_duplicates(&self.permissions) {
-            return Err(Error::invalid(
-                "duplicate restricted destination permission",
-            ));
+        if let Some(login) = self.login() {
+            login.validate()?;
         }
         Ok(())
     }
 
     pub fn permits(&self, destination: &Destination, operation: Operation) -> bool {
-        self.permissions
-            .iter()
-            .any(|p| p.destination == *destination && p.operation == operation)
+        self.permissions.cover(destination, operation)
+    }
+
+    pub fn login(&self) -> Option<&Login> {
+        self.via.as_ref()?.login.as_ref()
     }
 }
 

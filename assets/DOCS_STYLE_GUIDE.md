@@ -325,7 +325,6 @@ If the leader dies, the other two elect a new one in three to four seconds.
 - Read the page once as somebody who came from a search and knows nothing that another page explained.
 - Run `just lint`, which checks what a script can:
     - links and anchors;
-    - that every `capsid` command in the pages parses, and that every TOML file does and is valid;
     - that the command reference matches the CLI;
     - that the indexes list the pages of the sidebar;
     - descriptions, code fences, section names, and the phrases that this guide replaces.

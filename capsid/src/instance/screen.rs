@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    future, iter,
     net::{Ipv4Addr, SocketAddrV4},
     path::PathBuf,
     process::ExitCode,
@@ -11,7 +12,7 @@ use capsid_core::{Category, ErrorReport as _};
 use capsid_error::{Error, Result};
 use capsid_host::net::body;
 use capsid_model::{InstanceId, SCREEN_PORT, Selector};
-use capsid_screen::{Screen, Socket};
+use capsid_screen::{Input, Screen, Socket};
 use clap::Args;
 use hyper::{
     Request, Response, StatusCode,
@@ -150,7 +151,10 @@ impl Page<'_> {
         }
 
         if !capsid_screen::asks_for_socket(&request) {
-            return Ok((capsid_screen::page(&self.name)?, None));
+            return Ok((
+                capsid_screen::page(&self.name, Input::Allowed, iter::empty())?,
+                None,
+            ));
         }
 
         if !has(header::ORIGIN, &format!("http://{}", self.authority)) {
@@ -163,7 +167,12 @@ impl Page<'_> {
 
     async fn show(&self, socket: Socket) -> Result<()> {
         match self.client.attach_tcp(self.instance, SCREEN_PORT).await {
-            Ok(screen) => Ok(capsid_screen::bridge(socket, screen).await?),
+            Ok(screen) => {
+                Ok(
+                    capsid_screen::bridge(socket, screen, Input::Allowed, future::pending())
+                        .await?,
+                )
+            }
             Err(error) => {
                 let reason = error.report().to_string();
                 Ok(capsid_screen::refuse(socket, &reason).await?)

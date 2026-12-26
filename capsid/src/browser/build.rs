@@ -10,11 +10,12 @@ use crate::{build, output::Output};
 
 pub(crate) const NAME: &str = "browser";
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 7] = [
     ("Dockerfile", include_str!("image/Dockerfile")),
     ("client.mjs", include_str!("image/client.mjs")),
     ("driver.mjs", include_str!("image/driver.mjs")),
     ("policy.json", include_str!("image/policy.json")),
+    ("relay.mjs", include_str!("image/relay.mjs")),
     ("start", include_str!("image/start")),
     ("tabs.mjs", include_str!("image/tabs.mjs")),
 ];

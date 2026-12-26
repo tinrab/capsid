@@ -142,20 +142,21 @@ client.close();
 A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 `name` is the name or ID that it was made with, which is the ID for a fork.
 
-| Method                              | Meaning                                                                                                                |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `exec(argv, options)`               | Runs a command, waits for it, and returns an `ExecResult`                                                              |
-| `spawn(argv, options)`              | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                 |
-| `shell(argv, options)`              | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                     |
-| `logs({ offset, wait })`            | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                       |
-| `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                      |
-| `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops |
-| `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                              |
-| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                        |
-| `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                            |
-| `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record              |
-| `stop()`                            | Stops the sandbox, and keeps its files                                                                                 |
-| `remove()`                          | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                |
+| Method                              | Meaning                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`               | Runs a command, waits for it, and returns an `ExecResult`                                                                 |
+| `spawn(argv, options)`              | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                    |
+| `shell(argv, options)`              | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                        |
+| `logs({ offset, wait })`            | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                          |
+| `follow({ offset })`                | Yields the main process's output as text, until the process stops                                                         |
+| `checkpoint({ name, keepRunning })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops    |
+| `fork(names)`                       | Starts a copy of the running sandbox for each name, and returns them once they're running                                 |
+| `link(kind, { ttl, embed })`        | Returns a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'` |
+| `forward(port)`                     | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                           |
+| `inspect()`                         | Returns the sandbox's record, an `Instance`                                                                               |
+| `waitRunning({ timeout })`          | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                 |
+| `stop()`                            | Stops the sandbox, and keeps its files                                                                                    |
+| `remove()`                          | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                   |
 
 `exec`, `spawn`, and `shell` take the command as an array, and these options:
 
@@ -255,6 +256,11 @@ client.close();
 | `profile`                  | none             | A volume that keeps cookies and logins, created if it's missing                                           |
 | `secrets`                  | none             | What `fill` types, by name, such as `{ PASSWORD: { secret: 'shop-password', host: 'shop.example.com' } }` |
 | `egress`                   | `'public'`       | What the browser can reach, as for [`createSandbox`](#sandboxes)                                          |
+| `windowSize`               | 1280 × 800       | The `{ width, height }` of the screen                                                                     |
+| `extensions`               | `[]`             | Up to four unpacked Chromium extensions, as the IDs that `capsid bundle import` gives their directories   |
+| `timezone`                 | UTC              | The time zone of the browser, such as `'Europe/Berlin'`                                                   |
+| `language`                 | `'en-US'`        | The language of the browser, and what it asks sites for                                                   |
+| `record`                   | `false`          | Whether to [record the screen](/docs/reference/browser#recordings)                                        |
 | `sleepAfter`               | 600 (10 minutes) | Idle seconds before the browser sleeps                                                                    |
 | `cpus`                     | 2                | Virtual CPUs                                                                                              |
 | `memoryMib`                | 2,048            | Memory in MiB                                                                                             |

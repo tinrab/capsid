@@ -50,6 +50,7 @@ capsid_core::uuid_id!(
     OidcId,
     SessionId,
     PassId,
+    LinkId,
     SharedAddressId,
     KindId,
     CustomObjectId,

@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use capsid_model::{
-    Name, RouteId,
+    RouteId,
     edge::{Destination, Replicas, Table, TableRoute},
 };
 use tokio::{
@@ -9,7 +9,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::upstream::Upstream;
+use crate::{screens::Screen, upstream::Upstream};
 
 // A slot at a replica may become free through another edge, which this one
 // can't see.
@@ -52,10 +52,16 @@ impl Attempts {
 
     // What takes the requests now: the service or the sandbox that the route
     // leads to, or the one whose screen it is.
-    pub(crate) fn replicas(&mut self, screen: Option<&Name>) -> Option<Replicas> {
+    pub(crate) fn replicas(&mut self, screen: Option<&Screen>) -> Option<Replicas> {
         match (self.destination()?, screen) {
             (Destination::Replicas { replicas, .. }, None) => Some(replicas),
-            (Destination::Screens { mut sandboxes }, Some(name)) => sandboxes.remove(name),
+            (Destination::Screens { mut sandboxes }, Some(screen)) => sandboxes
+                .remove(screen.name())
+                .filter(|shown| screen.is(shown))
+                .map(|shown| Replicas {
+                    port: screen.port(),
+                    ..shown.replicas
+                }),
             _ => None,
         }
     }

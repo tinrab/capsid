@@ -1,21 +1,24 @@
 mod addresses;
+mod links;
+mod opener;
 mod passes;
 
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    iter,
     num::NonZeroU16,
 };
 
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target as Lookup};
 use capsid_model::{
-    ApiKeyId, DesiredState, Instance, InstanceId, Name, NodeId, ProjectId, RequestId, RouteId,
-    SCREEN_PORT, Valid,
+    ApiKeyId, DEVTOOLS_RELAY_PORT, DesiredState, Instance, InstanceId, Name, NodeId, ProjectId,
+    RequestId, RouteId, SCREEN_PORT, Valid,
     cluster::Labels,
     durable::{ClassState, DurableClass},
     edge::{
         self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Replicas,
-        Route, RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
+        Route, RouteSpec, Shown, Table, TableKey, TableRoute, Target, Traffic,
     },
     event::{Detail, Kind as EventKind},
     function::Function,
@@ -46,7 +49,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-pub use self::passes::{OPEN_ROUTE, Opener};
+pub use self::{links::MadeLink, opener::Opener, passes::OPEN_ROUTE};
 
 // Of one project, in a route to its screens.
 const MAX_SCREENS: usize = 256;
@@ -703,6 +706,7 @@ impl ControllerStore {
             keys,
             identity: self.identity_jwks()?,
             withdrawn: self.withdrawn_passes(now)?,
+            withdrawn_links: self.withdrawn_links(now)?,
             certificates: certificates::served(&tx, now)?,
         })
     }
@@ -715,18 +719,23 @@ impl ControllerStore {
         for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             let attached = matches!(route.spec.target, Target::Sandbox { .. } | Target::Screens);
             let max_concurrency = route.spec.limits.max_concurrency;
+            // Links lead to the DevTools of a browser too.
+            let devtools = (route.spec.target == Target::Screens).then_some(DEVTOOLS_RELAY_PORT);
             for replicas in self.destination(&route)?.replicas() {
                 let here = replicas.backends.iter().filter(|known| known.node == node);
-                for backend in here {
+                let open = iter::once(replicas.port).chain(devtools);
+                for (backend, port) in
+                    here.flat_map(|known| open.clone().map(move |port| (*known, port)))
+                {
                     ports
-                        .entry((*backend, replicas.port))
+                        .entry((backend, port))
                         .and_modify(|old| {
                             old.attached |= attached;
                             old.max_concurrency = old.max_concurrency.min(max_concurrency);
                         })
                         .or_insert(Exposed {
-                            backend: *backend,
-                            port: replicas.port,
+                            backend,
+                            port,
                             attached,
                             max_concurrency,
                         });
@@ -854,7 +863,11 @@ impl ControllerStore {
 
                     let replicas = self.sandbox(&instance, SCREEN_PORT)?;
                     if replicas.waits || !replicas.backends.is_empty() {
-                        sandboxes.insert(instance.spec.name, replicas);
+                        let shown = Shown {
+                            instance: instance.id,
+                            replicas,
+                        };
+                        sandboxes.insert(instance.spec.name, shown);
                     }
                 }
                 Ok(Destination::Screens { sandboxes })

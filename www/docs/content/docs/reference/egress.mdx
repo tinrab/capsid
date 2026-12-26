@@ -58,28 +58,78 @@ capsid run --egress-policy pypi docker.io/library/python:3.13-slim -- pip downlo
 
 ## Policy
 
-| Field         | Default  | Range     | Meaning                                                          |
-| ------------- | -------- | --------- | ---------------------------------------------------------------- |
-| `permissions` | required | up to 128 | The destinations that the sandbox may reach                      |
-| `limits`      | required |           | The [limits](#limits) of everything that goes through the policy |
-| `brokers`     | none     | up to 8   | Broker routes, each under the name that the sandbox uses for it  |
+| Field         | Default  | Range                           | Meaning                                                          |
+| ------------- | -------- | ------------------------------- | ---------------------------------------------------------------- |
+| `permissions` | required | `"any"`, or a list of up to 128 | The destinations that the sandbox may reach                      |
+| `limits`      | required |                                 | The [limits](#limits) of everything that goes through the policy |
+| `brokers`     | none     | up to 8                         | Broker routes, each under the name that the sandbox uses for it  |
+| `via`         | none     |                                 | The [proxy](#a-proxy-of-your-own) that all of this goes through  |
 
 Each entry of `permissions` has these fields:
 
 | Field              | Default  | Range             | Meaning                                                      |
 | ------------------ | -------- | ----------------- | ------------------------------------------------------------ |
-| `destination.host` | required | up to 253 bytes   | An exact host name                                           |
+| `destination.host` | required | up to 253 bytes   | A host name, or `*.` and a name for every host below it      |
 | `destination.port` | required | 1 to 65,535       | The port                                                     |
 | `operation`        | required | `connect`, `http` | `connect` for HTTPS and other tunnels, `http` for plain HTTP |
 
 **Rules**
 
 - `permissions` can be empty, for a sandbox that uses only broker routes.
-- A host has at least one dot, and can't be a wildcard or an IP address.
+- `"any"` is every host name at any port, with both operations.
+  A sandbox can use such a policy only if the project's [profile](/docs/reference/profiles#policy) allows `public` egress.
+- A host has at least one dot, and can't be an IP address.
   `pypi.org` doesn't cover `files.pypi.org` or any other name below it.
+  `*.pypi.org` covers them all, and doesn't cover `pypi.org`.
 - A host that leads to a private address can't be reached.
 - An entry of `brokers` has the `id` and `revision` of a broker route: `{ "model": { "id": "ROUTE_ID", "revision": 1 } }`.
 - No permission and no broker route appears twice.
+
+## A proxy of your own
+
+With `via`, everything that `permissions` allows goes through an HTTP proxy that you run or rent:
+
+```json title="abroad.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": "any",
+    "via": {
+      "proxy": { "host": "proxy.example.net", "port": 8080 },
+      "login": {
+        "username": "ana-session-{instance}",
+        "secret": { "id": "SECRET_ID", "revision": 1 }
+      }
+    },
+    "limits": {
+      "concurrent": 64,
+      "requests": 100000,
+      "bytes": 10737418240,
+      "lifetime_ms": 3600000,
+      "idle_ms": 60000
+    }
+  }
+}
+```
+
+| Field            | Default  | Range                    | Meaning                                                                              |
+| ---------------- | -------- | ------------------------ | ------------------------------------------------------------------------------------ |
+| `proxy`          | required | a `host` and a `port`    | The proxy                                                                            |
+| `tls`            | `false`  | `true`, `false`          | Whether the connection to the proxy itself uses TLS                                  |
+| `login.username` | none     | up to 256 characters     | The name to log in with. `{instance}` in it becomes the sandbox's ID, without dashes |
+| `login.secret`   | none     | an `id` and a `revision` | The [secret](/docs/guides/pass-secrets) with the password                            |
+
+**Rules**
+
+- Capsid logs in to the proxy outside the sandbox, so programs in the sandbox can't read the password.
+- The proxy looks up the names of hosts.
+  Capsid doesn't check what addresses they lead to, so a proxy that can reach a private network lets the sandbox reach it too.
+- The proxy itself has to be on the public internet, and SOCKS proxies don't work.
+- Requests to broker routes don't go through the proxy.
+- A sandbox can't use the policy as `brokered:NAME`, since it would then reach the internet without the proxy.
+- A restart keeps the sandbox's ID, and a fork gets one of its own.
+- The username has visible ASCII characters without a colon, and no braces except `{instance}`.
+  The password has 1 to 4,096 visible ASCII characters.
 
 ## Broker route
 
@@ -182,6 +232,7 @@ When Capsid refuses or loses a request, the answer has the header `x-capsid-egre
 | 403    | `policy_denied`                 | The policy or the broker route doesn't allow it, or the sandbox's grant was revoked |
 | 429    | `quota_exceeded`                | One of the limits is used up                                                        |
 | 502    | `upstream_or_authority_failure` | The connection to the host failed                                                   |
+| 502    | `proxy_refused`                 | The policy's proxy refused the login, or didn't open a connection to the host       |
 | 503    | `authority_unavailable`         | No controller could check the request                                               |
 | 504    | `operation_timeout`             | The host or a controller took too long                                              |
 
@@ -201,6 +252,7 @@ capsid egress put pypi --file pypi.json --expect POLICY_ID:1
   Without `--expect`, `put` only creates a new entry.
 - A policy can't become a broker route, or the other way around.
 - To rotate a credential, put the secret, then the broker route with the secret's new revision, and then the policy with the route's new revision.
+  For the password of a proxy, put the secret and then the policy.
 - `capsid egress rm ID:REVISION` removes an entry and takes its current revision.
   It doesn't check whether something uses the entry, and sandboxes that do keep it.
 

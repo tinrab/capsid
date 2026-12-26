@@ -1,4 +1,5 @@
 mod public;
+mod via;
 
 use std::{
     collections::BTreeMap,
@@ -18,18 +19,21 @@ use capsid_core::{
     sync::lock,
     units::{KIB, bytes_usize},
 };
-use capsid_host::net::{
-    self, Acceptor, Activity, ErrorLog, Tracked,
-    body::{Body, full},
+use capsid_host::{
+    net::{
+        self, Acceptor, Activity, ErrorLog, Tracked,
+        body::{Body, full},
+    },
+    secret::Value,
 };
-use capsid_model::RequestId;
+use capsid_model::{InstanceId, RequestId};
 use futures_util::stream;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{
     Method, Request, Response, StatusCode, Uri,
     body::{Body as _, Incoming},
     client::conn::http1::Builder as ClientBuilder,
-    header::{HeaderMap, HeaderValue},
+    header::{self, HeaderMap, HeaderValue},
     server::conn::http1::Builder as ServerBuilder,
     service::service_fn,
     upgrade::{self, OnUpgrade},
@@ -47,11 +51,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    access::{BrokerRoute, Destination},
+    access::{BrokerRoute, Destination, Via},
     error::{Error, Result},
     gateway::{
         AUTHORITY_TIMEOUT, Authority, Metered, broker,
         request::{self, Handling, MAX_HEADERS, Prepared},
+        tls,
     },
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
@@ -83,6 +88,10 @@ struct Upstreams {
     tls: Option<tokio_rustls::TlsConnector>,
 
     proxy: String,
+
+    via: Option<Via>,
+
+    instance: InstanceId,
 }
 
 pub struct Listener {
@@ -117,6 +126,7 @@ named_enum! {
         QuotaExceeded = "quota_exceeded",
         AuthorityUnavailable = "authority_unavailable",
         OperationTimeout = "operation_timeout",
+        ProxyRefused = "proxy_refused",
         UpstreamOrAuthorityFailure = "upstream_or_authority_failure",
     }
 }
@@ -141,8 +151,19 @@ impl Rejection {
             Self::QuotaExceeded => StatusCode::TOO_MANY_REQUESTS,
             Self::AuthorityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::OperationTimeout => StatusCode::GATEWAY_TIMEOUT,
-            Self::UpstreamOrAuthorityFailure => StatusCode::BAD_GATEWAY,
+            Self::ProxyRefused | Self::UpstreamOrAuthorityFailure => StatusCode::BAD_GATEWAY,
         }
+    }
+
+    fn response(self) -> Response<Body> {
+        let mut response = response(
+            self.status(),
+            "gateway request denied or upstream outcome uncertain",
+        );
+        response
+            .headers_mut()
+            .insert(ERROR_HEADER, HeaderValue::from_static(self.as_str()));
+        response
     }
 }
 
@@ -189,15 +210,15 @@ pub async fn serve<A: Authority>(
     }
 
     let deadline = initial.deadline(snapshot.grant.expires_at)?;
+    let via = snapshot.policy.via.clone();
+    let uses_tls = !snapshot.brokers.is_empty() || via.as_ref().is_some_and(|via| via.tls);
     let upstreams = Upstreams {
         resolver,
-        tls: if snapshot.brokers.is_empty() {
-            None
-        } else {
-            Some(broker::connector()?)
-        },
+        tls: uses_tls.then(tls::connector).transpose()?,
         brokers: snapshot.brokers.clone(),
         proxy: listener.proxy.clone(),
+        via,
+        instance: snapshot.grant.scope.instance,
     };
     let mut acceptor = Acceptor::new(listener, "egress gateway");
     let (available, alive) = watch::channel(true);
@@ -418,10 +439,10 @@ struct Bound {
     idle: Duration,
 }
 
-struct Tunnel<A> {
+struct Tunnel {
     upgrade: OnUpgrade,
 
-    upstream: Metered<TcpStream, A>,
+    upstream: Attachment,
 }
 
 struct Owner<A> {
@@ -435,7 +456,7 @@ struct Owner<A> {
 
     drivers: Mutex<JoinSet<Result<()>>>,
 
-    tunnel: Mutex<Option<Tunnel<A>>>,
+    tunnel: Mutex<Option<Tunnel>>,
 
     bound: watch::Sender<Option<Bound>>,
 
@@ -451,15 +472,7 @@ fn response(status: StatusCode, message: &'static str) -> Response<Body> {
 }
 
 fn rejection(error: &Error) -> Response<Body> {
-    let rejection = Rejection::of(error.category());
-    let mut response = response(
-        rejection.status(),
-        "gateway request denied or upstream outcome uncertain",
-    );
-    response
-        .headers_mut()
-        .insert(ERROR_HEADER, HeaderValue::from_static(rejection.as_str()));
-    response
+    Rejection::of(error.category()).response()
 }
 
 // Passes a body on, and notes in `complete` when it has ended.
@@ -554,39 +567,104 @@ impl<A: Authority> Owner<A> {
         let deadline = self.reserve(id, &target).await?;
         match handling {
             Handling::Tunnel => {
-                let upstream = self.dispatch(id, &target, &destination, deadline).await?;
+                let upstream = if let Some(via) = &self.upstreams.via {
+                    let (proxy, login) = self.dial(id, &target, via, deadline).await?;
+                    let tunnel = via::tunnel(&self.drivers, proxy, &destination, login).await?;
+                    let Some(tunnel) = tunnel else {
+                        return Ok(self.refused());
+                    };
+                    tunnel
+                } else {
+                    Box::new(self.dispatch(id, &target, &destination, deadline).await?)
+                };
                 let upgrade = upgrade::on(&mut request);
                 *lock(&self.tunnel) = Some(Tunnel { upgrade, upstream });
                 Ok(response(StatusCode::OK, ""))
             }
             Handling::Forward => {
-                let upstream = self.dispatch(id, &target, &destination, deadline).await?;
-                let reply =
-                    exchange(&self.drivers, Box::new(upstream), request, origin, headers).await?;
+                let (upstream, uri) = if let Some(via) = &self.upstreams.via {
+                    let (proxy, login) = self.dial(id, &target, via, deadline).await?;
+                    if let Some(login) = login {
+                        headers.insert(header::PROXY_AUTHORIZATION, login);
+                    }
+                    (proxy, request.uri().clone())
+                } else {
+                    let upstream = self.dispatch(id, &target, &destination, deadline).await?;
+                    (Box::new(upstream) as Attachment, origin)
+                };
+                let reply = exchange(&self.drivers, upstream, request, uri, headers).await?;
+                if self.upstreams.via.is_some()
+                    && reply.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED
+                {
+                    return Ok(self.refused());
+                }
                 Ok(self.passed(reply))
             }
             Handling::Broker(route) => {
-                // The authority releases it only until the dispatch.
-                let credential = capsid_host::with_deadline(
-                    AUTHORITY_TIMEOUT,
-                    "broker credential authority",
-                    self.authority.credential(id),
-                )
-                .await??;
+                let credential = self.credential(id).await?;
                 let upstream = self.dispatch(id, &target, &destination, deadline).await?;
-                let connector = self
-                    .upstreams
-                    .tls
-                    .as_ref()
-                    .ok_or_else(|| Error::internal("broker TLS unavailable"))?;
-                let upstream = broker::connect(connector, &route, upstream).await?;
+                let upstream = self.secure(&destination, upstream).await?;
                 broker::inject(&mut headers, &route, credential)?;
-                let mut reply =
-                    exchange(&self.drivers, Box::new(upstream), request, origin, headers).await?;
+                let mut reply = exchange(&self.drivers, upstream, request, origin, headers).await?;
                 *reply.headers_mut() = broker::response_headers(reply.headers(), &route);
                 Ok(self.passed(reply))
             }
         }
+    }
+
+    // The authority releases it only until the dispatch.
+    async fn credential(&self, id: RequestId) -> Result<Value> {
+        capsid_host::with_deadline(
+            AUTHORITY_TIMEOUT,
+            "upstream credential authority",
+            self.authority.credential(id),
+        )
+        .await?
+    }
+
+    async fn secure(
+        &self,
+        destination: &Destination,
+        upstream: Metered<TcpStream, A>,
+    ) -> Result<Attachment> {
+        let connector = self
+            .upstreams
+            .tls
+            .as_ref()
+            .ok_or_else(|| Error::internal("upstream TLS unavailable"))?;
+        let stream = tls::connect(connector, &destination.host, upstream).await?;
+        Ok(Box::new(stream))
+    }
+
+    // Connects to the policy's proxy, and returns what to log in there with.
+    async fn dial(
+        &self,
+        id: RequestId,
+        target: &Target,
+        via: &Via,
+        deadline: Instant,
+    ) -> Result<(Attachment, Option<HeaderValue>)> {
+        let login = match &via.login {
+            Some(login) => Some(via::authorization(
+                login,
+                self.upstreams.instance,
+                &self.credential(id).await?,
+            )?),
+            None => None,
+        };
+        let proxy = self.dispatch(id, target, &via.proxy, deadline).await?;
+        let proxy = if via.tls {
+            self.secure(&via.proxy, proxy).await?
+        } else {
+            Box::new(proxy)
+        };
+        Ok((proxy, login))
+    }
+
+    // The policy's proxy answered, and not with what the guest asked for.
+    fn refused(&self) -> Response<Body> {
+        self.complete.store(true, Ordering::Release);
+        Rejection::ProxyRefused.response()
     }
 
     // A reply whose body, once the guest has all of it, completes the

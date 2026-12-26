@@ -213,6 +213,30 @@ capsid screen [OPTIONS] <TARGET>
 
 - `--shot` can't be used with `--print`.
 
+## capsid link
+
+Print a link that opens a sandbox's screen, or its browser's DevTools, to whoever has it, for an hour by default.
+
+```txt
+capsid link [OPTIONS] <--view|--control|--devtools> <TARGET>
+```
+
+| Argument | Default  | Meaning                                    |
+| -------- | -------- | ------------------------------------------ |
+| `TARGET` | required | A sandbox with a screen, such as a browser |
+
+| Option           | Default | Meaning                                                                                                   |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------- |
+| `--view`         | none    | The link shows the screen and nothing more                                                                |
+| `--control`      | none    | The link shows the screen and takes the mouse and keys                                                    |
+| `--devtools`     | none    | The link is the DevTools address of a browser, for Playwright and other programs                          |
+| `--ttl TTL`      | `1h`    | How long the link works, with a unit, up to 12h                                                           |
+| `--embed ORIGIN` | none    | An origin whose pages may show the screen in a frame, such as https://app.example.com; repeat for several |
+
+**Rules**
+
+- One of `--view`, `--control`, or `--devtools` is required.
+
 ## capsid start
 
 Start a stopped instance, or wake a sleeping one.

@@ -72,6 +72,8 @@ capsid browser run reader --code 'return page.locator("body").ariaSnapshot();'
 `--screenshot page.png` also writes a picture of the screen.
 [The reference](/docs/reference/browser#code) lists what else the code can use.
 
+What a page downloads is in `/home/browser/Downloads`, and `capsid cp reader:/home/browser/Downloads .` copies it to your machine.
+
 ## Connect browser-use
 
 Tools that speak the DevTools protocol connect through a port on your machine:
@@ -118,6 +120,22 @@ With `capsid screen reader` in a third terminal, you see what the agent does, an
 
 Playwright connects with `chromium.connectOverCDP(url)`, Puppeteer with `puppeteer.connect({ browserURL: url })`, and Playwright MCP with `--cdp-endpoint`.
 
+To drive the browser from a machine without `capsid`, such as a server of your app, use a link to its DevTools instead of `capsid browser connect`.
+The project needs a [route to its screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens):
+
+```sh
+capsid link reader --devtools --ttl 8h
+```
+
+```txt
+wss://screens.acme.example/reader/devtools?link=…
+```
+
+Pass it to browser-use as `cdp_url`, to Playwright's `connectOverCDP`, to Puppeteer as `browserWSEndpoint`, or to Playwright MCP as `--cdp-endpoint`.
+It wakes the browser if that sleeps, and keeps it awake while the program is connected.
+
+The agent can also run next to the browser, in the same sandbox: see [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job).
+
 ## Sign in for the agent
 
 Open the sign-in page, and then the screen:
@@ -130,6 +148,8 @@ capsid screen reader
 Type your name and password on the screen.
 The agent's code runs in the same browser and is signed in from then on.
 
+For someone else to sign in, send them a link to the screen: `capsid link reader --control`.
+
 An agent can wait for you.
 This command returns when you have left the sign-in page:
 
@@ -140,6 +160,25 @@ capsid browser run reader --timeout 5m --code '
 ```
 
 To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
+
+## Record the screen
+
+To see later what an agent did, start its browser with `--record`:
+
+```sh
+capsid browser start recorded https://news.ycombinator.com --record
+capsid browser run recorded --code 'await page.goto("https://news.ycombinator.com/newest")'
+```
+
+Copy the videos to your machine, at any time or after the browser has stopped:
+
+```sh
+capsid stop recorded
+capsid cp recorded:/var/lib/recordings .
+```
+
+There is one MP4 file for each time that the browser was awake.
+[The reference](/docs/reference/browser#recordings) says how large they get, and what stops them.
 
 ## Copy the browser
 
@@ -165,15 +204,17 @@ Some sites end a session that is used from several browsers at once, or when one
 
 ```sh
 capsid checkpoint rm signed-in
-for browser in reader reader-a reader-b; do
+for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
-capsid image rm browser
-rm agent.py
+rm -r agent.py recordings
 ```
+
+The image `browser` stays until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next
 
 - [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
+- [Browse through a proxy](/docs/guides/browse-through-a-proxy): visit sites from another country or address.
 - [Browser](/docs/reference/browser): the image, what code can use, and the limits.
 - [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.

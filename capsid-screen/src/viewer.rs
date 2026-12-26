@@ -1,10 +1,11 @@
-use std::{future, sync::LazyLock};
+use std::{borrow::Cow, future, sync::LazyLock, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_core::units::{KIB, MIB, bytes_usize};
 use capsid_host::{
     Error, Result,
     net::body::{self, Body},
+    with_deadline,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper::{
@@ -24,6 +25,8 @@ use tokio_tungstenite::{
     },
 };
 
+use crate::viewing::Viewing;
+
 const WEBSOCKET: &str = "websocket";
 
 const WEBSOCKET_VERSION: &str = "13";
@@ -36,37 +39,62 @@ const CHUNK_BYTES: usize = bytes_usize(64 * KIB);
 // What the close frame of a WebSocket holds beside its code.
 const MAX_REASON_BYTES: usize = 123;
 
+// A browser may have stopped reading.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 // The page with noVNC in it, which `viewer/` generates.
 const PAGE: &str = include_str!("viewer.html");
 
 // Where the page takes the name of the sandbox from.
 const UNNAMED: &str = r#"data-name="""#;
 
+// Whether whoever looks at a screen may also use it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    Allowed,
+    Refused,
+}
+
 // The page runs only its own script, and connects only to where it came from.
-static POLICY: LazyLock<Option<HeaderValue>> = LazyLock::new(|| {
+static POLICY: LazyLock<Option<String>> = LazyLock::new(|| {
     let digest = |start: &str, end: &str| {
         let (_, rest) = PAGE.split_once(start)?;
         let (content, _) = rest.split_once(end)?;
         Some(STANDARD.encode(Sha256::digest(content)))
     };
-    HeaderValue::from_str(&format!(
+    Some(format!(
         "default-src 'none'; script-src 'sha256-{}'; style-src 'sha256-{}'; connect-src 'self'; \
-         img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+         img-src data: blob:; base-uri 'none'; form-action 'none'",
         digest(r#"<script type="module">"#, "</script>")?,
         digest("<style>", "</style>")?
     ))
-    .ok()
 });
 
 // The page that shows the screen of `sandbox`; it opens a WebSocket at its own
-// address.
-pub fn page(sandbox: &str) -> Result<Response<Body>> {
+// address. Pages of `embedders`, which are origins, may show it in a frame.
+pub fn page<'a>(
+    sandbox: &str,
+    input: Input,
+    embedders: impl Iterator<Item = &'a str>,
+) -> Result<Response<Body>> {
     let policy = POLICY
-        .clone()
+        .as_deref()
         .ok_or_else(|| Error::internal("the page of the screens has no script or style"))?;
+    let embedders: Vec<_> = embedders.collect();
+    let embedders = if embedders.is_empty() {
+        "'none'".to_owned()
+    } else {
+        embedders.join(" ")
+    };
+    let policy = HeaderValue::from_str(&format!("{policy}; frame-ancestors {embedders}"))
+        .map_err(|error| Error::invalid("invalid origin").with_source(error))?;
+    let view_only = match input {
+        Input::Allowed => "",
+        Input::Refused => " data-view-only",
+    };
     let mut response = Response::new(body::full(PAGE.replacen(
         UNNAMED,
-        &format!(r#"data-name="{}""#, escaped(sandbox)),
+        &format!(r#"data-name="{}"{view_only}"#, escaped(sandbox)),
         1,
     )));
     let headers = response.headers_mut();
@@ -164,13 +192,19 @@ pub async fn refuse(socket: Socket, reason: &str) -> Result<()> {
 }
 
 // Joins a browser with the VNC server at the other end of `screen` until one
-// of them leaves.
-pub async fn bridge<S>(socket: Socket, screen: S) -> Result<()>
+// of them leaves, or `ended` returns.
+pub async fn bridge<S>(
+    socket: Socket,
+    screen: S,
+    input: Input,
+    ended: impl Future<Output = ()>,
+) -> Result<()>
 where
     S: AsyncRead + AsyncWrite,
 {
     let (mut sink, mut source) = socket.open().await?.split();
-    let (mut pictures, mut input) = io::split(screen);
+    let (mut pictures, mut controls) = io::split(screen);
+    let mut viewing = (input == Input::Refused).then(Viewing::default);
     let showing = async {
         let mut chunk = vec![0; CHUNK_BYTES];
         let mut shown = false;
@@ -185,32 +219,49 @@ where
             sink.send(Message::binary(chunk[..read].to_vec())).await?;
         }
 
-        sink.send(closing(if shown {
+        Ok(Some(if shown {
             "The sandbox closed the connection. It may have stopped."
         } else {
             "The sandbox has no screen: no VNC server answers on its port 5900."
         }))
-        .await
     };
     let steering = async {
         while let Some(message) = source.next().await {
             match message? {
                 Message::Binary(bytes) => {
-                    if deliver(&mut input, &bytes).await.is_err() {
+                    let passed = match &mut viewing {
+                        Some(viewing) => viewing.pass(&bytes).map(Cow::Owned),
+                        None => Some(Cow::Borrowed(&*bytes)),
+                    };
+                    let Some(passed) = passed else {
+                        return Ok(Some("This link only shows the screen."));
+                    };
+                    if deliver(&mut controls, &passed).await.is_err() {
                         // The other half says why.
                         future::pending::<()>().await;
                     }
                 }
-                Message::Close(_) => return Ok(()),
+                Message::Close(_) => return Ok(None),
                 _ => {}
             }
         }
-        Ok(())
+        Ok(None)
     };
-    tokio::select! {
+    let reason = tokio::select! {
         shown = showing => shown,
         steered = steering => steered,
+        () = ended => Ok(Some("This link no longer works.")),
     }
+    .map_err(broken)?;
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    with_deadline(
+        CLOSE_TIMEOUT,
+        "closing a screen",
+        sink.send(closing(reason)),
+    )
+    .await?
     .map_err(broken)
 }
 

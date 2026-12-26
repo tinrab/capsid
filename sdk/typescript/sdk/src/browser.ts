@@ -18,6 +18,8 @@ const READY_FILE = '/run/browser/driver.sock';
 
 const PROFILE_DIRECTORY = '/home/browser/profile';
 
+const EXTENSIONS_DIRECTORY = '/opt/browser/extensions';
+
 const PROFILE_MIB = 4096;
 
 const BROWSER_UID = 1000;
@@ -48,6 +50,17 @@ export interface BrowserOptions {
   secrets?: Record<string, BrowserSecret>;
   // `public` by default.
   egress?: RunSpec['egress'];
+  // The size of the screen, which the window fills; 1280 × 800 by default.
+  windowSize?: { width: number; height: number };
+  // Unpacked Chromium extensions, as the IDs that `capsid bundle import` gives
+  // their directories.
+  extensions?: string[];
+  // An IANA time zone, UTC by default.
+  timezone?: string;
+  // What the browser speaks and asks sites for, `en-US` by default.
+  language?: string;
+  // Keeps videos of the screen in the sandbox's `/var/lib/recordings`.
+  record?: boolean;
   // Seconds idle after which it sleeps until its next use, 600 by default.
   sleepAfter?: number;
   cpus?: number;
@@ -117,6 +130,7 @@ export class Browser extends Sandbox {
   ): Promise<Browser> {
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
+    const { windowSize, extensions = [], timezone, language, record } = options;
     if (options.profile !== undefined) {
       await ensureProfile(transport, options.profile);
     }
@@ -142,7 +156,17 @@ export class Browser extends Sandbox {
         BROWSER_SECRETS: JSON.stringify(
           Object.fromEntries(secrets.map(([key, { host }]) => [key, host])),
         ),
+        ...(windowSize && {
+          BROWSER_WINDOW_SIZE: `${windowSize.width}x${windowSize.height}`,
+        }),
+        ...(timezone !== undefined && { TZ: timezone }),
+        ...(language !== undefined && { BROWSER_LANGUAGE: language }),
+        ...(record && { BROWSER_RECORD: '1' }),
       },
+      bundles: extensions.map((bundle, index) => ({
+        bundle,
+        target: `${EXTENSIONS_DIRECTORY}/${index}`,
+      })),
       mounts:
         options.profile === undefined
           ? []

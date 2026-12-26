@@ -2,6 +2,7 @@ mod broker;
 mod credit;
 mod request;
 mod server;
+mod tls;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
@@ -102,7 +103,7 @@ pub trait Authority: Send + Sync + 'static {
     fn credential(&self, _operation: RequestId) -> impl Future<Output = Result<Value>> + Send {
         async {
             Err(Error::unsupported(
-                "broker credential authority unavailable",
+                "upstream credential authority unavailable",
             ))
         }
     }

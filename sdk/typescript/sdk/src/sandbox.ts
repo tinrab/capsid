@@ -11,6 +11,8 @@ import type {
   FsReply,
   GuestResult,
   Instance,
+  Link,
+  LinkKind,
   Operation,
   RestoreReply,
   RunResponse,
@@ -565,6 +567,19 @@ export class Sandbox {
   // program has to listen on the loopback address. Close it when done.
   forward(port: number): Promise<Forward> {
     return Forward.listen(this.transport, this.route(`/tcp/${port}`));
+  }
+
+  // A URL that opens the sandbox's screen to whoever has it for `ttl` seconds,
+  // an hour by default and up to 12. The holder of a `view` link only watches,
+  // that of a `control` link uses the mouse and the keyboard too, and a
+  // `devtools` link is the address of a browser for Playwright's
+  // `connectOverCDP`. Pages of the origins in `embed` may show the screen in a
+  // frame. The project needs a route to its screens.
+  async link(kind: LinkKind, options: { ttl?: number; embed?: string[] } = {}): Promise<string> {
+    const { url } = await this.transport.call<Link>('POST', this.route('/links'), {
+      body: { kind, ttl_ms: milliseconds(options.ttl), embed: options.embed },
+    });
+    return url;
   }
 
   private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {

@@ -1,0 +1,236 @@
+---
+title: Run a browser agent as a job
+description: Run browser-use next to its browser in one sandbox, give it a task, and get back JSON in the shape you ask for, with the model's key kept outside.
+---
+
+In this guide, you give an agent a task, such as finding the best stories on a page.
+The agent drives a browser in its own sandbox until it has the answer, and the answer is JSON with the fields that you asked for.
+The sandbox ends with the task, and never has the key of the model.
+
+The agent here is [browser-use](https://github.com/browser-use/browser-use), a Python library.
+It runs Python code that the model writes, which here stays inside a VM.
+To drive a browser from an agent that runs elsewhere, see [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent).
+
+## Before you start
+
+- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- An API key from Anthropic, in `ANTHROPIC_API_KEY`.
+- 3 GiB of free memory on the host for each task that runs.
+- `git` and `jq` on your machine.
+
+## Get the example
+
+```sh
+git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+cd capsid-source/examples/browser-agent
+```
+
+`agent.py` is the program that runs in the sandbox.
+This part of it does the work:
+
+```python
+async def browse(task, schema):
+    agent = Agent(
+        task,
+        llm=model(),
+        browser=Browser(cdp_url="http://127.0.0.1:9222"),
+        output_model_schema=StructuredDict(schema) if schema else None,
+        judge=False,
+    )
+    history = await agent.run(max_steps=MAX_STEPS)
+```
+
+`http://127.0.0.1:9222` is the browser next to it.
+When the agent is done, `agent.py` posts the answer as the [result](/docs/reference/guest-api#results) of the sandbox.
+
+## Make the image
+
+Start a sandbox from the browser's image, install the agent in it, and save it as an image of its own:
+
+```sh
+capsid run -d --name agent-setup --egress public --memory-mib 1024 --writable-mib 4096 \
+  --entrypoint sleep browser -- infinity
+capsid cp ../../sdk/python agent-setup:/tmp/sdk
+capsid cp agent.py agent-setup:/opt/agent.py
+capsid exec agent-setup -- sh -c '
+  apt-get update && apt-get install -y --no-install-recommends python3-venv
+  python3 -m venv /opt/agent
+  /opt/agent/bin/pip install browser-use==1.0.12 /tmp/sdk
+'
+capsid commit agent-setup browser-agent
+capsid stop agent-setup && capsid rm agent-setup
+```
+
+The versions of browser-use differ a lot, so the example names the one that it was written for.
+
+## Keep the key outside
+
+Store the key as a secret, which prints a reference:
+
+```sh
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put browser-agent-key --json | jq -c .reference
+```
+
+```txt
+{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
+```
+
+A [broker route](/docs/reference/egress#broker-route) adds the key to requests that the sandbox sends to the model.
+Put your secret's ID in place of `SECRET_ID`:
+
+```json title="model.json"
+{
+  "kind": "broker",
+  "spec": {
+    "upstream": { "host": "api.anthropic.com", "port": 443 },
+    "methods": ["POST"],
+    "paths": ["/v1/messages"],
+    "secret": { "id": "SECRET_ID", "revision": 1 },
+    "credential_header": "x-api-key",
+    "credential_prefix": "",
+    "request_headers": ["anthropic-version", "anthropic-beta"],
+    "limits": {
+      "concurrent": 4,
+      "requests": 200,
+      "bytes": 1073741824,
+      "lifetime_ms": 3600000,
+      "idle_ms": 300000
+    }
+  }
+}
+```
+
+`requests` is how often one task may call the model, which limits what it can cost you.
+
+```sh
+capsid egress put browser-agent-model --file model.json --json | jq -c .reference
+```
+
+The policy of the sandbox has that route, and lets the browser open every site.
+Put the ID that the last command printed in place of `ROUTE_ID`:
+
+```json title="policy.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": "any",
+    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } },
+    "limits": {
+      "concurrent": 64,
+      "requests": 100000,
+      "bytes": 10737418240,
+      "lifetime_ms": 3600000,
+      "idle_ms": 300000
+    }
+  }
+}
+```
+
+```sh
+capsid egress put browser-agent --file policy.json
+```
+
+If the task needs only a few sites, [list their hosts](/docs/reference/egress#policy) in place of `"any"`.
+A page can try to give the agent orders of its own, and with a list the agent can send what it read only to these hosts.
+
+## Give it a task
+
+`agent.toml` describes the job.
+Its first argument is the task, and the second one is a JSON Schema with the fields of the answer:
+
+```toml
+argv = [
+    "/opt/agent.py",
+    "Open https://news.ycombinator.com and give the three stories with the most points on the front page.",
+    """
+    {
+      "type": "object",
+      "properties": {
+        "stories": {
+```
+
+The agent runs as the user `browser`, and the browser starts before it as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars):
+
+```toml
+[[sidecars]]
+name = "browser"
+argv = ["sh", "/opt/browser/start"]
+user = "root"
+readiness = { kind = "file", path = "/run/browser/driver.sock" }
+```
+
+Run it:
+
+```sh
+capsid deploy agent.toml --egress-policy browser-agent --timeout 30m
+```
+
+The command returns when the agent is done.
+In its output, find the line that starts with `instance`, and use the ID after it as `INSTANCE`:
+
+```sh
+capsid result INSTANCE | jq
+```
+
+```json
+{
+  "stories": [
+    {
+      "title": "Open-source AI backers are organizing for a Washington fight",
+      "points": 1913,
+      "url": "https://www.semafor.com/article/12/23/2026/open-source-ai-backers-are-organizing-for-a-washington-fight"
+    },
+    {
+      "title": "Freenet 1.0",
+      "points": 962,
+      "url": "https://freenet.org/about/news/freenet-1-0/"
+    },
+    {
+      "title": "The Grug Brained Developer (2022)",
+      "points": 629,
+      "url": "https://grugbrain.dev/"
+    }
+  ]
+}
+```
+
+`capsid logs INSTANCE | grep -v '^\[browser\]'` shows each step of the agent, without what Chromium writes.
+
+For another task, change `name` and the arguments in `agent.toml`, and deploy it again.
+Without the second argument, the answer is text.
+To run many tasks, a few at a time, put them in a [job group](/docs/guides/run-a-batch-of-jobs).
+
+## Watch it
+
+While the agent works, `capsid ps` lists its sandbox.
+With the ID from there, you can look at the browser's screen, and use your mouse if the agent is stuck:
+
+```sh
+capsid screen INSTANCE
+```
+
+For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/give-a-sandbox-a-screen#give-someone-a-link).
+
+## Send the browser through a proxy
+
+Add `via` to `policy.json`, as in [Browse through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy).
+The browser then uses the proxy, and the requests to the model don't.
+
+## Clean up
+
+```sh
+capsid workload rm front-page
+for name in browser-agent browser-agent-model; do
+  capsid egress rm "$(capsid egress inspect $name --json | jq -r '.reference | "\(.id):\(.revision)"')"
+done
+capsid secret rm browser-agent-key
+cd ../../.. && rm -rf capsid-source
+```
+
+The image `browser-agent` stays until `capsid image prune --all`, which removes every image that nothing uses.
+
+## Next
+
+- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): one browser that stays, for an agent outside
+- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, and passwords that the agent can't read
+- [Egress policy](/docs/reference/egress): every field and limit

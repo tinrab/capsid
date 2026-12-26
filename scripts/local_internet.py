@@ -17,6 +17,8 @@ from acceptance_process import stop
 
 DNS = "93.184.216.53"
 WEB = "93.184.216.34"
+# Where the proxy of `browser_site` connects from.
+PROXY = "93.184.216.80"
 PAGES = 6
 # Slow enough that a swarm is still at work when the suite takes a worker away.
 DELAY_SECONDS = 1

@@ -3,7 +3,7 @@ use std::slice;
 use capsid_controller::{Core, testing};
 use capsid_core::testing::Result;
 use capsid_egress::{
-    access::{Definition, Destination, Limits, Operation, Permission, Policy},
+    access::{Definition, Destination, Limits, Operation, Permission, Permissions, Policy},
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::StateRoot;
@@ -50,10 +50,11 @@ impl Fixture {
             "agent",
             None,
             Valid::create(Definition::Policy(Policy {
-                permissions: vec![Permission {
-                    destination: Destination::authority("example.com:443", None)?,
+                permissions: Permissions::Only(vec![Permission {
+                    destination: Destination::authority("example.com:443", None)?.into(),
                     operation: Operation::Connect,
-                }],
+                }]),
+                via: None,
                 brokers: Default::default(),
                 limits: Limits {
                     concurrent: 2,
@@ -282,7 +283,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     else {
         return Err("missing policy".into());
     };
-    replacement.permissions[0].destination = Destination::authority("other.example.com:443", None)?;
+    replacement.permissions = Permissions::Any;
     fixture
         .core
         .store

@@ -16,7 +16,7 @@ use capsid_core::sync::lock;
 use capsid_daemon::internal;
 use capsid_database::StoreError;
 use capsid_egress::{
-    access::{Definition, Destination, Limits, Operation, Permission, Policy},
+    access::{Definition, Destination, Limits, Operation, Permission, Permissions, Policy},
     gateway::{self, Authority, Authorized},
     grants::{self, Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
     resolver::Resolver,
@@ -257,7 +257,8 @@ fn grant_egress(root: PathBuf, limits: Limits) -> io::Result<(ControllerStore, G
     ] {
         permissions.push(Permission {
             destination: Destination::authority(authority, None)
-                .map_err(capsid_egress::Error::into_io)?,
+                .map_err(capsid_egress::Error::into_io)?
+                .into(),
             operation,
         });
     }
@@ -268,7 +269,8 @@ fn grant_egress(root: PathBuf, limits: Limits) -> io::Result<(ControllerStore, G
             "fixture",
             None,
             Valid::create(Definition::Policy(Policy {
-                permissions,
+                permissions: Permissions::Only(permissions),
+                via: None,
                 brokers: Default::default(),
                 limits,
             }))

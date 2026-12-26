@@ -96,17 +96,42 @@ Sandboxes that you start later with `--screen` get an address too.
 [Routes](/docs/reference/route#screens) has the rules.
 
 <Callout type="warn">
-  Whoever sees a screen controls it, and can do in the sandbox what its programs can. Keep screens
-  that only some people may use in a [project](/docs/concepts/projects) of their own.
+  Whoever opens a screen here controls it, and can do in the sandbox what its programs can. Keep
+  screens that only some people may use in a [project](/docs/concepts/projects) of their own.
 </Callout>
+
+## Give someone a link
+
+For someone who can't sign in, such as a customer, make a link to one sandbox:
+
+```sh
+capsid link studio --view
+```
+
+Whoever has the URL watches the screen for an hour, and can't use it.
+`--control` instead of `--view` gives them the mouse and the keyboard, and `--ttl 8h` a longer time.
+
+A page of your own can show the screen, if the link names the page's origin:
+
+```sh
+capsid link studio --view --embed https://app.acme.example
+```
+
+```html
+<iframe src="https://screens.acme.example/studio?link=…" width="1280" height="860"></iframe>
+```
+
+An app makes such a link for each visitor with `sandbox.link('view', { embed: [origin] })` in the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes), or with `box.link("view", embed=[origin])` in the [Python SDK](/docs/reference/python-sandboxes).
+[Routes](/docs/reference/route#links) says when a link ends.
 
 ## Clean up
 
 ```sh
 capsid route rm screens
 capsid stop studio && capsid rm studio
-capsid image rm blender
 ```
+
+The image `blender` stays until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next
 

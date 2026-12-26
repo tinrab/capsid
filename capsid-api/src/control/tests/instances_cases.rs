@@ -1,6 +1,14 @@
-use capsid_model::standby::Standby;
+use std::collections::BTreeSet;
+
+use capsid_core::units::MINUTE_MS;
+use capsid_model::{
+    Valid,
+    edge::links::{CreateLink, LinkKind},
+    standby::Standby,
+};
 
 use super::*;
+use crate::control::edge;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
@@ -126,6 +134,21 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::INSTANCE_WAKE],
         dispatch(instances::Wake { target: target() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::INSTANCE_LINKS],
+        dispatch(
+            edge::CreateLink {
+                caller: world.caller.clone(),
+                target: target(),
+                create: Valid::create(CreateLink {
+                    kind: LinkKind::View,
+                    ttl_ms: MINUTE_MS,
+                    embed: BTreeSet::new(),
+                })?,
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::INSTANCE_ATTEMPTS],

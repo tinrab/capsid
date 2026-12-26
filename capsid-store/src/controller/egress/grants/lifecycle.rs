@@ -4,7 +4,8 @@ use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::Definition,
     grants::{
-        Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, Snapshot, State, Target,
+        Grant, Handle, Issue, MAX_CREDENTIAL_BYTES, OperationState, Outcome, Reservation, Scope,
+        Snapshot, State, Target,
     },
 };
 use capsid_host::secret::{Keyring, Value};
@@ -28,8 +29,6 @@ use crate::{
     receipts::{self, RequestKind},
     scope::Scope as StoreScope,
 };
-
-const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 
 const TERMINATED_SCOPE: &str = "SELECT record FROM egress_terminated WHERE attempt = ?1";
 
@@ -223,29 +222,35 @@ impl ControllerStore {
         let operation = owned_operation(&tx, id, handle)?;
         if operation.state != OperationState::Admitted || operation.expires_at.reached_by(now) {
             return Err(StoreError::conflict(
-                "broker credential requires an active undispatched operation",
+                "a credential requires an active undispatched operation",
             ));
         }
 
         let policy = policy(&tx, &grant)?;
         target_limits(&tx, &policy, &operation.target)?;
-        let Target::Broker { route, .. } = operation.target else {
-            return Err(StoreError::conflict(
-                "proxy operations cannot retrieve broker credentials",
-            ));
+        let secret = match operation.target {
+            Target::Broker { route, .. } => {
+                let reference = policy
+                    .brokers
+                    .get(&route)
+                    .ok_or_else(|| StoreError::denied("broker route denied"))?;
+                let Definition::Broker(route) = resolve_any(&tx, *reference)?.definition else {
+                    return Err(StoreError::corrupt("invalid broker revision"));
+                };
+                route.secret
+            }
+            Target::Proxy { .. } => {
+                policy
+                    .login()
+                    .ok_or_else(|| StoreError::conflict("the policy has no proxy to log in to"))?
+                    .secret
+            }
         };
-        let reference = policy
-            .brokers
-            .get(&route)
-            .ok_or_else(|| StoreError::denied("broker route denied"))?;
-        let Definition::Broker(route) = resolve_any(&tx, *reference)?.definition else {
-            return Err(StoreError::corrupt("invalid broker revision"));
-        };
-        let value = self.resolve_secret(keyring, StoreScope::All, route.secret)?;
-        if value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
-            return Err(StoreError::invalid(
-                "broker credential must contain 1..4096 visible ASCII bytes",
-            ));
+        let value = self.resolve_secret(keyring, StoreScope::All, secret)?;
+        if value.expose().len() > MAX_CREDENTIAL_BYTES || !valid_credential(value.expose()) {
+            return Err(StoreError::invalid(format!(
+                "a credential has 1 to {MAX_CREDENTIAL_BYTES} visible ASCII characters"
+            )));
         }
         Ok(value)
     }

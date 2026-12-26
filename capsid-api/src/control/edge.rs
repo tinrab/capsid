@@ -6,13 +6,13 @@ use capsid_model::{
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
-        self, Access, ApiKey, CreatedKey, KEY_PREFIX, PutRouteRequest, Route, Target,
+        self, Access, ApiKey, CreatedKey, KEY_PREFIX, PutRouteRequest, Route, Target, links,
         passes::Address,
     },
     private_network::normalize_path,
     time::UnixMillis,
 };
-use capsid_store::{ControllerStore, OPEN_ROUTE, Opener};
+use capsid_store::{ControllerStore, MadeLink, OPEN_ROUTE};
 
 use crate::tokens::{Caller, new_secret, secret_digest};
 
@@ -174,15 +174,33 @@ impl Request for Open {
         // The edge's question would fail without the key that signs passes.
         context.keyring.root()?;
         let secret = new_secret()?;
-        let opener = Opener {
-            principal: caller.principal,
-            subject: caller.subject,
-            groups: caller.groups,
-            expires_at: caller.expires_at,
-        };
         let digest = secret_digest(&secret);
-        let expires_at = store.create_pass(route.project, address, opener, &digest, now)?;
+        let expires_at = store.create_pass(route.project, address, caller.into(), &digest, now)?;
         Ok(Ticket { secret, expires_at })
+    }
+}
+
+pub(crate) struct CreateLink {
+    pub caller: Caller,
+
+    pub target: String,
+
+    pub create: Valid<links::CreateLink>,
+}
+
+impl Request for CreateLink {
+    type Reply = MadeLink;
+
+    fn run(self, context: Context<'_>) -> Result<MadeLink> {
+        let root = context.keyring.root()?;
+        let instance = context.store.find_instance(&self.target)?;
+        Ok(context.store.create_link(
+            &root,
+            &instance,
+            self.create,
+            self.caller.into(),
+            context.wall,
+        )?)
     }
 }
 

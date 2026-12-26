@@ -5,7 +5,9 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use capsid_model::{
     IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, bucket, bundle,
-    checkpoint, durable, event,
+    checkpoint, durable,
+    edge::links::{CreateLink, Link},
+    event,
     files::{FsReply, FsRequest},
     function, guest_api, kind, ledger, project, run, usage,
 };
@@ -191,6 +193,8 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<run::RunResponse>(generator);
     root::<Operation>(generator);
     root::<IdempotentRequest>(generator);
+    root::<CreateLink>(generator);
+    root::<Link>(generator);
     root::<GuestResult>(generator);
     root::<session::Input>(generator);
     root::<session::Event>(generator);

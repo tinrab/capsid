@@ -1,6 +1,6 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ApiKeyId, InstanceSpec, Name, ProjectId, RequestId, SCREEN_PORT, Valid,
+    ApiKeyId, DEVTOOLS_RELAY_PORT, InstanceSpec, Name, ProjectId, RequestId, SCREEN_PORT, Valid,
     edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec, Target},
     profile::{PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
@@ -246,7 +246,7 @@ fn test_a_route_to_screens_shows_only_sandboxes_of_its_project_with_a_screen() -
     let names: Vec<&str> = sandboxes.keys().map(Name::as_str).collect();
     assert_eq!(names, ["shown"]);
     let ports = store.edge_ports(testing::node())?;
-    assert_eq!(ports.len(), 1);
-    assert_eq!(ports[0].port, SCREEN_PORT);
+    let ports: Vec<_> = ports.iter().map(|published| published.port).collect();
+    assert_eq!(ports, [SCREEN_PORT, DEVTOOLS_RELAY_PORT]);
     Ok(())
 }

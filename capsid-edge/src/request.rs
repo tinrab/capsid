@@ -1,4 +1,4 @@
-use std::{net::IpAddr, sync::Arc, time::Instant};
+use std::{future, net::IpAddr, sync::Arc, time::Instant};
 
 use capsid_client::Attachment;
 use capsid_core::{
@@ -34,6 +34,7 @@ use crate::{
     clock::Clock,
     durable,
     function::{self, Called},
+    links::{self, Grant},
     memory::Memory,
     meter::{self, Meter},
     people::{self, Origin},
@@ -155,6 +156,22 @@ async fn handle(
     }
 
     let now = UnixMillis::now();
+    let upstream = context.upstream.as_ref();
+    let is_screen = matches!(route.to, Destination::Screens { .. });
+    if is_screen && let Some(link) = links::find(request.uri()) {
+        let Some(grant) = Grant::by_link(upstream, route, link, now) else {
+            return if people::browses(&request) {
+                Ok(people::ended_link())
+            } else {
+                Err(Refusal::Link)
+            };
+        };
+        if route.spent {
+            return Err(Refusal::Spent);
+        }
+        return screens::answer(context, route, &path, request, grant).await;
+    }
+
     let admitted = context
         .callers
         .admit(&table, route, request.headers_mut(), now);
@@ -195,8 +212,8 @@ async fn handle(
         return function::answer(context, called, request).await;
     }
 
-    if matches!(route.to, Destination::Screens { .. }) {
-        return screens::answer(context, route, &path, request);
+    if is_screen {
+        return screens::answer(context, route, &path, request, Grant::by_caller(upstream)).await;
     }
 
     let switch = hop::Switch::take(&mut request);
@@ -237,7 +254,7 @@ async fn handle(
         clock,
         meter,
     };
-    let response = replica.send(request, switch).await?;
+    let response = replica.send(request, switch, future::pending()).await?;
     // The owner's host doesn't hold the shard: it lost it since the worker
     // checked, or hasn't learned it has it. The body is gone, so the client
     // tries again.
@@ -279,21 +296,23 @@ async fn enter(
 }
 
 // The connection to a replica for one request.
-struct Replica {
-    stream: Attachment,
+pub(crate) struct Replica {
+    pub stream: Attachment,
 
-    lease: Option<Lease>,
+    pub lease: Option<Lease>,
 
-    clock: Clock,
+    pub clock: Clock,
 
-    meter: Meter,
+    pub meter: Meter,
 }
 
 impl Replica {
-    async fn send(
+    // A connection that the request upgrades is cut once `ended` returns.
+    pub(crate) async fn send(
         self,
         request: Request<Upload>,
         switch: Option<hop::Switch>,
+        ended: impl Future<Output = ()> + Send + 'static,
     ) -> Result<Response<ResponseBody>, Refusal> {
         let Self {
             stream,
@@ -335,8 +354,12 @@ impl Replica {
         tokio::spawn(async move {
             let _held = (lease, replica);
             if let Ok((client, mut replica)) = switched.streams().await {
+                let mut client = meter.watch(client);
                 // Either side may close it at any time.
-                let _ = net::relay(&mut meter.watch(client), &mut replica).await;
+                tokio::select! {
+                    _ = net::relay(&mut client, &mut replica) => {}
+                    () = ended => {}
+                }
             }
         });
         Ok(response.map(|_| body::empty()))

@@ -65,6 +65,7 @@ impl Call {
             .egress_policy
             .clone_from(&self.settings.egress_policy);
         line.start.secrets.clone_from(&self.settings.secrets);
+        line.start.record = self.settings.record;
         let browser = browser::start::start(&self.client, line.start, QUIET).await?;
         let name = browser.spec.name;
         let secrets = self.settings.secrets.iter().map(|(name, secret)| Offered {

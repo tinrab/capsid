@@ -1,7 +1,7 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_egress::{
-    access::{Definition, Destination, Limits, Operation, Permission, Policy},
+    access::{Definition, Destination, Limits, Operation, Permission, Permissions, Policy},
     grants::{Grant, Handle, Issue, Scope},
 };
 use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
@@ -32,10 +32,11 @@ pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fix
         "agent",
         None,
         Valid::create(Definition::Policy(Policy {
-            permissions: vec![Permission {
-                destination: Destination::authority("example.com:443", None)?,
+            permissions: Permissions::Only(vec![Permission {
+                destination: Destination::authority("example.com:443", None)?.into(),
                 operation: Operation::Connect,
-            }],
+            }]),
+            via: None,
             brokers: Default::default(),
             limits: Limits {
                 concurrent: 2,

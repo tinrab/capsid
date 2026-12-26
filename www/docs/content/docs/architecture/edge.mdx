@@ -87,6 +87,16 @@ Then the edge asks for the sandbox as for any other replica, waits while it wake
 The edge doesn't read what the VNC server sends; the page in the browser does.
 If there's no screen, the edge closes the WebSocket with the reason, which the page shows.
 
+A [link](/docs/reference/route#links) to a screen is a token that the leader signs with the key of the workload identity tokens, and that has a type of its own.
+It names the host, the sandbox by its ID, what it opens, and when it ends, so the edge checks it without a request to a controller.
+The leader keeps who made each link, and lists in the table those whose maker may no longer use the sandbox.
+The edge refuses these links and ends their connections.
+
+For a link to view, the edge reads what the browser sends: it passes on requests for pictures, drops clipboard text, and closes the connection at the first key, click, or unknown message.
+
+DevTools connections go to a relay in the browser's image, on port 9223.
+The relay finds Chromium's current address, which changes when Chromium starts again, and sends a WebSocket ping every minute, so that Capsid doesn't end the connection of a program that waits.
+
 ## The API
 
 A route to the API leads to no replica.

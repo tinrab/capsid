@@ -27,26 +27,64 @@ It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-
 ## The image
 
 `capsid browser build` builds the image from files in the `capsid` program, in a sandbox of the project.
-It has Chromium from Debian 13, TigerVNC, the window manager openbox, fonts for most scripts, Node, and `playwright-core`.
+It has Chromium from Debian 13 in all its languages, TigerVNC, the window manager openbox, fonts for most scripts, Node, `ffmpeg`, and `playwright-core`.
 Nothing updates it, so build it again to get a newer Chromium.
 Browsers that run keep the image they started with.
 
 A project below can start browsers from the image if you [share it](/docs/reference/cli/images).
 
-| In the sandbox            | What it is                                                     |
-| ------------------------- | -------------------------------------------------------------- |
-| Port 5900                 | The screen, 1280 × 800, over VNC. It accepts only the loopback |
-| Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback     |
-| `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume        |
-| `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`      |
+| In the sandbox            | What it is                                                                                   |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| Port 5900                 | The screen over VNC. It accepts only the loopback                                            |
+| Port 9222                 | Chromium's DevTools protocol. It accepts only the loopback                                   |
+| Port 9223                 | The DevTools protocol for [links](/docs/reference/route#links). It accepts only the loopback |
+| `/home/browser/profile`   | Chromium's profile, where `--profile` mounts its volume                                      |
+| `/home/browser/Downloads` | The files that pages download. Copy them with `capsid cp`                                    |
+| `/var/lib/recordings`     | The [recordings](#recordings) of the screen                                                  |
 
 Chromium runs as the user `browser` with its own sandbox on, and starts again with the same tabs if it dies.
 
 **Rules**
 
-- The network can't reach either port.
-  `capsid screen`, `capsid browser connect`, and [routes to screens](/docs/reference/route#screens) connect to them from inside the sandbox.
-- Chromium's password manager and its sign-in are off.
+- The network can't reach these ports.
+  `capsid screen`, `capsid browser connect`, and [routes to screens](/docs/reference/route#screens) with their links connect to them from inside the sandbox.
+- Chromium's password manager, its translation of pages, and its sign-in are off.
+- Pages have WebGL, drawn on the CPU.
+
+## Options
+
+| Option of `start`            | Default    | Meaning                                                                          |
+| ---------------------------- | ---------- | -------------------------------------------------------------------------------- |
+| `--window-size WIDTHxHEIGHT` | `1280x800` | The size of the screen, which the window fills, from 200x200 to 3840x2160        |
+| `--extension DIRECTORY`      |            | Loads an unpacked Chromium extension from your machine. Repeat it for up to four |
+| `--timezone ZONE`            | UTC        | An IANA time zone, such as `Europe/Berlin`                                       |
+| `--language LANGUAGE`        | `en-US`    | The language of the browser, and what it asks sites for, such as `de` or `de-AT` |
+| `--record`                   |            | [Records the screen](#recordings)                                                |
+
+[The command's page](/docs/reference/cli/browsers#capsid-browser-start) lists the other options.
+
+**Rules**
+
+- An extension is mounted as a [bundle](/docs/reference/cli/images), so changes in the directory reach only browsers that start later.
+- An extension with access to every site can read all that the browser shows, including what `fill` types.
+
+## Recordings
+
+With `--record`, the browser writes videos of its whole screen, with the address bar and what a person does there, to `/var/lib/recordings`.
+`capsid cp` copies them out, also from a stopped browser.
+
+**Rules**
+
+- A video is an MP4 file with five pictures a second, and its name is the time in UTC when it starts, such as `2026-12-26T05-27-00Z.mp4`.
+- A new file starts when the browser wakes from a sleep, so the time asleep isn't in any video.
+- A minute takes about 6 MiB while a page with pictures scrolls, and 1.5 MiB while nothing moves.
+  The browser stops recording once the directory has 1 GiB.
+- If the host fails, up to the last 5 seconds are lost.
+- Code that `run` executes can't stop the recording or change its files.
+  `capsid exec` runs as root and can do both.
+- A copy of the browser has the videos until then, and records on.
+- Whatever is on the screen is in the video, such as names, messages, and one-time codes.
+  Passwords in fields show as dots.
 
 ## Code
 
@@ -80,6 +118,8 @@ It exits with 1 if the code failed.
   Code that computes without a pause is stopped 5 seconds later, and `state` is empty afterwards.
 - A Playwright action gives up after 10 seconds, unless it has its own `timeout`.
 - `state` is kept while the browser sleeps, and each fork has a copy of it.
+- A download in any tab goes to `/home/browser/Downloads` under its own name, and a second `report.csv` becomes `report (1).csv`.
+  Code can also wait for it with `page.waitForEvent('download')`.
 - Code runs as the user `browser`, so it can read the profile and can't read the files of the secrets.
 
 ## Profiles
@@ -121,6 +161,7 @@ If the project has no such volume, `start` creates one of 4 GiB.
 | `capsid browser build`                  | What [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) needs   |
 | `capsid browser start`                  | What `capsid run` needs, and `volume.write` for a profile that doesn't exist |
 | `capsid browser connect`, `run`, `fill` | `instance.exec` on the browser                                               |
+| `capsid link`                           | `instance.exec` on the browser, and a route to screens in the project        |
 
 [Roles](/docs/reference/roles) lists the actions of each role.
 

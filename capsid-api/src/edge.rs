@@ -5,12 +5,13 @@ use axum::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name,
+    Name, Valid,
     access::ObjectKind,
     api::route,
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
         ApiKey, CreateKeyRequest, CreatedKey, Entrance, PutRouteRequest, Route,
+        links::{CreateLink, LINK_PARAMETER, Link, LinkKind},
         passes::{Address, ENTER_PATH, OpenRoute, Opened, TICKET_PARAMETER},
     },
 };
@@ -91,6 +92,34 @@ async fn open(state: ApiState, Json(request): Json<OpenRoute>) -> Result<Json<Op
     }))
 }
 
+async fn create_link(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(create): Json<CreateLink>,
+) -> Result<Json<Link>> {
+    let entrance = entrance(&state)
+        .await
+        .ok_or_else(|| Error::conflict("no edge runs, so a link would lead nowhere"))?;
+    let kind = create.kind;
+    let caller = state.caller()?.clone();
+    let made = state
+        .call(control::CreateLink {
+            caller,
+            target,
+            create: Valid::create(create)?,
+        })
+        .await?;
+    let mut url = entrance.url(&made.host, &made.path);
+    if kind == LinkKind::Devtools {
+        // `ws` or `wss`, as clients of the protocol take it.
+        url = url.replacen("http", "ws", 1);
+    }
+    Ok(Json(Link {
+        url: format!("{url}?{LINK_PARAMETER}={}", made.signed),
+        expires_at: made.expires_at,
+    }))
+}
+
 async fn list_keys(state: ApiState) -> Result<Json<Vec<ApiKey>>> {
     state.reply(control::ListKeys).await
 }
@@ -151,6 +180,11 @@ pub(crate) fn routes() -> Routes {
             post(remove),
         )
         .route(route::ROUTE_PASSES, Access::Authenticated, post(open))
+        .route(
+            route::INSTANCE_LINKS,
+            record(ObjectKind::Instance).exec(),
+            post(create_link),
+        )
         .route(
             route::API_KEYS,
             collection(ObjectKind::ApiKey),

@@ -19,7 +19,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, Holder, Reach, Requester, Scope};
+use capsid_store::{ControllerStore, Holder, Opener, Reach, Requester, Scope};
 
 use crate::access::{Check, Param, Rule};
 
@@ -48,6 +48,17 @@ pub(crate) struct Caller {
     pub terms: Option<Terms>,
 
     pub expires_at: Option<UnixMillis>,
+}
+
+impl From<Caller> for Opener {
+    fn from(caller: Caller) -> Self {
+        Self {
+            principal: caller.principal,
+            subject: caller.subject,
+            groups: caller.groups,
+            expires_at: caller.expires_at,
+        }
+    }
 }
 
 impl Caller {

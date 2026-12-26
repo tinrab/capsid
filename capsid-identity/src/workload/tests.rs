@@ -1,9 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    AttemptId, InstanceId, PassId, ProjectId,
+    AttemptId, InstanceId, LinkId, PassId, ProjectId,
     access::Principal,
+    edge::links::LinkKind,
     identity::{AttemptClaims, Claims, Jwks},
     time::UnixMillis,
 };
@@ -96,7 +97,7 @@ fn test_token_fails_with_any_byte_changed() -> Result {
 }
 
 #[test]
-fn test_a_token_is_no_pass_and_a_pass_no_token() -> Result {
+fn test_a_token_a_pass_and_a_link_are_not_each_other() -> Result {
     let key = generate_token_key()?;
     let keys = published("k1", &key)?;
     let claims = PassClaims {
@@ -111,11 +112,33 @@ fn test_a_token_is_no_pass_and_a_pass_no_token() -> Result {
     assert_eq!(verify_pass(&pass, &keys, NOW)?, claims);
     assert!(verify_pass(&pass, &keys, NOW + Duration::from_mins(1)).is_err());
 
+    let claims = LinkClaims {
+        jti: LinkId::new(),
+        aud: claims.aud,
+        iat: claims.iat,
+        exp: claims.exp,
+        project: claims.project,
+        instance: InstanceId::new(),
+        kind: LinkKind::View,
+        embed: BTreeSet::new(),
+    };
+    let link = sign_link(&key.private, "k1", &claims)?;
+    assert_eq!(verify_link(&link, &keys, NOW)?, claims);
+    assert!(verify_link(&link, &keys, NOW + Duration::from_mins(1)).is_err());
+
     // Each is refused for its type, before its claims are read.
     let token = sign_token(&key.private, "k1", &self::claims())?;
-    let as_pass = verify_pass(&token, &keys, NOW).err();
-    let as_token = verify_token(&pass, &keys, &Expected::default(), NOW).err();
-    for refused in [as_pass, as_token] {
+    let as_token = |text| verify_token(text, &keys, &Expected::default(), NOW).err();
+    let as_pass = |text| verify_pass(text, &keys, NOW).err();
+    let as_link = |text| verify_link(text, &keys, NOW).err();
+    for refused in [
+        as_token(&pass),
+        as_token(&link),
+        as_pass(&token),
+        as_pass(&link),
+        as_link(&token),
+        as_link(&pass),
+    ] {
         let refused = refused.ok_or("the other type was accepted")?;
         assert!(refused.to_string().contains("another type"), "{refused}");
     }

@@ -454,6 +454,12 @@ export type Copied = {
   whole?: boolean;
 };
 
+export type CreateLink = {
+  embed?: string[];
+  kind: LinkKind;
+  ttl_ms?: number;
+};
+
 export type CreateRequest = {
   request_id: RequestId;
   spec: InstanceSpec;
@@ -1393,6 +1399,13 @@ export type Limits = {
   unfinished_calls: number;
   workloads: number;
 };
+
+export type Link = {
+  expires_at: number;
+  url: string;
+};
+
+export type LinkKind = "view" | "control" | "devtools";
 
 export type Manifest = {
   application: Artifact;

@@ -7,7 +7,7 @@ use capsid_database::{
     Resource, Result, StoreError,
     records::{self, Page},
 };
-use capsid_egress::access::{Definition, Entry, Policy};
+use capsid_egress::access::{Definition, Entry, Permissions, Policy};
 use capsid_model::{
     EgressId, EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate,
     time::UnixMillis,
@@ -138,9 +138,29 @@ pub(crate) fn validate_selection(
                 "restricted and brokered egress require a policy revision, not a broker route",
             ));
         };
+        if policy.via.is_some() && matches!(selection, EgressPolicy::Brokered(_)) {
+            return Err(StoreError::conflict(
+                "brokered egress reaches the internet without the policy's proxy; use the policy without `brokered`",
+            ));
+        }
+
         validate_brokers(connection, Scope::Project(project), &policy)?;
     }
     Ok(())
+}
+
+// Whether a selection reaches hosts that nobody listed.
+pub(crate) fn reaches_any_host(connection: &Connection, selection: EgressPolicy) -> Result<bool> {
+    match selection {
+        EgressPolicy::None => Ok(false),
+        EgressPolicy::Public | EgressPolicy::Brokered(_) => Ok(true),
+        EgressPolicy::Restricted(reference) => {
+            Ok(match resolve_any(connection, reference)?.definition {
+                Definition::Policy(policy) => policy.permissions == Permissions::Any,
+                Definition::Broker(_) => false,
+            })
+        }
+    }
 }
 
 fn validate_brokers(connection: &Connection, scope: Scope, policy: &Policy) -> Result<()> {
@@ -240,18 +260,21 @@ impl ControllerStore {
             return Ok(result);
         }
 
-        if let Definition::Policy(policy) = &definition {
-            validate_brokers(&tx, Scope::Project(project), policy)?;
-        }
-
-        if let Definition::Broker(route) = &definition
+        let secret = match &definition {
+            Definition::Policy(policy) => {
+                validate_brokers(&tx, Scope::Project(project), policy)?;
+                policy.login().map(|login| login.secret)
+            }
+            Definition::Broker(route) => Some(route.secret),
+        };
+        if let Some(secret) = secret
             && !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![route.secret.id, route.secret.revision, project],
+                params![secret.id, secret.revision, project],
             )?
         {
-            return Err(StoreError::conflict("broker secret revision unavailable"));
+            return Err(StoreError::conflict("the secret's revision is unavailable"));
         }
 
         let reference = next_reference(current(&tx, project, name)?, expected, &definition)?;

@@ -10,7 +10,7 @@ use capsid_core::sync::lock;
 use capsid_error::Error;
 use capsid_host::net::ErrorLog;
 use capsid_model::{
-    AttemptId, Name, RouteId,
+    AttemptId, RouteId,
     edge::{Limits, Replicas, TableRoute},
     private_network::{Canary, Endpoint},
     publication,
@@ -20,6 +20,7 @@ use tokio::{sync::watch, time::Instant};
 use crate::{
     attempts::Attempts,
     refusal::Refusal,
+    screens::Screen,
     upstream::{Connected, Upstream},
 };
 
@@ -102,13 +103,12 @@ pub(crate) struct Admitted {
 impl Admission {
     // Finds a replica with a free slot and connects to it. Without one, the
     // request waits, which is what wakes the service or makes it larger.
-    // `screen` names the sandbox whose screen the request is for, if the route
-    // leads to screens.
+    // `screen` is the one the request is for, if the route leads to screens.
     pub(crate) async fn enter(
         &self,
         upstream: &dyn Upstream,
         route: &TableRoute,
-        screen: Option<&Name>,
+        screen: Option<&Screen>,
         sticky: Option<&[u8]>,
         deadline: Option<Instant>,
     ) -> Result<Admitted, Refusal> {

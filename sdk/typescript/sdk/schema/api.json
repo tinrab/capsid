@@ -2112,6 +2112,31 @@
       ],
       "type": "object"
     },
+    "CreateLink": {
+      "additionalProperties": false,
+      "properties": {
+        "embed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "kind": {
+          "$ref": "#/$defs/LinkKind"
+        },
+        "ttl_ms": {
+          "default": 3600000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "CreateRequest": {
       "additionalProperties": false,
       "properties": {
@@ -6864,6 +6889,32 @@
         "attempt_history"
       ],
       "type": "object"
+    },
+    "Link": {
+      "additionalProperties": false,
+      "properties": {
+        "expires_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "LinkKind": {
+      "enum": [
+        "view",
+        "control",
+        "devtools"
+      ],
+      "type": "string"
     },
     "Manifest": {
       "additionalProperties": false,

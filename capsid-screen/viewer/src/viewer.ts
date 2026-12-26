@@ -22,6 +22,7 @@ function element<T extends HTMLElement>(id: string, kind: new () => T): T {
 const title = element('name', HTMLElement);
 const status = element('status', HTMLElement);
 const again = element('again', HTMLButtonElement);
+const watching = element('watching', HTMLElement);
 const viewOnly = element('view-only', HTMLInputElement);
 const clipboard = element('clipboard', HTMLElement);
 const toggle = element('clipboard-toggle', HTMLButtonElement);
@@ -65,6 +66,11 @@ function connect(): void {
 const name = document.documentElement.dataset.name ?? '';
 title.textContent = name;
 document.title = `${name} · Screen`;
+if ('viewOnly' in document.documentElement.dataset) {
+  viewOnly.checked = true;
+  watching.hidden = true;
+  toggle.hidden = true;
+}
 again.addEventListener('click', connect);
 viewOnly.addEventListener('change', () => {
   if (current) {

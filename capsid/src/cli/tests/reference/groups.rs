@@ -28,6 +28,7 @@ pub(crate) const GROUPS: &[Group] = &[
             "exec",
             "forward",
             "screen",
+            "link",
             "start",
             "stop",
             "sleep",
