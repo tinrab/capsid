@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, fs, io, path::Path};
 
 use capsid_error::{Error, Result};
 use capsid_model::{Selector, dataset::MAX_VERSIONS, job::group::MAX_MEMBERS};
@@ -176,7 +172,7 @@ fn lines(file: &str) -> Result<Vec<String>> {
     let text = if file == STANDARD_INPUT {
         io::read_to_string(io::stdin())?
     } else {
-        fs::read_to_string(PathBuf::from(file))
+        fs::read_to_string(file)
             .map_err(|error| Error::invalid(format!("--each-line {file}")).with_source(error))?
     };
     let lines = distinct(&text);

@@ -58,7 +58,7 @@ pub(crate) struct BatchArgs {
         long,
         value_name = "N",
         requires = "items",
-        default_value = "1",
+        default_value_t = NonZeroU16::MIN,
         help = "Give each run up to N files or lines; an argument that is exactly {} becomes one argument for each"
     )]
     batch: NonZeroU16,
@@ -165,14 +165,18 @@ impl Batch<'_> {
         launch.entrypoint.clone_from(&self.entrypoint);
         launch.argv.clone_from(&self.argv);
         let run = create::throwaway(&self.prefix, launch)?;
-        let (instance, code) = create::foreground(self.client, run, self.output).await?;
-        if let Some(mut downloader) = self.downloader()
-            && code == ExitCode::SUCCESS
-        {
-            downloader.wait_for(&BTreeSet::from([instance.id])).await?;
-            downloader.finish(self.output).await?;
+        let Some((instance, code)) = create::foreground(self.client, run, self.output).await?
+        else {
+            return Ok(ExitCode::from(INTERRUPTED));
+        };
+        match self.downloader() {
+            Some(downloader) if code == ExitCode::SUCCESS => {
+                downloader
+                    .finish(&BTreeSet::from([instance.id]), self.output)
+                    .await
+            }
+            _ => Ok(code),
         }
-        Ok(code)
     }
 
     // One job per item, or per batch of them, as one job group; the jobs are

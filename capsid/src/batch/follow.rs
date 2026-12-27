@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, InstanceId, RequestId, Selector,
@@ -63,11 +62,13 @@ impl Batch<'_> {
 
                 // A job that ended since the last look may not have published
                 // its output yet.
-                if let Some(mut downloader) = downloader {
-                    downloader
-                        .wait_for(&instances(&inspection, succeeded))
+                if let Some(downloader) = downloader {
+                    let code = downloader
+                        .finish(&instances(&inspection, succeeded), self.output)
                         .await?;
-                    downloader.finish(self.output).await?;
+                    if code != ExitCode::SUCCESS {
+                        return Ok(code);
+                    }
                 }
 
                 if inspection.progress != Progress::Succeeded || !failed.is_empty() {
@@ -84,7 +85,7 @@ impl Batch<'_> {
             tokio::select! {
                 () = time::sleep(POLL_INTERVAL) => {}
                 _ = interrupts.recv() => {
-                    if cancel(self.client, group).await? {
+                    if self.cancel(group).await? {
                         self.output.progress(format_args!("cancelling {group}"));
                     } else {
                         self.output.progress(format_args!(
@@ -96,6 +97,33 @@ impl Batch<'_> {
                 }
             }
         }
+    }
+
+    // Asks on the terminal whether to cancel the group; without a terminal the
+    // group keeps running.
+    async fn cancel(&self, group: &Selector) -> Result<bool> {
+        if !io::stdin().is_terminal() {
+            return Ok(false);
+        }
+
+        eprint!("cancel {group}? [y/N] ");
+        let answer = task::spawn_blocking(|| {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).map(|_| line)
+        })
+        .await??;
+        if !answer.trim().eq_ignore_ascii_case("y") {
+            return Ok(false);
+        }
+
+        let request = IdempotentRequest {
+            request_id: RequestId::new(),
+        };
+        let _: Inspection = self
+            .client
+            .post(&route::job_group_cancel(group), &request)
+            .await?;
+        Ok(true)
     }
 
     // Like a single run, whose sandbox is removed when it ends.
@@ -163,30 +191,4 @@ fn status(inspection: &Inspection) -> String {
         }
     }
     format!("{queued} queued, {running} running, {done} done, {failures} failed")
-}
-
-// Asks on the terminal whether to cancel the group; without a terminal the
-// group keeps running.
-async fn cancel(client: &Client, group: &Selector) -> Result<bool> {
-    if !io::stdin().is_terminal() {
-        return Ok(false);
-    }
-
-    eprint!("cancel {group}? [y/N] ");
-    let answer = task::spawn_blocking(|| {
-        let mut line = String::new();
-        io::stdin().read_line(&mut line).map(|_| line)
-    })
-    .await??;
-    if !answer.trim().eq_ignore_ascii_case("y") {
-        return Ok(false);
-    }
-
-    let request = IdempotentRequest {
-        request_id: RequestId::new(),
-    };
-    let _: Inspection = client
-        .post(&route::job_group_cancel(group), &request)
-        .await?;
-    Ok(true)
 }

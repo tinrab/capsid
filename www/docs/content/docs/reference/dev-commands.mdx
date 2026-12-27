@@ -86,7 +86,8 @@ Inside a longer argument, such as `out/{stem}.png`, there is room for one item, 
 - If two jobs write different contents to one path, `capsid dev run` fails with `conflict` and keeps the copy it downloaded last.
   Every copy then stays in the dataset `dev-out-NAME`; otherwise its versions are removed once they are downloaded.
 - Capsid publishes the output of a run within 2 minutes after it ended, or the command fails.
-- Ctrl-C during a fan-out asks whether to cancel the group.
+- Ctrl-C stops a single run, or takes it out of the queue if no worker had room for it yet.
+  During a fan-out it asks whether to cancel the group.
   If you don't, it keeps running, and `capsid dev run --attach GROUP` follows it again.
 - `--local` runs one command through the daemon that `capsid run --local` uses, without an instance.
 - `--egress` can't allow more than the project's [profile](/docs/reference/profiles#policy) does.

@@ -331,13 +331,18 @@ fn relocation_state(state: &State) -> String {
 }
 
 async fn cancel(client: &Client, request: RequestId, output: Output) -> Result<ExitCode> {
+    let intent = cancel_run(client, request).await?;
+    output.line(&intent, request)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+// Takes a run request that still waits out of the queue.
+async fn cancel_run(client: &Client, request: RequestId) -> Result<RunIntent> {
     let intent: RunIntent = client.post_empty(&route::run_cancel(request)).await?;
     if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
     }
-
-    output.line(&intent, request)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(intent)
 }
 
 async fn attempts(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {

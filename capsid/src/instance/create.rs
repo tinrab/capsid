@@ -26,12 +26,13 @@ use capsid_protocol::{
     secrets,
 };
 use clap::Args;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, parse},
     egress,
     instance::{
-        Change, change,
+        Change, cancel_run, change,
         logs::{self, Follow},
         shell,
         terminal::Sink,
@@ -741,17 +742,26 @@ pub(crate) async fn with_sandbox<T>(
 
 // Runs `run` in the foreground: its output streams until it ends, an
 // interrupt stops it, and its exit status is the command's. Returns the
-// instance with the status.
+// instance with the status, or none when an interrupt came before a worker had
+// room for it.
 pub(crate) async fn foreground(
     client: &Client,
     run: RunSpec,
     output: Output,
-) -> Result<(Instance, ExitCode)> {
+) -> Result<Option<(Instance, ExitCode)>> {
     let auto_remove = run.auto_remove;
-    let creation = submit(client, RequestId::new(), run, output).await?;
+    let request = RequestId::new();
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let creation = tokio::select! {
+        creation = submit(client, request, run, output) => creation?,
+        _ = interrupts.recv() => {
+            cancel_run(client, request).await?;
+            return Ok(None);
+        }
+    };
     wait_operation(client, creation.operation.clone(), output).await?;
     let outcome = follow_to_end(client, &creation, auto_remove, output).await?;
-    Ok((creation.instance, outcome))
+    Ok(Some((creation.instance, outcome)))
 }
 
 async fn wait_run(

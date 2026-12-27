@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write as _,
     path::PathBuf,
+    process::ExitCode,
     time::Duration,
 };
 
@@ -16,9 +17,12 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
-use tokio::time;
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time,
+};
 
-use crate::{batch::follow::POLL_INTERVAL, dataset, output::Output};
+use crate::{batch::follow::POLL_INTERVAL, dataset, exit::INTERRUPTED, output::Output};
 
 // How long a finished run's output may take to be published.
 const OUTPUT_TIMEOUT: Duration = Duration::from_mins(2);
@@ -33,14 +37,6 @@ struct Downloaded {
     runs: usize,
 
     files: u64,
-}
-
-// The instance that wrote a version, when a guest did.
-fn writer(version: &Version) -> Option<InstanceId> {
-    match &version.created_by {
-        Some(Principal::Guest { instance, .. }) => Some(*instance),
-        _ => None,
-    }
 }
 
 // Downloads outputs into one directory, and remembers what each path held so
@@ -98,7 +94,7 @@ impl<'a> Downloader<'a> {
 
     // Takes what `instances` write until each has written a version; a run's
     // output is published a little after it ends.
-    pub(crate) async fn wait_for(&mut self, instances: &BTreeSet<InstanceId>) -> Result<()> {
+    async fn wait_for(&mut self, instances: &BTreeSet<InstanceId>) -> Result<()> {
         // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
         time::timeout(OUTPUT_TIMEOUT, async {
             loop {
@@ -148,10 +144,21 @@ impl<'a> Downloader<'a> {
         Ok(())
     }
 
-    // Says what arrived, and removes it from the dataset, which only carries
-    // the files here. After a conflict it keeps them, since the directory has
-    // only one of the copies.
-    pub(crate) async fn finish(self, output: Output) -> Result<()> {
+    // Waits for what `instances` wrote, says what arrived, and removes it from
+    // the dataset, which only carries the files here. After a conflict it keeps
+    // them, since the directory has only one of the copies. An interrupt ends
+    // the download and leaves the dataset as it is.
+    pub(crate) async fn finish(
+        mut self,
+        instances: &BTreeSet<InstanceId>,
+        output: Output,
+    ) -> Result<ExitCode> {
+        let mut interrupts = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            waited = self.wait_for(instances) => waited?,
+            _ = interrupts.recv() => return Ok(ExitCode::from(INTERRUPTED)),
+        }
+
         let downloaded = Downloaded {
             directory: self.directory.display().to_string(),
             runs: self.versions.len(),
@@ -190,6 +197,14 @@ impl<'a> Downloader<'a> {
                 ));
             }
         }
-        Ok(())
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+// The instance that wrote a version, when a guest did.
+fn writer(version: &Version) -> Option<InstanceId> {
+    match &version.created_by {
+        Some(Principal::Guest { instance, .. }) => Some(*instance),
+        _ => None,
     }
 }

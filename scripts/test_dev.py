@@ -6,10 +6,11 @@ it, and builds the environment once. Runs read a snapshot of the tree without
 what `.gitignore` and `[sync] exclude` name, pass their exit status through,
 and write an output that downloads into the tree. Twenty runs fan out four at
 a time and each output comes back. Batches of lines rebuild some of those
-outputs, and the lines of a batch that fails are named. An instance's box takes pushes: a new file
-arrives, a removed one goes, and an excluded directory in the box stays. Two
-pushes at once both succeed, and a push repairs what an interrupted one left.
-A prebuild saves a box after its first start, and a new box starts from it.
+outputs, and the lines of a batch that fails are named. An instance's box takes
+pushes: a new file arrives, a removed one goes, and an excluded directory in
+the box stays. Two pushes at once both succeed, and a push repairs what an
+interrupted one left. A prebuild saves a box after its first start, and a new
+box starts from it.
 `dev fork --count 2` copies the instance, its service's data and the box's
 files included, into two projects below it.
 

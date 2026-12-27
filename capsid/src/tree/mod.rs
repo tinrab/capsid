@@ -180,11 +180,11 @@ pub(crate) async fn take(client: &Client, source: &Source, output: Output) -> Re
     Ok(version)
 }
 
-// The tree below `root`, without `.git`, what the ignore files name, and
-// `selection` leaves out. Symlinks stay links; a link that leads out of the tree, or to
-// something left out, is left out too, with a warning. A file that has not
-// changed since the walk that saved `index_path` keeps the digest it had, and
-// one that goes away during the walk is left out.
+// The tree below `root`, without `.git`, what the ignore files name, and what
+// `selection` leaves out. Symlinks stay links; a link that leads out of the
+// tree, or to something left out, is left out too, with a warning. A file that
+// has not changed since the walk that saved `index_path` keeps the digest it
+// had, and one that goes away during the walk is left out.
 fn walk(root: &Path, selection: &Selection, index_path: Option<&Path>) -> Result<Tree> {
     let started = UnixMillis::now();
     let listed = list(root, selection)?;
