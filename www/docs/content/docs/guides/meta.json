@@ -37,6 +37,7 @@
     "work-in-a-development-box",
     "share-a-development-environment",
     "test-on-a-gpu-you-dont-have",
+    "build-models-with-blender",
     "render-many-files-on-a-cluster",
     "---Services, jobs, and functions---",
     "deploy-a-web-service",

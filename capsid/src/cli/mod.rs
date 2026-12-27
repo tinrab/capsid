@@ -8,8 +8,8 @@ use capsid_error::{Error, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, browser, bucket, build, bundle, ca, certificate, checkpoint, cluster,
-    context, daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook,
+    access, activity, api, blender, browser, bucket, build, bundle, ca, certificate, checkpoint,
+    cluster, context, daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook,
     identity, image, install, instance, issuer, job_group, keyring, kind, kms, ledger, limits,
     log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price, private_network,
     profile, project, proxy, recovery, registry, route, script, secret, service, session, sign_in,
@@ -29,6 +29,7 @@ Commands are listed by concept:
   Images               image pull commit build bundle registry
   Repositories         dev
   Browsers             browser
+  Blender              blender
   Resources            volume dataset bucket network route open key certificate secret kms ca
                        issuer keyring identity egress workspace ledger hook kind object log-sink
   Projects             project profile limits usage price activity events
@@ -248,6 +249,12 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
+        about = "Blender in sandboxes, to build models and render without a window"
+    )]
+    Blender(blender::Command),
+
+    #[command(
+        subcommand,
         about = "Browsers in sandboxes, for agents and the people who watch them"
     )]
     Browser(browser::Command),
@@ -449,6 +456,7 @@ impl DaemonCommands {
             Self::Volume(command) => volume::run(command, client, output).await,
             Self::Bundle(command) => bundle::run(command, client, output).await,
             Self::Build(args) => build::run(args, client, output).await,
+            Self::Blender(command) => blender::run(command, client, output).await,
             Self::Browser(command) => browser::run(command, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,
             Self::Dataset(command) => dataset::run(command, client, output).await,

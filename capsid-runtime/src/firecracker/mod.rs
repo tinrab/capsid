@@ -4,7 +4,7 @@ mod confine;
 mod lent;
 
 use std::{
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     iter,
     path::{Path, PathBuf},
     process::Command,
@@ -72,6 +72,8 @@ pub const SNAPSHOT_MACHINE: &str = "machine";
 
 pub const JAIL_ROOT: &str = "root";
 
+const KVM: &str = "/dev/kvm";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Firecracker {
@@ -87,6 +89,16 @@ pub struct Firecracker {
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
     pub(crate) fn locate(guest: Guest, mode: RuntimeMode) -> Result<Self> {
+        // The device can be there on a host that has no virtualization, and
+        // then doesn't open.
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(KVM)
+            .map_err(|error| {
+                Error::unsupported(format!("this process can't open {KVM}")).with_source(error)
+            })?;
+
         Ok(Self {
             firecracker: executable("firecracker")?,
             jailer: match mode {

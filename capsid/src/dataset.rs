@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_client::{Client, Query};
-use capsid_core::{IgnoreNotFound, Scratch, len_u64};
+use capsid_core::{Category, IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -213,6 +213,56 @@ async fn put(
     )
     .await?;
     output.line(&version, format_args!("{dataset}:{}", version.number))?;
+    Ok(())
+}
+
+// Creates the dataset `name` in the client's project unless it is there.
+pub(crate) async fn ensure(client: &Client, name: &Selector) -> Result<()> {
+    let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
+    if datasets
+        .iter()
+        .any(|dataset| dataset.name.as_str() == name.as_str())
+    {
+        return Ok(());
+    }
+
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        name: name.as_str().parse()?,
+    };
+    match client.post::<_, Dataset>(route::DATASETS, &request).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.category() == Category::Conflict => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Removes one version, whose files go too unless another version has them.
+pub(crate) async fn remove_version(client: &Client, dataset: &Selector, number: u32) -> Result<()> {
+    let request = RemoveRequest {
+        version: Some(number),
+    };
+    let _: Dataset = client
+        .post(&route::dataset_remove(dataset), &request)
+        .await?;
+    Ok(())
+}
+
+// Removes the versions before the newest `count`, except those that something
+// mounts, if the dataset is there at all.
+pub(crate) async fn keep_newest(client: &Client, dataset: &Selector, count: usize) -> Result<()> {
+    let found: Inspection = match client.get(&route::dataset(dataset)).await {
+        Err(error) if error.category() == Category::NotFound => return Ok(()),
+        found => found?,
+    };
+    for version in found.versions.iter().skip(count) {
+        match remove_version(client, dataset, version.number).await {
+            Err(error) if !matches!(error.category(), Category::Conflict | Category::NotFound) => {
+                return Err(error);
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 

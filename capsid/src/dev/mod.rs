@@ -5,25 +5,17 @@ mod nix;
 mod preview;
 mod push;
 mod run;
-mod snapshot;
 
-use std::{
-    collections::BTreeMap,
-    env,
-    path::{Component, Path, PathBuf},
-    process::ExitCode,
-};
+use std::{env, path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Launch, Name, Resources, Runtime, Selector,
+    Launch, Resources, Runtime, Selector,
     access::{Principal, Whoami},
     cluster::Labels,
     dev::{FILE, File, LOCK, Lock, MAX_FILE_BYTES, MAX_LOCK_BYTES},
     gpu,
-    job::Settings,
-    workload::{self, Kind, Template},
 };
 use capsid_protocol::ContentDigest;
 use clap::Subcommand;
@@ -31,8 +23,8 @@ use clap::Subcommand;
 use crate::{
     definition::read_text,
     dev::instance::{commands, prebuild},
-    home,
     output::Output,
+    tree::{Selection, Source},
 };
 
 // The tags every sandbox, job, and service of `capsid dev` carries.
@@ -198,6 +190,22 @@ impl Found {
         self.file.environment.name.as_str()
     }
 
+    // The working tree, whose snapshots go to the dataset of `sources`.
+    pub(crate) fn tree(&self) -> Result<Source> {
+        Ok(Source {
+            root: self.root.clone(),
+            selection: self.selection(),
+            dataset: self.sources()?,
+        })
+    }
+
+    pub(crate) fn selection(&self) -> Selection {
+        Selection {
+            exclude: self.file.sync.exclude.clone(),
+            ..Selection::default()
+        }
+    }
+
     // The dataset that holds the snapshots of the working tree.
     pub(crate) fn sources(&self) -> Result<Selector> {
         Ok(format!("dev-src-{}", self.name()).parse()?)
@@ -305,57 +313,6 @@ pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
     Ok(Labels::from_pairs(pairs)?)
 }
 
-// One replica of `launch` as a workload of `kind`.
-pub(crate) fn workload_spec(
-    name: Name,
-    kind: Kind,
-    job: Option<Settings>,
-    launch: Launch,
-) -> workload::Spec {
-    workload::Spec {
-        failover: Default::default(),
-        autoscale: None,
-        disruption: Default::default(),
-        replicas: 1,
-        template: Template {
-            name,
-            kind,
-            tcp: Default::default(),
-            job,
-            update: Default::default(),
-            volumes: BTreeMap::new(),
-            ordering: Default::default(),
-            actions: BTreeMap::new(),
-            launch,
-            seed: None,
-            sleep_after_ms: None,
-            standby: None,
-            standby_every_ms: None,
-        },
-    }
-}
-
-// `path` is relative and stays inside the tree: no `.`, `..`, or root.
-pub(crate) fn tree_path(path: &str, what: &str) -> Result<()> {
-    let parsed = Path::new(path);
-    if path.is_empty()
-        || parsed.is_absolute()
-        || parsed
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-    {
-        return Err(Error::invalid(format!(
-            "{what} is a path of the tree relative to its root, such as renders/"
-        )));
-    }
-    Ok(())
-}
-
-// Where the CLI keeps what it can make again, or none when the user has no home.
-pub(crate) fn cache_directory() -> Option<PathBuf> {
-    Some(home::directory("XDG_CACHE_HOME", ".cache")?.join("capsid"))
-}
-
 // `value` in single quotes for the shell.
 pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
@@ -364,15 +321,6 @@ pub(crate) fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_a_tree_path_is_relative_and_stays_inside() {
-        assert!(tree_path("renders/", "--out").is_ok());
-        assert!(tree_path("out/frames", "--out").is_ok());
-        for path in ["", "/tmp", "../up", "a/../b", "./renders"] {
-            assert!(tree_path(path, "--out").is_err(), "{path}");
-        }
-    }
 
     #[test]
     fn test_quote_closes_and_reopens_around_a_single_quote() {

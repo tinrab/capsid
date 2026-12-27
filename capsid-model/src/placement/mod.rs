@@ -251,7 +251,7 @@ impl fmt::Display for Refusal {
                 "placement blocked: no online worker advertises a compatible execution platform",
             ),
             Rejection::Runtime => formatter.write_str(
-                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers docker with --docker-socket, gvisor when it finds runsc, and host with --allow-host-runtime",
+                "placement blocked: no online worker supports the instance's runtime; a daemon or worker offers firecracker when it can open /dev/kvm, docker with --docker-socket, gvisor when it finds runsc, and host with --allow-host-runtime",
             ),
             Rejection::Gpus => {
                 formatter.write_str("placement blocked: no online worker has enough GPUs")?;

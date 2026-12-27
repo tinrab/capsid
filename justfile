@@ -349,6 +349,11 @@ test-datasets *args:
 test-dev *args:
     {{ python }} scripts/test_dev.py "$@"
 
+# Build and render models with `capsid blender run`; needs KVM, and a network to pull Blender's image.
+[positional-arguments]
+test-blender *args:
+    {{ python }} scripts/test_blender.py "$@"
+
 # Pull from a registry that requires a login, with the password in a managed secret.
 [positional-arguments]
 test-registry-login *args:

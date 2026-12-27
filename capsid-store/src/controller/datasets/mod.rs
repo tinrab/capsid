@@ -4,6 +4,7 @@ use capsid_core::units::{MIB, mib};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DatasetId, Instance, Name, ProjectId, RequestId,
+    access::Principal,
     dataset::{
         Content, Dataset, Inspection, MAX_FILE_BYTES, MAX_VERSIONS, Manifest, Missing, Mount,
         Pinned, Selected, Version,
@@ -397,7 +398,8 @@ impl ControllerStore {
     }
 
     // Records a version whose files this controller has. The same files as the
-    // newest version's make no new one.
+    // newest version's make no new one, except for a guest: who waits for its
+    // output finds the version by the instance that wrote it.
     pub fn publish_dataset(
         &mut self,
         request: RequestId,
@@ -428,7 +430,10 @@ impl ControllerStore {
         }
 
         let newest = versions(&tx, dataset.id)?.into_iter().next();
-        let version = if let Some(newest) = newest.filter(|newest| newest.manifest == digest) {
+        let reused = newest.filter(|newest| {
+            newest.manifest == digest && !matches!(self.actor, Some(Principal::Guest { .. }))
+        });
+        let version = if let Some(newest) = reused {
             newest
         } else {
             admit(&tx, self.home, &dataset, manifest)?;

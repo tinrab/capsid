@@ -135,7 +135,7 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 `cluster up` first asks every host what it has.
 If one can't match the file, it names each such host with the reason and changes nothing:
 
-- a host that isn't x86-64, doesn't run systemd, or has no `/dev/kvm`;
+- a host that isn't x86-64, doesn't run systemd, or has neither KVM nor gVisor's `runsc`;
 - a host that lacks programs that Capsid needs, on a distribution other than Debian and Ubuntu;
 - a host in the cluster that runs another release, without `--upgrade`;
 - a host in the cluster whose release stores its data in other formats, even with `--upgrade`;

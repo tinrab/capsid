@@ -108,6 +108,10 @@ use crate::{
 const EXEMPT: &[(&str, &str)] = &[
     (route::WHOAMI, "reports the caller's own relationships"),
     (
+        route::RUNTIMES,
+        "names no record; it reads which runtimes the online workers offer",
+    ),
+    (
         route::ACTIVITY,
         "lists with the caller's project as its filter; capsid-store activity tests",
     ),

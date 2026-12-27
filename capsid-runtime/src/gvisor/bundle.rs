@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Result,
-    gpu::GUEST_LIBRARIES,
+    gpu::{DENOISER, GUEST_DENOISER, GUEST_LIBRARIES},
     gvisor::{Placement, Sandbox},
 };
 
@@ -124,12 +124,15 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
         // What the sandbox changed, which `capsid commit` reads.
         bind(&sandbox.upper(), CONTAINER_UPPER, true),
     ];
-    mounts.extend(
-        sandbox
-            .gpus
-            .iter()
-            .map(|gpus| bind(&gpus.libraries, GUEST_LIBRARIES, true)),
-    );
+    if let Some(gpus) = &sandbox.gpus {
+        mounts.push(bind(&gpus.libraries, GUEST_LIBRARIES, true));
+        // Older drivers have none.
+        let denoiser = gpus.libraries.join(DENOISER);
+        if denoiser.is_file() {
+            mounts.push(bind(&denoiser, GUEST_DENOISER, true));
+        }
+    }
+
     mounts.extend(
         sandbox
             .volumes

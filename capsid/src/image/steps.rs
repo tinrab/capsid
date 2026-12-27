@@ -116,7 +116,7 @@ pub(crate) async fn build_steps(
         .parent()
         .ok_or_else(|| Error::invalid("the steps' file has no directory"))?
         .to_owned();
-    let base = base_manifest(client, &args.base, args.runtime, output).await?;
+    let base = pulled(client, &args.base, args.runtime, output).await?;
     let chain = Chain {
         source: args.base,
         previous: base.hex().to_owned(),
@@ -188,31 +188,37 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
     })
 }
 
-// The base's manifest, pulled first when the project sees no such name.
-pub(crate) async fn base_manifest(
+// The manifest of an image, pulled first when the project sees no such name.
+pub(crate) async fn pulled(
     client: &Client,
-    base: &str,
+    image: &str,
     runtime: Runtime,
     output: Output,
 ) -> Result<ContentDigest> {
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    if let Some(manifest) = ready(&catalog, base, runtime) {
+    if let Some(manifest) = ready(&catalog, image, runtime) {
         return Ok(manifest);
     }
 
-    let reference: RegistryReference = base.parse().map_err(|error| {
+    let reference: RegistryReference = image.parse().map_err(|error| {
         Error::not_found(format!(
-            "the project sees no image {base} for {runtime}, and it is no registry reference"
+            "the project sees no image {image} for {runtime}, and it is no registry reference"
         ))
         .with_source(error)
     })?;
     let normalized = reference.to_string();
+    // The catalog's name has no tag beside a digest. A tag may have moved.
+    if reference.digest().is_some()
+        && let Some(manifest) = ready(&catalog, &normalized, runtime)
+    {
+        return Ok(manifest);
+    }
+
     let request = RequestId::new();
     fetch(client, &reference, runtime, request, PULL_TIMEOUT, output).await?;
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    ready(&catalog, base, runtime)
-        .or_else(|| ready(&catalog, &normalized, runtime))
-        .ok_or_else(|| Error::internal(format!("{base} was pulled but is not in the catalog")))
+    ready(&catalog, &normalized, runtime)
+        .ok_or_else(|| Error::internal(format!("{image} was pulled but is not in the catalog")))
 }
 
 // The manifest of an image the project sees under `name`, ready for `runtime`.

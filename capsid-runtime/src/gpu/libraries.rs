@@ -13,6 +13,12 @@ use crate::{Error, Result};
 // Where a sandbox finds the driver's libraries.
 pub(crate) const GUEST_LIBRARIES: &str = "/.capsid/nvidia";
 
+// What OptiX's denoiser reads, beside the libraries on the host and at the one
+// place where OptiX looks for it in a sandbox.
+pub(crate) const DENOISER: &str = "nvoptix.bin";
+
+pub(crate) const GUEST_DENOISER: &str = "/usr/share/nvidia/nvoptix.bin";
+
 // Where distributions put them.
 const PLACES: [&str; 8] = [
     "/usr/lib/x86_64-linux-gnu",
@@ -25,8 +31,9 @@ const PLACES: [&str; 8] = [
     "/run/opengl-driver/lib",
 ];
 
-// What a program needs to compute, without graphics and video.
-const NAMES: [&str; 13] = [
+// What a program needs to compute and to trace rays with OptiX, without
+// graphics and video.
+const NAMES: [&str; 15] = [
     "libcuda",
     "libcudadebugger",
     "libnvidia-allocator",
@@ -39,7 +46,9 @@ const NAMES: [&str; 13] = [
     "libnvidia-pkcs11",
     "libnvidia-pkcs11-openssl3",
     "libnvidia-ptxjitcompiler",
+    "libnvidia-rtcore",
     "libnvidia-tileiras",
+    "libnvoptix",
 ];
 
 // Copies the driver's libraries to the directory that sandboxes mount. They
@@ -66,6 +75,12 @@ pub(crate) fn install(state: &StateRoot, driver: &str) -> Result<()> {
     fs::remove_dir_all(&staging).ignore_not_found()?;
     let staging = Scratch::new(staging);
     copy(source, staging.path())?;
+    let denoiser = [source.join(DENOISER), PathBuf::from(GUEST_DENOISER)]
+        .into_iter()
+        .find(|path| path.is_file());
+    if let Some(denoiser) = denoiser {
+        fs::copy(denoiser, staging.path().join(DENOISER))?;
+    }
     Ok(staging.persist(&directory)?)
 }
 

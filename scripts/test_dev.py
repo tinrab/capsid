@@ -5,10 +5,12 @@ The suite writes a `capsid.toml` over the BusyBox fixture with one step, locks
 it, and builds the environment once. Runs read a snapshot of the tree without
 what `.gitignore` and `[sync] exclude` name, pass their exit status through,
 and write an output that downloads into the tree. Twenty runs fan out four at
-a time and each output comes back. An instance's box takes pushes: a new file
-arrives, a removed one goes, and an excluded directory in the box stays. Two
-pushes at once both succeed, and a push repairs what an interrupted one left.
-A prebuild saves a box after its first start, and a new box starts from it.
+a time and each output comes back. Batches of lines rebuild some of those
+outputs, and the lines of a batch that fails are named. An instance's box takes
+pushes: a new file arrives, a removed one goes, and an excluded directory in
+the box stays. Two pushes at once both succeed, and a push repairs what an
+interrupted one left. A prebuild saves a box after its first start, and a new
+box starts from it.
 `dev fork --count 2` copies the instance, its service's data and the box's
 files included, into two projects below it.
 
@@ -197,6 +199,29 @@ def main():
             got = (tree / "results" / f"{index}.out").read_text()
             assert got == f"input {index}\n{FILES}\n", (index, got)
         report.check("twenty runs fan out and each output comes back")
+
+        # The results of the runs above are still in the tree.
+        (tree / "names.txt").write_text("0\n1\n\n2\nbad\n")
+        rebuilt = dev(
+            "run", *box, "--each-line", "names.txt", "--batch", "2", "--out", "results/",
+            "--", "/bin/sh", "-c",
+            '[ -z "$(ls results)" ] || exit 9; for n; do [ $n != bad ] || exit 1; echo again $n > results/$n.out; done',
+            "sh", "{}",
+            timeout=1800, expected=FAILURE,
+        )  # fmt: skip
+        assert "it had 2, bad" in rebuilt.stderr, rebuilt.stderr
+        assert "it had 0" not in rebuilt.stderr, rebuilt.stderr
+        assert "2 files from 1 runs" in rebuilt.stdout, rebuilt.stdout
+        for index, expected in enumerate(
+            ["again 0\n", "again 1\n", f"input 2\n{FILES}\n"]
+        ):
+            got = (tree / "results" / f"{index}.out").read_text()
+            assert got == expected, (index, got)
+        outputs = session.json(*instance, "dataset", "inspect", "dev-out-suite")
+        assert outputs["versions"] == [], outputs
+        report.check(
+            "batches of lines bring back only what they made, and failed lines are named"
+        )
 
         up = dev("up", "suite-box", timeout=1200)
         preview = f"http://box-8000.suite-box.localhost:{edge}"

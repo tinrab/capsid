@@ -3,19 +3,18 @@ use std::{
     fs::{self, File},
     io::{self, Write as _},
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use capsid_client::Client;
 use capsid_core::{
-    Category, IgnoreNotFound as _, files,
-    units::{SECOND_MS, SECOND_NANOS},
+    IgnoreNotFound as _, files,
+    units::{MIB, SECOND_MS, SECOND_NANOS},
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId, Selector,
-    api::route,
-    dataset::{CreateRequest, Dataset, Entry, MAX_ENTRIES, Manifest, Version},
+    dataset::{Entry, MAX_ENTRIES, Manifest, Version},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -24,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use tokio::task;
 
 use crate::{
-    dataset::{publish, send_file},
-    dev::{Found, cache_directory},
+    dataset::{ensure, publish, send_file},
+    home::cache_directory,
     output::Output,
 };
 
@@ -36,6 +35,44 @@ const GIT: &str = ".git";
 const LARGEST: usize = 8;
 
 const INDEX_VERSION: u32 = 2;
+
+// A directory on this machine whose files sandboxes get, as versions of a
+// dataset.
+pub(crate) struct Source {
+    pub(crate) root: PathBuf,
+
+    pub(crate) selection: Selection,
+
+    pub(crate) dataset: Selector,
+}
+
+// What a snapshot takes of a tree, besides what the ignore files leave out.
+#[derive(Clone, Default)]
+pub(crate) struct Selection {
+    // gitignore patterns of what stays behind.
+    pub(crate) exclude: Vec<String>,
+
+    // Paths of the tree, of which only these are taken when there are any.
+    pub(crate) only: Vec<String>,
+
+    // A path that stays behind: where the results go.
+    pub(crate) output: Option<String>,
+}
+
+impl Selection {
+    fn takes(&self, relative: &Path) -> bool {
+        let is_output = self
+            .output
+            .as_ref()
+            .is_some_and(|output| relative == Path::new(output));
+        let chosen = self.only.is_empty()
+            || self.only.iter().any(|path| {
+                let path = Path::new(path);
+                relative.starts_with(path) || path.starts_with(relative)
+            });
+        chosen && !is_output
+    }
+}
 
 // The files and directories of a working tree, and where each content is.
 struct Tree {
@@ -110,23 +147,24 @@ enum Kind {
     Link(String),
 }
 
-// Publishes the working tree as the next version of the environment's sources
-// dataset, sending only the files the project lacks.
-pub(crate) async fn take(client: &Client, found: &Found, output: Output) -> Result<Version> {
-    let root = found.root.clone();
-    let exclude = found.file.sync.exclude.clone();
-    let tree =
-        task::spawn_blocking(move || walk(&root, &exclude, index_path(&root).as_deref())).await??;
-    let selector = found.sources()?;
-    ensure_dataset(client, &selector).await?;
+// Publishes the tree as the next version of its dataset, sending only the
+// files the project lacks.
+pub(crate) async fn take(client: &Client, source: &Source, output: Output) -> Result<Version> {
+    let root = source.root.clone();
+    let selection = source.selection.clone();
+    let tree = task::spawn_blocking(move || walk(&root, &selection, index_path(&root).as_deref()))
+        .await??;
+    let selector = &source.dataset;
+    ensure(client, selector).await?;
     output.progress(format_args!(
-        "snapshot: {} entries of {}",
+        "snapshot: {} entries of {}, {} MiB",
         tree.manifest.entries.len(),
-        found.root.display()
+        source.root.display(),
+        tree.manifest.bytes().div_ceil(MIB)
     ));
     let version = publish(
         client,
-        &selector,
+        selector,
         tree.manifest,
         RequestId::new(),
         async |missing| {
@@ -134,7 +172,7 @@ pub(crate) async fn take(client: &Client, found: &Found, output: Output) -> Resu
                 .sources
                 .get(&missing.digest)
                 .ok_or_else(|| Error::internal("the controller asks for an unknown file"))?;
-            send_file(client, &selector, path, missing).await
+            send_file(client, selector, path, missing).await
         },
     )
     .await?;
@@ -142,35 +180,14 @@ pub(crate) async fn take(client: &Client, found: &Found, output: Output) -> Resu
     Ok(version)
 }
 
-// Creates the dataset `name` in the client's project unless it is there.
-pub(crate) async fn ensure_dataset(client: &Client, name: &Selector) -> Result<()> {
-    let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
-    if datasets
-        .iter()
-        .any(|dataset| dataset.name.as_str() == name.as_str())
-    {
-        return Ok(());
-    }
-
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        name: name.as_str().parse()?,
-    };
-    match client.post::<_, Dataset>(route::DATASETS, &request).await {
-        Ok(_) => Ok(()),
-        Err(error) if error.category() == Category::Conflict => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-// The tree below `root`, without `.git`, what the ignore files name, and
-// `exclude`. Symlinks stay links; a link that leads out of the tree, or to
-// something left out, is left out too, with a warning. A file that has not
-// changed since the walk that saved `index_path` keeps the digest it had, and
-// one that goes away during the walk is left out.
-fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tree> {
+// The tree below `root`, without `.git`, what the ignore files name, and what
+// `selection` leaves out. Symlinks stay links; a link that leads out of the
+// tree, or to something left out, is left out too, with a warning. A file that
+// has not changed since the walk that saved `index_path` keeps the digest it
+// had, and one that goes away during the walk is left out.
+fn walk(root: &Path, selection: &Selection, index_path: Option<&Path>) -> Result<Tree> {
     let started = UnixMillis::now();
-    let listed = list(root, exclude)?;
+    let listed = list(root, selection)?;
     check_limits(&listed)?;
     let mut index = index_path
         .and_then(|path| fs::read(path).ok())
@@ -256,9 +273,9 @@ fn walk(root: &Path, exclude: &[String], index_path: Option<&Path>) -> Result<Tr
 
 // A digest of every entry's path, stamp, and mode: it changes when the
 // tree does, without reading a file.
-pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDigest> {
+pub(crate) fn fingerprint(root: &Path, selection: &Selection) -> Result<ContentDigest> {
     let mut text = String::new();
-    for item in list(root, exclude)? {
+    for item in list(root, selection)? {
         let line = match &item.kind {
             Kind::Directory => format!("d {}\n", item.relative),
             Kind::Link(target) => format!("l {} {target}\n", item.relative),
@@ -274,10 +291,21 @@ pub(crate) fn fingerprint(root: &Path, exclude: &[String]) -> Result<ContentDige
     Ok(ContentDigest::of(text.as_bytes()))
 }
 
+// The files that a snapshot takes, by their paths in the tree.
+pub(crate) fn files(root: &Path, selection: &Selection) -> Result<Vec<String>> {
+    let mut files: Vec<String> = list(root, selection)?
+        .into_iter()
+        .filter(|item| matches!(item.kind, Kind::File(_)))
+        .map(|item| item.relative)
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 // The entries below `root`, without those that go away during the walk.
-fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
+fn list(root: &Path, selection: &Selection) -> Result<Vec<Listed>> {
     let mut overrides = OverrideBuilder::new(root);
-    for pattern in exclude {
+    for pattern in &selection.exclude {
         overrides.add(&format!("!{pattern}")).map_err(|error| {
             Error::invalid(format!("sync.exclude {pattern:?}")).with_source(error)
         })?;
@@ -286,6 +314,8 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
     let overrides = overrides
         .build()
         .map_err(|error| Error::invalid("sync.exclude").with_source(error))?;
+    let base = root.to_owned();
+    let selected = selection.clone();
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .parents(false)
@@ -293,7 +323,13 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
         .require_git(false)
         .follow_links(false)
         .overrides(overrides)
-        .filter_entry(|entry| entry.file_name() != GIT)
+        .filter_entry(move |entry| {
+            entry.file_name() != GIT
+                && entry
+                    .path()
+                    .strip_prefix(&base)
+                    .is_ok_and(|relative| selected.takes(relative))
+        })
         .sort_by_file_name(Ord::cmp)
         .build();
     let mut listed = Vec::new();
@@ -347,6 +383,18 @@ fn list(root: &Path, exclude: &[String]) -> Result<Vec<Listed>> {
             kind,
         });
     }
+
+    for path in &selection.only {
+        if !listed
+            .iter()
+            .any(|item| Path::new(&item.relative).starts_with(path))
+        {
+            return Err(Error::invalid(format!(
+                "--only {path}: {} has nothing there, or it's under --out or named by an ignore file; a line with ! in a .ignore file brings it back",
+                root.display()
+            )));
+        }
+    }
     Ok(listed)
 }
 
@@ -379,7 +427,7 @@ fn check_limits(listed: &[Listed]) -> Result<()> {
         .map(|(directory, count)| format!("{directory}/ ({count})"))
         .collect();
     Err(Error::quota_exceeded(format!(
-        "the tree has {} files and directories, and a snapshot holds at most {MAX_ENTRIES}; the largest directories are {}; add what runs don't need to .gitignore or [sync] exclude",
+        "the tree has {} files and directories, and a snapshot holds at most {MAX_ENTRIES}; the largest directories are {}; leave out what runs don't need, with .gitignore, [sync] exclude, or --only",
         listed.len(),
         named.join(", ")
     )))
@@ -450,6 +498,22 @@ fn resolve(link: &str, target: &str) -> Option<String> {
         }
     }
     Some(path.join("/"))
+}
+
+// `path` is relative and stays inside the tree: no `.`, `..`, or root.
+pub(crate) fn check_path(path: &str, what: &str) -> Result<()> {
+    let parsed = Path::new(path);
+    if path.is_empty()
+        || parsed.is_absolute()
+        || parsed
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(Error::invalid(format!(
+            "{what} is a path of the tree relative to its root, such as renders/"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

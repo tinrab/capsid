@@ -5,7 +5,7 @@ mod libraries;
 use capsid_model::{Runtime, gpu::Gpu};
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::libraries::{GUEST_LIBRARIES, install};
+pub(crate) use self::libraries::{DENOISER, GUEST_DENOISER, GUEST_LIBRARIES, install};
 pub use self::{
     driver::{DriverList, Version, clears_memory, gvisor_abi},
     inventory::{Device, parse, query},

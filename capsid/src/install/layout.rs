@@ -27,7 +27,7 @@ pub(crate) const WORKER_STATE: &str = "/var/lib/capsid-worker";
 // Where `capsid doctor` measures free space: the state directories' disk.
 pub(crate) const STORAGE: &str = "/var/lib";
 
-pub(crate) const FORWARDING: &str = "/etc/sysctl.d/90-capsid.conf";
+pub(crate) const SYSCTL: &str = "/etc/sysctl.d/90-capsid.conf";
 
 // The paths of the current release that units and checks name.
 pub(crate) const CURRENT_CAPSID: &str = "/opt/capsid/current/bin/capsid";

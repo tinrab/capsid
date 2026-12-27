@@ -37,6 +37,14 @@ check(cuda.cuMemcpyDtoH_v2(read, memory, ctypes.c_size_t(4096)))
 print(count.value, read[0], os.environ["NVIDIA_VISIBLE_DEVICES"])
 """
 
+# What a renderer loads to trace rays and to remove noise.
+OPTIX = """
+import ctypes, glob, os
+for name in ("libnvoptix.so.*", "libnvidia-rtcore.so.*"):
+    ctypes.CDLL(glob.glob("/.capsid/nvidia/" + name)[0])
+print(os.path.getsize("/usr/share/nvidia/nvoptix.bin") > 0)
+"""
+
 DEVICES = "import glob; print(sorted(glob.glob('/dev/nvidia*')))"
 
 
@@ -96,6 +104,11 @@ def main():
         assert (count, value) == ("1", "7"), (count, value)
         assert visible in {gpu["uuid"] for gpu in listed}, "another GPU is visible"
         report.check("a program computes on a GPU")
+
+        if gvisor:
+            optix = run("--rm", "--gpu", "any", IMAGE, "--", "python3", "-c", OPTIX)
+            assert optix.strip() == "True", optix
+            report.check("a program loads OptiX")
 
         plain = run("--rm", IMAGE, "--", "python3", "-c", DEVICES)
         assert plain.strip() == "[]", plain
