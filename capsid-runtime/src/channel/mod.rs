@@ -76,7 +76,9 @@ pub mod label {
 
     pub const CHECKPOINT_BARRIER: &str = "checkpoint-barrier";
 
-    pub const EXEC_STATUS: &str = "exec-status";
+    pub const EXEC_READ: &str = "exec-read";
+
+    pub const EXEC_SIGNAL: &str = "exec-signal";
 }
 
 const MAX_SOCKET_PATH: usize = 108;

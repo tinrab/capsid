@@ -17,9 +17,9 @@ use capsid_model::{
     logs::LogStream,
     workload::Spec,
 };
-use capsid_protocol::GuestResult;
+use capsid_protocol::{GuestResult, session::BUFFER_BYTES};
 use serde::Deserialize;
-use tokio::time::Instant;
+use tokio::time::{self, Instant};
 
 use crate::{
     ChildOperation, GuestOperation, GuestReply,
@@ -59,6 +59,9 @@ pub(crate) struct CommandParameters {
     replica: u16,
 
     attempt: Option<AttemptId>,
+
+    #[serde(default)]
+    offset: u64,
 
     wait_ms: Option<u64>,
 }
@@ -182,39 +185,33 @@ pub(crate) async fn exec(
     }
 
     let deadline = deadline(wait_ms.unwrap_or_else(|| millis(READ_WAIT_TIMEOUT)));
-    let started = child(
-        &context,
-        ChildOperation::Exec {
-            name: name.clone(),
-            replica: command.replica,
-            attempt: None,
-            request,
-            argv: Some(command.argv),
-        },
-    )
-    .await?;
-    command_result(&context, &name, command.replica, request, started, deadline).await
+    let operation = ChildOperation::Exec {
+        request,
+        name: name.clone(),
+        replica: command.replica,
+        argv: command.argv,
+        timeout_ms: command.timeout_ms,
+    };
+    let started = child(&context, operation).await?;
+    follow(&context, name, command.replica, request, started, deadline).await
 }
 
-pub(crate) async fn exec_status(
+pub(crate) async fn exec_output(
     State(context): State<Arc<Context>>,
     Path((name, request)): Path<(String, RequestId)>,
     query: Parameters<CommandParameters>,
 ) -> Reply<CommandStatus> {
     let query = parameters(query)?;
     let deadline = deadline(query.wait_ms.unwrap_or(0));
-    let status = child(
-        &context,
-        ChildOperation::Exec {
-            name: name.clone(),
-            replica: query.replica,
-            attempt: query.attempt,
-            request,
-            argv: None,
-        },
-    )
-    .await?;
-    command_result(&context, &name, query.replica, request, status, deadline).await
+    let operation = ChildOperation::ExecRead {
+        request,
+        name: name.clone(),
+        replica: query.replica,
+        attempt: query.attempt,
+        offset: query.offset,
+    };
+    let read = child(&context, operation).await?;
+    follow(&context, name, query.replica, request, read, deadline).await
 }
 
 #[derive(Deserialize)]
@@ -224,45 +221,39 @@ struct Command {
 
     #[serde(default)]
     replica: u16,
+
+    timeout_ms: Option<u64>,
 }
 
-async fn command_result(
+// Reads on after `command` until the command exits, the deadline passes, or
+// the output is as much as a guest keeps.
+async fn follow(
     context: &Context,
-    name: &str,
+    name: String,
     replica: u16,
     request: RequestId,
-    first: ChildCommand,
+    mut command: ChildCommand,
     deadline: Instant,
 ) -> Reply<CommandStatus> {
-    let attempt = first.attempt();
-    let mut first = Some(first);
-    let command = long_poll(
-        deadline,
-        ATTACH_INTERVAL,
-        move |_| {
-            let known = first.take();
-            async move {
-                if let Some(command) = known {
-                    Ok(command)
-                } else {
-                    let operation = ChildOperation::Exec {
-                        name: name.to_owned(),
-                        replica,
-                        attempt: Some(attempt),
-                        request,
-                        argv: None,
-                    };
-                    child::<ChildCommand>(context, operation).await
-                }
-            }
-        },
-        |command| !matches!(command, ChildCommand::Running { .. }),
-    )
-    .await?;
-    Ok(Json(CommandStatus {
-        request_id: request,
-        command,
-    }))
+    while command.output.exit.is_none()
+        && command.output.len() < BUFFER_BYTES
+        && Instant::now() < deadline
+    {
+        let operation = ChildOperation::ExecRead {
+            request,
+            name: name.clone(),
+            replica,
+            attempt: Some(command.attempt),
+            offset: command.output.next,
+        };
+        let read: ChildCommand = child(context, operation).await?;
+        if read.output.is_empty() && read.output.exit.is_none() {
+            time::sleep(ATTACH_INTERVAL).await;
+        }
+
+        command.output.append(read.output);
+    }
+    Ok(Json(CommandStatus::new(request, command)))
 }
 
 async fn child<T: TryFrom<GuestReply, Error = Error>>(

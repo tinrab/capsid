@@ -44,7 +44,7 @@ Not every command has these options, but they mean the same on each that does.
 **Rules**
 
 - A command that needs `--yes` fails with `invalid_input` without it, and changes nothing.
-- `--timeout` of `capsid hook put` is how long the hook may take to answer.
+- `--timeout` of `capsid exec` ends the command, and that of `capsid hook put` is how long the hook may take to answer.
 - Commands that print a request ID accept it again in `--request-id`: see [Request IDs](/docs/reference#request-ids).
 
 ## Sandboxes

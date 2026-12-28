@@ -92,28 +92,29 @@ A connection wakes a sandbox that sleeps, and an open one keeps the sandbox awak
 
 `exec` and `spawn` take the command as separate arguments, and these options:
 
-| Option    | Default       | Meaning                                                                          |
-| --------- | ------------- | -------------------------------------------------------------------------------- |
-| `env`     | none          | More environment variables                                                       |
-| `workdir` | the sandbox's | The directory to run in                                                          |
-| `user`    | the image's   | The user to run as                                                               |
-| `input`   | none          | Only `exec`: bytes or text for the standard input                                |
-| `timeout` | none          | Only `exec`: seconds until the command gets SIGTERM and `exec` raises `TimedOut` |
-| `stream`  | `False`       | Only `exec`: also write the output to your program's                             |
-| `check`   | `False`       | Only `exec`: raise `ExecError` if the command doesn't exit with 0                |
+| Option    | Default       | Meaning                                                                                                                  |
+| --------- | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `env`     | none          | More environment variables                                                                                               |
+| `workdir` | the sandbox's | The directory to run in                                                                                                  |
+| `user`    | the image's   | The user to run as                                                                                                       |
+| `input`   | none          | Only `exec`: bytes or text for the standard input                                                                        |
+| `timeout` | none          | Seconds until the sandbox sends the command SIGTERM, and SIGKILL 10 seconds later. Waiting for it then raises `TimedOut` |
+| `stream`  | `False`       | Only `exec`: also write the output to your program's                                                                     |
+| `check`   | `False`       | Only `exec`: raise `ExecError` if the command doesn't exit with 0                                                        |
 
 Both return a `Process`:
 
-| Name                               | Meaning                                                                                               |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `argv`                             | The command                                                                                           |
-| `stdout`, `stderr`                 | The output, as bytes                                                                                  |
-| `text`                             | The standard output, as text                                                                          |
-| `returncode`                       | The exit status, or 128 plus the number of the signal that ended the command. `None` until it's known |
-| `signal`                           | The number of the signal that ended the command, or `None`                                            |
-| `gaps`                             | How many times a part of the output was missed                                                        |
-| `wait(timeout=None, stream=False)` | Waits for a command from `spawn`, collects its output, and returns `returncode`                       |
-| `kill()`                           | Sends SIGTERM, waits for the command to exit, and returns `returncode`                                |
+| Name                 | Meaning                                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| `argv`               | The command                                                                                           |
+| `stdout`, `stderr`   | The output, as bytes                                                                                  |
+| `text`               | The standard output, as text                                                                          |
+| `returncode`         | The exit status, or 128 plus the number of the signal that ended the command. `None` until it's known |
+| `signal`             | The number of the signal that ended the command, or `None`                                            |
+| `timed_out`          | Whether the command ran longer than its `timeout`                                                     |
+| `gaps`               | How many times a part of the output was missed                                                        |
+| `wait(stream=False)` | Waits for a command from `spawn`, collects its output, and returns `returncode`                       |
+| `kill(number=15)`    | Sends a signal, SIGTERM by default, waits for the command to exit, and returns `returncode`           |
 
 ## Files
 

@@ -448,10 +448,10 @@ async fn run_action(
         .post(&route::workload_action(target, action), &request)
         .await?;
     let id = request.request_id;
-    let status = Query::new(route::workload_action_status(target, action, id))
+    let read = Query::new(route::workload_action_status(target, action, id))
         .with("instance", started.instance)
         .with("attempt", started.attempt);
-    exec::finish(client, status, started.result, id, output).await
+    exec::follow(client, read, started.result, output).await
 }
 
 // Runs the action in each bound replica in turn; the exit code is the last

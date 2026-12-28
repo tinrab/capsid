@@ -35,8 +35,8 @@ pub mod workspace;
 use serde::Deserialize;
 
 pub use agent::{
-    ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResponse, GuestResult, GuestState,
-    LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, MAX_RESULT_CHUNK,
+    ExitOutcome, GuestAction, GuestRequest, GuestResponse, GuestResult, GuestState,
+    LOG_RETENTION_BYTES, MAX_LOG_CHUNK, MAX_RESULT_CHUNK,
 };
 pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter, HexDigest};
 pub use error::{Error, Result};
@@ -55,7 +55,7 @@ pub use process::{
     ProcessSettings, Signal, TcpProbe, Timing, is_environment_name, validate_process_input,
 };
 
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 // The journal a workspace's guest keeps on its volume.
 pub const WORKSPACE_JOURNAL: u32 = 1;

@@ -23,7 +23,7 @@ use capsid_model::{
     worker::CleanupState,
 };
 use capsid_placement::node::Capability;
-use capsid_protocol::{ContentDigest, copy};
+use capsid_protocol::{ContentDigest, copy, session};
 use capsid_runtime::{
     Channel, Drivers,
     firecracker::{Firecracker, Guest, GuestBundle},
@@ -261,36 +261,42 @@ fn exec_until_exited(
     channel: &Channel,
     attempt: AttemptId,
     exec_id: &str,
-    status_request: &str,
+    read_request: &str,
     argv: Vec<String>,
     timeout: &str,
-) -> Result<capsid_protocol::GuestResult> {
+) -> Result<session::Output> {
     let mut result = channel.request(
         attempt,
         exec_id,
         capsid_protocol::GuestAction::Exec {
             argv,
             overrides: Default::default(),
+            options: Default::default(),
+            initial_size: None,
         },
     )?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(
-        result,
-        capsid_protocol::GuestResult::Exec {
-            state: capsid_protocol::ExecState::Running
+    let mut written = session::Output::default();
+    loop {
+        let capsid_protocol::GuestResult::Exec { output } = result else {
+            return Err("unexpected exec response".into());
+        };
+        written.append(output);
+        if written.exit.is_some() {
+            return Ok(written);
         }
-    ) {
+
         assert!(Instant::now() < deadline, "{timeout}");
         thread::sleep(Duration::from_millis(30));
         result = channel.request(
             attempt,
-            status_request,
-            capsid_protocol::GuestAction::ExecStatus {
+            read_request,
+            capsid_protocol::GuestAction::ExecRead {
                 exec_id: exec_id.to_owned(),
+                offset: written.next,
             },
         )?;
     }
-    Ok(result)
 }
 
 fn stop_and_settle(
@@ -404,7 +410,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         &app_socket,
         parent.attempt,
         &RequestId::new().to_string(),
-        "first-marker-status",
+        "first-marker-read",
         vec![
             "/bin/busybox".into(),
             "sh".into(),
@@ -413,9 +419,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         ],
         "initial application marker timed out",
     )?;
-    assert!(
-        matches!(first,capsid_protocol::GuestResult::Exec{state:capsid_protocol::ExecState::Exited{stdout,..}} if stdout==b"launch\n")
-    );
+    assert_eq!(first.stdout, b"launch\n");
     sync(&mut source, &mut journal, &mut delivery)?;
     stop_and_settle(
         &mut source,
@@ -465,7 +469,9 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
                 "forbidden",
                 capsid_protocol::GuestAction::Exec {
                     argv: vec!["/bin/echo".into(), "forbidden".into()],
-                    overrides: Default::default()
+                    overrides: Default::default(),
+                    options: Default::default(),
+                    initial_size: None,
                 }
             )
             .is_err()
@@ -531,11 +537,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.record(&worker_root, restarted.attempt)?;
     let config = SupervisorConfig::load(&worker_root, restarted.attempt)?;
     let socket = Channel::of(&worker_root, &config.launch());
-    let result = exec_until_exited(
+    let verified = exec_until_exited(
         &socket,
         restarted.attempt,
         "verify",
-        "verify-status",
+        "verify-read",
         vec![
             "/bin/busybox".into(),
             "sh".into(),
@@ -544,28 +550,17 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         ],
         "verification exec timed out",
     )?;
-    let capsid_protocol::GuestResult::Exec {
-        state:
-            capsid_protocol::ExecState::Exited {
-                stdout,
-                stderr,
-                outcome,
-                ..
-            },
-    } = result
-    else {
-        return Err("verification exec failed".into());
-    };
     assert_eq!(
-        outcome,
-        capsid_protocol::ExitOutcome::Code(0),
-        "verification stderr: {stderr:?}"
+        verified.exit,
+        Some(capsid_protocol::ExitOutcome::Code(0)),
+        "{verified:?}"
     );
-    assert!(stdout.starts_with(b"worker management payload\0\xff"));
     assert!(
-        stdout.ends_with(b"2\n"),
-        "entrypoint counter stdout: {stdout:?}; stderr: {stderr:?}"
+        verified
+            .stdout
+            .starts_with(b"worker management payload\0\xff")
     );
+    assert!(verified.stdout.ends_with(b"2\n"), "{verified:?}");
     owned.checked(
         "application_restart_retains_uploaded_bytes_and_management_does_not_run_its_entrypoint",
     );

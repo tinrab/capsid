@@ -63,34 +63,34 @@ A role can also list another pair, such as `volume.exec`, which allows nothing.
 
 ### In a project
 
-| Kind         | What `read` and `write` cover                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `instance`   | Sandboxes, runs, `capsid top`, and pending work. `output` reads logs, results, and the list of exec sessions; `exec` is described below |
-| `workload`   | Services and jobs, their rollouts, and moves of their replicas                                                                          |
-| `job_group`  | Job groups                                                                                                                              |
-| `pool`       | Pools and their claims                                                                                                                  |
-| `function`   | Functions and calls. `output` reads the results of everyone's calls                                                                     |
-| `durable`    | Durable classes and their keys                                                                                                          |
-| `script`     | Scripts and their versions                                                                                                              |
-| `kind`       | [Kinds](/docs/reference/kinds)                                                                                                          |
-| `object`     | Objects of kinds                                                                                                                        |
-| `volume`     | Volumes, with their moves, backups, and restores                                                                                        |
-| `backup`     | Listing and removing backups                                                                                                            |
-| `checkpoint` | Checkpoints, with their creation, restores, forks, and exports                                                                          |
-| `image`      | Images, with pulls, builds, imports, and package layers                                                                                 |
-| `artifact`   | Uploads of image archives and other files                                                                                               |
-| `bundle`     | Code bundles, with pushes and pulls                                                                                                     |
-| `network`    | Private networks                                                                                                                        |
-| `route`      | Routes                                                                                                                                  |
-| `ledger`     | Ledgers; `read` also reads their entries and snapshots                                                                                  |
-| `bucket`     | Buckets; `read` also reads their objects                                                                                                |
-| `dataset`    | Datasets; `read` also reads their files                                                                                                 |
-| `workspace`  | Workspaces                                                                                                                              |
-| `secret`     | Secrets, database issuers, and registry logins; `read` never shows a value                                                              |
-| `kms`        | KMS keys                                                                                                                                |
-| `ca`         | Certificate authorities                                                                                                                 |
-| `egress`     | Egress policies and log sinks                                                                                                           |
-| `fault`      | [Injected faults](/docs/reference/faults)                                                                                               |
+| Kind         | What `read` and `write` cover                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `instance`   | Sandboxes, runs, `capsid top`, and pending work. `output` reads logs, results, and what commands wrote; `exec` is described below |
+| `workload`   | Services and jobs, their rollouts, and moves of their replicas                                                                    |
+| `job_group`  | Job groups                                                                                                                        |
+| `pool`       | Pools and their claims                                                                                                            |
+| `function`   | Functions and calls. `output` reads the results of everyone's calls                                                               |
+| `durable`    | Durable classes and their keys                                                                                                    |
+| `script`     | Scripts and their versions                                                                                                        |
+| `kind`       | [Kinds](/docs/reference/kinds)                                                                                                    |
+| `object`     | Objects of kinds                                                                                                                  |
+| `volume`     | Volumes, with their moves, backups, and restores                                                                                  |
+| `backup`     | Listing and removing backups                                                                                                      |
+| `checkpoint` | Checkpoints, with their creation, restores, forks, and exports                                                                    |
+| `image`      | Images, with pulls, builds, imports, and package layers                                                                           |
+| `artifact`   | Uploads of image archives and other files                                                                                         |
+| `bundle`     | Code bundles, with pushes and pulls                                                                                               |
+| `network`    | Private networks                                                                                                                  |
+| `route`      | Routes                                                                                                                            |
+| `ledger`     | Ledgers; `read` also reads their entries and snapshots                                                                            |
+| `bucket`     | Buckets; `read` also reads their objects                                                                                          |
+| `dataset`    | Datasets; `read` also reads their files                                                                                           |
+| `workspace`  | Workspaces                                                                                                                        |
+| `secret`     | Secrets, database issuers, and registry logins; `read` never shows a value                                                        |
+| `kms`        | KMS keys                                                                                                                          |
+| `ca`         | Certificate authorities                                                                                                           |
+| `egress`     | Egress policies and log sinks                                                                                                     |
+| `fault`      | [Injected faults](/docs/reference/faults)                                                                                         |
 
 `instance.exec` runs commands, copies files, connects to any port on the sandbox's loopback, and wakes a sleeping sandbox.
 

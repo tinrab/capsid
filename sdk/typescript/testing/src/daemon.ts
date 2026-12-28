@@ -4,14 +4,9 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-import {
-  EXEC_PROTOCOL,
-  GUEST_PROTOCOL_VERSION,
-  MAX_FRAME_BYTES,
-  encodeFrame,
-  readFrames,
-} from '@capsidjs/sdk/protocol';
+import { EXEC_PROTOCOL, MAX_FRAME_BYTES, encodeFrame, readFrames } from '@capsidjs/sdk/protocol';
 
 type Json = Record<string, unknown>;
 
@@ -95,13 +90,81 @@ interface Sandbox {
   spec: Json;
   files: Map<string, Buffer>;
   logs: string;
-  sessions: Map<string, { argv: string[]; env: Json; stdin: boolean }>;
+  executions: Map<string, Execution>;
 }
 
 interface Call {
   id: string;
   function: string;
   outcome: Json;
+}
+
+interface Ended {
+  stdout: Buffer;
+  stderr: Buffer;
+  outcome: Json;
+  timedOut: boolean;
+}
+
+// A command of a fake sandbox, which ends when its function returns, when it
+// is signalled, or when its time is up, whichever comes first.
+class Execution {
+  readonly ended: Promise<Ended>;
+
+  settled: Ended | undefined;
+
+  // Runs a command that waits for its standard input.
+  feed: ((stdin: Buffer) => void) | undefined;
+
+  private settle: (ended: Ended) => void = () => {};
+
+  constructor(timeout: number | undefined) {
+    this.ended = new Promise((resolve) => {
+      this.settle = resolve;
+    });
+    if (timeout !== undefined) {
+      setTimeout(() => this.signal(15, true), timeout).unref();
+    }
+  }
+
+  private end(ran: Ran, outcome: Json, timedOut = false) {
+    this.settled ??= {
+      stdout: Buffer.from(ran.stdout ?? ''),
+      stderr: Buffer.from(ran.stderr ?? ''),
+      outcome,
+      timedOut,
+    };
+    this.settle(this.settled);
+  }
+
+  async run(command: () => Ran | Promise<Ran>) {
+    try {
+      const ran = await command();
+      this.end(ran, { kind: 'code', value: ran.code ?? 0 });
+    } catch (error) {
+      this.end({ stderr: `${String(error)}\n` }, { kind: 'code', value: 1 });
+    }
+  }
+
+  signal(signal: number, timedOut = false) {
+    this.end({}, { kind: 'signal', value: signal }, timedOut);
+  }
+
+  // What it wrote from `offset`, with its standard output first.
+  output(offset: number): Json {
+    if (this.settled === undefined) {
+      return { offset, next: offset };
+    }
+    const { stdout, stderr, outcome, timedOut } = this.settled;
+    return {
+      offset,
+      next: stdout.byteLength + stderr.byteLength,
+      stdout: base64(stdout.subarray(offset)),
+      stderr: base64(stderr.subarray(Math.max(0, offset - stdout.byteLength))),
+      timed_out: timedOut,
+      exit: outcome,
+    };
+  }
 }
 
 function base64(data: string | Uint8Array | undefined): string {
@@ -246,7 +309,7 @@ export class FakeDaemon {
       spec,
       files: new Map(files),
       logs: '',
-      sessions: new Map(),
+      executions: new Map(),
     };
     this.sandboxes.set(name, sandbox);
     this.event('instance', sandbox.id, name, 'created', 'running');
@@ -340,6 +403,11 @@ export class FakeDaemon {
             truncated: false,
             bytes: bytes.toString('base64'),
           };
+        }
+        if (third === 'exec') {
+          const execution = this.execution(this.find(second), fourth ?? '');
+          await Promise.race([execution.ended, sleep(Number(query.get('wait_ms') ?? 0))]);
+          return { kind: 'exec', output: execution.output(Number(query.get('offset') ?? 0)) };
         }
         return this.instance(this.find(second));
       case 'POST instances':
@@ -475,24 +543,48 @@ export class FakeDaemon {
         sandbox.state = 'removed';
         this.event('instance', sandbox.id, sandbox.name, 'removed', 'removed');
         return this.operation(sandbox, 'remove');
-      case 'exec-sessions': {
+      case 'exec':
         if (request !== undefined) {
-          throw invalid('attach needs an upgrade');
+          this.execution(sandbox, request).signal(Number(body.signal));
+          return { kind: 'accepted' };
         }
-        const options = body.options as Json;
-        const overrides = (body.overrides ?? {}) as Json;
-        sandbox.sessions.set(String(body.request_id), {
-          argv: body.argv as string[],
-          env: (overrides.environment ?? {}) as Json,
-          stdin: options?.stdin === true,
-        });
-        return { kind: 'exec_session', version: GUEST_PROTOCOL_VERSION };
-      }
+        return this.exec(sandbox, body);
       case 'fs':
         return this.fs(sandbox, (body.operation ?? {}) as Json);
       default:
         throw notFound(`instance action ${action}`);
     }
+  }
+
+  private execution(sandbox: Sandbox, request: string): Execution {
+    const execution = sandbox.executions.get(request);
+    if (execution === undefined) {
+      throw notFound(`command ${request}`);
+    }
+    return execution;
+  }
+
+  // Starts a command, or finds the one that this request started. One that
+  // reads its standard input runs once a session has sent all of it.
+  private exec(sandbox: Sandbox, body: Json): Json {
+    const request = String(body.request_id);
+    if (!sandbox.executions.has(request)) {
+      const options = (body.options ?? {}) as { stdin?: boolean; timeout_ms?: number };
+      const argv = body.argv as string[];
+      const execution = new Execution(options.timeout_ms);
+      sandbox.executions.set(request, execution);
+      const run = (stdin: Buffer) =>
+        execution.run(() => (this.options.exec ?? defaultCommand)(argv, stdin, sandbox.files));
+      if (options.stdin === true) {
+        execution.feed = run;
+      } else {
+        void run(Buffer.alloc(0));
+      }
+      void execution.ended.then(({ stdout }) => {
+        sandbox.logs += stdout.toString();
+      });
+    }
+    return { kind: 'exec', output: { offset: 0, next: 0 } };
   }
 
   private fs(sandbox: Sandbox, operation: Json): Json {
@@ -766,29 +858,31 @@ export class FakeDaemon {
       );
       return;
     }
-    const session = sandbox.sessions.get(parts[3] ?? '');
-    if (session === undefined || request.headers.upgrade !== EXEC_PROTOCOL) {
+    const execution = sandbox.executions.get(parts[3] ?? '');
+    if (execution === undefined || request.headers.upgrade !== EXEC_PROTOCOL) {
       socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
       return;
     }
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_PROTOCOL}\r\n\r\n`,
     );
-    const stdin = session.stdin ? await readInput(socket, head) : Buffer.alloc(0);
-    const ran = await (this.options.exec ?? defaultCommand)(session.argv, stdin, sandbox.files);
+    if (execution.feed !== undefined) {
+      const run = execution.feed;
+      execution.feed = undefined;
+      void readInput(socket, head).then(run);
+    }
+    const ended = await execution.ended;
     let offset = 0;
-    for (const [stderr, data] of [
-      [false, ran.stdout],
-      [true, ran.stderr],
+    for (const [stderr, bytes] of [
+      [false, ended.stdout],
+      [true, ended.stderr],
     ] as const) {
-      const bytes = Buffer.from(data ?? '');
       if (bytes.byteLength > 0) {
         socket.write(frame({ kind: 'data', offset, stderr, bytes: bytes.toString('base64') }));
         offset += bytes.byteLength;
       }
     }
-    socket.end(frame({ kind: 'exit', outcome: { kind: 'code', value: ran.code ?? 0 } }));
-    sandbox.logs += Buffer.from(ran.stdout ?? '').toString();
+    socket.end(frame({ kind: 'exit', outcome: ended.outcome, timed_out: ended.timedOut }));
   }
 }
 

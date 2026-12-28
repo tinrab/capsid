@@ -1,5 +1,6 @@
 """One Firecracker guest driven over its vsock protocol, without the daemon."""
 
+import base64
 import json
 import os
 import shutil
@@ -201,15 +202,42 @@ class Guest:
             alive=self.alive,
         )
 
+    def command(self, exec_id, offset=0):
+        """What a command wrote from `offset`, with its `exit` once it has one."""
+        response = self.request(
+            {"kind": "exec_read", "exec_id": exec_id, "offset": offset}
+        )
+        assert response["kind"] == "exec", response
+        return response["output"]
+
+    def exited(self, exec_id, timeout=10):
+        """Wait for a command; return its `exit` and what it wrote."""
+        written = {"stdout": b"", "stderr": b""}
+        offset = 0
+
+        def read():
+            nonlocal offset
+            output = self.command(exec_id, offset)
+            offset = output["next"]
+            for stream in written:
+                written[stream] += base64.b64decode(output.get(stream, ""))
+            return output.get("exit")
+
+        outcome = wait_until(
+            read,
+            timeout,
+            0.02,
+            description=f"the exit of {exec_id}",
+            ignored=(OSError,),
+            alive=self.alive,
+        )
+        return {"exit": outcome, **written}
+
     def execute(self, argv, request_id=None):
         request_id = request_id or uuid.uuid4().hex
         response = self.request({"kind": "exec", "argv": argv}, request_id)
         assert response["kind"] == "exec", response
-        result = self.wait(
-            {"kind": "exec_status", "exec_id": request_id},
-            lambda r: r.get("state", {}).get("kind") == "exited",
-        )
-        return result["state"]
+        return self.exited(request_id)
 
     def close(self):
         try:

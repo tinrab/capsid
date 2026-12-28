@@ -2,7 +2,6 @@
 """Qualify the guest storage service with three real VMs and fixed fixture routes."""
 
 from acceptance_arguments import SSHFS, suite_parser
-from acceptance_process import wait_until
 from acceptance_suite import suite
 from guest_channel import connect, receive, send
 from guest_images import digest
@@ -83,16 +82,7 @@ def checks(report, storage, parent, child):
     assert (
         rpc(storage, {"kind": "revoke", "grant": writer})["grant"]["state"] == "revoked"
     )
-    wait_until(
-        lambda: (
-            child.request({"kind": "exec_status", "exec_id": "mount-2400"})["state"][
-                "kind"
-            ]
-            == "exited"
-        ),
-        5,
-        description="revoked client transport closing",
-    )
+    child.exited("mount-2400", timeout=5)
     execute(child, "/bin/workspace-probe assert-disconnected /mnt/alpha/result")
     replacement = grant(storage, workspace, child)
     rpc(storage, {"kind": "grant", "grant": replacement})
@@ -108,10 +98,7 @@ def checks(report, storage, parent, child):
     service_pid = execute(storage, "/bin/busybox pidof capsid-workspace").strip()
     assert service_pid.isdecimal(), service_pid
     execute(storage, f"/bin/busybox kill -KILL {service_pid}")
-    storage.wait(
-        {"kind": "exec_status", "exec_id": "service-1"},
-        lambda r: r.get("state", {}).get("kind") == "exited",
-    )
+    storage.exited("service-1")
     start_service(storage, 2)
     for old in (reader, replacement):
         assert (
@@ -125,10 +112,7 @@ def checks(report, storage, parent, child):
         (parent, 2401, "/mnt/alpha"),
         (child, 2402, "/mnt/replacement"),
     ):
-        client.wait(
-            {"kind": "exec_status", "exec_id": f"mount-{port}"},
-            lambda r: r.get("state", {}).get("kind") == "exited",
-        )
+        client.exited(f"mount-{port}")
         execute(client, f"/bin/workspace-probe assert-disconnected {target}/result")
     report.check("a restarted service keeps the files and revokes every earlier grant")
     return create
@@ -145,8 +129,7 @@ def main():
                 return
             execute(guest, "/bin/busybox killall -TERM capsid-workspace")
             report["service"] = [
-                guest.request({"kind": "exec_status", "exec_id": f"service-{number}"})
-                for number in (1, 2)
+                guest.command(f"service-{number}") for number in (1, 2)
             ]
 
         report.defer(diagnose)

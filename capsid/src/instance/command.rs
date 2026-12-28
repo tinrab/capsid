@@ -1,29 +1,22 @@
 use std::time::Duration;
 
 use capsid_client::Client;
-use capsid_core::len_u64;
+use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
-use capsid_model::{Instance, RequestId, api::ExecSessionRequest};
+use capsid_model::{Instance, RequestId, api::ExecRequest};
 use capsid_protocol::{
     ExecOverrides, ExitOutcome,
     session::{self, CHUNK, Event, Input},
 };
 use serde::Serialize;
-use tokio::{
-    io::split,
-    time::{self, Instant},
-};
+use tokio::io::split;
 
-use crate::{cli::parse, exit, instance::exec};
+use crate::{cli::parse, instance::exec};
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
-
-// How long a command has to exit after SIGTERM; one that ignores it is left
-// running, and the call returns without its exit.
-const TERM_GRACE: Duration = Duration::from_secs(10);
 
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,
@@ -45,8 +38,7 @@ pub(crate) struct Command {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Finished {
-    // None when the command outlasted its timeout and didn't exit on SIGTERM.
-    pub(crate) exit: Option<ExitOutcome>,
+    pub(crate) exit: ExitOutcome,
 
     pub(crate) timed_out: bool,
 
@@ -96,8 +88,7 @@ impl Tail {
     }
 }
 
-// Runs the command in the sandbox's current attempt, without a terminal, and
-// sends it SIGTERM when it outlasts its timeout.
+// Runs the command in the sandbox's current attempt, without a terminal.
 pub(crate) async fn run(
     client: &Client,
     instance: &Instance,
@@ -111,18 +102,20 @@ pub(crate) async fn run(
     overrides.validate()?;
     overrides.environment = parse::variables("env", command.env)?;
     let request = RequestId::new();
-    let session = ExecSessionRequest {
+    let start = ExecRequest {
         expected_attempt: Some(instance.attempt),
         request_id: request,
         argv: command.argv,
         overrides,
+        bundles: Vec::new(),
         options: session::Options {
             stdin: command.stdin.is_some(),
             tty: false,
+            timeout_ms: Some(millis(command.timeout)),
         },
         initial_size: None,
     };
-    exec::start(client, instance.id, &session).await?;
+    exec::start(client, instance.id, &start).await?;
     let stream = exec::open(client, instance.id, instance.attempt, request, 0).await?;
     let (mut reader, mut writer) = split(stream);
     if let Some(stdin) = command.stdin {
@@ -136,26 +129,10 @@ pub(crate) async fn run(
 
     let mut stdout = Tail::new(command.keep);
     let mut stderr = Tail::new(command.keep);
-    let mut deadline = Instant::now() + command.timeout;
-    let mut timed_out = false;
     let mut seen = 0;
     let mut lost = 0;
-    let exit = loop {
-        let event = match time::timeout_at(deadline, net::read_frame::<Event>(&mut reader)).await {
-            Ok(event) => event?,
-            Err(_) if timed_out => break None,
-            Err(_) => {
-                timed_out = true;
-                deadline = Instant::now() + TERM_GRACE;
-                // The strongest signal the guest agent forwards to a command.
-                let signal = Input::Signal {
-                    signal: exit::SIGTERM,
-                };
-                net::write_frame(&mut writer, &signal).await?;
-                continue;
-            }
-        };
-        match event {
+    let (exit, timed_out) = loop {
+        match net::read_frame::<Event>(&mut reader).await? {
             Event::Data {
                 offset,
                 stderr: to_stderr,
@@ -172,7 +149,7 @@ pub(crate) async fn run(
                 lost += offset.saturating_sub(seen);
                 seen = seen.max(offset);
             }
-            Event::Exit { outcome } => break Some(outcome),
+            Event::Exit { outcome, timed_out } => break (outcome, timed_out),
             Event::Error { message } => return Err(Error::internal(message)),
             Event::Rejected { reason } => {
                 return Err(Error::conflict(format!(

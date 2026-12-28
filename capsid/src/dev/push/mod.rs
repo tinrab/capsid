@@ -4,7 +4,6 @@ use std::{
     io, mem,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
-    process::ExitCode,
     time::Duration,
 };
 
@@ -310,7 +309,7 @@ async fn on_paths(
 ) -> Result<bool> {
     for paths in groups(paths) {
         let argv = script_argv(root, script, paths);
-        if exec::streamed(client, box_, argv).await? != ExitCode::SUCCESS {
+        if !exec::streamed(client, box_, argv, None).await?.succeeded() {
             return Ok(false);
         }
     }
@@ -505,8 +504,14 @@ async fn record(
     )
     .await?
         && on_paths(client, box_, root, &with_git(&add_paths(root)), &written).await?
-        && exec::streamed(client, box_, script_argv(root, &with_git(&commit), &[])).await?
-            == ExitCode::SUCCESS;
+        && exec::streamed(
+            client,
+            box_,
+            script_argv(root, &with_git(&commit), &[]),
+            None,
+        )
+        .await?
+        .succeeded();
     if !recorded {
         return Err(Error::internal(
             "recording the push in the box's git failed",

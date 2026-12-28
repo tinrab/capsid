@@ -30,7 +30,7 @@ Copy the code in and run it:
 ```sh
 echo 'print(sum(range(10)))' > main.py
 capsid cp main.py session-1:/root/main.py
-capsid exec session-1 -- timeout 30 python3 /root/main.py
+capsid exec --timeout 30s session-1 -- python3 /root/main.py
 echo $?
 ```
 
@@ -40,7 +40,7 @@ echo $?
 ```
 
 You get the output and the exit status.
-`timeout` ends the command after 30 seconds, with status 124.
+After 30 seconds, the sandbox ends the command, and the status is 124.
 Add `-i` to let the command read your standard input.
 
 Remove the sandbox:

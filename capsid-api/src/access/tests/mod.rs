@@ -49,10 +49,10 @@ fn test_routes_need_the_action_their_method_implies() {
     // Reading what a sandbox wrote doesn't let anyone run something in it.
     for (method, pattern, verb) in [
         (Method::GET, route::INSTANCE_LOGS, Verb::Output),
-        (Method::GET, route::INSTANCE_EXEC_STATUS, Verb::Output),
+        (Method::GET, route::INSTANCE_EXEC_OUTPUT, Verb::Output),
         (Method::POST, route::INSTANCE_EXEC, Verb::Exec),
-        (Method::POST, route::INSTANCE_EXEC_SESSIONS, Verb::Exec),
-        (Method::GET, route::INSTANCE_EXEC_SESSION_ATTACH, Verb::Exec),
+        (Method::GET, route::INSTANCE_EXEC_ATTACH, Verb::Exec),
+        (Method::POST, route::INSTANCE_EXEC_SIGNAL, Verb::Exec),
     ] {
         assert_eq!(
             rule(&method, pattern),

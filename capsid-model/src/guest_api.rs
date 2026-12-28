@@ -2,7 +2,7 @@
 // routes, and its children.
 use std::num::NonZeroU16;
 
-use capsid_protocol::ExitOutcome;
+use capsid_protocol::{ExitOutcome, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -112,32 +112,11 @@ pub struct ChildLogs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ChildCommand {
-    Running {
-        attempt: AttemptId,
-    },
+#[serde(deny_unknown_fields)]
+pub struct ChildCommand {
+    pub attempt: AttemptId,
 
-    Exited {
-        attempt: AttemptId,
-
-        outcome: ExitOutcome,
-
-        stdout: String,
-
-        stderr: String,
-
-        truncated: bool,
-    },
-}
-
-impl ChildCommand {
-    pub fn attempt(&self) -> AttemptId {
-        match self {
-            Self::Running { attempt } | Self::Exited { attempt, .. } => *attempt,
-        }
-    }
+    pub output: session::Output,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,6 +124,37 @@ impl ChildCommand {
 pub struct CommandStatus {
     pub request_id: RequestId,
 
-    #[serde(flatten)]
-    pub command: ChildCommand,
+    pub attempt: AttemptId,
+
+    // Past the offset asked for when the child no longer keeps what lies
+    // between.
+    pub offset: u64,
+
+    pub next: u64,
+
+    pub stdout: String,
+
+    pub stderr: String,
+
+    pub timed_out: bool,
+
+    // None while the command runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<ExitOutcome>,
+}
+
+impl CommandStatus {
+    pub fn new(request_id: RequestId, command: ChildCommand) -> Self {
+        let ChildCommand { attempt, output } = command;
+        Self {
+            request_id,
+            attempt,
+            offset: output.offset,
+            next: output.next,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            timed_out: output.timed_out,
+            exit: output.exit,
+        }
+    }
 }

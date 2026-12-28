@@ -17,7 +17,9 @@ use capsid_guest::{
 };
 use capsid_protocol::{
     AttemptId, ExitOutcome, FrameDecoder, ports, read_frame, reason,
-    session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
+    session::{
+        Attach, BUFFER_BYTES, CHUNK, Event, Input, MAX_READ, Options, Output, Rejection, Size,
+    },
     write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
@@ -40,14 +42,15 @@ const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ATTACHMENT_INTERVAL: Duration = Duration::from_millis(10);
 
-const MAX_OUTPUT_CHUNKS: usize = 64;
+// How long a command that outlasted its time limit has after SIGTERM.
+const TERM_GRACE: Duration = Duration::from_secs(10);
+
+const MAX_OUTPUT_CHUNKS: usize = 1024;
 
 // An attachment reads no further input while this many signals wait.
 const MAX_QUEUED_SIGNALS: usize = 16;
 
 const MAX_READS_PER_TICK: usize = 16;
-
-const FORWARDED_SIGNALS: [Signal; 4] = [Signal::HUP, Signal::INT, Signal::QUIT, Signal::TERM];
 
 type SharedState = Arc<Mutex<State>>;
 
@@ -117,6 +120,11 @@ pub(crate) struct State {
 
     signals: VecDeque<Signal>,
 
+    // When the command's time is up, and then when its grace is.
+    limit: Option<Instant>,
+
+    timed_out: bool,
+
     outcome: Option<ExitOutcome>,
 
     drained: bool,
@@ -138,6 +146,10 @@ impl State {
             eof: !options.stdin,
             resize: None,
             signals: VecDeque::new(),
+            limit: options
+                .timeout_ms
+                .and_then(|timeout| Instant::now().checked_add(Duration::from_millis(timeout))),
+            timed_out: false,
             outcome: None,
             drained: false,
             failure: None,
@@ -156,14 +168,16 @@ impl State {
                 self.resize = Some(size);
             }
             Input::Eof if !self.options.tty => self.eof = true,
-            Input::Signal { signal } if forwarded(signal) => {
-                if self.outcome.is_none() {
-                    self.signals.push_back(to_signal(signal)?);
-                }
-            }
+            Input::Signal { signal } => self.signal(to_signal(signal)?),
             _ => return Err(Error::invalid("invalid input for this command")),
         }
         Ok(())
+    }
+
+    fn signal(&mut self, signal: Signal) {
+        if self.outcome.is_none() {
+            self.signals.push_back(signal);
+        }
     }
 
     fn capture_available(&mut self) -> bool {
@@ -192,12 +206,21 @@ impl State {
             .next
             .checked_add(len_u64(bytes.len()))
             .ok_or_else(|| Error::conflict("session output offset exhausted"))?;
+        self.retained += bytes.len();
+        // A program that writes line by line would otherwise use up the chunks.
+        if let Some(last) = self.output.back_mut()
+            && last.stream == stream
+            && last.bytes.len() + bytes.len() <= CHUNK
+        {
+            last.bytes.extend_from_slice(bytes);
+            return Ok(());
+        }
+
         self.output.push_back(Chunk {
             offset,
             stream,
             bytes: bytes.to_vec(),
         });
-        self.retained += bytes.len();
         // Bound metadata too, even for alternating one-byte stdout/stderr reads.
         while self.retained > BUFFER_BYTES || self.output.len() > MAX_OUTPUT_CHUNKS {
             if let Some(old) = self.output.pop_front() {
@@ -232,7 +255,55 @@ impl State {
         Ok(self
             .outcome
             .filter(|_| self.drained)
-            .map(|outcome| Event::Exit { outcome }))
+            .map(|outcome| Event::Exit {
+                outcome,
+                timed_out: self.timed_out,
+            }))
+    }
+
+    fn read(&mut self, offset: u64) -> Result<Output> {
+        if offset > self.next {
+            return Err(Error::invalid(format!(
+                "the command has written {} bytes, not {offset}",
+                self.next
+            )));
+        }
+
+        // Whoever reads isn't about to attach, so the command writes on.
+        self.initial_attachment_deadline = None;
+        let first = self.output.front().map_or(self.next, |chunk| chunk.offset);
+        let offset = offset.max(first);
+        let mut output = Output {
+            offset,
+            next: offset,
+            timed_out: self.timed_out,
+            ..Output::default()
+        };
+        for chunk in &self.output {
+            let start = output.next.saturating_sub(chunk.offset);
+            if start >= len_u64(chunk.bytes.len()) {
+                continue;
+            }
+
+            let unread = &chunk.bytes[to_usize(start, "command output offset")?..];
+            let bytes = &unread[..unread.len().min(MAX_READ - output.len())];
+            output.next += len_u64(bytes.len());
+            match chunk.stream {
+                Stream::Stdout => output.stdout.extend_from_slice(bytes),
+                Stream::Stderr => output.stderr.extend_from_slice(bytes),
+            }
+        }
+
+        if output.next == self.next {
+            if let Some(message) = self.failure.as_ref().filter(|_| output.is_empty()) {
+                return Err(Error::internal(message.clone()));
+            }
+
+            output.exit = self
+                .outcome
+                .filter(|_| self.drained && self.failure.is_none());
+        }
+        Ok(output)
     }
 }
 
@@ -266,10 +337,19 @@ impl Session {
         true
     }
 
+    pub(crate) fn read(&self, offset: u64) -> Result<Output> {
+        lock(&self.state).read(offset)
+    }
+
+    pub(crate) fn signal(&self, signal: Signal) {
+        lock(&self.state).signal(signal);
+    }
+
     pub(crate) fn tick(&mut self) {
         let mut state = lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
+            enforce_limit(&mut state, self.input.as_ref(), self.pid);
             write_input(&mut state, &mut self.input);
         } else {
             state.input.clear();
@@ -280,6 +360,12 @@ impl Session {
         }
 
         let failed = read_output(&mut state, &mut self.output);
+        // What a command left behind may keep its output open, and nobody waits
+        // for that after the time limit.
+        if state.timed_out && state.outcome.is_some() {
+            self.output.clear();
+        }
+
         state.drained = self.output.is_empty();
         if state.drained && state.outcome.is_some() {
             self.input.take();
@@ -299,17 +385,48 @@ fn deliver_controls(state: &mut State, master: Option<&File>, leader: Pid) {
         state.failure = Some(format!("terminal resize failed: {}", reason::of(&error)));
     }
 
-    let tty = state.options.tty;
+    if state.signals.is_empty() {
+        return;
+    }
+
+    let group = if state.options.tty {
+        foreground(master)
+    } else {
+        Some(leader)
+    };
     for signal in state.signals.drain(..) {
         // Only an unreaped leader's group can be signalled, avoiding PID reuse.
-        let group = if let Some(master) = master.filter(|_| tty) {
-            termios::tcgetpgrp(master).ok()
-        } else {
-            Some(leader)
-        };
         if let Some(group) = group {
             let _ = kill_process_group(group, signal);
         }
+    }
+}
+
+fn foreground(master: Option<&File>) -> Option<Pid> {
+    termios::tcgetpgrp(master?).ok()
+}
+
+// Ends a command whose time is up, first with SIGTERM and then with SIGKILL.
+fn enforce_limit(state: &mut State, master: Option<&File>, leader: Pid) {
+    let now = Instant::now();
+    if state.limit.is_none_or(|limit| now < limit) {
+        return;
+    }
+
+    let signal = if state.timed_out {
+        state.limit = None;
+        Signal::KILL
+    } else {
+        state.timed_out = true;
+        state.limit = Some(now + TERM_GRACE);
+        Signal::TERM
+    };
+    let _ = kill_process_group(leader, signal);
+    // A shell on a terminal gives each job a group of its own.
+    if state.options.tty
+        && let Some(group) = foreground(master).filter(|group| *group != leader)
+    {
+        let _ = kill_process_group(group, signal);
     }
 }
 
@@ -376,10 +493,6 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, Stream)>) -> Option<E
     failed
 }
 
-fn forwarded(signal: i32) -> bool {
-    to_signal(signal).is_ok_and(|signal| FORWARDED_SIGNALS.contains(&signal))
-}
-
 fn winsize(size: Size) -> Winsize {
     Winsize {
         ws_row: size.rows,
@@ -399,6 +512,7 @@ pub(crate) fn spawn(
     options: Options,
     initial_size: Option<Size>,
 ) -> Result<Session> {
+    options.validate()?;
     if let Some(size) = initial_size {
         size.validate()?;
     }

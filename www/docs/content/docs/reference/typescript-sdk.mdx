@@ -165,15 +165,15 @@ A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 
 `exec`, `spawn`, and `shell` take the command as an array, and these options:
 
-| Option of `ExecOptions` | Default       | Meaning                                                                                                      |
-| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| `env`                   | none          | More environment variables                                                                                   |
-| `workdir`               | the sandbox's | The directory to run in                                                                                      |
-| `user`                  | the image's   | The user to run as                                                                                           |
-| `tty`                   | none          | The size of a terminal for the command, such as `{ rows: 24, columns: 80 }`. All its output is then `stdout` |
-| `input`                 | none          | Only `exec`: bytes or text for the standard input                                                            |
-| `timeout`               | none          | Only `exec`: seconds until the command gets SIGTERM and `exec` throws `TimedOut`                             |
-| `stdin`                 | `false`       | Only `spawn`: leave the standard input open for a session                                                    |
+| Option of `ExecOptions` | Default       | Meaning                                                                                                                  |
+| ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `env`                   | none          | More environment variables                                                                                               |
+| `workdir`               | the sandbox's | The directory to run in                                                                                                  |
+| `user`                  | the image's   | The user to run as                                                                                                       |
+| `tty`                   | none          | The size of a terminal for the command, such as `{ rows: 24, columns: 80 }`. All its output is then `stdout`             |
+| `input`                 | none          | Only `exec`: bytes or text for the standard input                                                                        |
+| `timeout`               | none          | Seconds until the sandbox sends the command SIGTERM, and SIGKILL 10 seconds later. Waiting for it then throws `TimedOut` |
+| `stdin`                 | `false`       | Only `spawn`: leave the standard input open for a session                                                                |
 
 An `ExecResult` has these fields:
 
@@ -188,25 +188,31 @@ An `ExecResult` has these fields:
 A command that `spawn` started runs whether or not your program is connected to it.
 Its `Process` connects to it, as often as you like:
 
-| Name                            | Meaning                                                                    |
-| ------------------------------- | -------------------------------------------------------------------------- |
-| `attach({ offset })`            | Connects to the command, and returns a `Session`                           |
-| `wait({ offset })`              | Waits for the command to exit, and returns an `ExecResult` with the output |
-| `sandbox`, `request`, `attempt` | The sandbox's name, the command's ID, and the attempt that it runs in      |
+| Name                            | Meaning                                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------------------------- |
+| `attach({ offset })`            | Connects to the command, and returns a `Session`                                            |
+| `wait({ offset })`              | Waits for the command to exit, and returns an `ExecResult` with the output                  |
+| `read({ offset, wait })`        | Returns what the command wrote, waiting up to `wait` seconds, at most 10, for something new |
+| `signal(number)`                | Sends the command a signal, such as 15 for SIGTERM                                          |
+| `sandbox`, `request`, `attempt` | The sandbox's name, the command's ID, and the attempt that it runs in                       |
 
 `offset` is the byte of the output to start from, 0 by default.
 
+`read` returns `stdout` and `stderr`, the `offset` where they start, the `next` one to read from, `timedOut`, and the `outcome` once the command has exited.
+Any number of programs can read a command at the same time, but only one can be connected to it.
+The sandbox keeps the last 64 KiB of output for them.
+
 A `Session` is one connection to a command:
 
-| Name             | Meaning                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `write(data)`    | Writes bytes or text to the standard input                                                                               |
-| `end()`          | Ends the standard input                                                                                                  |
-| `resize(size)`   | Changes the size of the terminal                                                                                         |
-| `signal(number)` | Sends the command a signal, such as 15 for SIGTERM                                                                       |
-| `events()`       | Yields the output as it arrives, each an `Output` with `stderr` and `bytes`. The generator returns how the command ended |
-| `offset`         | The offset after the last output that `events()` yielded. Pass it to `attach` to continue there                          |
-| `close()`        | Disconnects. The command keeps running                                                                                   |
+| Name             | Meaning                                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `write(data)`    | Writes bytes or text to the standard input                                                                                                           |
+| `end()`          | Ends the standard input                                                                                                                              |
+| `resize(size)`   | Changes the size of the terminal                                                                                                                     |
+| `signal(number)` | Sends the command a signal, such as 15 for SIGTERM                                                                                                   |
+| `events()`       | Yields the output as it arrives, each an `Output` with `stderr` and `bytes`. The generator returns the `outcome`, and whether the command `timedOut` |
+| `offset`         | The offset after the last output that `events()` yielded. Pass it to `attach` to continue there                                                      |
+| `close()`        | Disconnects. The command keeps running                                                                                                               |
 
 ```ts
 import { Client } from '@capsidjs/sdk';

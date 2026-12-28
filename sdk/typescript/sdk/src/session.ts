@@ -7,6 +7,9 @@ import { MAX_FRAME_BYTES, SESSION_CHUNK_BYTES } from './generated/constants.ts';
 
 export type Output = { stderr: boolean; bytes: Uint8Array };
 
+// How a command ended, and whether its time limit ended it.
+export type Exit = { outcome: ExitOutcome; timedOut: boolean };
+
 // A command attached over `capsid-exec-v1`: write to its input, read its
 // output, and wait for how it exited. Closing it detaches; the command runs on.
 export class Session {
@@ -53,7 +56,7 @@ export class Session {
   }
 
   // The command's output as it comes, then how it exited.
-  async *events(): AsyncGenerator<Output, ExitOutcome> {
+  async *events(): AsyncGenerator<Output, Exit> {
     try {
       for await (const frame of readFrames(this.head, this.socket, MAX_FRAME_BYTES)) {
         const event = JSON.parse(frame.toString()) as SessionEvent;
@@ -68,7 +71,7 @@ export class Session {
             this.offset = event.offset;
             break;
           case 'exit':
-            return event.outcome;
+            return { outcome: event.outcome, timedOut: event.timed_out ?? false };
           case 'error':
             throw new Internal(event.message);
           default:

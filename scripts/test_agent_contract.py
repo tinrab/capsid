@@ -125,7 +125,7 @@ def mcp_session(report, mcp):
 
 
 # Runs a command in the sandbox named by its argument through the guest API,
-# as `capsid exec` does: a session, then an upgrade that carries its frames.
+# as `capsid exec` does: it starts it, then an upgrade carries its frames.
 GUEST_EXEC = r"""
 import base64, http.client, json, socket, struct, sys, uuid
 
@@ -154,17 +154,15 @@ request = str(uuid.uuid4())
 command = "echo from the parent > /tmp/parent.txt; cat /tmp/parent.txt"
 call(
     "POST",
-    f"/instances/{CHILD}/exec-sessions",
+    f"/instances/{CHILD}/exec",
     {
         "expected_attempt": woken["attempt"],
         "request_id": request,
         "argv": ["/bin/sh", "-c", command],
-        "overrides": {"environment": {}},
-        "options": {"tty": False, "stdin": False},
     },
 )
 stream = socket.create_connection(GUEST, timeout=60)
-target = f"{API}/instances/{CHILD}/exec-sessions/{request}/attach"
+target = f"{API}/instances/{CHILD}/exec/{request}/attach"
 target += f"?offset=0&attempt={woken['attempt']}"
 head = f"GET {target} HTTP/1.1\r\nHost: capsid\r\n"
 head += "Connection: upgrade\r\nUpgrade: capsid-exec-v1\r\n\r\n"

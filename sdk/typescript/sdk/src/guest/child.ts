@@ -83,15 +83,36 @@ export class Child {
   }
 
   // Runs `argv` in a running replica and waits up to `wait` seconds for it;
-  // the same `requestId` never runs it twice.
+  // the same `requestId` never runs it twice. The replica ends it after
+  // `timeout` seconds.
   exec(
     argv: string[],
-    options: { replica?: number; wait?: number } & Retried = {},
+    options: { replica?: number; wait?: number; timeout?: number } & Retried = {},
   ): Promise<CommandStatus> {
     return this.call('POST', '/exec', {
       query: { wait_ms: milliseconds(options.wait ?? MAX_WAIT) },
-      body: { argv, replica: options.replica ?? 0 },
+      body: {
+        argv,
+        replica: options.replica ?? 0,
+        timeout_ms: milliseconds(options.timeout),
+      },
       headers: requestHeaders(options),
+    });
+  }
+
+  // What a command that `exec` started wrote from `offset`, waiting up to
+  // `wait` seconds for its exit.
+  command(
+    request: string,
+    options: { replica?: number; attempt?: string; offset?: number; wait?: number } = {},
+  ): Promise<CommandStatus> {
+    return this.call('GET', `/exec/${segment(request)}`, {
+      query: {
+        replica: options.replica ?? 0,
+        attempt: options.attempt,
+        offset: options.offset ?? 0,
+        wait_ms: milliseconds(options.wait ?? MAX_WAIT),
+      },
     });
   }
 

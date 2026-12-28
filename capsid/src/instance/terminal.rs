@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::VecDeque,
     fs::File,
     future,
     io::{self, Read, Write},
@@ -7,14 +7,15 @@ use std::{
         fd::{AsFd, AsRawFd},
         unix::fs::{FileTypeExt, MetadataExt},
     },
+    process::ExitCode,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{is_default, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_protocol::{
-    ExitOutcome,
-    session::{CHUNK, Event, Input, Size},
+    ExitOutcome, Signal,
+    session::{self, CHUNK, Event, Input, Size},
 };
 use rustix::{
     fs::{self, Mode, OFlags},
@@ -28,7 +29,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::output::{self, Output};
+use crate::{
+    exit,
+    output::{self, Output},
+};
 
 enum Source {
     Regular(File),
@@ -99,8 +103,6 @@ pub(crate) struct Terminal {
     console: Option<Console>,
 
     sink: Sink,
-
-    signal: Option<i32>,
 }
 
 // Where a command's output goes: to this process's stdout and stderr, as
@@ -144,6 +146,8 @@ pub(crate) enum OutputEvent {
     },
     Exit {
         outcome: ExitOutcome,
+        #[serde(skip_serializing_if = "is_default")]
+        timed_out: bool,
     },
 }
 
@@ -167,12 +171,6 @@ pub(crate) fn write_event(out: &mut impl Write, event: &OutputEvent) -> Result<(
 impl Terminal {
     pub(crate) fn sink(mut self, sink: Sink) -> Self {
         self.sink = sink;
-        self
-    }
-
-    // Sent to the command once this process is attached to it.
-    pub(crate) fn signal(mut self, signal: Option<i32>) -> Self {
-        self.signal = signal;
         self
     }
 
@@ -259,7 +257,6 @@ impl Terminal {
             input,
             console,
             sink: Sink::Streams,
-            signal: None,
         })
     }
 
@@ -267,7 +264,7 @@ impl Terminal {
         mut self,
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         offset: u64,
-    ) -> Result<ExitOutcome> {
+    ) -> Result<Ended> {
         let mut resize = signal(SignalKind::window_change())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
@@ -310,11 +307,10 @@ impl Terminal {
             }
         }));
         let mut exchange = Exchange {
-            sink: self.sink,
-            offset,
+            printer: Printer::new(self.sink, offset),
             pending: None,
             next_size: None,
-            signals: self.signal.into_iter().collect(),
+            signals: VecDeque::new(),
             writable: true,
         };
         let mut buffer = [0; CHUNK];
@@ -324,8 +320,8 @@ impl Terminal {
             let pending = exchange.pending.is_some();
             tokio::select! {
                 event = incoming.recv() => {
-                    if let Some(outcome) = exchange.output(event)? {
-                        return Ok(outcome);
+                    if let Some(ended) = exchange.output(event)? {
+                        return Ok(ended);
                     }
                 }
                 // Output may still contain a confirmed exit after its input
@@ -345,9 +341,9 @@ impl Terminal {
                 _ = resize.recv(), if writable && self.console.is_some() => {
                     exchange.next_size = self.console.as_ref().map(Console::size).transpose()?;
                 }
-                _ = interrupt.recv() => exchange.signal(2),
-                _ = terminate.recv() => exchange.signal(15),
-                _ = quit.recv() => exchange.signal(3),
+                _ = interrupt.recv() => exchange.signal(Signal::INT),
+                _ = terminate.recv() => exchange.signal(Signal::TERM),
+                _ = quit.recv() => exchange.signal(Signal::QUIT),
                 _ = hangup.recv() => return Err(Error::conflict(HUNG_UP)),
             }
         }
@@ -383,16 +379,117 @@ impl Terminal {
 
 const HUNG_UP: &str = "local terminal hung up; guest command remains running";
 
-struct Exchange {
+// How a command ended, and whether the guest ended it at its time limit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ended {
+    pub(crate) outcome: ExitOutcome,
+
+    pub(crate) timed_out: bool,
+}
+
+impl Ended {
+    pub(crate) fn succeeded(self) -> bool {
+        !self.timed_out && self.outcome == ExitOutcome::Code(0)
+    }
+
+    pub(crate) fn code(self) -> Result<ExitCode> {
+        if self.timed_out {
+            return Err(Error::timed_out(
+                "the command ran longer than its time limit and was ended",
+            ));
+        }
+        Ok(exit::outcome(self.outcome))
+    }
+}
+
+// Writes a command's output to its sink, from an offset on.
+pub(crate) struct Printer {
     sink: Sink,
 
-    offset: u64,
+    pub(crate) offset: u64,
+}
+
+impl Printer {
+    pub(crate) fn new(sink: Sink, offset: u64) -> Self {
+        Self { sink, offset }
+    }
+
+    fn data(&mut self, stderr: bool, bytes: Vec<u8>) -> Result<()> {
+        let start = self.offset;
+        self.offset = start
+            .checked_add(len_u64(bytes.len()))
+            .ok_or_else(|| Error::internal("output offset overflow"))?;
+        match self.sink {
+            Sink::Events => write_event(
+                &mut output::stdout(),
+                &OutputEvent::data(stderr, start, bytes),
+            ),
+            Sink::Streams if !stderr => write_bytes(&mut output::stdout(), &bytes),
+            Sink::Streams | Sink::Stderr => write_bytes(&mut io::stderr(), &bytes),
+        }
+    }
+
+    fn gap(&mut self, to: u64) -> Result<()> {
+        let from = self.offset;
+        self.offset = to;
+        if self.sink == Sink::Events {
+            return write_event(&mut output::stdout(), &OutputEvent::Gap { from, to });
+        }
+
+        eprintln!("exec output bytes {from}..{to} exceeded retained history");
+        Ok(())
+    }
+
+    fn exit(&self, ended: Ended) -> Result<()> {
+        if self.sink == Sink::Events {
+            let Ended { outcome, timed_out } = ended;
+            write_event(
+                &mut output::stdout(),
+                &OutputEvent::Exit { outcome, timed_out },
+            )?;
+        }
+        Ok(())
+    }
+
+    // Writes one read of a command's output, which has each stream in one
+    // piece, and returns how the command ended once all of it was read.
+    pub(crate) fn page(&mut self, page: session::Output) -> Result<Option<Ended>> {
+        page.validate()?;
+        if page.offset > self.offset {
+            self.gap(page.offset)?;
+        }
+
+        for (stderr, bytes) in [(false, page.stdout), (true, page.stderr)] {
+            if !bytes.is_empty() {
+                self.data(stderr, bytes)?;
+            }
+        }
+
+        let ended = page.exit.map(|outcome| Ended {
+            outcome,
+            timed_out: page.timed_out,
+        });
+        if let Some(ended) = ended {
+            self.exit(ended)?;
+        }
+        Ok(ended)
+    }
+}
+
+fn write_bytes(out: &mut impl Write, bytes: &[u8]) -> Result<()> {
+    out.write_all(bytes)?;
+    out.flush()?;
+    Ok(())
+}
+
+struct Exchange {
+    printer: Printer,
 
     pending: Option<Input>,
 
     next_size: Option<Size>,
 
-    signals: BTreeSet<i32>,
+    signals: VecDeque<Signal>,
 
     writable: bool,
 }
@@ -402,20 +499,20 @@ impl Exchange {
         if self.pending.is_none() {
             self.pending = self
                 .signals
-                .pop_first()
+                .pop_front()
                 .map(|signal| Input::Signal { signal })
                 .or_else(|| self.next_size.take().map(|size| Input::Resize { size }));
         }
     }
 
-    fn signal(&mut self, signal: i32) {
+    fn signal(&mut self, signal: Signal) {
         if self.writable {
-            self.signals.insert(signal);
+            self.signals.push_back(signal);
         }
     }
 
-    fn output(&mut self, event: Option<Result<Event>>) -> Result<Option<ExitOutcome>> {
-        let offset = self.offset;
+    fn output(&mut self, event: Option<Result<Event>>) -> Result<Option<Ended>> {
+        let offset = self.printer.offset;
         let event = event
             .ok_or_else(|| Error::internal("output reader stopped"))?
             .map_err(|error| {
@@ -429,48 +526,17 @@ impl Exchange {
                 stderr,
                 bytes,
             } if start == offset && bytes.len() <= CHUNK => {
-                self.offset = offset
-                    .checked_add(len_u64(bytes.len()))
-                    .ok_or_else(|| Error::internal("output offset overflow"))?;
-                match self.sink {
-                    Sink::Events => write_event(
-                        &mut output::stdout(),
-                        &OutputEvent::data(stderr, start, bytes),
-                    )?,
-                    Sink::Streams if !stderr => {
-                        let mut stdout = output::stdout();
-                        stdout.write_all(&bytes)?;
-                        stdout.flush()?;
-                    }
-                    Sink::Streams | Sink::Stderr => {
-                        let mut stderr = io::stderr();
-                        stderr.write_all(&bytes)?;
-                        stderr.flush()?;
-                    }
-                }
+                self.printer.data(stderr, bytes)?;
                 Ok(None)
             }
             Event::Gap { offset: first } if first >= offset => {
-                if self.sink == Sink::Events {
-                    write_event(
-                        &mut output::stdout(),
-                        &OutputEvent::Gap {
-                            from: offset,
-                            to: first,
-                        },
-                    )?;
-                } else {
-                    eprintln!("exec output bytes {offset}..{first} exceeded retained history");
-                }
-
-                self.offset = first;
+                self.printer.gap(first)?;
                 Ok(None)
             }
-            Event::Exit { outcome } => {
-                if self.sink == Sink::Events {
-                    write_event(&mut output::stdout(), &OutputEvent::Exit { outcome })?;
-                }
-                Ok(Some(outcome))
+            Event::Exit { outcome, timed_out } => {
+                let ended = Ended { outcome, timed_out };
+                self.printer.exit(ended)?;
+                Ok(Some(ended))
             }
             Event::Error { message } => Err(Error::internal(message)),
             _ => Err(Error::internal("invalid streaming output or byte offset")),

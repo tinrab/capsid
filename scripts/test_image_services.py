@@ -178,7 +178,7 @@ def main():
         busy = next(iter(queue.active))
         report.check(
             "only the acknowledged worker retires and stale acknowledgement is rejected",
-            busy != idle and queue.task_state(queue.active[busy])["kind"] == "running",
+            busy != idle and "exit" not in queue.task_output(queue.active[busy]),
         )
         final_task = queue.active[busy]["id"]
         queue.release(busy)

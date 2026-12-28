@@ -471,8 +471,8 @@ impl Running<'_> {
                 if !matches!(
                     action,
                     capsid_protocol::GuestAction::Exec { .. }
-                        | capsid_protocol::GuestAction::ExecSession { .. }
-                        | capsid_protocol::GuestAction::ExecStatus { .. }
+                        | capsid_protocol::GuestAction::ExecRead { .. }
+                        | capsid_protocol::GuestAction::ExecSignal { .. }
                 ) {
                     return Err(Error::denied(
                         "guest action is not an authorized attachment operation",
@@ -828,6 +828,8 @@ mod tests {
             capsid_protocol::GuestAction::Exec {
                 argv: vec!["/bin/sh".into()],
                 overrides: Default::default(),
+                options: Default::default(),
+                initial_size: None,
             },
             capsid_protocol::GuestAction::Stop { grace_ms: 0 },
             capsid_protocol::GuestAction::ManageFiles { user: "0".into() },

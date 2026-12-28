@@ -183,13 +183,13 @@ class Coordinator:
             expected=expected,
         )
 
-    def task_state(self, task):
+    def task_output(self, task):
         value = self.session.request(
             "GET",
             f"/v1/instances/{task['target']['instance']}/exec/{task['request_id']}?attempt={task['target']['attempt']}",
         )
         assert value["kind"] == "exec", value
-        return value["state"]
+        return value["output"]
 
     def release(self, instance):
         task = self.active[instance]
@@ -213,15 +213,13 @@ class Coordinator:
     def tick(self, reports=True):
         value = self.inspect()
         for instance, task in list(self.active.items()):
-            state = self.task_state(task)
-            if state["kind"] == "exited":
+            output = self.task_output(task)
+            if "exit" in output:
                 assert (
-                    base64.b64decode(state["stdout"]).decode().strip() == task["id"]
-                ), state
+                    base64.b64decode(output["stdout"]).decode().strip() == task["id"]
+                ), output
                 self.completed.append(task["id"])
                 del self.active[instance]
-            else:
-                assert state["kind"] == "running", state
         if not reports or self.authority is None:
             return value
         operation = value["autoscale"]["queue"]["retirement"]

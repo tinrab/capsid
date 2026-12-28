@@ -1997,63 +1997,51 @@
       "type": "object"
     },
     "CommandStatus": {
-      "oneOf": [
-        {
-          "properties": {
-            "attempt": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "state": {
-              "const": "running",
-              "type": "string"
-            }
-          },
-          "required": [
-            "state",
-            "attempt"
-          ],
-          "type": "object"
+      "properties": {
+        "attempt": {
+          "$ref": "#/$defs/AttemptId"
         },
-        {
-          "properties": {
-            "attempt": {
-              "$ref": "#/$defs/AttemptId"
-            },
-            "outcome": {
+        "exit": {
+          "anyOf": [
+            {
               "$ref": "#/$defs/ExitOutcome"
             },
-            "state": {
-              "const": "exited",
-              "type": "string"
-            },
-            "stderr": {
-              "type": "string"
-            },
-            "stdout": {
-              "type": "string"
-            },
-            "truncated": {
-              "type": "boolean"
+            {
+              "type": "null"
             }
-          },
-          "required": [
-            "state",
-            "attempt",
-            "outcome",
-            "stdout",
-            "stderr",
-            "truncated"
-          ],
-          "type": "object"
-        }
-      ],
-      "properties": {
+          ]
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "request_id": {
           "$ref": "#/$defs/RequestId"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "timed_out": {
+          "type": "boolean"
         }
       },
       "required": [
-        "request_id"
+        "request_id",
+        "attempt",
+        "offset",
+        "next",
+        "stdout",
+        "stderr",
+        "timed_out"
       ],
       "type": "object"
     },
@@ -3575,6 +3563,45 @@
       ],
       "type": "string"
     },
+    "ExecOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExitOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "timed_out": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "offset",
+        "next"
+      ],
+      "type": "object"
+    },
     "ExecOverrides": {
       "additionalProperties": false,
       "properties": {
@@ -3627,6 +3654,21 @@
             }
           ]
         },
+        "initial_size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "options": {
+          "$ref": "#/$defs/Options",
+          "default": {}
+        },
         "overrides": {
           "$ref": "#/$defs/ExecOverrides",
           "default": {
@@ -3644,117 +3686,6 @@
         "argv"
       ],
       "type": "object"
-    },
-    "ExecSessionRequest": {
-      "additionalProperties": false,
-      "properties": {
-        "argv": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "expected_attempt": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AttemptId"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "initial_size": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Size"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "options": {
-          "$ref": "#/$defs/Options"
-        },
-        "overrides": {
-          "$ref": "#/$defs/ExecOverrides",
-          "default": {
-            "environment": {},
-            "user": null,
-            "working_directory": null
-          }
-        },
-        "request_id": {
-          "$ref": "#/$defs/RequestId"
-        }
-      },
-      "required": [
-        "request_id",
-        "argv",
-        "options"
-      ],
-      "type": "object"
-    },
-    "ExecState": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "running",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "exited",
-              "type": "string"
-            },
-            "outcome": {
-              "$ref": "#/$defs/ExitOutcome"
-            },
-            "stderr": {
-              "type": "string"
-            },
-            "stdout": {
-              "type": "string"
-            },
-            "truncated": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "kind",
-            "outcome",
-            "stdout",
-            "stderr",
-            "truncated"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "unknown",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
     },
     "ExecutionLifecycle": {
       "oneOf": [
@@ -5165,25 +5096,6 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
-              "const": "exec_session",
-              "type": "string"
-            },
-            "version": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "version"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
               "const": "state",
               "type": "string"
             },
@@ -5221,13 +5133,13 @@
               "const": "exec",
               "type": "string"
             },
-            "state": {
-              "$ref": "#/$defs/ExecState"
+            "output": {
+              "$ref": "#/$defs/ExecOutput"
             }
           },
           "required": [
             "kind",
-            "state"
+            "output"
           ],
           "type": "object"
         },
@@ -7735,14 +7647,18 @@
         "stdin": {
           "type": "boolean"
         },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "tty": {
           "type": "boolean"
         }
       },
-      "required": [
-        "tty",
-        "stdin"
-      ],
       "type": "object"
     },
     "Ordering": {
@@ -11710,6 +11626,9 @@
             },
             "outcome": {
               "$ref": "#/$defs/ExitOutcome"
+            },
+            "timed_out": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -11798,8 +11717,7 @@
               "type": "string"
             },
             "signal": {
-              "format": "int32",
-              "type": "integer"
+              "$ref": "#/$defs/Signal"
             }
           },
           "required": [
@@ -11942,6 +11860,28 @@
       "maximum": 255,
       "minimum": 0,
       "type": "integer"
+    },
+    "SignalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal": {
+          "$ref": "#/$defs/Signal"
+        }
+      },
+      "required": [
+        "signal"
+      ],
+      "type": "object"
     },
     "Size": {
       "additionalProperties": false,

@@ -249,31 +249,34 @@ Its `public_key` is an `authorized_keys` line, and its `principals` are the host
 
 A sandbox with a [`[children]`](/docs/reference/manifest#access-to-capsid-from-inside) budget can start other sandboxes.
 
-| Route                           | Input                                                                | Returns                                                                   |
-| ------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `GET /v1/children`              |                                                                      | The children                                                              |
-| `POST /v1/children`             | **ID.** A [manifest](/docs/reference/manifest) as JSON, up to 64 KiB | The child it starts                                                       |
-| `GET /v1/children/NAME`         | Optionally `wait_ms`, to wait for a job to finish                    | The child: its `name`, and the fields of `capsid workload inspect --json` |
-| `DELETE /v1/children/NAME`      | **ID.**                                                              | The child it removes                                                      |
-| `GET /v1/children/NAME/logs`    | Optionally `replica`, `attempt`, `serial`, `offset`, and `wait_ms`   | `text`, its `offset`, the `next` offset, `attempt`, and `truncated`       |
-| `GET /v1/children/NAME/result`  | Optionally `replica`, `attempt`, and `offset`                        | A part of the posted result: `bytes` in base64, and the whole `size`      |
-| `POST /v1/children/NAME/exec`   | **ID.** `argv`, and optionally `replica`; `wait_ms` in the query     | The command's state, in the fields below                                  |
-| `GET /v1/children/NAME/exec/ID` | Optionally `replica`, `attempt`, and `wait_ms`                       | The state of the command with that request ID                             |
+| Route                           | Input                                                                             | Returns                                                                   |
+| ------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `GET /v1/children`              |                                                                                   | The children                                                              |
+| `POST /v1/children`             | **ID.** A [manifest](/docs/reference/manifest) as JSON, up to 64 KiB              | The child it starts                                                       |
+| `GET /v1/children/NAME`         | Optionally `wait_ms`, to wait for a job to finish                                 | The child: its `name`, and the fields of `capsid workload inspect --json` |
+| `DELETE /v1/children/NAME`      | **ID.**                                                                           | The child it removes                                                      |
+| `GET /v1/children/NAME/logs`    | Optionally `replica`, `attempt`, `serial`, `offset`, and `wait_ms`                | `text`, its `offset`, the `next` offset, `attempt`, and `truncated`       |
+| `GET /v1/children/NAME/result`  | Optionally `replica`, `attempt`, and `offset`                                     | A part of the posted result: `bytes` in base64, and the whole `size`      |
+| `POST /v1/children/NAME/exec`   | **ID.** `argv`, and optionally `replica` and `timeout_ms`; `wait_ms` in the query | The command, in the fields below                                          |
+| `GET /v1/children/NAME/exec/ID` | Optionally `replica`, `attempt`, `offset`, and `wait_ms`                          | The command with that request ID                                          |
 
 `replica` is a replica's number, 0 by default.
 `attempt` is the child's current one by default.
 Pass the attempt that `exec` returned if the child may have restarted since.
 
-`exec` waits 30 seconds for the command by default, and returns:
+`exec` waits up to 30 seconds for the command to exit by default.
+With `timeout_ms`, the child sends the command SIGTERM when that time is over, and SIGKILL 10 seconds later.
+Both routes return:
 
-| Field              | Meaning                                                                                                                |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `request_id`       | The request ID that you sent                                                                                           |
-| `state`            | `running` or `exited`                                                                                                  |
-| `attempt`          | The child's attempt that runs the command                                                                              |
-| `outcome`          | How the command ended, such as `{"kind": "code", "value": 0}` or `{"kind": "signal", "value": 9}`. Only once it exited |
-| `stdout`, `stderr` | The command's output. Only once it exited                                                                              |
-| `truncated`        | Whether a part of the output is missing. Only once it exited                                                           |
+| Field              | Meaning                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `request_id`       | The request ID that you sent                                                                                             |
+| `attempt`          | The child's attempt that runs the command                                                                                |
+| `stdout`, `stderr` | What the command wrote, together up to 64 KiB for each request                                                           |
+| `offset`           | Where this output starts. Past the one that you asked for, if the child no longer keeps that part                        |
+| `next`             | The `offset` of the next read                                                                                            |
+| `timed_out`        | Whether the command ran longer than its `timeout_ms`                                                                     |
+| `exit`             | How the command ended, such as `{"kind": "code", "value": 0}` or `{"kind": "signal", "value": 9}`. Missing while it runs |
 
 **Rules**
 

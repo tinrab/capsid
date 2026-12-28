@@ -120,9 +120,9 @@ async fn call(
     };
     let finished = command::run(client, browser, command).await?;
     match finished.exit {
-        Some(ExitOutcome::Code(0)) => Ok(serde_json::from_str(&finished.stdout)?),
-        None => Err(Error::timed_out("the browser's driver did not answer")),
-        Some(_) => Err(Error::invalid(format!(
+        ExitOutcome::Code(0) => Ok(serde_json::from_str(&finished.stdout)?),
+        _ if finished.timed_out => Err(Error::timed_out("the browser's driver did not answer")),
+        _ => Err(Error::invalid(format!(
             "{} has no browser that `capsid browser` can drive: {}",
             browser.spec.name,
             finished.stderr.trim()

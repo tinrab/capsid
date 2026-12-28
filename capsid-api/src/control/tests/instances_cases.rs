@@ -192,9 +192,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         (
             &[
                 route::INSTANCE_EXEC,
-                route::INSTANCE_EXEC_SESSIONS,
-                route::INSTANCE_EXEC_SESSION_ATTACH,
-                route::INSTANCE_EXEC_STATUS,
+                route::INSTANCE_EXEC_OUTPUT,
+                route::INSTANCE_EXEC_ATTACH,
+                route::INSTANCE_EXEC_SIGNAL,
             ][..],
             Purpose::Command,
         ),
