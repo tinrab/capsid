@@ -3,21 +3,17 @@ use std::{env, num::NonZeroU8, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{EgressPolicy, Launch, Resources, Runtime, gpu};
-use clap::{Args, Subcommand};
+use clap::Args;
 
 use crate::{
     batch::{Batch, BatchArgs},
+    blender::{IMAGE, OFFLINE, WORKING_DIRECTORY},
     dataset,
     image::steps::pulled,
     output::Output,
     runtime,
     tree::{self, Selection, Source},
 };
-
-// The official archive of Blender on Debian, from Docker Hub.
-const IMAGE: &str = "docker.io/blendergrid/blender:5.3.1@sha256:48f93f30b32dc3e459ab2683d17ec74beb6128cd3ad5af5843c500a36faedd6b";
-
-const WORKING_DIRECTORY: &str = "/work";
 
 const SOURCES: &str = "blender-src";
 
@@ -26,14 +22,6 @@ const OUTPUTS: &str = "blender-out";
 // How many earlier uploads stay, so that the next one sends only what changed
 // since any of them.
 const KEPT_UPLOADS: usize = 50;
-
-#[derive(Subcommand)]
-pub(crate) enum Command {
-    #[command(
-        about = "Run Blender in the background on the files of this directory, once or once per input"
-    )]
-    Run(Box<RunArgs>),
-}
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
@@ -102,13 +90,7 @@ pub(crate) struct RunArgs {
     arguments: Vec<String>,
 }
 
-pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
-    match command {
-        Command::Run(args) => start(client, *args, output).await,
-    }
-}
-
-async fn start(client: &Client, args: RunArgs, output: Output) -> Result<ExitCode> {
+pub(crate) async fn run(client: &Client, args: RunArgs, output: Output) -> Result<ExitCode> {
     for path in &args.only {
         tree::check_path(path, "--only")?;
     }
@@ -144,7 +126,7 @@ async fn start(client: &Client, args: RunArgs, output: Output) -> Result<ExitCod
 fn arguments(args: &RunArgs) -> Vec<String> {
     let mut argv = vec!["-b".to_owned()];
     if args.egress == EgressPolicy::None {
-        argv.push("--offline-mode".to_owned());
+        argv.push(OFFLINE.to_owned());
     }
 
     argv.extend(["--python-exit-code".to_owned(), "1".to_owned()]);

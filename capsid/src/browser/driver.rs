@@ -7,14 +7,10 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{Instance, RequestId};
-use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::instance::{
-    command::{self, Command, MAX_TIMEOUT, Reading},
-    files::Files,
-};
+use crate::instance::command::{self, Command, MAX_TIMEOUT, Reading};
 
 const CLIENT: &str = "/opt/browser/client.mjs";
 
@@ -47,15 +43,7 @@ pub(crate) struct Answer {
 impl Answer {
     // What the client printed.
     pub(crate) fn of(reading: &Reading) -> Result<Self> {
-        match reading.exit {
-            Some(ExitOutcome::Code(0)) => Ok(serde_json::from_str(&reading.stdout)?),
-            _ if reading.timed_out => Err(Error::timed_out("the browser's driver did not answer")),
-            Some(ExitOutcome::Signal(_)) => Err(Error::conflict("a signal ended the command")),
-            _ => Err(Error::invalid(format!(
-                "the sandbox has no browser that `capsid browser` can drive: {}",
-                reading.stderr.trim()
-            ))),
-        }
+        Ok(serde_json::from_str(reading.printed("the browser")?)?)
     }
 
     // Whether someone clicked Done under a question.
@@ -85,17 +73,9 @@ pub(crate) async fn start(
     code: String,
     timeout: Duration,
 ) -> Result<()> {
-    // A repeated request leaves the code of the first one alone.
-    if command::exists(client, browser.id, request).await? {
-        return Ok(());
-    }
-
     let file = format!("/tmp/capsid-{request}.js");
     let command = code_command(timeout, Some(file.clone()))?;
-    Files::of(client, browser)?
-        .write_at(&file, 0, code.into_bytes(), true)
-        .await?;
-    command::start(client, browser, request, command).await
+    command::start_with_file(client, browser, request, command, &file, code).await
 }
 
 // The client removes the file once it has the code.

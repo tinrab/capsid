@@ -2,6 +2,8 @@ use capsid_core::named_enum;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::blender::exec::View;
+
 // The descriptions are what a model reads to fill each field, so they say
 // what a value does rather than restate its name.
 
@@ -393,6 +395,54 @@ pub(crate) struct Question {
         description = "Milliseconds that the question stays on the screen; 300000 by default, at most 600000"
     )]
     pub(crate) timeout_ms: Option<u64>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Blender {
+    #[schemars(description = "A name for Blender's sandbox")]
+    pub(crate) name: String,
+
+    #[schemars(description = "Virtual CPUs; 2 by default")]
+    pub(crate) cpus: Option<u8>,
+
+    #[schemars(description = "Memory in MiB; 2048 by default")]
+    pub(crate) memory_mib: Option<u32>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Script {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(
+        description = "Python that has `bpy`; a scene starts as Blender's usual one, with a cube, a light, and a camera"
+    )]
+    pub(crate) code: String,
+
+    #[schemars(
+        description = "Milliseconds that the code may take; 300000 by default, at most 3600000. Python code is then interrupted, and the scene stays as it is"
+    )]
+    pub(crate) timeout_ms: Option<u64>,
+
+    #[serde(default)]
+    #[schemars(
+        description = "Up to 4 views to return pictures of, such as [\"iso\", \"front\"]. All but `camera`, which looks through the scene's camera, frame every visible object. They show shapes and base colors, without lights or textures"
+    )]
+    pub(crate) look: Vec<View>,
 
     #[schemars(description = WAIT_MS)]
     pub(crate) wait_ms: Option<u64>,

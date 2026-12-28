@@ -202,7 +202,11 @@ impl Call {
         let (data, end) = files.read(&input.path, offset, length).await?;
         let whole = input.offset.is_none() && input.length.is_none();
         match picture_type(&data) {
-            Some(kind) if whole => picture(&files, &input.path, kind, data, end).await,
+            Some(kind) if whole => {
+                let data = rest_of(&files, &input.path, data, end).await?;
+                let about = json!({ "type": kind, "bytes": data.len() });
+                Ok(vec![text(&about)?, block(kind, &data)])
+            }
             _ => Ok(vec![text(&read_reply(data, end))?]),
         }
     }
@@ -314,15 +318,26 @@ fn picture_type(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-// Reads the rest of a picture and passes it on as it is; nothing here decodes
-// what a sandbox wrote.
-async fn picture(
+// The picture in a file, passed on as it is; nothing here decodes what a
+// sandbox wrote.
+pub(crate) async fn picture(files: &Files<'_>, path: &str) -> Result<ContentBlock> {
+    let (data, end) = files.read(path, 0, MAX_DATA_BYTES).await?;
+    let kind =
+        picture_type(&data).ok_or_else(|| Error::invalid(format!("{path} is no picture")))?;
+    Ok(block(kind, &rest_of(files, path, data, end).await?))
+}
+
+fn block(kind: &str, data: &[u8]) -> ContentBlock {
+    ContentBlock::image(STANDARD.encode(data), kind)
+}
+
+// A whole picture, of which `data` was read.
+async fn rest_of(
     files: &Files<'_>,
     path: &str,
-    kind: &str,
     mut data: Vec<u8>,
     mut end: bool,
-) -> Result<Vec<ContentBlock>> {
+) -> Result<Vec<u8>> {
     while !end {
         let read = len_u64(data.len());
         if read >= MAX_PICTURE_BYTES {
@@ -339,9 +354,5 @@ async fn picture(
         data.extend(piece);
     }
 
-    let about = json!({ "type": kind, "bytes": data.len() });
-    Ok(vec![
-        text(&about)?,
-        ContentBlock::image(STANDARD.encode(data), kind),
-    ])
+    Ok(data)
 }

@@ -93,7 +93,7 @@ impl Tools {
 
     #[tool(
         title = "Cancel",
-        description = "End what a handle names: a command, code in a browser, a question on its screen, or a sandbox that hasn't started yet. Returns the result it ended with. Stops, removals, checkpoints, restores, and forks can't be cancelled.",
+        description = "End what a handle names: a command, code in a browser or in Blender, a question on a screen, or a sandbox that hasn't started yet. Returns the result it ended with. Stops, removals, checkpoints, restores, and forks can't be cancelled.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -145,7 +145,7 @@ impl Call {
         }
 
         match handle {
-            Handle::Run(request) | Handle::Browser(request) => {
+            Handle::Run(request) | Handle::Browser(request) | Handle::Blender(request) => {
                 instance::cancel_run(&self.client, request).await?;
                 Ok(vec![text(&json!({ "cancelled": true }))?])
             }
@@ -205,6 +205,12 @@ impl Call {
                 })
                 .await
             }
+            Handle::Blender(request) => {
+                self.follow(handle, deadline, async || {
+                    self.started_blender(request).await
+                })
+                .await
+            }
             Handle::Change(operation) => {
                 self.follow(handle, deadline, async || self.changed(operation).await)
                     .await
@@ -251,6 +257,15 @@ impl Call {
 
                 let done = Answer::of(&reading)?.done()?;
                 Ok(vec![text(&Asked { done })?])
+            }
+            Handle::Script { blender, request } => {
+                let reading =
+                    command::read(&self.client, blender, request, 0, BUFFER_BYTES, deadline)
+                        .await?;
+                if reading.exit.is_none() {
+                    return waiting(handle, "running the code");
+                }
+                self.ran_script(blender, &reading).await
             }
         }
     }

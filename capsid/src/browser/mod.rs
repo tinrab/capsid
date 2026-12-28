@@ -3,7 +3,6 @@ pub(crate) mod driver;
 pub(crate) mod start;
 
 use std::{
-    io::{self, Read as _},
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     path::PathBuf,
@@ -22,6 +21,7 @@ use crate::{
     cli::parse,
     instance::{command::DEFAULT_TIMEOUT, forward, screen},
     output::{self, Output},
+    piped,
 };
 
 pub(crate) use crate::browser::driver::Answer;
@@ -183,14 +183,7 @@ async fn connect(client: &Client, target: &Selector, port: u16, output: Output) 
 // Prints the answer also when the code failed, since its log says how far it
 // got.
 async fn evaluate(client: &Client, args: RunArgs) -> Result<ExitCode> {
-    let code = if let Some(code) = args.code {
-        code
-    } else {
-        let mut code = String::new();
-        io::stdin().lock().read_to_string(&mut code)?;
-        code
-    };
-
+    let code = piped::code(args.code)?;
     let timeout = args.timeout.unwrap_or(DEFAULT_TIMEOUT);
     let browser = forward::wake(client, &args.target).await?;
     let answer = driver::run(client, &browser, code, timeout).await?;
