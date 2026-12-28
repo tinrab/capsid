@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{Category, millis, units::KIB};
+use capsid_core::{millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
@@ -9,7 +9,7 @@ use capsid_model::{
     api::{RunRequest, route},
     bundle::Mount,
     edge,
-    image::ImageInspection,
+    image::CatalogEntry,
     volume::{Filesystem, Spec as VolumeSpec},
 };
 use capsid_protocol::{Probe, secrets::SecretBinding};
@@ -21,6 +21,7 @@ use crate::{
     browser::build::NAME,
     cli::{RequestArgs, parse},
     egress,
+    image::steps::ready,
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
@@ -139,6 +140,12 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
+        help = "The runtime; firecracker by default, or gvisor if no worker has KVM"
+    )]
+    runtime: Option<Runtime>,
+
+    #[arg(
+        long,
         value_parser = parse::duration,
         default_value = "10m",
         help = "Sleep after this long with nobody connected and no code running"
@@ -236,8 +243,8 @@ pub(crate) async fn prepare(
     args: StartArgs,
     output: Output,
 ) -> Result<RunRequest> {
-    runtime::require_firecracker(client, "a browser").await?;
-    require_image(client, &args.image).await?;
+    let runtime = runtime::choose(client, args.runtime, false).await?;
+    require_image(client, &args.image, runtime).await?;
     if let Some(profile) = &args.profile {
         let spec = VolumeSpec {
             name: profile.clone(),
@@ -245,29 +252,31 @@ pub(crate) async fn prepare(
             uid: BROWSER_UID,
             gid: BROWSER_UID,
             filesystem: Filesystem::default(),
-            runtime: Runtime::Firecracker,
+            runtime,
         };
         volume::ensure(client, spec, output).await?;
     }
 
     let request_id = args.request.announce("run", output);
-    let run = run_spec(client, args).await?;
+    let run = run_spec(client, args, runtime).await?;
     Ok(RunRequest { request_id, run })
 }
 
-async fn require_image(client: &Client, name: &str) -> Result<()> {
-    match client.get::<ImageInspection>(&route::image(name)).await {
-        Err(error) if error.category() == Category::NotFound => Err(Error::not_found(format!(
-            "the project has no image {name}; `capsid browser build` makes it"
-        ))),
-        found => Ok(found.map(drop)?),
+async fn require_image(client: &Client, name: &str, runtime: Runtime) -> Result<()> {
+    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+    if ready(&catalog, name, runtime).is_none() {
+        return Err(Error::not_found(format!(
+            "the project has no image {name} for the {runtime} runtime; `capsid browser build` makes it"
+        )));
     }
+    Ok(())
 }
 
-async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
+async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<RunSpec> {
     let mut launch = Launch::new(args.image);
     launch.pull_policy = Some(PullPolicy::Never);
     launch.argv = args.url.into_iter().collect();
+    launch.runtime = runtime;
     launch.screen = true;
     launch.readiness = Some(Probe::File {
         path: READY_FILE.to_owned(),
@@ -278,13 +287,12 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
     };
     launch.private_network = args.network.attachment();
     launch.checkpoint = args.checkpoint.settings();
+    let sleeps = runtime == Runtime::Firecracker;
+    let usual_reserve = sleeps.then_some(RESERVE_MIB.min(args.memory_mib));
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
-        memory_reserve_mib: Some(
-            args.memory_reserve_mib
-                .unwrap_or_else(|| RESERVE_MIB.min(args.memory_mib)),
-        ),
+        memory_reserve_mib: args.memory_reserve_mib.or(usual_reserve),
         writable_mib: args.writable_mib,
         ..Resources::default()
     };
@@ -338,7 +346,7 @@ async fn run_spec(client: &Client, args: StartArgs) -> Result<RunSpec> {
     }
 
     let run = RunSpec {
-        sleep_after_ms: Some(millis(args.sleep_after)),
+        sleep_after_ms: sleeps.then(|| millis(args.sleep_after)),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

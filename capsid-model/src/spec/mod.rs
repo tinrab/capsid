@@ -9,10 +9,11 @@ use capsid_core::{
 };
 use capsid_protocol::{
     ContentDigest, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
+    boot::CONTAINERS_DIRECTORY,
     identity::Delivery,
     image::ImageDefaults,
     lifecycle::{DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
-    secrets, validate_process_input,
+    path, secrets, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
@@ -157,6 +158,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_grace_ms: Option<u64>,
 
+    // The application runs containers of its own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub containers: bool,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMountRequest>,
 
@@ -270,6 +275,7 @@ impl Launch {
             sidecars: Vec::new(),
             pre_stop: Vec::new(),
             stop_grace_ms: None,
+            containers: false,
             workspaces: Vec::new(),
             mounts: Vec::new(),
             bundles: Vec::new(),
@@ -326,6 +332,7 @@ impl Launch {
         process.sidecars.clone_from(&self.sidecars);
         process.pre_stop.clone_from(&self.pre_stop);
         process.stop_grace_ms = self.stop_grace_ms.unwrap_or(DEFAULT_STOP_GRACE_MS);
+        process.containers = self.containers;
         process
     }
 }
@@ -443,6 +450,7 @@ impl<N> Shared<'_, N> {
             volumes: !self.volumes.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             datasets: self.datasets,
+            containers: self.process.containers,
             vcpus: self.resources.vcpus,
             gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
@@ -501,6 +509,18 @@ impl<N> Shared<'_, N> {
         bundle::Mount::validate_all(self.bundles)?;
         bundle::validate_disjoint(self.bundles, taken.iter().copied())?;
         taken.extend(targets(self.bundles, |mount| &mount.target));
+        if self.process.containers
+            && taken
+                .iter()
+                .copied()
+                .chain(targets(self.datasets, |mount| &mount.target))
+                .any(|target| path::overlap(target, CONTAINERS_DIRECTORY))
+        {
+            return Err(Error::invalid(format!(
+                "{CONTAINERS_DIRECTORY} is where the sandbox keeps its containers; mount nothing there"
+            )));
+        }
+
         dataset::Mount::validate_all(self.datasets, taken)?;
         if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
             return Err(Error::invalid(

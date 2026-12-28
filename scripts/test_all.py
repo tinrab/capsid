@@ -190,6 +190,8 @@ ROOT = [
         )
     ),
     ("gvisor", "root", "test_gvisor.py", []),
+    ("build-gvisor", "root", "test_build.py", GVISOR),
+    ("browser-gvisor", "root", "test_browser.py", GVISOR),
     (
         "guest-protocol",
         "root",

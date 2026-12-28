@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
-import type { RunSpec } from './generated/api.ts';
+import type { RunSpec, Runtime } from './generated/api.ts';
 import { segment } from './route.ts';
-import { requireFirecracker } from './runtime.ts';
+import { usualRuntime } from './runtime.ts';
 import { attachment, type ForkOptions, launch, Sandbox, until } from './sandbox.ts';
 import { milliseconds } from './time.ts';
 import type { Transport } from './transport.ts';
@@ -77,6 +77,8 @@ export interface BrowserOptions {
   memoryReserveMib?: number;
   writableMib?: number;
   image?: string;
+  // Firecracker, or gVisor if no worker has KVM.
+  runtime?: Runtime;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
 }
@@ -103,7 +105,7 @@ interface VolumeInspection {
   volume: { state: { kind: string; reason?: string } };
 }
 
-async function ensureProfile(transport: Transport, name: string): Promise<void> {
+async function ensureProfile(transport: Transport, name: string, runtime: Runtime): Promise<void> {
   const inspect = () => transport.call<VolumeInspection>('GET', `/volumes/${segment(name)}`);
   try {
     await inspect();
@@ -116,7 +118,7 @@ async function ensureProfile(transport: Transport, name: string): Promise<void> 
   await transport.call('POST', '/volumes', {
     body: {
       request_id: randomUUID(),
-      spec: { name, size_mib: PROFILE_MIB, uid: BROWSER_UID, gid: BROWSER_UID },
+      spec: { name, size_mib: PROFILE_MIB, uid: BROWSER_UID, gid: BROWSER_UID, runtime },
     },
   });
   await until(VOLUME_TIMEOUT, `the volume ${name}`, async () => {
@@ -138,17 +140,20 @@ export class Browser extends Sandbox {
     url?: string,
     options: BrowserOptions = {},
   ): Promise<Browser> {
-    await requireFirecracker(transport, 'a browser');
+    const runtime =
+      options.runtime ?? options.spec?.runtime ?? (await usualRuntime(transport, false));
+    const sleeps = runtime === 'firecracker';
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
     const { windowSize, extensions = [], timezone, language, record } = options;
     if (options.profile !== undefined) {
-      await ensureProfile(transport, options.profile);
+      await ensureProfile(transport, options.profile, runtime);
     }
     const memoryMib = options.memoryMib ?? 2048;
     const run: RunSpec = {
       name,
       image: options.image ?? IMAGE,
+      runtime,
       // The image comes from `capsid browser build`, never from a registry.
       pull_policy: 'never',
       argv: url === undefined ? [] : [url],
@@ -157,12 +162,13 @@ export class Browser extends Sandbox {
       resources: {
         vcpus: options.cpus ?? 2,
         memory_mib: memoryMib,
-        memory_reserve_mib: options.memoryReserveMib ?? Math.min(RESERVE_MIB, memoryMib),
+        memory_reserve_mib:
+          options.memoryReserveMib ?? (sleeps ? Math.min(RESERVE_MIB, memoryMib) : undefined),
         writable_mib: options.writableMib ?? 4096,
       },
       egress: options.egress ?? 'public',
       private_network: attachment(options),
-      sleep_after_ms: milliseconds(options.sleepAfter ?? 600),
+      sleep_after_ms: sleeps ? milliseconds(options.sleepAfter ?? 600) : undefined,
       secrets: {
         files: Object.fromEntries(secrets.map(([key, { secret }]) => [key, secret])),
       },

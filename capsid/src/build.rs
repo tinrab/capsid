@@ -17,6 +17,7 @@ use crate::{
     image::{self, PREPARATION_TIMEOUT},
     instance::{create, exec, files::Files},
     output::Output,
+    runtime,
 };
 
 const CONTEXT: &str = "/context";
@@ -81,6 +82,12 @@ pub(crate) struct BuildArgs {
     )]
     egress_policy: Option<String>,
 
+    #[arg(
+        long,
+        help = "The runtime to build in and for; firecracker by default, or gvisor if no worker has KVM"
+    )]
+    runtime: Option<Runtime>,
+
     #[arg(long, default_value_t = DEFAULT_CPUS, help = "The virtual CPUs of the build")]
     cpus: u8,
 
@@ -98,6 +105,7 @@ impl BuildArgs {
         name: String,
         egress: Option<EgressPolicy>,
         egress_policy: Option<String>,
+        runtime: Option<Runtime>,
     ) -> Self {
         Self {
             directory,
@@ -108,6 +116,7 @@ impl BuildArgs {
             push: None,
             egress,
             egress_policy,
+            runtime,
             cpus: DEFAULT_CPUS,
             memory_mib: DEFAULT_MEMORY_MIB,
             writable_mib: DEFAULT_WRITABLE_MIB,
@@ -124,6 +133,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
         Some(selector) => egress::selection(client, selector).await?,
         None => args.egress.unwrap_or_default(),
     };
+    let runtime = runtime::choose(client, args.runtime, false).await?;
     let context = client.import_bundle(&args.directory).await?;
     output.progress(format_args!("build context bundle {}", context.id));
     let preparation: Preparation = client
@@ -131,6 +141,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
             route::BUILD_IMAGES,
             &BuildImageRequest {
                 request_id: RequestId::new(),
+                runtime,
             },
         )
         .await?;
@@ -143,7 +154,8 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
     }];
     launch.egress = egress;
     launch.lifetime_ms = Some(millis(BUILD_TIMEOUT));
-    launch.runtime = Runtime::Firecracker;
+    launch.runtime = runtime;
+    launch.containers = true;
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
@@ -204,7 +216,7 @@ async fn build(
             archive,
             name: args.name.clone(),
             reference: None,
-            runtime: Runtime::Firecracker,
+            runtime: sandbox.spec.runtime,
             timeout: PREPARATION_TIMEOUT,
         },
         output,

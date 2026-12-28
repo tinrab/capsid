@@ -100,6 +100,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its attachments stay open through the capture of a VM and close in a restored one.
   Every command is a session in `sessions`, which any number of clients read and signal by its ID while one is attached, and which it ends itself at the command's timeout.
   In a VM, programs run in a mount namespace of their own, which `namespace` makes.
+  For a sandbox that runs containers of its own, `containers` mounts the control groups and the directory for their files.
   Before a capture that stops the VM, it writes changed files to the disk and drops the page cache.
   In a restored VM, `renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
   In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.

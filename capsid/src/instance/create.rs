@@ -422,6 +422,12 @@ pub(crate) struct RunArgs {
     )]
     writable_mib: u32,
 
+    #[arg(
+        long,
+        help = "Let the instance run containers of its own, with BuildKit or Podman, which keep them under /var/lib/containers"
+    )]
+    containers: bool,
+
     #[arg(long, default_value_t = 1, help = "The instance's virtual CPUs")]
     cpus: u8,
 
@@ -540,10 +546,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             timeout_ms: None,
         })
         .collect();
-    let runtime = match args.runtime {
-        Some(runtime) => runtime,
-        None => runtime::usual(client, args.gpu.is_some()).await?,
-    };
+    let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
     let launch = Launch {
         image: args.image,
         pull_policy: Some(args.pull_policy),
@@ -566,6 +569,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         sidecars: Vec::new(),
         pre_stop: args.pre_stop.map_or_default(shell::command),
         stop_grace_ms: args.stop_grace.map(millis),
+        containers: args.containers,
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,

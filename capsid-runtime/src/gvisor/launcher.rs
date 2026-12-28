@@ -301,6 +301,10 @@ impl Mounted {
             layer_directory(&directory)?;
         }
 
+        if sandbox.containers_mib.is_some() {
+            layer_directory(&sandbox.containers())?;
+        }
+
         for (index, dataset) in sandbox.datasets.iter().enumerate() {
             if dataset.source.is_none() {
                 layer_directory(&sandbox.written_dataset(index))?;

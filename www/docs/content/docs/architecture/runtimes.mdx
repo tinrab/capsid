@@ -13,7 +13,7 @@ Firecracker gives it a kernel of its own, gVisor puts a second kernel in front o
 | `--runtime docker`                   | the host's kernel              | the host's kernel                      |
 | `--runtime host`                     | the host's kernel              | nothing: this runtime isn't a boundary |
 
-For a sandbox that names no runtime, `capsid run`, the MCP tools, and the SDKs ask the controller which runtimes the project can have now.
+For a sandbox that names no runtime, the commands that start one, the MCP tools, and the SDKs ask the controller which runtimes the project can have now.
 They take gVisor if that has it and not Firecracker, and never fall back to the other two, which share the host's kernel.
 Manifests, pools, and functions always mean `firecracker` when they name none, so the same file means the same on every cluster.
 
@@ -100,6 +100,8 @@ Where the writable files are depends on the worker's mode:
 `/proc/meminfo` in a gVisor sandbox shows the host's memory.
 If a program sizes itself by that file, tell it its limit another way.
 
+A program in a gVisor sandbox has the capabilities that Docker gives a container, apart from the one for raw packets.
+
 ### GPUs under gVisor
 
 For a sandbox with a GPU, the launcher adds the GPU's device files and the driver's libraries, and turns on gVisor's `nvproxy`.
@@ -148,7 +150,24 @@ Some features still need a particular runtime:
 | Reading datasets                       | yes           | yes                | yes      | no     |
 | Writing new dataset versions           | yes           | yes                | no       | no     |
 | Egress policies and private networks   | yes           | yes                | yes      | no     |
+| Containers in the sandbox              | yes           | yes                | no       | no     |
 | More than 32 vCPUs                     | no            | yes                | yes      | yes    |
+
+## Containers in a sandbox
+
+BuildKit, Podman, and others start containers of their own.
+They mount an overlay for each, put it in a cgroup, and can't do either in an ordinary sandbox.
+A sandbox started with `--containers`, or with [`containers = true`](/docs/reference/manifest#the-program) in a manifest, has what they need:
+
+- The control groups are mounted at `/sys/fs/cgroup`, version 2 in a VM and version 1 in gVisor, which has no other.
+- `/var/lib/containers` is a filesystem of its own on the sandbox's disk, since an overlay can't lie on another overlay.
+  In a VM, it outlives a restart of the sandbox.
+  In gVisor, it starts empty.
+- In gVisor, programs keep `CAP_SYS_ADMIN`, the right to mount.
+  In a VM, root has it anyway.
+
+`capsid build` starts such a sandbox.
+What the inner containers do still reaches only the sandbox's own kernel, so the option changes nothing about [what separates it from the host](/docs/architecture/security#a-hostile-guest).
 
 ## If a runtime is missing
 

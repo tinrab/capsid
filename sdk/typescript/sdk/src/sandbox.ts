@@ -169,6 +169,8 @@ export interface CreateOptions {
   trackChanges?: boolean;
   // The image has a VNC server on port 5900, which a route with screens shows.
   screen?: boolean;
+  // It can run containers of its own, as BuildKit and Podman do.
+  containers?: boolean;
   labels?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
@@ -657,6 +659,7 @@ export class Sandbox {
       sleep_after_ms: milliseconds(options.sleepAfter),
       checkpoint: { page_cache: options.pageCache, track_changes: options.trackChanges },
       screen: options.screen,
+      containers: options.containers,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
     };

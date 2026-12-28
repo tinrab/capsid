@@ -27,6 +27,10 @@ pub const RUN_DIRECTORY: &str = "/run/capsid";
 
 pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
 
+// Where a sandbox that runs containers of its own keeps them: a file system that
+// is no overlay, since theirs are, on its private disk.
+pub const CONTAINERS_DIRECTORY: &str = "/var/lib/containers";
+
 pub const BOOT_FILE: &str = "boot.json";
 
 // An agent that is being saved has no socket in the channel directory, and makes

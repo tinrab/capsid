@@ -88,20 +88,21 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 
 ## The program
 
-| Field               | Default     | Range                                       | Meaning                                                     |
-| ------------------- | ----------- | ------------------------------------------- | ----------------------------------------------------------- |
-| `image`             | required    |                                             | An image reference, or the name of an image you committed   |
-| `pull_policy`       | `"missing"` | `missing`, `never`                          | Whether to pull an image that isn't prepared                |
-| `entrypoint`        | the image's | up to 4,096 bytes                           | One program that replaces the image's entrypoint            |
-| `argv`              | the image's | up to 128 arguments, each up to 4,096 bytes | The arguments that follow the entrypoint                    |
-| `environment`       | empty       | up to 128 variables                         | Variables to add to the image's                             |
-| `working_directory` | the image's | an absolute path of up to 4,096 bytes       | Where the program starts                                    |
-| `user`              | the image's | `USER` or `USER:GROUP`, up to 256 bytes     | Who runs the program, by name or number                     |
-| `stop_signal`       | the image's | 1 to 31                                     | The number of the signal that asks the program to stop      |
-| `stop_grace_ms`     | 2,000       | 0 to 300,000 (5 minutes)                    | How long a stop may take before the program is killed       |
-| `pre_stop`          | none        | up to 128 arguments, each up to 4,096 bytes | A command to run before the signal, as a list               |
-| `restart`           | `"never"`   | `never`, `on_failure`, `unless_stopped`     | When to start the program again after it exits              |
-| `lifetime_ms`       | none        | 1 to 2,592,000,000 (30 days)                | How long after the request to start an attempt it's stopped |
+| Field               | Default     | Range                                       | Meaning                                                                                         |
+| ------------------- | ----------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `image`             | required    |                                             | An image reference, or the name of an image you committed                                       |
+| `pull_policy`       | `"missing"` | `missing`, `never`                          | Whether to pull an image that isn't prepared                                                    |
+| `entrypoint`        | the image's | up to 4,096 bytes                           | One program that replaces the image's entrypoint                                                |
+| `argv`              | the image's | up to 128 arguments, each up to 4,096 bytes | The arguments that follow the entrypoint                                                        |
+| `environment`       | empty       | up to 128 variables                         | Variables to add to the image's                                                                 |
+| `working_directory` | the image's | an absolute path of up to 4,096 bytes       | Where the program starts                                                                        |
+| `user`              | the image's | `USER` or `USER:GROUP`, up to 256 bytes     | Who runs the program, by name or number                                                         |
+| `stop_signal`       | the image's | 1 to 31                                     | The number of the signal that asks the program to stop                                          |
+| `stop_grace_ms`     | 2,000       | 0 to 300,000 (5 minutes)                    | How long a stop may take before the program is killed                                           |
+| `pre_stop`          | none        | up to 128 arguments, each up to 4,096 bytes | A command to run before the signal, as a list                                                   |
+| `restart`           | `"never"`   | `never`, `on_failure`, `unless_stopped`     | When to start the program again after it exits                                                  |
+| `lifetime_ms`       | none        | 1 to 2,592,000,000 (30 days)                | How long after the request to start an attempt it's stopped                                     |
+| `containers`        | `false`     | `true`, `false`                             | Whether it can run [containers of its own](/docs/architecture/runtimes#containers-in-a-sandbox) |
 
 **Rules**
 
@@ -116,6 +117,7 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
   The wait is 1 second again after the program has run for 60 seconds.
 - `on_failure` doesn't restart a program that exited with 0.
 - A job can't have `restart`; it has [`retry`](#jobs).
+- `containers` is for the `firecracker` and `gvisor` runtimes, and nothing can be mounted at `/var/lib/containers` with it.
 
 ### `[resources]`
 

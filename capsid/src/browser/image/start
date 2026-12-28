@@ -13,6 +13,12 @@ if [ -n "${TZ-}" ] && [ ! -f "/usr/share/zoneinfo/$TZ" ]; then
   exit 1
 fi
 
+# Without root, a worker gives every file in a gVisor sandbox to one user.
+if [ "$(stat -c %U "$HOME")" != browser ]; then
+  echo "a browser in gVisor needs a worker whose daemon runs as root" >&2
+  exit 1
+fi
+
 # A stop signals the whole process group of this script. In sessions of their
 # own, the programs outlive the signal, so that Chromium, which gets it from the
 # trap below, can still write what its processes hold.

@@ -180,6 +180,9 @@ pub struct Sandbox {
 
     pub shared_memory_mib: u32,
 
+    // How much a sandbox that runs containers of its own may keep of them.
+    pub containers_mib: Option<u32>,
+
     pub gpus: Option<Gpus>,
 }
 
@@ -221,6 +224,11 @@ impl Sandbox {
             hostname: launch.spec.name.to_string(),
             network: launch.network,
             shared_memory_mib: launch.spec.resources.shared_memory_mib(),
+            containers_mib: launch
+                .spec
+                .process
+                .containers
+                .then_some(launch.spec.resources.writable_mib),
             gpus: launch.gpus.and_then(|gpus| Gpus::of(state, gpus)),
         }
     }
@@ -278,6 +286,10 @@ impl Sandbox {
 
     fn data(&self) -> PathBuf {
         self.store().join("data")
+    }
+
+    fn containers(&self) -> PathBuf {
+        self.store().join("containers")
     }
 }
 

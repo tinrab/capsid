@@ -61,6 +61,10 @@ const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 // A write's data, base64 in JSON, and the rest of the request.
 const MAX_FS_BODY_BYTES: usize = bytes_usize(2 * MIB);
 
+const WORKER_TIMEOUT: Duration = Duration::from_secs(5);
+
+const WORKER_INTERVAL: Duration = Duration::from_millis(200);
+
 // How often a read that waits asks the guest, at first and after a while.
 const READ_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -558,8 +562,14 @@ async fn pending(state: ApiState) -> Result<Json<Vec<Pending>>> {
     state.reply(control::ListPending).await
 }
 
+// Whoever asks starts a sandbox in one of them, so this waits for the workers of
+// a controller that has just started.
 async fn runtimes(state: ApiState) -> Result<Json<BTreeSet<Runtime>>> {
-    state.reply(control::Runtimes).await
+    let offered = capsid_host::poll_until_async(WORKER_TIMEOUT, WORKER_INTERVAL, || async {
+        state.call(control::Runtimes).await
+    })
+    .await?;
+    Ok(Json(offered.unwrap_or_default()))
 }
 
 pub(crate) fn routes() -> Routes {

@@ -20,6 +20,7 @@ fn sandbox(network: Network) -> Sandbox {
         hostname: "web".to_owned(),
         network,
         shared_memory_mib: 64,
+        containers_mib: None,
         gpus: None,
     }
 }

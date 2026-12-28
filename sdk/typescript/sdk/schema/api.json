@@ -4654,6 +4654,9 @@
             }
           ]
         },
+        "containers": {
+          "type": "boolean"
+        },
         "datasets": {
           "items": {
             "$ref": "#/$defs/DatasetMount"
@@ -8586,6 +8589,9 @@
     "ProcessSettings": {
       "additionalProperties": false,
       "properties": {
+        "containers": {
+          "type": "boolean"
+        },
         "init": {
           "items": {
             "$ref": "#/$defs/InitStep"
@@ -11095,6 +11101,9 @@
             }
           ]
         },
+        "containers": {
+          "type": "boolean"
+        },
         "datasets": {
           "items": {
             "$ref": "#/$defs/DatasetMount"
@@ -12792,6 +12801,9 @@
               "type": "null"
             }
           ]
+        },
+        "containers": {
+          "type": "boolean"
         },
         "datasets": {
           "items": {

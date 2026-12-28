@@ -954,6 +954,7 @@ export type FunctionSpec = {
   calls_per_sandbox?: number;
   checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
+  containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
   egress?: EgressPolicy;
@@ -1756,6 +1757,7 @@ export type ProcessIdentity = {
 };
 
 export type ProcessSettings = {
+  containers?: boolean;
   init?: InitStep[];
   liveness?: Probe | null;
   pre_stop?: string[];
@@ -2277,6 +2279,7 @@ export type RunSpec = {
   ca?: CaBinding[];
   checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
+  containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
   egress?: EgressPolicy;
@@ -2624,6 +2627,7 @@ export type Template = {
   ca?: CaBinding[];
   checkpoint?: CheckpointSettings;
   children?: ChildBudget | null;
+  containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
   egress?: EgressPolicy;

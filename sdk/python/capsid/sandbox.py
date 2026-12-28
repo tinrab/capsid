@@ -392,6 +392,7 @@ class Sandbox:
         page_cache: str = "auto",
         track_changes: bool = False,
         screen: bool = False,
+        containers: bool = False,
         network: str | None = None,
         provide: Iterable[str] = (),
         allow: Iterable[str] = (),
@@ -412,7 +413,8 @@ class Sandbox:
         time. On a worker that promises its memory more than once, it has
         `memory_reserve_mib` for sure, and the rest while there is some; it may
         sleep to make room for others. With `screen`, its image has a VNC server
-        on port 5900, which a route with screens shows. It runs on a worker that
+        on port 5900, which a route with screens shows. With `containers`, it can
+        run containers of its own, as BuildKit and Podman do. It runs on a worker that
         has every label of `labels`, or on `node`. `gpu` takes kinds and a
         number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
         or gVisor with a GPU or if no worker has KVM.
@@ -455,6 +457,8 @@ class Sandbox:
             command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if screen:
             command.append("--screen")
+        if containers:
+            command.append("--containers")
         if sleep_after is not None:
             command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
         if standby != "none":

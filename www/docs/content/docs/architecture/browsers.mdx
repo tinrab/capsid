@@ -3,7 +3,7 @@ title: Browsers
 description: Which programs run in a browser sandbox, how code and secrets get to Chromium, how the sign-ins are saved, and what happens when a part crashes.
 ---
 
-A [browser](/docs/concepts/browsers) is an ordinary Firecracker instance of the image `browser`.
+A [browser](/docs/concepts/browsers) is an ordinary instance of the image `browser`.
 The controller and the workers know nothing about browsers: the image has the programs that drive Chromium, and the CLI and the SDKs run one of them through `capsid exec`.
 Only [links](/docs/reference/route#links) treat it as more than a sandbox with a screen: one for DevTools connects to the relay's port.
 
@@ -11,7 +11,7 @@ Only [links](/docs/reference/route#links) treat it as more than a sandbox with a
 flowchart LR
   cli["capsid browser run"] -->|"exec"| client
 
-  subgraph vm["VM"]
+  subgraph sandbox["Sandbox"]
     client["Client, as root"] -->|"socket"| driver["Driver"]
     driver -->|"DevTools"| chromium["Chromium"]
     relay["Relay"] -->|"DevTools"| chromium

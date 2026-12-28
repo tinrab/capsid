@@ -186,10 +186,7 @@ pub(crate) async fn prepare(
     output: Output,
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
-    let runtime = match args.runtime {
-        Some(runtime) => runtime,
-        None => runtime::usual(client, args.gpu.is_some()).await?,
-    };
+    let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
     let egress = match &args.egress_policy {
         Some(policy) => egress::selection(client, policy).await?,
         None => args.egress.unwrap_or(EgressPolicy::None),

@@ -8,7 +8,7 @@ signed in too; a policy keeps a browser on one host, or behind a proxy, and
 another opens only an app on its private network; and a secret goes only into
 pages of its host. A recording shows what was on the screen. An agent drives a
 browser over MCP, by code and by its screen, once whoever connected it gave it a
-network.
+network. With `--runtime gvisor`, the daemon finds no KVM.
 """
 
 import http.client
@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import browser_site
 from acceptance_arguments import BROWSER_IMAGE, suite_parser
@@ -35,6 +36,7 @@ from browser_site import (
     SHOP,
 )
 from cli_session import CliSession, seal_key
+from host_prerequisites import runtime
 from local_internet import DNS, PROXY, WEB, World
 from mcp_client import Mcp
 
@@ -172,9 +174,9 @@ def playwright(report, browser):
     )
 
 
-def screens(report, session, edge, browser):
+def screens(report, session, edge, browser, sleeps):
     """What a program draws shows on the screen, and a person's typing arrives
-    in the program, through the edge and from sleep."""
+    in the program, through the edge and from sleep, if the browser `sleeps`."""
     shot = report.directory / "screen.png"
     session.command("screen", browser.name, "--shot", shot)
     size, color = pixels(shot.read_bytes())
@@ -199,15 +201,16 @@ def screens(report, session, edge, browser):
             client.close()
 
     session.wait(lambda: answered() == 401, 30)
-    session.command("sleep", browser.name)
-    session.wait(
-        lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
-    )
+    if sleeps:
+        session.command("sleep", browser.name)
+        session.wait(
+            lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
+        )
+    state = session.inspect(browser.name)["observed"]["kind"]
     refused = refusal(Screen, edge, f"/{browser.name}")
     report.check(
         "without a pass nobody reaches a screen, and it sleeps on",
-        refused == 401
-        and session.inspect(browser.name)["observed"]["kind"] == "stopped",
+        refused == 401 and session.inspect(browser.name)["observed"]["kind"] == state,
     )
 
     link = session.command("open", "--print", page).strip()
@@ -610,9 +613,16 @@ def agent(report, session, edge):
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", image=BROWSER_IMAGE).parse_args()
+    parser = suite_parser(__doc__, "capsid", "assets", "runtime", image=BROWSER_IMAGE)
+    args = parser.parse_args()
+    sleeps = args.runtime == "firecracker"
     reenter_namespace()
-    with suite(args, image_sha256=digest(args.image)) as report:
+    with suite(
+        args,
+        requires=partial(runtime, args.runtime),
+        image_sha256=digest(args.image),
+        runtime=args.runtime,
+    ) as report:
         internet = World(DNS, WEB, PROXY)
         report.defer(internet.close)
         internet.serve(report.directory / "site.log", browser_site.__file__)
@@ -628,11 +638,12 @@ def main():
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
             default_egress=None,
+            kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.import_image(args.image, "browser")
+        session.import_image(args.image, "browser", runtime=args.runtime)
         session.command("secret", "put", "shop-password", input=SECRET)
         cli = capsid.Cli(binary=str(args.capsid), socket=session.socket_path)
 
@@ -642,11 +653,13 @@ def main():
         secret = {"PASSWORD": "shop-password@localhost"}
         with start("one", profile="ana", secrets=secret, record=True) as first:
             playwright(report, first)
-            screens(report, session, edge, first)
-            copies(report, first)
+            screens(report, session, edge, first, sleeps)
+            if sleeps:
+                copies(report, first)
             with start("viewer") as viewer:
                 links(report, session, edge, api, first, viewer)
-                recording(report, session, first, viewer)
+                if sleeps:
+                    recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)
             report.check(

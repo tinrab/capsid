@@ -131,18 +131,19 @@ capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
 | ----------- | -------- | ------------------------------------------------------------------- |
 | `DIRECTORY` | required | The build context, a directory that goes to the sandbox as a bundle |
 
-| Option                          | Default      | Meaning                                                                      |
-| ------------------------------- | ------------ | ---------------------------------------------------------------------------- |
-| `-t`, `--tag NAME`              | required     | The name to import the built image under                                     |
-| `-f`, `--file DOCKERFILE`       | `Dockerfile` | The Dockerfile, relative to the context                                      |
-| `--target TARGET`               | none         | The Dockerfile stage to build                                                |
-| `--build-arg NAME=VALUE`        | none         | A build argument of the Dockerfile; repeat for several                       |
-| `--push PUSH`                   | none         | Also push the built image to this registry reference                         |
-| `--egress EGRESS`               |              | Where the build may connect, for base images and packages; `none` by default |
-| `--egress-policy EGRESS_POLICY` | none         | The egress policy of the build, by name or ID:REVISION                       |
-| `--cpus CPUS`                   | `2`          | The virtual CPUs of the build                                                |
-| `--memory-mib MEMORY_MIB`       | `4096`       | The memory of the build                                                      |
-| `--writable-mib WRITABLE_MIB`   | `20480`      | The sandbox's writable disk                                                  |
+| Option                          | Default      | Values                                    | Meaning                                                                                 |
+| ------------------------------- | ------------ | ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| `-t`, `--tag NAME`              | required     |                                           | The name to import the built image under                                                |
+| `-f`, `--file DOCKERFILE`       | `Dockerfile` |                                           | The Dockerfile, relative to the context                                                 |
+| `--target TARGET`               | none         |                                           | The Dockerfile stage to build                                                           |
+| `--build-arg NAME=VALUE`        | none         |                                           | A build argument of the Dockerfile; repeat for several                                  |
+| `--push PUSH`                   | none         |                                           | Also push the built image to this registry reference                                    |
+| `--egress EGRESS`               |              |                                           | Where the build may connect, for base images and packages; `none` by default            |
+| `--egress-policy EGRESS_POLICY` | none         |                                           | The egress policy of the build, by name or ID:REVISION                                  |
+| `--runtime RUNTIME`             |              | `firecracker`, `gvisor`, `docker`, `host` | The runtime to build in and for; firecracker by default, or gvisor if no worker has KVM |
+| `--cpus CPUS`                   | `2`          |                                           | The virtual CPUs of the build                                                           |
+| `--memory-mib MEMORY_MIB`       | `4096`       |                                           | The memory of the build                                                                 |
+| `--writable-mib WRITABLE_MIB`   | `20480`      |                                           | The sandbox's writable disk                                                             |
 
 **Rules**
 
