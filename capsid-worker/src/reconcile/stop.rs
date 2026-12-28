@@ -5,7 +5,7 @@ use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 use capsid_model::{
-    Instance, Runtime,
+    Instance, Runtime, StopsFor,
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
@@ -104,8 +104,10 @@ impl Worker {
 
     pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
         if !directory.stop().try_exists()? {
-            // Whoever held the lease knew when it would end.
-            let grace_ms = if self.journal.lease_expired(instance.id)? {
+            // Whoever held the lease knew when it would end, and a restore gives
+            // up what the program would save.
+            let rolls_back = instance.stops_for == Some(StopsFor::Restore);
+            let grace_ms = if rolls_back || self.journal.lease_expired(instance.id)? {
                 0
             } else {
                 instance.spec.process.stop_grace_ms

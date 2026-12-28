@@ -20,7 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, ObservedState, Operation, OperationKind, OperationState,
     RequestId, Selector, StartupStage,
-    api::{InstanceRequest, route},
+    api::{InstanceRequest, RemoveRequest, route},
     issuer::Credential,
     relocation::{Relocation, State},
     run::{RunIntent, RunResponse, State as RunState},
@@ -32,7 +32,7 @@ use crate::{
     cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     instance::terminal::Sink,
     output::{self, Output, Table, joined, or_dash},
-    wait,
+    wait::{self, Progress},
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -133,7 +133,13 @@ pub(crate) enum Command {
     Cancel { request: RequestId },
 
     #[command(about = "Remove a stopped instance with its files")]
-    Rm(ChangeArgs),
+    Rm {
+        #[command(flatten)]
+        change: ChangeArgs,
+
+        #[arg(long, help = "Stop it first if it runs")]
+        force: bool,
+    },
 
     #[command(
         about = "Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them"
@@ -163,7 +169,8 @@ pub(crate) enum Change {
 
     Sleep,
 
-    Remove,
+    // Stops the instance first if it runs and the removal has force.
+    Remove { force: bool },
 }
 
 impl Change {
@@ -172,7 +179,7 @@ impl Change {
             Self::Start => route::instance_start(target),
             Self::Stop => route::instance_stop(target),
             Self::Sleep => route::instance_sleep(target),
-            Self::Remove => route::instance_remove(target),
+            Self::Remove { .. } => route::instance_remove(target),
         }
     }
 }
@@ -212,8 +219,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             show_change(client, args, Change::Sleep, "sleep", output).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Rm(args) => {
-            show_change(client, args, Change::Remove, "instance removal", output).await?;
+        Command::Rm { change, force } => {
+            let remove = Change::Remove { force };
+            show_change(client, change, remove, "instance removal", output).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Move(args) => {
@@ -337,7 +345,7 @@ async fn cancel(client: &Client, request: RequestId, output: Output) -> Result<E
 }
 
 // Takes a run request that still waits out of the queue.
-async fn cancel_run(client: &Client, request: RequestId) -> Result<RunIntent> {
+pub(crate) async fn cancel_run(client: &Client, request: RequestId) -> Result<RunIntent> {
     let intent: RunIntent = client.post_empty(&route::run_cancel(request)).await?;
     if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
@@ -499,18 +507,31 @@ pub(crate) async fn change(
     wait_operation(client, operation, output).await
 }
 
-async fn request_change(
+pub(crate) async fn request_change(
     client: &Client,
     target: impl Display,
     change: Change,
     request_id: RequestId,
     expected_attempt: Option<AttemptId>,
 ) -> Result<Operation> {
-    let request = InstanceRequest {
-        request_id,
-        expected_attempt,
-    };
-    Ok(client.post(&change.route(target), &request).await?)
+    let route = change.route(target);
+    Ok(match change {
+        Change::Remove { force } => {
+            let request = RemoveRequest {
+                request_id,
+                expected_attempt,
+                force,
+            };
+            client.post(&route, &request).await?
+        }
+        Change::Start | Change::Stop | Change::Sleep => {
+            let request = InstanceRequest {
+                request_id,
+                expected_attempt,
+            };
+            client.post(&route, &request).await?
+        }
+    })
 }
 
 fn operation_timeout(operation: &Operation) -> Duration {
@@ -545,52 +566,60 @@ pub(crate) async fn wait_operation_for(
         timeout,
         async || {
             let operation: Operation = observed.next().await?;
-            let launching = matches!(
-                operation.action,
-                OperationKind::Create | OperationKind::Start
-            );
-            if launching && operation.state == OperationState::Pending {
-                let instance: Instance = client
-                    .get(&route::instance(operation.instance))
-                    .await?;
-                if let ObservedState::Unknown { reason } = &instance.observed {
-                    let action = if operation.action == OperationKind::Start {
-                        "start"
-                    } else {
-                        "creation"
-                    };
-                    return Err(Error::internal(format!(
-                        "{action} outcome is unknown: {reason}; inspect instance {} before retrying the original request",
-                        operation.instance
-                    )));
-                }
-
-                report_pending(&instance, &mut previous, output);
-            }
-
-            match &operation.state {
-                OperationState::Complete => {
+            let (launching, instance) = (launches(&operation), operation.instance);
+            match operation_progress(client, operation).await? {
+                Progress::Done(operation) => {
                     if operation.action == OperationKind::Create {
-                        output.progress(format_args!(
-                            "instance {}: creation complete",
-                            operation.instance
-                        ));
+                        output.progress(format_args!("instance {instance}: creation complete"));
                     }
                     Ok(Some(operation))
                 }
-                OperationState::Failed { reason, category } if launching => {
-                    Err(launch_failure(client, &operation, reason, *category).await)
+                Progress::Pending(status) => {
+                    if launching && previous.as_ref() != Some(&status) {
+                        output.progress(format_args!("instance {instance}: {status}"));
+                        previous = Some(status);
+                    }
+                    Ok(None)
                 }
-                OperationState::Failed { reason, category } => Err(Error::failure(
-                    category.unwrap_or(Category::Internal),
-                    reason.clone(),
-                )),
-                OperationState::Pending => Ok(None),
             }
         },
         || format!("operation {id} remains pending; inspect the instance before retrying"),
     )
     .await
+}
+
+fn launches(operation: &Operation) -> bool {
+    matches!(
+        operation.action,
+        OperationKind::Create | OperationKind::Start
+    )
+}
+
+pub(crate) async fn operation_progress(
+    client: &Client,
+    operation: Operation,
+) -> Result<Progress<Operation>> {
+    match &operation.state {
+        OperationState::Complete => Ok(Progress::Done(operation)),
+        OperationState::Failed { reason, category } if launches(&operation) => {
+            Err(launch_failure(client, &operation, reason, *category).await)
+        }
+        OperationState::Failed { reason, category } => Err(Error::failure(
+            category.unwrap_or(Category::Internal),
+            reason.clone(),
+        )),
+        OperationState::Pending if launches(&operation) => {
+            let instance: Instance = client.get(&route::instance(operation.instance)).await?;
+            match &instance.observed {
+                ObservedState::Unknown { reason } => Err(Error::internal(format!(
+                    "whether the instance started is unknown: {reason}; inspect instance {} before retrying the original request",
+                    operation.instance
+                ))),
+                observed => Ok(Progress::Pending(observed.to_string())),
+            }
+        }
+        OperationState::Pending => Ok(Progress::Pending("waiting for the instance to stop".into())),
+    }
 }
 
 // The attempt record names the startup stage that failed, which the operation

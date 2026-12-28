@@ -4,7 +4,7 @@ use capsid_core::units::MIB;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ChildBudget, DesiredState, Instance, InstanceId, InstanceSpec, Launch, ObservedState,
-    ProjectId, RequestId, Resources, Runtime,
+    ProjectId, RequestId, Resources, Runtime, StopsFor,
     checkpoint::Checkpoint,
     gpu::Kind,
     profile::Terms,
@@ -132,6 +132,7 @@ pub(crate) fn started(spec: &InstanceSpec) -> Usage {
 
 pub(crate) fn counts_running(instance: &Instance) -> bool {
     instance.desired == DesiredState::Running
+        || instance.stops_for == Some(StopsFor::Restore)
         || matches!(instance.observed, ObservedState::Running { .. })
 }
 

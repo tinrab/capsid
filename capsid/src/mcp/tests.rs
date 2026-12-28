@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::io;
 
-use super::remote;
+use super::{Tools, remote};
 
 // An API that lists no sandboxes to the bearer `secret` in project `web`,
 // and refuses anyone else.
@@ -87,6 +87,21 @@ async fn call(
     let result = &answer["result"];
     let text = result["content"][0]["text"].as_str().unwrap_or_default();
     Ok((serde_json::from_str(text)?, result["isError"] == true))
+}
+
+// Clients ask the person before a tool that may change something, and run those
+// that only read side by side.
+#[test]
+fn test_every_tool_says_what_it_does_to_the_world() {
+    for tool in Tools::tool_router().list_all() {
+        let hints = tool.annotations.as_ref().is_some_and(|hints| {
+            hints.read_only_hint.is_some()
+                && hints.destructive_hint.is_some()
+                && hints.idempotent_hint.is_some()
+                && hints.open_world_hint.is_some()
+        });
+        assert!(tool.title.is_some() && hints, "{}", tool.name);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

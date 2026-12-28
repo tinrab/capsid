@@ -1,6 +1,8 @@
 pub mod capture;
+pub mod fork;
 mod moves;
 pub mod pressure;
+pub mod removal;
 pub mod restart;
 mod round;
 mod saves;

@@ -183,7 +183,9 @@ class Lab:
         saved = attempt.journal()
         if setup:
             retried = session.execute(*attempt.launch, expected=FAILURE, timeout=5)
-            assert "creation outcome is unknown" in retried.stderr, retried.stderr
+            assert "whether the instance started is unknown" in retried.stderr, (
+                retried.stderr
+            )
         else:
             assert saved["observed"] == before["observed"], saved
             session.wait(lambda: attempt.observed().get("outcome") == ENDED, 30)

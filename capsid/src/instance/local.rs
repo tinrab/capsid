@@ -162,15 +162,13 @@ async fn serve(
     // is about to stop, so stop it and, without --keep, remove it. This is
     // best effort and quiet: the run's own result is what gets reported.
     if interrupted || result.is_err() {
-        let changes = if keep {
-            &[Change::Stop][..]
+        let cleanup = if keep {
+            Change::Stop
         } else {
-            &[Change::Stop, Change::Remove][..]
+            Change::Remove { force: true }
         };
-        for &cleanup in changes {
-            let quiet = Output { json: true };
-            let _ = change(&client, name, cleanup, RequestId::new(), None, quiet).await;
-        }
+        let quiet = Output { json: true };
+        let _ = change(&client, name, cleanup, RequestId::new(), None, quiet).await;
     }
     result
 }

@@ -13,8 +13,6 @@ const DOWNLOADS = '/home/browser/Downloads';
 // Where Playwright keeps downloads, under names of its own, on the same disk.
 const ARTIFACTS = '/home/browser/.cache/downloads';
 
-const MAX_ANSWER_BYTES = 256 * 1024;
-
 const MAX_LOG_CHARACTERS = 64 * 1024;
 
 // A wrong locator should fail before the call's own time is up.
@@ -91,7 +89,7 @@ async function evaluate(code, log) {
   return value === undefined ? null : JSON.parse(JSON.stringify(value));
 }
 
-async function answer({ code, timeout }) {
+async function answer({ code, timeout, limit }) {
   const log = [];
   const result = { value: null, log };
   let timer;
@@ -111,8 +109,8 @@ async function answer({ code, timeout }) {
   result.url = page?.url() ?? '';
   result.title = (await page?.title().catch(() => '')) ?? '';
   const bytes = Buffer.from(JSON.stringify(result));
-  if (bytes.length > MAX_ANSWER_BYTES) {
-    const error = `the result has ${bytes.length} bytes, and at most ${MAX_ANSWER_BYTES} fit; return less`;
+  if (bytes.length > limit) {
+    const error = `the result has ${bytes.length} bytes, and at most ${limit} fit; return less, or write it to a file`;
     return JSON.stringify({ ...result, value: null, log: [], error });
   }
   return bytes;

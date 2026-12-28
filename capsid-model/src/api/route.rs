@@ -171,6 +171,7 @@ routes! {
         PROFILE_REMOVE, profile_remove = "/v1/profiles/{name}/remove" (name);
 
         RUN, run = "/v1/runs/{id}" (id);
+        FORK, fork = "/v1/forks/{id}" (id);
         RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
         OPERATION, operation = "/v1/operations/{id}" (id);
 
@@ -181,6 +182,7 @@ routes! {
         INSTANCE_WAKE, instance_wake = "/v1/instances/{target}/wake" (target);
         INSTANCE_LINKS, instance_links = "/v1/instances/{target}/links" (target);
         INSTANCE_LINK_REMOVE, instance_link_remove = "/v1/instances/{target}/links/{id}/remove" (target, id);
+        INSTANCE_FORK, instance_fork = "/v1/instances/{target}/fork" (target);
         INSTANCE_REMOVE, instance_remove = "/v1/instances/{target}/remove" (target);
         INSTANCE_MOVE, instance_move = "/v1/instances/{target}/move" (target);
         INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);

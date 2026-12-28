@@ -40,7 +40,8 @@ use crate::{
     },
     output::Output,
     private_network::AttachmentArgs,
-    secret, wait,
+    runtime, secret,
+    wait::{self, Progress},
 };
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(420);
@@ -448,7 +449,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        help = "`firecracker` by default; --local also takes `gvisor` and `host`"
+        help = "`firecracker` by default, or `gvisor` with --gpu or if no worker has KVM; --local also takes `gvisor` and `host`"
     )]
     pub(crate) runtime: Option<Runtime>,
 
@@ -496,15 +497,21 @@ pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Resul
 
 // Submits the run and waits until its instance is created and launched.
 pub(crate) async fn launch(client: &Client, args: RunArgs, output: Output) -> Result<Creation> {
-    let request_id = args.request.announce("run", output);
-    let run = run_spec(client, args, request_id).await?;
-    let creation = submit(client, request_id, run, output).await?;
+    let request = prepare(client, args, output).await?;
+    let creation = submit(client, request, output).await?;
     output.progress(format_args!(
         "instance {} attempt {} operation {}",
         creation.instance.id, creation.instance.attempt, creation.operation.id
     ));
     wait_operation(client, creation.operation.clone(), output).await?;
     Ok(creation)
+}
+
+// The request that starts what `args` describe.
+pub(crate) async fn prepare(client: &Client, args: RunArgs, output: Output) -> Result<RunRequest> {
+    let request_id = args.request.announce("run", output);
+    let run = run_spec(client, args, request_id).await?;
+    Ok(RunRequest { request_id, run })
 }
 
 async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Result<RunSpec> {
@@ -533,6 +540,10 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             timeout_ms: None,
         })
         .collect();
+    let runtime = match args.runtime {
+        Some(runtime) => runtime,
+        None => runtime::usual(client, args.gpu.is_some()).await?,
+    };
     let launch = Launch {
         image: args.image,
         pull_policy: Some(args.pull_policy),
@@ -587,7 +598,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             }),
             shm_mib: args.shm_mib,
         },
-        runtime: args.runtime.unwrap_or_default(),
+        runtime,
         placement: args.placement.rules()?,
         priority: args.priority,
         preemptible: args.preemptible,
@@ -624,15 +635,9 @@ pub(crate) fn throwaway(prefix: &str, launch: Launch) -> Result<RunSpec> {
 }
 
 // Sends the run and waits until its instance is created.
-async fn submit(
-    client: &Client,
-    request_id: RequestId,
-    run: RunSpec,
-    output: Output,
-) -> Result<Creation> {
-    let request = RunRequest { request_id, run };
+async fn submit(client: &Client, request: RunRequest, output: Output) -> Result<Creation> {
     let response: RunResponse = client.post(route::RUNS, &request).await?;
-    wait_run(client, request_id, response, output).await
+    wait_run(client, request.request_id, response, output).await
 }
 
 // Streams a launched instance's output until it ends, and waits for its
@@ -678,13 +683,23 @@ async fn follow_to_end(
 // Starts an instance that a command drives afterwards, and waits until it runs.
 pub(crate) async fn start(
     client: &Client,
-    request_id: RequestId,
-    run: RunSpec,
+    request: RunRequest,
     output: Output,
 ) -> Result<Instance> {
-    let creation = submit(client, request_id, run, output).await?;
+    let creation = submit(client, request, output).await?;
     wait_operation(client, creation.operation, output).await?;
     Ok(creation.instance)
+}
+
+// Whether an instance that was started is ready.
+pub(crate) fn ready(instance: &Instance) -> Result<bool> {
+    if !instance.serves_traffic() && !instance.is_running() {
+        return Err(Error::conflict(format!(
+            "{0} ended before it was ready; see `capsid logs {0}`",
+            instance.spec.name
+        )));
+    }
+    Ok(instance.serves_traffic())
 }
 
 // Waits until an instance that runs is ready too.
@@ -699,17 +714,7 @@ pub(crate) async fn wait_ready(
         timeout,
         async || {
             let current: Instance = client.get(&path).await?;
-            if current.serves_traffic() {
-                return Ok(Some(current));
-            }
-
-            if !current.is_running() {
-                return Err(Error::conflict(format!(
-                    "{0} ended before it was ready; see `capsid logs {0}`",
-                    current.spec.name
-                )));
-            }
-            Ok(None)
+            Ok(ready(&current)?.then_some(current))
         },
         || format!("instance {instance} runs but isn't ready; see `capsid logs {instance}`"),
     )
@@ -724,7 +729,11 @@ pub(crate) async fn with_sandbox<T>(
     output: Output,
     work: impl AsyncFnOnce(&Instance) -> Result<T>,
 ) -> Result<T> {
-    let sandbox = start(client, RequestId::new(), run, output).await?;
+    let request = RunRequest {
+        request_id: RequestId::new(),
+        run,
+    };
+    let sandbox = start(client, request, output).await?;
     let worked = work(&sandbox).await;
     let stopped = change(
         client,
@@ -750,12 +759,13 @@ pub(crate) async fn foreground(
     output: Output,
 ) -> Result<Option<(Instance, ExitCode)>> {
     let auto_remove = run.auto_remove;
-    let request = RequestId::new();
+    let request_id = RequestId::new();
+    let request = RunRequest { request_id, run };
     let mut interrupts = signal(SignalKind::interrupt())?;
     let creation = tokio::select! {
-        creation = submit(client, request, run, output) => creation?,
+        creation = submit(client, request, output) => creation?,
         _ = interrupts.recv() => {
-            cancel_run(client, request).await?;
+            cancel_run(client, request_id).await?;
             return Ok(None);
         }
     };
@@ -776,35 +786,40 @@ async fn wait_run(
     wait::until_changed(
         client,
         RUN_TIMEOUT,
-        async || {
-            let intent = match observed.next().await? {
-                RunResponse::Created(creation) => return Ok(Some(*creation)),
-                RunResponse::Pending(intent) => intent,
-            };
-            match intent.state {
-                run::State::Pending { stage, blocked } => {
-                    let status = match (stage, blocked) {
-                        (RunStage::Capacity, Some(blocked)) => blocked.reason,
-                        _ => stage_name(stage).to_owned(),
-                    };
-                    if previous.as_ref() != Some(&status) {
-                        output.progress(format_args!("run request {request}: {status}"));
-                        previous = Some(status);
-                    }
-                    Ok(None)
+        async || match run_progress(observed.next().await?)? {
+            Progress::Done(creation) => Ok(Some(creation)),
+            Progress::Pending(status) => {
+                if previous.as_ref() != Some(&status) {
+                    output.progress(format_args!("run request {request}: {status}"));
+                    previous = Some(status);
                 }
-                run::State::Failed { reason } => Err(Error::internal(reason)),
-                run::State::Cancelled => Err(Error::conflict(
-                    "run request was cancelled; use a new request ID for a new launch",
-                )),
-                run::State::Created { .. } => Err(Error::internal(
-                    "run request committed without its creation result",
-                )),
+                Ok(None)
             }
         },
         || format!("run request {request} is still pending; retry with the same --request-id"),
     )
     .await
+}
+
+// The instance that a run request created.
+pub(crate) fn run_progress(response: RunResponse) -> Result<Progress<Creation>> {
+    let intent = match response {
+        RunResponse::Created(creation) => return Ok(Progress::Done(*creation)),
+        RunResponse::Pending(intent) => intent,
+    };
+    match intent.state {
+        run::State::Pending { stage, blocked } => Ok(Progress::Pending(match (stage, blocked) {
+            (RunStage::Capacity, Some(blocked)) => blocked.reason,
+            _ => stage_name(stage).to_owned(),
+        })),
+        run::State::Failed { reason } => Err(Error::internal(reason)),
+        run::State::Cancelled => Err(Error::conflict(
+            "run request was cancelled; use a new request ID for a new launch",
+        )),
+        run::State::Created { .. } => Err(Error::internal(
+            "run request committed without its creation result",
+        )),
+    }
 }
 
 fn stage_name(stage: RunStage) -> &'static str {

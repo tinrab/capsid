@@ -9,6 +9,7 @@ use capsid_model::{
     edge::links::{CreateLink, Link, LiveLink},
     event,
     files::{FsReply, FsRequest},
+    fork::{Fork, ForkRequest},
     function, guest_api, kind, ledger, project, run, usage,
 };
 use capsid_protocol::{
@@ -181,6 +182,7 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<api::RunRequest>(generator);
     root::<api::Creation>(generator);
     root::<api::InstanceRequest>(generator);
+    root::<api::RemoveRequest>(generator);
     root::<api::ExecRequest>(generator);
     root::<api::SignalRequest>(generator);
     root::<FsRequest>(generator);
@@ -200,7 +202,8 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<session::Event>(generator);
     root::<checkpoint::Checkpoint>(generator);
     root::<checkpoint::CreateRequest>(generator);
-    root::<checkpoint::ForkRequest>(generator);
+    root::<ForkRequest>(generator);
+    root::<Fork>(generator);
     root::<checkpoint::RestoreReply>(generator);
     root::<event::Page>(generator);
     root::<function::DeployRequest>(generator);

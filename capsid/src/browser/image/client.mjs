@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { connect as dial } from 'node:net';
 import { text } from 'node:stream/consumers';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -15,6 +15,12 @@ const SOCKET = '/run/browser/driver.sock';
 const DRIVER = '/opt/browser/driver.mjs';
 
 const SECRETS = '/run/capsid/secrets';
+
+const MAX_ANSWER_BYTES = 256 * 1024;
+
+// An answer that is read once this has ended has to fit into what the sandbox
+// keeps of a command's output.
+const MAX_KEPT_BYTES = 48 * 1024;
 
 // What the driver may take beyond the code's own time.
 const GRACE_MS = 5_000;
@@ -100,24 +106,30 @@ async function driver() {
   }
 }
 
-async function run(timeout) {
-  const code = await text(process.stdin);
+// Runs the code of a file, which it removes, or of its standard input.
+async function run(timeout, file) {
+  const code = file === undefined ? await text(process.stdin) : readFileSync(file, 'utf8');
+  if (file !== undefined) {
+    rmSync(file);
+  }
   const socket = await driver();
-  // Code that never yields holds the driver, which starts again without it.
-  let killed = false;
-  const stuck = setTimeout(() => {
-    killed = true;
+  // The driver can't let go of code that runs, so it is killed and starts again.
+  let killed;
+  const kill = (reason) => {
+    killed = reason;
     spawnSync('pkill', ['-KILL', '-u', 'browser', '-f', DRIVER]);
-  }, timeout + GRACE_MS);
-  socket.end(JSON.stringify({ code, timeout }));
+  };
+  const stuck = setTimeout(
+    () => kill(`the code never yielded for ${timeout / 1000} s, so its process was killed`),
+    timeout + GRACE_MS,
+  );
+  process.once('SIGTERM', () => kill('the code was cancelled'));
+  const limit = file === undefined ? MAX_ANSWER_BYTES : MAX_KEPT_BYTES;
+  socket.end(JSON.stringify({ code, timeout, limit }));
   const answer = await text(socket).catch(() => '');
   clearTimeout(stuck);
   if (answer === '') {
-    throw new Error(
-      killed
-        ? `the code never yielded for ${timeout / 1000} s, so its process was killed; \`state\` is empty again`
-        : 'the process that ran the code ended; `state` is empty again',
-    );
+    throw new Error(`${killed ?? 'the process that ran the code ended'}; \`state\` is empty again`);
   }
   return JSON.parse(answer);
 }
@@ -186,10 +198,11 @@ function wrapped(text) {
   return lines.join('\n');
 }
 
-// Shows the question on the screen until someone clicks Done, closes it, or the
-// time is up. A new question takes the place of the one before.
-async function ask(timeout) {
-  const question = (await text(process.stdin)).replace(/[^\P{Cc}\n]/gu, ' ').trim();
+// Shows the question on the screen until someone clicks Done or closes it, the
+// time is up, or a signal ends this. A new question takes the place of the one
+// before.
+async function ask(timeout, message) {
+  const question = message.replace(/[^\P{Cc}\n]/gu, ' ').trim();
   if (question === '' || [...question].length > MAX_QUESTION) {
     throw new Error(`a question has 1 to ${MAX_QUESTION} characters`);
   }
@@ -212,6 +225,7 @@ async function ask(timeout) {
       timeout,
     },
   );
+  process.once('SIGTERM', () => window.kill());
   const complaint = text(window.stderr);
   const [status, signal] = await once(window, 'exit');
   if (signal === null && status !== 0 && status !== CLOSED) {
@@ -221,9 +235,9 @@ async function ask(timeout) {
 }
 
 const commands = {
-  run: (timeout) => run(Number(timeout)),
+  run: (timeout, file) => run(Number(timeout), file),
   fill,
-  ask: (timeout) => ask(Number(timeout)),
+  ask: (timeout, message) => ask(Number(timeout), message),
 };
 
 const [command, ...parameters] = process.argv.slice(2);

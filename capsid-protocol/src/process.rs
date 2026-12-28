@@ -90,6 +90,8 @@ impl Signal {
 
     pub const QUIT: Self = Self(3);
 
+    pub const KILL: Self = Self(9);
+
     pub const TERM: Self = Self(15);
 
     pub fn number(self) -> i32 {

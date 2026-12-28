@@ -79,7 +79,10 @@ pub(crate) async fn forward(
 
 // The instance once it takes connections, awake if it slept.
 pub(crate) async fn wake(client: &Client, target: &Selector) -> Result<Instance> {
-    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
+    reachable(client.post_empty(&route::instance_wake(target)).await?)
+}
+
+pub(crate) fn reachable(instance: Instance) -> Result<Instance> {
     if !instance.serves_traffic() {
         return Err(Error::conflict(format!(
             "instance {} takes no connections; it has to run and be ready",

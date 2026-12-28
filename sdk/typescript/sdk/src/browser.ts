@@ -4,6 +4,7 @@ import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
 import type { RunSpec } from './generated/api.ts';
 import { segment } from './route.ts';
+import { requireFirecracker } from './runtime.ts';
 import { attachment, type ForkOptions, launch, Sandbox, until } from './sandbox.ts';
 import { milliseconds } from './time.ts';
 import type { Transport } from './transport.ts';
@@ -137,6 +138,7 @@ export class Browser extends Sandbox {
     url?: string,
     options: BrowserOptions = {},
   ): Promise<Browser> {
+    await requireFirecracker(transport, 'a browser');
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
     const { windowSize, extensions = [], timezone, language, record } = options;
@@ -248,9 +250,8 @@ export class Browser extends Sandbox {
   async ask(message: string, options: { timeout?: number } = {}): Promise<boolean> {
     const timeout = options.timeout ?? 300;
     const { error, value } = await this.call(
-      ['ask', String(milliseconds(timeout))],
+      ['ask', String(milliseconds(timeout)), message],
       timeout,
-      message,
     );
     if (error !== undefined) {
       throw new InvalidInput(error);

@@ -26,6 +26,7 @@ The **runtime** decides how the program is isolated from the host.
 | `host`        | A process on the host, with no isolation from it                           | Your own tools on your own machine |
 
 Pick one with `--runtime`.
+Without it, `capsid run` takes `firecracker`, or `gvisor` for a GPU or if no online worker has KVM.
 A host offers only `firecracker` until you [add the others](/docs/guides/add-a-runtime), and the project's [profile](/docs/concepts/profiles) has to allow the runtime too.
 
 `capsid run --local` runs an image [on your own machine](/docs/guides/run-image-locally), without a daemon that you manage.

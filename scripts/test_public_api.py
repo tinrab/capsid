@@ -379,6 +379,8 @@ def over_mcp(report, current, browser, issuer, access):
 
     def answer(tool, **arguments):
         value, failed = call(tool, **arguments)
+        while not failed and "handle" in value:
+            value, failed = call("wait", handle=value["handle"])
         assert not failed, (tool, value)
         return value
 
@@ -418,7 +420,9 @@ def over_mcp(report, current, browser, issuer, access):
         memory_mib=128,
         writable_mib=64,
     )
-    ran = answer("sandbox_exec", sandbox="mcp-box", command=["echo", "over mcp"])
+    slow = ["/bin/sh", "-c", "sleep 3; echo over mcp"]
+    running, _ = call("sandbox_exec", sandbox="mcp-box", command=slow, wait_ms=0)
+    ran = answer("wait", handle=running["handle"])
     answer(
         "fs_write", sandbox="mcp-box", path="/tmp/mcp.txt", content="written over MCP\n"
     )
@@ -426,8 +430,9 @@ def over_mcp(report, current, browser, issuer, access):
     answer("sandbox_remove", sandbox="mcp-box")
     report["mcp_sandbox"] = started
     report.check(
-        "tools over HTTP run a sandbox, exec, write and read a file, and remove",
+        "tools over HTTP run a sandbox, wait for a command, write and read a file, and remove",
         started["name"] == "mcp-box"
+        and running["running"]
         and ran["stdout"] == "over mcp\n"
         and read["content"] == "written over MCP\n",
     )

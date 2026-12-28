@@ -170,7 +170,8 @@ The agent can start, stop, and fork sandboxes, run commands in them, work with t
 - A sandbox has 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
 - Without a network, the agent can't install anything.
   Put what it needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
-- A command may run for 60 seconds, or for up to 600 if the model asks for it.
+- A command runs until it ends, or until a time limit that the model sets.
+  The model gets [a handle](/docs/reference/mcp#longer-work) for one that takes longer than 30 seconds, and can do other things meanwhile.
 
 [MCP tools](/docs/reference/mcp) lists every tool with its limits.
 

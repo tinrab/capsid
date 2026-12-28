@@ -21,50 +21,91 @@ No tool takes these from the model, because a page or a file that the model read
 
 ## Tools
 
-| Tool                                                                                                 | Does                                                                                             |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `sandbox_run`                                                                                        | Starts a sandbox from an image and waits until it runs                                           |
-| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                        |
-| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                          |
-| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                 |
-| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running  |
-| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does          |
-| `browser_start`                                                                                      | Starts a [browser](/docs/reference/browser) at a page, with a profile if the model names one     |
-| `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture      |
-| `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                       |
-| `browser_ask`                                                                                        | [Asks the person](/docs/reference/browser#questions) on the browser's screen, and waits for them |
-| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                  |
-| `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards     |
-| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                    |
+| Tool                                                                                                 | Does                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `wait`, `cancel`                                                                                     | Waits for [longer work](#longer-work) that another tool started, or ends it                     |
+| `sandbox_run`                                                                                        | Starts a sandbox from an image                                                                  |
+| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                       |
+| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                         |
+| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
+| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
+| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
+| `browser_start`                                                                                      | Starts a [browser](/docs/reference/browser) at a page, with a profile if the model names one    |
+| `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture     |
+| `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                      |
+| `browser_ask`                                                                                        | [Asks the person](/docs/reference/browser#questions) on the browser's screen                    |
+| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                 |
+| `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards    |
+| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
 
 **Rules**
 
 - `sandbox_run` starts a sandbox with 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
-- `sandbox_exec` waits up to 60 seconds, or up to 600 with `timeout_ms`.
-  Capsid then sends SIGTERM to a command that still runs, and the result says `timed_out`.
-- `sandbox_exec` returns the last 64 KiB of stdout and of stderr, with the number of bytes cut before them.
+- It uses Firecracker, or gVisor if no online worker has KVM.
+  Sandboxes under gVisor can't be checkpointed or forked.
+- A command of `sandbox_exec` has no time limit unless `timeout_ms` sets one, so it can also be a server.
+  At the limit it gets SIGTERM, and SIGKILL 10 seconds later, and the result says `timed_out`.
+  While it runs, the sandbox stays awake.
+- `sandbox_exec` returns the last 32 KiB of stdout and of stderr, and `lost` counts the bytes that are missing.
 - `fs_read` returns up to 1 MiB, as text if the bytes are UTF-8 and as base64 otherwise, and says whether the file ends there.
+- `fs_read` returns a PNG, JPEG, GIF, or WebP file of up to 4 MiB whole, as a picture that the model can look at.
+  With `offset` or `length`, it returns the bytes instead.
 - `fs_write` takes text, or base64 with `"encoding": "base64"`.
-- `sandbox_run`, `sandbox_fork`, `browser_start`, `checkpoint_create`, `checkpoint_restore`, and `checkpoint_fork` take an optional `request_id`, and return the one they used.
-  A second call with the same ID returns the first one's result, so a client can retry after a lost connection.
+- Every tool that starts something takes an optional `request_id`, a UUID.
+  A second call with the same one returns the first call's result, so a client can retry after a lost connection.
   The `fs_` tools are [safe to repeat](/docs/reference/files#retries) without one.
+- Every tool has a title and MCP's hints: whether it only reads, destroys something, is safe to repeat, and reaches the outside.
+  Clients use them to decide when to ask you first.
+
+## Longer work
+
+No call takes longer than about 45 seconds, because many clients give up after 60.
+A tool that starts something waits up to 30 seconds for its result.
+If there is none yet, the work continues, and the answer has a handle:
+
+```json
+{ "running": true, "handle": "sandbox/0198f0b2-…", "status": "waiting for a worker with room" }
+```
+
+The model passes the handle to `wait`, which returns the result of the first call, or a handle again.
+
+| Field     | Tools                                  | Default                              | Meaning                                                          |
+| --------- | -------------------------------------- | ------------------------------------ | ---------------------------------------------------------------- |
+| `wait_ms` | `wait`, and those that start something | 45,000 for `wait`, 30,000 for others | How long to wait, up to 45,000. With 0, the call returns at once |
+| `handle`  | `wait`, `cancel`                       | required                             | The handle of the last answer                                    |
+
+**Rules**
+
+- `status` says what the work waits for.
+  A command has its `stdout` and `stderr` so far instead, and `wait` returns what it wrote since.
+- `wait` changes nothing, so work gets done also if nobody waits for it, and several calls can wait for the same thing.
+- `cancel` ends a command, code in a browser, or a question on its screen, with SIGTERM and 10 seconds later with SIGKILL.
+  It also takes back a sandbox that hasn't been created yet.
+  Stops, removals, checkpoints, restores, and forks can't be cancelled.
+- To cancel code in a browser ends its process, so `state` is empty afterwards, and the tabs stay.
+- A handle gives no rights of its own: each call acts with the roles of its caller.
+- A handle for a sandbox or a command that is gone fails with `not_found`.
+  Commands are gone when their sandbox starts again.
+- A call to a sandbox that sleeps wakes it.
+  If that takes longer than 25 seconds, the call fails with `busy`, and the model can make it again.
 
 ## Browsers and screens
 
 - `browser_start` fails with `permission_denied` if the settings give sandboxes no network.
+- It needs a worker with KVM, and fails with `conflict` if there is none.
 - It needs the image `browser` in the project, which [`capsid browser build`](/docs/reference/cli/browsers#capsid-browser-build) makes.
 - It returns `screen`, where a person can watch the browser and take over.
   That is a link if the project has a [route to its screens](/docs/reference/route#screens) for people, and a `capsid screen` command otherwise.
-- `browser_run` returns the same JSON as [`capsid browser run`](/docs/reference/browser#code).
+- `browser_run` returns the same JSON as [`capsid browser run`](/docs/reference/browser#code), but at most 48 KiB of it.
   Code that throws is a result with `error`, not a failed call.
-- `browser_ask` returns `done`, which is `false` if nobody clicked in time.
-  Some MCP clients give up on a long call earlier. The model can then ask again.
+- `browser_ask` returns `done`, which is `false` if nobody clicked in time or the question was closed.
+  The question stays on the screen for 5 minutes, or for up to 10 with `timeout_ms`.
 - A model can also read the browser's secrets with `sandbox_exec`, which runs commands as root.
   `browser_fill` keeps a password out of the conversation, and doesn't protect it from the model.
 - Pictures are PNG files at the size of the screen.
   A screen with more pixels than [every Claude model sees at full size](https://platform.claude.com/docs/en/build-with-claude/vision-coordinates) is scaled down, so 1920×1080 becomes 1456×819.
   The places in `screen_act` are pixels of the picture.
-- One call of `screen_act` takes up to 32 actions, and up to 60 seconds.
+- One call of `screen_act` takes up to 32 actions, and up to 20 seconds.
 - The daemon takes up to 8 pictures at once, and further calls wait.
 
 ## Failures

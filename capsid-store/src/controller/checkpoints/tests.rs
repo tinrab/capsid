@@ -136,10 +136,14 @@ fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Res
         Phase::Suspended
     ));
     complete_capture(&mut store, created)?;
+    // Its worker hasn't confirmed yet that nothing of the last attempt runs.
     let request = RequestId::new();
-    let mut record = store.restore_checkpoint("parked", request, NOW)?;
+    let waiting = store.restore_checkpoint("parked", request, NOW)?;
+    assert_eq!(store.find_instance("session")?.attempt, instance.attempt);
+    store.start_restore(waiting.id, NOW)?;
     let attempt = store.find_instance("session")?.attempt;
-    store.restore_checkpoint("parked", request, NOW)?;
+    let mut record = store.restore_checkpoint("parked", request, NOW)?;
+    assert!(store.start_restore(record.id, NOW).is_err());
     assert_eq!(store.find_instance("session")?.attempt, attempt);
     assert_ne!(attempt, instance.attempt);
     record.state = State::Ready;

@@ -7,7 +7,7 @@ use capsid_database::{
 use capsid_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
     ObservedState, Operation, OperationId, OperationKind, OperationState, ProjectId, RequestId,
-    RunSpec, StartupStage, Validate,
+    RunSpec, StartupStage, StopsFor, Validate,
     api::Creation,
     event::{Detail, Kind as EventKind},
     execution::HISTORY_CAPACITY,
@@ -60,6 +60,13 @@ const LIST_ENDED_INSTANCES: &str = "
     WHERE state IN ('stopped', 'failed', 'unknown')
         AND name IS NOT NULL
         AND json_extract(record, '$.restart.phase.kind') IN ('watching', 'backoff')
+    ORDER BY rowid";
+
+const LIST_LEAVING_INSTANCES: &str = "
+    SELECT record FROM instances
+    WHERE state IN ('stopped', 'failed')
+        AND name IS NOT NULL
+        AND json_extract(record, '$.stops_for') = 'remove'
     ORDER BY rowid";
 
 const OPERATION_BY_ID: &str = "SELECT record FROM operations WHERE id = ?1";
@@ -600,6 +607,37 @@ impl ControllerStore {
         Ok(operation)
     }
 
+    // Removes the instance, which stops first if it runs.
+    pub fn remove_instance(
+        &mut self,
+        id: InstanceId,
+        request: RequestId,
+        now: UnixMillis,
+    ) -> Result<Operation> {
+        self.check_still(id)?;
+        let tx = self.connection.write()?;
+        let operation = remove_in_transaction(&tx, self.home, id, request, Origin::Operator, now)?;
+        tx.commit()?;
+        Ok(operation)
+    }
+
+    // The instances that go once they stopped.
+    pub fn list_leaving_instances(&self) -> Result<Vec<Instance>> {
+        records::list(&self.connection, LIST_LEAVING_INSTANCES, [])
+    }
+
+    pub fn remove_stopped(&mut self, id: InstanceId, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        let instance = find(&tx, id)?;
+        let pending: Vec<Operation> = records::list(&tx, LIST_PENDING_OPERATIONS, [id])?;
+        let operation = pending
+            .into_iter()
+            .find(|operation| operation.action == OperationKind::Remove)
+            .ok_or_else(|| StoreError::conflict("the instance is not to be removed"))?;
+        resume_accepted(&tx, instance, operation, now)?;
+        tx.commit()
+    }
+
     pub(crate) fn begin_auto_remove(
         &mut self,
         id: InstanceId,
@@ -724,10 +762,7 @@ fn settle_operations(
 ) -> Result<()> {
     let pending: Vec<Operation> = records::list(connection, LIST_PENDING_OPERATIONS, [id])?;
     for mut operation in pending {
-        if operation
-            .attempt
-            .is_some_and(|selected| selected != attempt)
-        {
+        if !concerns(&operation, attempt) {
             continue;
         }
 
@@ -747,9 +782,17 @@ fn settles_any(
 ) -> Result<bool> {
     let pending: Vec<Operation> = records::list(connection, LIST_PENDING_OPERATIONS, [id])?;
     Ok(pending.into_iter().any(|operation| {
-        operation.attempt.is_none_or(|selected| selected == attempt)
-            && settled_state(operation.action, observation).is_some()
+        concerns(&operation, attempt) && settled_state(operation.action, observation).is_some()
     }))
+}
+
+// A start that waits for its instance to stop has no attempt yet, and what
+// happens to the one that stops doesn't settle it.
+fn concerns(operation: &Operation, attempt: AttemptId) -> bool {
+    match operation.attempt {
+        Some(selected) => selected == attempt,
+        None => operation.action == OperationKind::Remove,
+    }
 }
 
 fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<OperationState> {
@@ -837,6 +880,115 @@ pub(crate) fn request_in_transaction(
     Ok(operation)
 }
 
+// Accepts an operation on an instance that has to stop first, and stops it. The
+// operation has no attempt until `resume_accepted` carries it out.
+pub(crate) fn accept_after_stop(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    mut instance: Instance,
+    request: RequestId,
+    action: OperationKind,
+    origin: Origin<'_>,
+    now: UnixMillis,
+) -> Result<Operation> {
+    let id = instance.id;
+    check_request(request, action, origin)?;
+    if matches!(origin, Origin::Operator) {
+        pools::access(connection, id, PoolAccess::Lifecycle)?;
+    }
+
+    let reason = match action {
+        OperationKind::Remove => StopsFor::Remove,
+        _ => StopsFor::Restore,
+    };
+    if instance.stops_for.is_some_and(|other| other != reason) {
+        return Err(StoreError::conflict(
+            "the sandbox is being removed or restored already",
+        ));
+    }
+
+    check_checkpoints(connection, id, action)?;
+    admit_execution(connection, home, &instance, action, origin)?;
+    instance.stops_for = Some(reason);
+    update_instance(connection, &instance, now)?;
+    let operation = Operation {
+        source: origin.source(),
+        id: OperationId::new(),
+        request_id: request,
+        instance: id,
+        attempt: None,
+        action,
+        state: OperationState::Pending,
+    };
+    insert_operation(connection, &operation)?;
+    if instance.desired != DesiredState::Stopped {
+        request_in_transaction(
+            connection,
+            home,
+            id,
+            RequestId::derived(request, "stop"),
+            OperationKind::Stop,
+            Origin::Rollout,
+            now,
+        )?;
+    }
+    Ok(operation)
+}
+
+// Carries out an accepted operation of an instance that has stopped.
+pub(crate) fn resume_accepted(
+    connection: &Connection,
+    mut instance: Instance,
+    mut operation: Operation,
+    now: UnixMillis,
+) -> Result<Instance> {
+    let action = operation.action;
+    let origin = if operation.source.is_operator() {
+        Origin::Operator
+    } else {
+        Origin::Rollout
+    };
+    if action == OperationKind::Remove {
+        admit_owners(connection, &instance, action, origin)?;
+    }
+
+    // The quota counted it all along.
+    admit_execution(connection, None, &instance, action, origin)?;
+    instance.stops_for = None;
+    saves::discard(connection, &mut instance)?;
+    let stopped = check_lifecycle(&instance, action)?;
+    if action == OperationKind::Start {
+        begin_attempt(connection, &mut instance, origin, stopped, now)?;
+    }
+
+    operation.attempt = Some(instance.attempt);
+    apply_operation(connection, &mut instance, &operation, origin, now)?;
+    update_instance(connection, &instance, now)?;
+    update_operation(connection, &operation)?;
+    Ok(instance)
+}
+
+pub(crate) fn remove_in_transaction(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    id: InstanceId,
+    request: RequestId,
+    origin: Origin<'_>,
+    now: UnixMillis,
+) -> Result<Operation> {
+    let action = OperationKind::Remove;
+    if let Some(old) = replayed_operation(connection, id, request, action, origin)? {
+        return Ok(old);
+    }
+
+    let instance = find(connection, id)?;
+    if instance.observed.ended() || instance.desired == DesiredState::Absent {
+        request_in_transaction(connection, home, id, request, action, origin, now)
+    } else {
+        accept_after_stop(connection, home, instance, request, action, origin, now)
+    }
+}
+
 fn check_request(request: RequestId, action: OperationKind, origin: Origin<'_>) -> Result<()> {
     if action == OperationKind::Create {
         return Err(StoreError::conflict(
@@ -899,6 +1051,21 @@ fn replayed_operation(
     }
 }
 
+fn check_checkpoints(connection: &Connection, id: InstanceId, action: OperationKind) -> Result<()> {
+    if checkpoints::operation_busy(connection, id)? {
+        return Err(StoreError::conflict(
+            "instance is owned by an active checkpoint capture",
+        ));
+    }
+
+    if action == OperationKind::Remove && checkpoints::pins_instance(connection, id)? {
+        return Err(StoreError::conflict(
+            "remove retained checkpoints before removing their instance",
+        ));
+    }
+    Ok(())
+}
+
 fn admit_owners(
     connection: &Connection,
     instance: &Instance,
@@ -906,19 +1073,8 @@ fn admit_owners(
     origin: Origin<'_>,
 ) -> Result<()> {
     let id = instance.id;
-    if checkpoints::operation_busy(connection, id)? {
-        return Err(StoreError::conflict(
-            "instance is owned by an active checkpoint capture",
-        ));
-    }
-
+    check_checkpoints(connection, id, action)?;
     if action == OperationKind::Remove {
-        if checkpoints::pins_instance(connection, id)? {
-            return Err(StoreError::conflict(
-                "remove retained checkpoints before removing their instance",
-            ));
-        }
-
         checkpoints::drop_failed(connection, id)?;
         workspaces::instance_removing(connection, id)?;
     }
@@ -1022,6 +1178,12 @@ fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool> {
         ));
     }
 
+    if action == OperationKind::Start && instance.stops_for.is_some() {
+        return Err(StoreError::conflict(
+            "the sandbox is being removed or restored",
+        ));
+    }
+
     if action == OperationKind::Remove && !stopped {
         return Err(StoreError::conflict(
             "stop the instance and confirm termination before removal",
@@ -1084,6 +1246,7 @@ fn begin_attempt(
 
     instance.attempt = AttemptId::new();
     instance.handover = None;
+    instance.stops_for = None;
     instance.stalled_since = None;
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
@@ -1128,6 +1291,7 @@ fn apply_operation(
     };
     if action == OperationKind::Remove {
         jobs::instance_removing(connection, instance, now)?;
+        instance.stops_for = None;
         instance.observed = ObservedState::Deleting;
     }
 

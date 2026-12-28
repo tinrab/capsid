@@ -6,14 +6,14 @@ use capsid_core::{
     units::{KIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
-use capsid_model::{Instance, Selector};
+use capsid_model::{Instance, RequestId};
 use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::instance::{
-    command::{self, MAX_TIMEOUT},
-    forward,
+    command::{self, Command, MAX_TIMEOUT, Reading},
+    files::Files,
 };
 
 const CLIENT: &str = "/opt/browser/client.mjs";
@@ -21,7 +21,7 @@ const CLIENT: &str = "/opt/browser/client.mjs";
 // The driver's answers have at most half of this.
 const KEPT_BYTES: usize = bytes_usize(512 * KIB);
 
-const FILL_TIMEOUT: Duration = Duration::from_secs(10);
+const FILL_TIMEOUT: Duration = Duration::from_secs(20);
 
 // How long the client may take beside the code: it waits for a driver that is
 // starting, and stops one that is stuck.
@@ -44,35 +44,86 @@ pub(crate) struct Answer {
     pub(crate) title: String,
 }
 
+impl Answer {
+    // What the client printed.
+    pub(crate) fn of(reading: &Reading) -> Result<Self> {
+        match reading.exit {
+            Some(ExitOutcome::Code(0)) => Ok(serde_json::from_str(&reading.stdout)?),
+            _ if reading.timed_out => Err(Error::timed_out("the browser's driver did not answer")),
+            Some(ExitOutcome::Signal(_)) => Err(Error::conflict("a signal ended the command")),
+            _ => Err(Error::invalid(format!(
+                "the sandbox has no browser that `capsid browser` can drive: {}",
+                reading.stderr.trim()
+            ))),
+        }
+    }
+
+    // Whether someone clicked Done under a question.
+    pub(crate) fn done(self) -> Result<bool> {
+        match self.error {
+            Some(error) => Err(Error::invalid(error)),
+            None => Ok(self.value == Value::Bool(true)),
+        }
+    }
+}
+
 pub(crate) async fn run(
     client: &Client,
-    target: &Selector,
+    browser: &Instance,
     code: String,
     timeout: Duration,
-) -> Result<(Instance, Answer)> {
+) -> Result<Answer> {
+    let command = code_command(timeout, None)?;
+    call(client, browser, command, Some(code.into_bytes())).await
+}
+
+// Has the browser run code, whose answer the command of the same request writes.
+pub(crate) async fn start(
+    client: &Client,
+    browser: &Instance,
+    request: RequestId,
+    code: String,
+    timeout: Duration,
+) -> Result<()> {
+    // A repeated request leaves the code of the first one alone.
+    if command::exists(client, browser.id, request).await? {
+        return Ok(());
+    }
+
+    let file = format!("/tmp/capsid-{request}.js");
+    let command = code_command(timeout, Some(file.clone()))?;
+    Files::of(client, browser)?
+        .write_at(&file, 0, code.into_bytes(), true)
+        .await?;
+    command::start(client, browser, request, command).await
+}
+
+// The client removes the file once it has the code.
+fn code_command(timeout: Duration, file: Option<String>) -> Result<Command> {
     check_timeout(timeout, "the code may take")?;
-    let browser = forward::wake(client, target).await?;
-    let argv = ["run".to_owned(), millis(timeout).to_string()];
-    let answer = call(client, &browser, argv, Some(code.into_bytes()), timeout).await?;
-    Ok((browser, answer))
+    let arguments = ["run".to_owned(), millis(timeout).to_string()];
+    Ok(client_command(
+        arguments.into_iter().chain(file),
+        timeout + CLIENT_GRACE,
+    ))
 }
 
 // Shows a question on the browser's screen, and answers whether someone clicked
 // Done before the time was up.
 pub(crate) async fn ask(
     client: &Client,
-    target: &Selector,
+    browser: &Instance,
     question: String,
     timeout: Duration,
 ) -> Result<bool> {
+    let command = question_command(question, timeout)?;
+    call(client, browser, command, None).await?.done()
+}
+
+pub(crate) fn question_command(question: String, timeout: Duration) -> Result<Command> {
     check_timeout(timeout, "a question can wait")?;
-    let browser = forward::wake(client, target).await?;
-    let argv = ["ask".to_owned(), millis(timeout).to_string()];
-    let answer = call(client, &browser, argv, Some(question.into_bytes()), timeout).await?;
-    match answer.error {
-        Some(error) => Err(Error::invalid(error)),
-        None => Ok(answer.value == Value::Bool(true)),
-    }
+    let arguments = ["ask".to_owned(), millis(timeout).to_string(), question];
+    Ok(client_command(arguments, timeout + CLIENT_GRACE))
 }
 
 fn check_timeout(timeout: Duration, what: &str) -> Result<()> {
@@ -87,45 +138,34 @@ fn check_timeout(timeout: Duration, what: &str) -> Result<()> {
 
 pub(crate) async fn fill(
     client: &Client,
-    target: &Selector,
+    browser: &Instance,
     secret: &str,
     selector: &str,
 ) -> Result<Answer> {
-    let browser = forward::wake(client, target).await?;
-    let argv = ["fill", secret, selector].map(str::to_owned);
-    let answer = call(client, &browser, argv, None, FILL_TIMEOUT).await?;
+    let arguments = ["fill", secret, selector].map(str::to_owned);
+    let command = client_command(arguments, FILL_TIMEOUT);
+    let answer = call(client, browser, command, None).await?;
     match answer.error {
         Some(error) => Err(Error::conflict(error)),
         None => Ok(answer),
     }
 }
 
+fn client_command(arguments: impl IntoIterator<Item = String>, timeout: Duration) -> Command {
+    let mut argv = vec!["node".to_owned(), CLIENT.to_owned()];
+    argv.extend(arguments);
+    Command {
+        argv,
+        timeout: Some(timeout),
+        ..Command::default()
+    }
+}
+
 async fn call(
     client: &Client,
     browser: &Instance,
-    arguments: impl IntoIterator<Item = String>,
+    command: Command,
     stdin: Option<Vec<u8>>,
-    timeout: Duration,
 ) -> Result<Answer> {
-    let mut argv = vec!["node".to_owned(), CLIENT.to_owned()];
-    argv.extend(arguments);
-    let command = command::Command {
-        argv,
-        workdir: None,
-        user: None,
-        env: Vec::new(),
-        stdin,
-        timeout: timeout + CLIENT_GRACE,
-        keep: KEPT_BYTES,
-    };
-    let finished = command::run(client, browser, command).await?;
-    match finished.exit {
-        ExitOutcome::Code(0) => Ok(serde_json::from_str(&finished.stdout)?),
-        _ if finished.timed_out => Err(Error::timed_out("the browser's driver did not answer")),
-        _ => Err(Error::invalid(format!(
-            "{} has no browser that `capsid browser` can drive: {}",
-            browser.spec.name,
-            finished.stderr.trim()
-        ))),
-    }
+    Answer::of(&command::run(client, browser, command, stdin, KEPT_BYTES).await?)
 }

@@ -1,5 +1,5 @@
 mod build;
-mod driver;
+pub(crate) mod driver;
 pub(crate) mod start;
 
 use std::{
@@ -24,7 +24,7 @@ use crate::{
     output::{self, Output},
 };
 
-pub(crate) use crate::browser::driver::{Answer, ask, fill, run as run_code};
+pub(crate) use crate::browser::driver::Answer;
 
 // Where Chromium listens for the DevTools protocol, in the sandbox and by
 // default here too.
@@ -139,7 +139,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             selector,
             secret,
         } => {
-            let answer = fill(client, &target, &secret, &selector).await?;
+            let browser = forward::wake(client, &target).await?;
+            let answer = driver::fill(client, &browser, &secret, &selector).await?;
             output.line(
                 &answer,
                 format_args!("typed {secret} into {selector} on {}", answer.url),
@@ -152,7 +153,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             timeout,
         } => {
             let timeout = timeout.unwrap_or(ASK_TIMEOUT);
-            let done = ask(client, &target, message, timeout).await?;
+            let browser = forward::wake(client, &target).await?;
+            let done = driver::ask(client, &browser, message, timeout).await?;
             output.line(
                 &json!({ "done": done }),
                 if done { "done" } else { "nobody clicked Done" },
@@ -190,7 +192,8 @@ async fn evaluate(client: &Client, args: RunArgs) -> Result<ExitCode> {
     };
 
     let timeout = args.timeout.unwrap_or(DEFAULT_TIMEOUT);
-    let (browser, answer) = run_code(client, &args.target, code, timeout).await?;
+    let browser = forward::wake(client, &args.target).await?;
+    let answer = driver::run(client, &browser, code, timeout).await?;
     if let Some(path) = args.screenshot {
         let picture = screen::open(client, browser.id).await?.picture().await?;
         fs::write(&path, picture.png()?).await?;

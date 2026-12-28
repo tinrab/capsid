@@ -7,6 +7,23 @@ use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Wait {
+    #[schemars(description = HANDLE)]
+    pub(crate) handle: String,
+
+    #[schemars(description = "Milliseconds to wait for the result; 45000 by default and at most")]
+    pub(crate) wait_ms: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Cancel {
+    #[schemars(description = HANDLE)]
+    pub(crate) handle: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Run {
     #[schemars(description = "An OCI image reference, such as docker.io/library/python:3.13-slim")]
     pub(crate) image: String,
@@ -47,6 +64,9 @@ pub(crate) struct Run {
     #[schemars(description = "Writable disk in MiB; 2048 by default")]
     pub(crate) writable_mib: Option<u32>,
 
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
 }
@@ -56,6 +76,20 @@ pub(crate) struct Run {
 pub(crate) struct Sandbox {
     #[schemars(description = SANDBOX)]
     pub(crate) sandbox: String,
+}
+
+// A sandbox to stop or remove.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Change {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -80,9 +114,15 @@ pub(crate) struct Exec {
     pub(crate) env: Vec<String>,
 
     #[schemars(
-        description = "Milliseconds before the command gets SIGTERM; 60000 by default, at most 600000"
+        description = "Milliseconds before the command gets SIGTERM, and SIGKILL 10 seconds later; the result then says timed_out. No limit by default"
     )]
     pub(crate) timeout_ms: Option<u64>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -104,9 +144,8 @@ pub(crate) struct Read {
     #[schemars(description = PATH)]
     pub(crate) path: String,
 
-    #[serde(default)]
-    #[schemars(description = "The first byte to read")]
-    pub(crate) offset: u64,
+    #[schemars(description = "The first byte to read; 0 by default")]
+    pub(crate) offset: Option<u64>,
 
     #[schemars(description = "The most bytes to read; at most 1048576, which is the default")]
     pub(crate) length: Option<u64>,
@@ -223,6 +262,9 @@ pub(crate) struct Fork {
     #[schemars(description = "How many forks to start; 1 by default")]
     pub(crate) count: Option<u16>,
 
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
 }
@@ -241,6 +283,9 @@ pub(crate) struct Capture {
     )]
     pub(crate) keep_running: Option<bool>,
 
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
 }
@@ -250,13 +295,9 @@ pub(crate) struct Capture {
 pub(crate) struct Checkpoint {
     #[schemars(description = CHECKPOINT)]
     pub(crate) checkpoint: String,
-}
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Restore {
-    #[schemars(description = CHECKPOINT)]
-    pub(crate) checkpoint: String,
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
 
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
@@ -270,6 +311,9 @@ pub(crate) struct CheckpointFork {
 
     #[schemars(description = "How many forks to start; 1 by default")]
     pub(crate) count: Option<u16>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
 
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
@@ -288,6 +332,9 @@ pub(crate) struct Browser {
         description = "The volume that keeps cookies, sign-ins, and history for later browsers, and which one browser at a time can use; made if it's missing. Without it they go with the browser"
     )]
     pub(crate) profile: Option<String>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
 
     #[schemars(description = REQUEST_ID)]
     pub(crate) request_id: Option<String>,
@@ -312,6 +359,12 @@ pub(crate) struct Code {
     #[serde(default)]
     #[schemars(description = "Also return a picture of the screen after the code ran")]
     pub(crate) screenshot: bool,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -336,8 +389,16 @@ pub(crate) struct Question {
     #[schemars(description = "What the person should do, as plain text of up to 500 characters")]
     pub(crate) message: String,
 
-    #[schemars(description = "Milliseconds to wait for them; 300000 by default, at most 600000")]
+    #[schemars(
+        description = "Milliseconds that the question stays on the screen; 300000 by default, at most 600000"
+    )]
     pub(crate) timeout_ms: Option<u64>,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
 }
 
 named_enum! {
@@ -429,4 +490,8 @@ const CHECKPOINT: &str = "The checkpoint's name or ID";
 
 const PATH: &str = "An absolute path inside the sandbox, without `..`";
 
-const REQUEST_ID: &str = "A UUID that makes a retry safe: the same ID returns the first call's result instead of acting again. The result includes the ID that was used";
+const HANDLE: &str = "The `handle` of the last answer about it";
+
+const WAIT_MS: &str = "Milliseconds to wait for the result before a handle is returned; 30000 by default, at most 45000, and 0 returns at once";
+
+const REQUEST_ID: &str = "A UUID that you make up, for a retry when the answer got lost: a call with the same one returns the first call's result instead of acting again";

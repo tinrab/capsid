@@ -24,7 +24,8 @@ capsid browser connect shopper
 | [`ask`](/docs/reference/cli/browsers#capsid-browser)     | [Asks a person](#questions) on the screen, and waits until they click **Done**                  |
 
 A browser is an instance like any other.
-It uses the runtime `firecracker`, has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes.
+It needs the runtime `firecracker`, and fails to start in a project that has only `gvisor`.
+It has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes.
 
 ## The image
 

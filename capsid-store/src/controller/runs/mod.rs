@@ -429,17 +429,6 @@ impl ControllerStore {
         )
     }
 
-    // The fork a request created from `spec`, a checkpoint's spec under the
-    // fork's name.
-    pub fn replay_fork(&self, request: RequestId, spec: &InstanceSpec) -> Result<Option<Creation>> {
-        get_creation(
-            &self.connection,
-            self.scope,
-            request,
-            CreationLookup::Forked(spec),
-        )
-    }
-
     pub fn replay_create_run(
         &self,
         request: RequestId,
@@ -463,6 +452,15 @@ impl ControllerStore {
     pub fn create_instances<'a>(
         &mut self,
         instances: impl IntoIterator<Item = NewInstance<'a>>,
+    ) -> Result<Vec<Creation>> {
+        self.create_instances_with(instances, |_, _| Ok(()))
+    }
+
+    // The same, with what `keep` records of them.
+    pub(crate) fn create_instances_with<'a>(
+        &mut self,
+        instances: impl IntoIterator<Item = NewInstance<'a>>,
+        keep: impl FnOnce(&Connection, &[Creation]) -> Result<()>,
     ) -> Result<Vec<Creation>> {
         let creator = Creator {
             scope: self.scope,
@@ -518,6 +516,7 @@ impl ControllerStore {
         }
 
         if changed {
+            keep(&tx, &creations)?;
             tx.commit()?;
         }
         Ok(creations)
@@ -697,6 +696,7 @@ impl Creator {
             stalled_since: None,
             lifetime_ends_at,
             handover: None,
+            stops_for: None,
             fault: None,
         };
         let operation = record_creation(connection, request, &mut instance, fork, intent, now)?;

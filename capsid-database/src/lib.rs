@@ -153,6 +153,7 @@ named_enum! {
         Backup = "volume backup",
         Checkpoint = "checkpoint",
         Relocation = "relocation",
+        Fork = "fork",
         Workspace = "workspace",
         WorkspaceAttachment = "workspace attachment",
         Run = "run request",

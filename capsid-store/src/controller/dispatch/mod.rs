@@ -194,6 +194,7 @@ fn fingerprint(order: &Order) -> io::Result<String> {
         instance.operation,
         instance.publisher,
         &instance.handover,
+        instance.stops_for,
         &instance.fault,
         ids,
         collect,

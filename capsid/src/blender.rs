@@ -1,8 +1,8 @@
-use std::{collections::BTreeSet, env, num::NonZeroU8, process::ExitCode};
+use std::{env, num::NonZeroU8, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::{EgressPolicy, Launch, Resources, Runtime, api::route, gpu};
+use capsid_model::{EgressPolicy, Launch, Resources, Runtime, gpu};
 use clap::{Args, Subcommand};
 
 use crate::{
@@ -10,6 +10,7 @@ use crate::{
     dataset,
     image::steps::pulled,
     output::Output,
+    runtime,
     tree::{self, Selection, Source},
 };
 
@@ -151,23 +152,10 @@ fn arguments(args: &RunArgs) -> Vec<String> {
     argv
 }
 
-// Workers without KVM offer gVisor alone.
-async fn offered(client: &Client) -> Result<Runtime> {
-    let runtimes: BTreeSet<Runtime> = client.get(route::RUNTIMES).await?;
-    let only_gvisor =
-        runtimes.contains(&Runtime::Gvisor) && !runtimes.contains(&Runtime::Firecracker);
-    Ok(if only_gvisor {
-        Runtime::Gvisor
-    } else {
-        Runtime::Firecracker
-    })
-}
-
 async fn launch(client: &Client, args: &RunArgs, output: Output) -> Result<Launch> {
-    let runtime = match (args.runtime, &args.gpu) {
-        (Some(runtime), _) => runtime,
-        (None, Some(_)) => Runtime::Gvisor,
-        (None, None) => offered(client).await?,
+    let runtime = match args.runtime {
+        Some(runtime) => runtime,
+        None => runtime::usual(client, args.gpu.is_some()).await?,
     };
     pulled(client, &args.image, runtime, output).await?;
     let mut launch = Launch::new(args.image.clone());

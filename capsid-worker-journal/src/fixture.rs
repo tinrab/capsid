@@ -63,6 +63,7 @@ impl Fixture {
             stalled_since: None,
             lifetime_ends_at: None,
             handover: None,
+            stops_for: None,
             fault: None,
         };
         let attempts = vec![Attempt {

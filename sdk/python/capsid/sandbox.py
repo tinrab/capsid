@@ -38,7 +38,9 @@ COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
 
-# Matches the CLI's wait for a move, plus the time the command takes to start.
+# Match the CLI's waits for forks and moves, plus the time the command takes to start.
+FORK_TIMEOUT = 660
+
 MOVE_TIMEOUT = 660
 
 POLL_INTERVAL = 0.2
@@ -246,6 +248,24 @@ class Process:
         return False
 
 
+def _fork_names(source: "Sandbox", n: int, names: Iterable[str] | None) -> list[str]:
+    names = list(names or [f"{source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)])
+    if len(names) != n:
+        raise ValueError("pass one name per fork")
+    return names
+
+
+def _placement(node: str | None, spread: bool, network: str | None) -> list[str]:
+    placement = []
+    if node is not None:
+        placement = ["--node", node]
+    elif spread:
+        placement = ["--anywhere"]
+    if network is not None:
+        placement += ["--network", network]
+    return placement
+
+
 class Checkpoint:
     """A captured sandbox that new sandboxes can start from."""
 
@@ -280,34 +300,12 @@ class Checkpoint:
         others as sandboxes stop or sleep, for as long as that takes; when one
         fails, the others stay. Some may sleep again by the time this returns.
         """
-        names = list(
-            names or [f"{self.source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)]
+        return self.source._start_forks(
+            ["checkpoint", "fork", self.id],
+            _fork_names(self.source, n, names),
+            _placement(node, spread, network),
+            gradually,
         )
-        if len(names) != n:
-            raise ValueError("pass one name per fork")
-        placement = []
-        if node is not None:
-            placement = ["--node", node]
-        elif spread:
-            placement = ["--anywhere"]
-        if network is not None:
-            placement += ["--network", network]
-        if gradually:
-            placement.append("--gradually")
-        self.cli.json(
-            "checkpoint",
-            "fork",
-            self.id,
-            *(flag for name in names for flag in ("--name", name)),
-            *placement,
-            timeout=None if gradually else START_TIMEOUT,
-        )
-        source = self.source
-        forks = [type(source)(self.cli, name, source.workdir) for name in names]
-        if not gradually:
-            for fork in forks:
-                fork._wait_running()
-        return forks
 
     def export(self) -> None:
         """Copy the checkpoint to the controllers, so it outlives its worker."""
@@ -416,8 +414,8 @@ class Sandbox:
         sleep to make room for others. With `screen`, its image has a VNC server
         on port 5900, which a route with screens shows. It runs on a worker that
         has every label of `labels`, or on `node`. `gpu` takes kinds and a
-        number, as in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default
-        `runtime`.
+        number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
+        or gVisor with a GPU or if no worker has KVM.
         `datasets` maps directories to datasets, and `volumes` maps directories
         to the project's volumes by name. On the private `network`, it provides
         the `provide` services and calls the `allow` ones, each as
@@ -433,9 +431,8 @@ class Sandbox:
         if memory_reserve_mib is not None:
             command += ["--memory-reserve-mib", memory_reserve_mib]
         command += ["--egress", egress]
-        if runtime is None:
-            runtime = "gvisor" if gpu else "firecracker"
-        command += ["--runtime", runtime]
+        if runtime is not None:
+            command += ["--runtime", runtime]
         if gpu is not None:
             command += ["--gpu", gpu]
         for target, dataset in (datasets or {}).items():
@@ -646,22 +643,40 @@ class Sandbox:
         its own name and identity; connections do not carry over. The options
         are those of `Checkpoint.fork`.
         """
+        names = _fork_names(self, n, names)
+        placement = _placement(node, spread, network)
+        if not gradually:
+            return self._start_forks(["fork", self.name], names, placement, False)
         # Forks on other workers read the sealed files.
         beside = node is None and not spread
         checkpoint = self._checkpoint(
             "--keep-running", *(["--no-wait-sealed"] if beside else [])
         )
         try:
-            forks = checkpoint.fork(
-                n,
-                names=names,
-                node=node,
-                spread=spread,
-                network=network,
-                gradually=gradually,
+            return self._start_forks(
+                ["checkpoint", "fork", checkpoint.id], names, placement, True
             )
         finally:
             checkpoint.remove()
+
+    def _start_forks(
+        self,
+        command: list[str],
+        names: list[str],
+        placement: list[str],
+        gradually: bool,
+    ) -> list["Sandbox"]:
+        self.cli.json(
+            *command,
+            *(flag for name in names for flag in ("--name", name)),
+            *placement,
+            *(["--gradually"] if gradually else []),
+            timeout=None if gradually else FORK_TIMEOUT,
+        )
+        forks = [type(self)(self.cli, name, self.workdir) for name in names]
+        if not gradually:
+            for fork in forks:
+                fork._wait_running()
         return forks
 
     def move(self, node: str | None = None) -> None:
@@ -687,11 +702,7 @@ class Sandbox:
     def remove(self) -> None:
         """Stop the sandbox and remove it with its files."""
         try:
-            self.stop()
-        except CapsidError:
-            pass
-        try:
-            self.cli.output("rm", self.name, timeout=STOP_TIMEOUT)
+            self.cli.output("rm", "--force", self.name, timeout=STOP_TIMEOUT)
         except CapsidError:
             if self._observed() is not None:
                 raise

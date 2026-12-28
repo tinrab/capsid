@@ -27,13 +27,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, events, failure,
+        ControllerStore,
+        dispatch::terminated,
+        events, failure,
         instances::{
             self, find_operation_for_request, request_in_transaction, update_instance,
             update_operation,
         },
         projects::{path_to, quota},
-        saves,
+        relocations, saves,
         sleep::standby,
         volumes::{self, keys as volume_keys},
         workloads, workspaces,
@@ -841,6 +843,31 @@ pub(crate) fn insert(
     Ok(record)
 }
 
+// Records a checkpoint for somebody who may keep it, held to the project's quota.
+pub(crate) fn admit_kept(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    request: &CreateRequest,
+    instance: &Instance,
+    created_by: Option<Principal>,
+    now: UnixMillis,
+) -> Result<Checkpoint> {
+    quota::admit(
+        connection,
+        home,
+        instance.project,
+        &quota::capture_estimate(&instance.spec, &mounted_volumes(connection, instance)?),
+    )?;
+    insert(
+        connection,
+        request,
+        instance,
+        created_by,
+        Purpose::Kept,
+        now,
+    )
+}
+
 // The specs of the volumes `instance` mounts, in the order of its mounts.
 pub(crate) fn mounted_volumes(
     connection: &Connection,
@@ -890,6 +917,17 @@ pub(crate) fn drop_save(connection: &Connection, id: CheckpointId) -> Result<()>
 // when it went away.
 pub(crate) fn drop_sleep(connection: &Connection, id: CheckpointId) -> Result<()> {
     drop_record(connection, find(connection, id)?)
+}
+
+// Deletes a checkpoint that was taken for a fork, unless somebody did.
+pub(crate) fn drop_forked(
+    connection: &Connection,
+    id: CheckpointId,
+    now: UnixMillis,
+) -> Result<()> {
+    let before = find(connection, id)?;
+    drop_record(connection, before.clone())?;
+    record_event(connection, Some(&before), &find(connection, id)?, now)
 }
 
 // What is left of captures that failed goes with their instance.
@@ -1140,14 +1178,8 @@ impl ControllerStore {
         }
 
         let instance: Instance = named::find_named(&tx, self.scope, &request.instance)?;
-        quota::admit(
-            &tx,
-            self.home,
-            instance.project,
-            &quota::capture_estimate(&instance.spec, &mounted_volumes(&tx, &instance)?),
-        )?;
         let actor = self.actor.clone();
-        let record = insert(&tx, request, &instance, actor, Purpose::Kept, now)?;
+        let record = admit_kept(&tx, self.home, request, &instance, actor, now)?;
         tx.commit()?;
         Ok(record)
     }
@@ -1226,7 +1258,15 @@ impl ControllerStore {
         }
 
         let before = find_mutable(&tx, self.scope, &target)?;
-        let record = restore_in(&tx, self.home, before.clone(), request, origin, now)?;
+        let instance = instances::find(&tx, before.instance)?;
+        // What Capsid restores on its own has stopped.
+        let stopped = !matches!(origin, Origin::Operator)
+            || instance.desired == DesiredState::Stopped && terminated(&tx, &instance)?;
+        let record = if stopped {
+            restore_in(&tx, self.home, before.clone(), request, origin, now)?
+        } else {
+            roll_back(&tx, self.home, before.clone(), instance, request, now)?
+        };
         record_event(&tx, Some(&before), &record, now)?;
         receipts::insert(
             &tx,
@@ -1241,6 +1281,29 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+
+    // Starts the sandbox that `roll_back` stopped.
+    pub fn start_restore(&mut self, id: CheckpointId, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        let mut record = find(&tx, id)?;
+        let State::Restoring {
+            request_id,
+            attempt: None,
+        } = record.state
+        else {
+            return Err(StoreError::conflict("the restore already started"));
+        };
+        let instance = instances::find(&tx, record.instance)?;
+        let operation = find_operation_for_request(&tx, request_id)?;
+        let started = instances::resume_accepted(&tx, instance, operation, now)?;
+        record.restores.push(started.attempt);
+        record.state = State::Restoring {
+            request_id,
+            attempt: Some(started.attempt),
+        };
+        update_checkpoint(&tx, &record)?;
+        tx.commit()
     }
 
     pub fn remove_checkpoint(
@@ -1348,15 +1411,12 @@ pub(crate) fn restore_filling(
     )
 }
 
-// Restores a checkpoint into its instance, whose last attempt has ended.
-pub(crate) fn restore_in(
+// Whether `request` may restore the checkpoint into its instance.
+fn check_restorable(
     connection: &Connection,
-    home: Option<ProjectId>,
-    mut record: Checkpoint,
+    record: &Checkpoint,
     request: RequestId,
-    origin: Origin<'_>,
-    now: UnixMillis,
-) -> Result<Checkpoint> {
+) -> Result<()> {
     if records::exists(connection, OPERATION_EXISTS, [request])? {
         return Err(StoreError::conflict(
             "request ID belongs to an existing instance operation",
@@ -1378,7 +1438,53 @@ pub(crate) fn restore_in(
             "another checkpoint operation of the instance is still in progress",
         ));
     }
+    Ok(())
+}
 
+// Has a sandbox that runs stop, without its grace period, and accepts the start
+// from the checkpoint that follows.
+fn roll_back(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    mut record: Checkpoint,
+    instance: Instance,
+    request: RequestId,
+    now: UnixMillis,
+) -> Result<Checkpoint> {
+    check_restorable(connection, &record, request)?;
+    if relocations::under_way(connection, instance.id)?.is_some() {
+        return Err(StoreError::busy("the sandbox is moving to another worker"));
+    }
+
+    let origin = Origin::Operator;
+    instances::accept_after_stop(
+        connection,
+        home,
+        instance,
+        request,
+        OperationKind::Start,
+        origin,
+        now,
+    )?;
+    record.last_error = None;
+    record.state = State::Restoring {
+        request_id: request,
+        attempt: None,
+    };
+    update_checkpoint(connection, &record)?;
+    Ok(record)
+}
+
+// Restores a checkpoint into its instance, whose last attempt has ended.
+pub(crate) fn restore_in(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    mut record: Checkpoint,
+    request: RequestId,
+    origin: Origin<'_>,
+    now: UnixMillis,
+) -> Result<Checkpoint> {
+    check_restorable(connection, &record, request)?;
     if record.purpose.in_place()
         && instances::find(connection, record.instance)?.attempt != record.source_attempt
     {
@@ -1418,7 +1524,7 @@ pub(crate) fn restore_in(
     record.restores.push(instance.attempt);
     record.state = State::Restoring {
         request_id: request,
-        attempt: instance.attempt,
+        attempt: Some(instance.attempt),
     };
     update_checkpoint(connection, &record)?;
     Ok(record)
@@ -1469,9 +1575,13 @@ fn observe(connection: &Connection, record: &Checkpoint, now: UnixMillis) -> Res
         && record.last_error.is_some()
     {
         let mut instance = instances::find(connection, record.instance)?;
-        if instance.attempt == attempt {
-            instance.desired = DesiredState::Stopped;
-            instance.restart.phase = Phase::Suspended;
+        if attempt.is_none_or(|attempt| attempt == instance.attempt) {
+            if attempt.is_some() {
+                instance.desired = DesiredState::Stopped;
+                instance.restart.phase = Phase::Suspended;
+            }
+
+            instance.stops_for = None;
             update_instance(connection, &instance, now)?;
             fail_operation(
                 connection,

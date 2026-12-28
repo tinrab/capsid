@@ -3,8 +3,8 @@ use capsid_protocol::{ContentDigest, checkpoint::Notice};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, Name, NodeId, Operation, ProjectId,
-    RequestId, RuntimeMode, VolumeId, WorkloadId, access::Principal, placement::Rules, volume,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, NodeId, Operation, ProjectId, RequestId,
+    RuntimeMode, VolumeId, WorkloadId, access::Principal, volume,
 };
 
 named_enum! {
@@ -161,7 +161,8 @@ pub enum State {
     Restoring {
         request_id: RequestId,
 
-        attempt: AttemptId,
+        // None while the sandbox still stops for the restore.
+        attempt: Option<AttemptId>,
     },
 
     Failed {
@@ -408,33 +409,6 @@ pub struct CreateRequest {
     // In place of the sandbox's own setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_cache: Option<PageCache>,
-}
-
-// A new instance whose first attempt starts from the checkpoint; the source
-// instance is left as it is.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ForkRequest {
-    pub request_id: RequestId,
-
-    // One fork for each name; all of them are placed, or none.
-    pub names: Vec<Name>,
-
-    // Where the forks may start; without rules of their own they start beside
-    // their source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement: Option<Rules>,
-
-    // The private network the forks join with the source's whole attachment,
-    // by name or ID; without one, they join the source's as callers only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<String>,
-
-    // A single fork that finds no room keeps a place in line, and idle
-    // sandboxes may sleep for it, while its request is repeated.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub queued: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

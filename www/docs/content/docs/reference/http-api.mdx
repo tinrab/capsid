@@ -223,26 +223,28 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 
 #### Instances
 
-| Route                                       | Input                     | Returns                      | Action           | Meaning                                                   |
-| ------------------------------------------- | ------------------------- | ---------------------------- | ---------------- | --------------------------------------------------------- |
-| `GET /v1/runtimes`                          |                           | List of `Runtime`            | bearer           | List the runtimes that the online workers offer           |
-| `GET /v1/instances`                         | Query: `after`            | List of `Instance`           | `instance.read`  | List the instances                                        |
-| `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that is already prepared |
-| `GET /v1/instances/TARGET`                  |                           | `Instance`                   | `instance.read`  | Read an instance                                          |
-| `POST /v1/instances/TARGET/start`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Start a stopped instance, or wake a sleeping one          |
-| `POST /v1/instances/TARGET/stop`            | `InstanceRequest`         | `Operation`                  | `instance.write` | Stop an instance; its files stay                          |
-| `POST /v1/instances/TARGET/sleep`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Capture a running sandbox and stop its VM                 |
-| `POST /v1/instances/TARGET/wake`            |                           | `Instance`                   | `instance.exec`  | Wake a sleeping sandbox, and wait until it runs           |
-| `POST /v1/instances/TARGET/links`           | `CreateLink`              | `Link`                       | `instance.exec`  | Make a link to a sandbox's screen or DevTools             |
-| `GET /v1/instances/TARGET/links`            |                           | List of `LiveLink`           | `instance.exec`  | List the links that still work                            |
-| `POST /v1/instances/TARGET/links/ID/remove` |                           | `LiveLink`                   | `instance.exec`  | End a link                                                |
-| `POST /v1/instances/TARGET/move`            | `relocation::MoveRequest` | `relocation::Relocation`     | `instance.write` | Move a sandbox to another worker                          |
-| `POST /v1/instances/TARGET/remove`          | `InstanceRequest`         | `Operation`                  | `instance.write` | Remove a stopped instance with its files                  |
-| `GET /v1/instances/TARGET/attempts`         |                           | List of `Attempt`            | `instance.read`  | List the attempts                                         |
-| `GET /v1/instances/TARGET/attempts/ATTEMPT` |                           | `Attempt`                    | `instance.read`  | Read an attempt                                           |
-| `GET /v1/operations/ID`                     |                           | `Operation`                  | `project.read`   | Read a start, stop, sleep, or removal                     |
-| `GET /v1/pending`                           |                           | List of `placement::Pending` | `instance.read`  | List what waits for room, and why                         |
-| `GET /v1/top`                               |                           | `top::Top`                   | `instance.read`  | Read what the running instances use                       |
+| Route                                       | Input                     | Returns                      | Action           | Meaning                                                                 |
+| ------------------------------------------- | ------------------------- | ---------------------------- | ---------------- | ----------------------------------------------------------------------- |
+| `GET /v1/runtimes`                          |                           | List of `Runtime`            | bearer           | List the runtimes that the online workers offer and the project allows  |
+| `GET /v1/instances`                         | Query: `after`            | List of `Instance`           | `instance.read`  | List the instances                                                      |
+| `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that is already prepared               |
+| `GET /v1/instances/TARGET`                  |                           | `Instance`                   | `instance.read`  | Read an instance                                                        |
+| `POST /v1/instances/TARGET/start`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Start a stopped instance, or wake a sleeping one                        |
+| `POST /v1/instances/TARGET/stop`            | `InstanceRequest`         | `Operation`                  | `instance.write` | Stop an instance; its files stay                                        |
+| `POST /v1/instances/TARGET/sleep`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Capture a running sandbox and stop its VM                               |
+| `POST /v1/instances/TARGET/wake`            |                           | `Instance`                   | `instance.exec`  | Wake a sleeping sandbox, and wait until it runs                         |
+| `POST /v1/instances/TARGET/links`           | `CreateLink`              | `Link`                       | `instance.exec`  | Make a link to a sandbox's screen or DevTools                           |
+| `GET /v1/instances/TARGET/links`            |                           | List of `LiveLink`           | `instance.exec`  | List the links that still work                                          |
+| `POST /v1/instances/TARGET/links/ID/remove` |                           | `LiveLink`                   | `instance.exec`  | End a link                                                              |
+| `POST /v1/instances/TARGET/move`            | `relocation::MoveRequest` | `relocation::Relocation`     | `instance.write` | Move a sandbox to another worker                                        |
+| `POST /v1/instances/TARGET/remove`          | `RemoveRequest`           | `Operation`                  | `instance.write` | Remove a stopped instance with its files, or with `force` a running one |
+| `POST /v1/instances/TARGET/fork`            | `ForkRequest`             | `Fork`                       | `instance.write` | Start copies of a running sandbox                                       |
+| `GET /v1/forks/ID`                          |                           | `Fork`                       | `instance.read`  | Read a fork by the ID of its request                                    |
+| `GET /v1/instances/TARGET/attempts`         |                           | List of `Attempt`            | `instance.read`  | List the attempts                                                       |
+| `GET /v1/instances/TARGET/attempts/ATTEMPT` |                           | `Attempt`                    | `instance.read`  | Read an attempt                                                         |
+| `GET /v1/operations/ID`                     |                           | `Operation`                  | `project.read`   | Read a start, stop, sleep, or removal                                   |
+| `GET /v1/pending`                           |                           | List of `placement::Pending` | `instance.read`  | List what waits for room, and why                                       |
+| `GET /v1/top`                               |                           | `top::Top`                   | `instance.read`  | Read what the running instances use                                     |
 
 #### Programs in a sandbox
 
@@ -304,16 +306,16 @@ Its request ID names the command in the other routes, and the same ID never star
 
 #### Checkpoints
 
-| Route                                 | Input                      | Returns              | Action             | Meaning                                              |
-| ------------------------------------- | -------------------------- | -------------------- | ------------------ | ---------------------------------------------------- |
-| `GET /v1/checkpoints`                 | Query: `after`             | List of `Checkpoint` | `checkpoint.read`  | List the checkpoints                                 |
-| `POST /v1/checkpoints`                | `CheckpointCreateRequest`  | `Checkpoint`         | `checkpoint.write` | Capture a running sandbox                            |
-| `GET /v1/checkpoints/TARGET`          |                            | `Checkpoint`         | `checkpoint.read`  | Read a checkpoint                                    |
-| `POST /v1/checkpoints/TARGET/restore` | `IdempotentRequest`        | `RestoreReply`       | `checkpoint.write` | Start a stopped sandbox where its checkpoint left it |
-| `POST /v1/checkpoints/TARGET/fork`    | `ForkRequest`              | List of `Creation`   | `checkpoint.write` | Start new sandboxes from a checkpoint                |
-| `POST /v1/checkpoints/TARGET/export`  |                            | `Checkpoint`         | `checkpoint.write` | Copy a checkpoint to the controllers                 |
-| `POST /v1/checkpoints/TARGET/share`   | `checkpoint::ShareRequest` | `Checkpoint`         | `checkpoint.write` | Let the projects below fork it, or stop that         |
-| `POST /v1/checkpoints/TARGET/remove`  | `IdempotentRequest`        | `Checkpoint`         | `checkpoint.write` | Remove a checkpoint                                  |
+| Route                                 | Input                      | Returns              | Action             | Meaning                                      |
+| ------------------------------------- | -------------------------- | -------------------- | ------------------ | -------------------------------------------- |
+| `GET /v1/checkpoints`                 | Query: `after`             | List of `Checkpoint` | `checkpoint.read`  | List the checkpoints                         |
+| `POST /v1/checkpoints`                | `CheckpointCreateRequest`  | `Checkpoint`         | `checkpoint.write` | Capture a running sandbox                    |
+| `GET /v1/checkpoints/TARGET`          |                            | `Checkpoint`         | `checkpoint.read`  | Read a checkpoint                            |
+| `POST /v1/checkpoints/TARGET/restore` | `IdempotentRequest`        | `RestoreReply`       | `checkpoint.write` | Take a sandbox back to its checkpoint        |
+| `POST /v1/checkpoints/TARGET/fork`    | `ForkRequest`              | `Fork`               | `checkpoint.write` | Start new sandboxes from a checkpoint        |
+| `POST /v1/checkpoints/TARGET/export`  |                            | `Checkpoint`         | `checkpoint.write` | Copy a checkpoint to the controllers         |
+| `POST /v1/checkpoints/TARGET/share`   | `checkpoint::ShareRequest` | `Checkpoint`         | `checkpoint.write` | Let the projects below fork it, or stop that |
+| `POST /v1/checkpoints/TARGET/remove`  | `IdempotentRequest`        | `Checkpoint`         | `checkpoint.write` | Remove a checkpoint                          |
 
 ### Images and code
 

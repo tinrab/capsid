@@ -79,13 +79,23 @@ The copies start on the worker that keeps the checkpoint, where they share the m
 What one of them writes, the others don't see.
 `--anywhere` lets them start on any worker that can restore the checkpoint.
 
-## Go back
+## Copy a sandbox as it is now
 
-Stop the sandbox, and continue it from the checkpoint.
-Its files and its volumes go back too, so what it wrote since then is lost:
+`capsid fork` needs no checkpoint of yours:
 
 ```sh
-capsid stop tally
+capsid fork tally --name now --count 2
+```
+
+It copies `tally` as it is at that moment, and `tally` keeps running.
+Capsid takes a checkpoint for this and removes it once the copies run.
+
+## Go back
+
+Take the sandbox back to the checkpoint, and continue it from there.
+Its files and its volumes go back too, so what it did since then is lost:
+
+```sh
 capsid restore tally-ready
 capsid exec tally -- cat /root/n
 ```
@@ -140,7 +150,7 @@ To fork it, a person there needs `checkpoint.write` in their own project, which 
 
 ## Fork from Python
 
-`fork` makes a checkpoint that keeps the original running, starts the copies, and removes the checkpoint:
+`fork` does the same as `capsid fork`:
 
 ```python title="plans.py"
 import capsid
