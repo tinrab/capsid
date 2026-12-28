@@ -1,9 +1,9 @@
 ---
 title: Blender
-description: The command that runs Blender in sandboxes.
+description: The commands that run Blender in sandboxes.
 ---
 
-Use this command to build models and render with Blender, on one file or on many at once.
+Use these commands to build models and render with Blender, on many files at once or step by step in a Blender that stays open.
 [Blender](/docs/reference/blender) has the rules for its files, its image, and GPUs.
 
 ## capsid blender
@@ -47,3 +47,52 @@ capsid blender run [OPTIONS] [BLENDER_ARGS]...
 - `--each` can't be used with `--count` or `--attach`.
 - `--each-line` can't be used with `--count` or `--attach`.
 - `--count` can't be used with `--attach`.
+
+### capsid blender start
+
+Start a sandbox where Blender stays open, and wait until it takes code from `capsid blender exec`.
+
+```txt
+capsid blender start [OPTIONS] <NAME> [FILE.blend]
+```
+
+| Argument     | Default  | Meaning                                                            |
+| ------------ | -------- | ------------------------------------------------------------------ |
+| `NAME`       | required | A name for the sandbox                                             |
+| `FILE.blend` |          | A file to copy to /work and open; Blender's usual scene by default |
+
+| Option                          | Default                                                                                                       | Values                                    | Meaning                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--cpus CPUS`                   | `2`                                                                                                           | 1 or more                                 | The sandbox's virtual CPUs                                                                      |
+| `--memory-mib MEMORY_MIB`       | `2048`                                                                                                        |                                           | The sandbox's memory                                                                            |
+| `--writable-mib WRITABLE_MIB`   | `2048`                                                                                                        |                                           | The size of the disk that takes the sandbox's writes                                            |
+| `--gpu GPU`                     | none                                                                                                          |                                           | GPUs, such as any or h100-80gb:1; the sandbox then takes gVisor                                 |
+| `--runtime RUNTIME`             |                                                                                                               | `firecracker`, `gvisor`, `docker`, `host` | The runtime; firecracker by default, or gvisor with `--gpu` or if no worker has KVM             |
+| `--egress EGRESS`               |                                                                                                               |                                           | What the sandbox may reach; `none` by default, and Blender then runs in offline mode            |
+| `--egress-policy EGRESS_POLICY` | none                                                                                                          |                                           | The egress policy of the sandbox, by name or ID:REVISION                                        |
+| `--image IMAGE`                 | `docker.io/blendergrid/blender:5.3.1@sha256:48f93f30b32dc3e459ab2683d17ec74beb6128cd3ad5af5843c500a36faedd6b` |                                           | An image that has Blender; one with Blender 5.3.1 by default                                    |
+| `--program PROGRAM`             |                                                                                                               |                                           | The path of Blender in the image; with another image, `blender` on its PATH by default          |
+| `--sleep-after SLEEP_AFTER`     |                                                                                                               |                                           | Sleep after this long with no code running; 10m by default, and never under gVisor, which can't |
+| `--request-id REQUEST_ID`       | none                                                                                                          |                                           | Give the request this ID, which a retry repeats to have it done once                            |
+
+**Rules**
+
+- `--egress` can't be used with `--egress-policy`.
+
+### capsid blender exec
+
+Run Python code in a Blender that stays open, from standard input or `--code`, and print its result as JSON.
+
+```txt
+capsid blender exec [OPTIONS] <TARGET>
+```
+
+| Argument | Default  | Meaning                                                      |
+| -------- | -------- | ------------------------------------------------------------ |
+| `TARGET` | required | The sandbox of `capsid blender start`; it wakes if it sleeps |
+
+| Option                 | Meaning                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `--code CODE`          | Python that gets `bpy`; its variables stay for the next code, and what it assigns to `result` is printed                |
+| `--timeout TIMEOUT`    | How long the code may take, up to 1h; 5m by default                                                                     |
+| `--look VIEW=FILE.png` | Write a picture of the scene afterwards, from iso, front, back, left, right, top, bottom, or camera; repeat for up to 4 |

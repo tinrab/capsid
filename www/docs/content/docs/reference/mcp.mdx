@@ -34,6 +34,8 @@ No tool takes these from the model, because a page or a file that the model read
 | `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture     |
 | `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                      |
 | `browser_ask`                                                                                        | [Asks the person](/docs/reference/browser#questions) on the browser's screen                    |
+| `blender_start`                                                                                      | Starts a [Blender that stays open](/docs/reference/blender#a-blender-that-stays-open)           |
+| `blender_exec`                                                                                       | Runs Python code in it, and can return pictures of the scene                                    |
 | `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                 |
 | `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards    |
 | `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
@@ -79,7 +81,7 @@ The model passes the handle to `wait`, which returns the result of the first cal
 - `status` says what the work waits for.
   A command has its `stdout` and `stderr` so far instead, and `wait` returns what it wrote since.
 - `wait` changes nothing, so work gets done also if nobody waits for it, and several calls can wait for the same thing.
-- `cancel` ends a command, code in a browser, or a question on its screen, with SIGTERM and 10 seconds later with SIGKILL.
+- `cancel` ends a command, code in a browser or in Blender, or a question on a screen, with SIGTERM and 10 seconds later with SIGKILL.
   It also takes back a sandbox that hasn't been created yet.
   Stops, removals, checkpoints, restores, and forks can't be cancelled.
 - To cancel code in a browser ends its process, so `state` is empty afterwards, and the tabs stay.
@@ -107,6 +109,17 @@ The model passes the handle to `wait`, which returns the result of the first cal
   The places in `screen_act` are pixels of the picture.
 - One call of `screen_act` takes up to 32 actions, and up to 20 seconds.
 - The daemon takes up to 8 pictures at once, and further calls wait.
+
+## Blender
+
+- `blender_start` takes a name, `cpus` (2 by default), and `memory_mib` (2,048 by default).
+  It returns the version of Blender, and `checkpoints`, which is `false` under gVisor.
+- To open a `.blend` file, write it with `fs_write` and call `bpy.ops.wm.open_mainfile` in the code.
+- `blender_exec` returns the same JSON as [`capsid blender exec`](/docs/reference/blender#a-blender-that-stays-open), and the pictures of the [views](/docs/reference/blender#views) that `look` names.
+  Code that fails is a result with `error`, not a failed call.
+- Code can take 5 minutes, or up to an hour with `timeout_ms`.
+- While other code runs, a call fails with `conflict`, and `reason` has the handle to wait for.
+- Code that is cancelled is interrupted, and what it did until then stays in the scene.
 
 ## Failures
 

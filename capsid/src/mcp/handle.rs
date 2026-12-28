@@ -25,6 +25,8 @@ pub(crate) enum Handle {
 
     Browser(RequestId),
 
+    Blender(RequestId),
+
     // A stop or a removal.
     Change(OperationId),
 
@@ -53,6 +55,13 @@ pub(crate) enum Handle {
 
         request: RequestId,
     },
+
+    // Code in Blender.
+    Script {
+        blender: InstanceId,
+
+        request: RequestId,
+    },
 }
 
 const PICTURE: &str = "picture";
@@ -68,6 +77,7 @@ impl Handle {
                 browser, request, ..
             }
             | Self::Question { browser, request } => Some((browser, request)),
+            Self::Script { blender, request } => Some((blender, request)),
             _ => None,
         }
     }
@@ -83,6 +93,7 @@ impl Display for Handle {
             } => write!(formatter, "command/{sandbox}/{request}/{offset}"),
             Self::Run(request) => write!(formatter, "sandbox/{request}"),
             Self::Browser(request) => write!(formatter, "browser/{request}"),
+            Self::Blender(request) => write!(formatter, "blender/{request}"),
             Self::Change(operation) => write!(formatter, "change/{operation}"),
             Self::Checkpoint(checkpoint) => write!(formatter, "checkpoint/{checkpoint}"),
             Self::Restore {
@@ -104,6 +115,7 @@ impl Display for Handle {
             Self::Question { browser, request } => {
                 write!(formatter, "question/{browser}/{request}")
             }
+            Self::Script { blender, request } => write!(formatter, "script/{blender}/{request}"),
         }
     }
 }
@@ -121,6 +133,7 @@ impl FromStr for Handle {
             },
             ["sandbox", request] => Self::Run(part(request)?),
             ["browser", request] => Self::Browser(part(request)?),
+            ["blender", request] => Self::Blender(part(request)?),
             ["change", operation] => Self::Change(part(operation)?),
             ["checkpoint", checkpoint] => Self::Checkpoint(part(checkpoint)?),
             ["restore", checkpoint, operation] => Self::Restore {
@@ -137,6 +150,10 @@ impl FromStr for Handle {
             }
             ["question", browser, request] => Self::Question {
                 browser: part(browser)?,
+                request: part(request)?,
+            },
+            ["script", blender, request] => Self::Script {
+                blender: part(blender)?,
                 request: part(request)?,
             },
             _ => return Err(Error::not_found(UNKNOWN)),
@@ -168,6 +185,7 @@ mod tests {
             },
             Handle::Run(request),
             Handle::Browser(request),
+            Handle::Blender(request),
             Handle::Change(OperationId::new()),
             Handle::Checkpoint(CheckpointId::new()),
             Handle::Restore {
@@ -187,6 +205,10 @@ mod tests {
             },
             Handle::Question {
                 browser: sandbox,
+                request,
+            },
+            Handle::Script {
+                blender: sandbox,
                 request,
             },
         ];

@@ -1,0 +1,166 @@
+---
+title: Model in Blender with an agent
+description: Let an agent build a 3D model step by step in a Blender that stays open, look at pictures of it, and export a .glb file.
+---
+
+In this guide, an agent builds a stool in Blender from Python code.
+After each step it looks at pictures of the scene and corrects what is wrong.
+You then get the model as a `.glb` file, and make variants of it.
+
+Blender runs in a sandbox and stays open between the steps.
+You can also do every step by hand, with the commands below.
+
+## Before you start
+
+- For the agent, a [connection over MCP](/docs/guides/connect-an-agent-over-mcp), here to the project `coding-agent`.
+- At least one worker with 4 GiB of memory and 10 GiB of disk free.
+  Forks need a worker with KVM.
+
+You don't need Blender on any machine, and it needs no network in its sandbox.
+Capsid pulls an image with Blender 5.3.1 the first time, which takes several minutes.
+
+## Ask for a model
+
+Describe the model with its size and what it's for:
+
+```txt
+Model a three-legged wooden stool for a game in Blender. It's 70 cm high,
+and the legs lean outward. Look at it from two sides after each change.
+Export it as a .glb file when it looks right.
+```
+
+The agent starts Blender with `blender_start` and sends code with `blender_exec`.
+The next steps show these calls as commands.
+
+## Start Blender
+
+`blender_start` does the same as this command:
+
+```sh
+capsid --project coding-agent blender start workshop
+```
+
+It returns when Blender takes code.
+The scene has a cube, a light, and a camera, as when you open Blender yourself.
+
+## Build and look
+
+This is the first code that an agent might send:
+
+```python title="stool.py"
+import math
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+
+wood = bpy.data.materials.new("wood")
+wood.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.45, 0.22, 0.08, 1)
+
+
+def cylinder(name, radius, depth, **where):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=radius, depth=depth, **where)
+    bpy.context.object.name = name
+    bpy.context.object.data.materials.append(wood)
+
+
+def stool(height, lean):
+    cylinder("seat", 0.18, 0.04, location=(0, 0, height))
+    for leg in range(3):
+        angle = leg * math.tau / 3
+        x, y = math.cos(angle), math.sin(angle)
+        cylinder(
+            f"leg {leg}", 0.018, height,
+            location=(0.16 * x, 0.16 * y, height / 2),
+            rotation=(-lean * y, lean * x, 0),
+        )
+
+
+stool(height=0.7, lean=0.15)
+```
+
+```sh
+capsid --project coding-agent blender exec workshop \
+  --look iso=iso.png --look front=front.png < stool.py
+```
+
+```json
+{
+  "result": null,
+  "scene": { "objects": 4, "names": ["seat", "leg 0", "leg 1", "leg 2"], "triangles": 368 },
+  "pictures": [
+    { "view": "iso", "path": "/var/lib/capsid-blender/pictures/0198f0b2-…-iso.png" },
+    { "view": "front", "path": "/var/lib/capsid-blender/pictures/0198f0b2-…-front.png" }
+  ]
+}
+```
+
+The code ran without an error, and the scene has all four objects.
+Only the pictures show the mistake: the legs lean inward, and their tops stand beside the seat.
+Over MCP, the agent gets the pictures with the answer.
+
+## Correct it
+
+Variables and functions stay, so the next code can call `stool` again:
+
+```sh
+capsid --project coding-agent blender exec workshop \
+  --look iso=iso.png --look front=front.png --code '
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete()
+stool(height=0.7, lean=-0.15)
+result = [round(side, 2) for side in bpy.data.objects["seat"].dimensions]
+'
+```
+
+The legs now lean outward from under the seat.
+`result` has what the code assigned to it, here the size of the seat in meters: `[0.36, 0.36, 0.04]`.
+
+If the code fails, the answer has `error` with the traceback, and the scene keeps what the code did until then.
+If Blender crashes, it starts again with the scene as it was before that code.
+
+## Try variants
+
+A fork is a copy of the sandbox with the open scene and all variables, so an agent can try something without losing what it has:
+
+```sh
+capsid --project coding-agent fork workshop --name workshop-low
+capsid --project coding-agent blender exec workshop-low --look iso=low.png --code '
+bpy.ops.object.select_all(action="SELECT")
+bpy.ops.object.delete()
+stool(height=0.45, lean=-0.25)
+'
+```
+
+The scene in `workshop` doesn't change.
+Over MCP, the tool is `sandbox_fork`.
+
+## Get the file
+
+Export the model under `/work`, and copy it out:
+
+```sh
+capsid --project coding-agent blender exec workshop --code \
+  'bpy.ops.export_scene.gltf(filepath="/work/stool.glb")'
+capsid --project coding-agent cp workshop:/work/stool.glb .
+```
+
+To change the model later in your own Blender, save the scene too, with `bpy.ops.wm.save_as_mainfile(filepath="/work/stool.blend")`.
+`capsid blender start NAME stool.blend` opens such a file in a sandbox again.
+
+## Make many
+
+An open Blender is for finding out how to build something.
+When the code works, ask the agent for a script that builds a model from a name, and run it for the whole list with [`capsid blender run`](/docs/guides/build-models-with-blender), which uses many sandboxes at once.
+
+## Clean up
+
+```sh
+capsid --project coding-agent rm --force workshop
+capsid --project coding-agent rm --force workshop-low
+```
+
+## Next
+
+- [Blender](/docs/reference/blender#a-blender-that-stays-open): what an answer holds, the views, and the limits
+- [Build models with Blender](/docs/guides/build-models-with-blender): one script for a list of names
+- [Checkpoint and fork](/docs/guides/checkpoint-and-fork): go back to an earlier state of a sandbox
+- [MCP tools](/docs/reference/mcp#blender): the tools with their limits

@@ -118,10 +118,12 @@ Not every command has these options, but they mean the same on each that does.
 
 ## Blender
 
-| Command                                                                | What it does                                                                         |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| [`capsid blender`](/docs/reference/cli/blender#capsid-blender)         | Blender in sandboxes, to build models and render without a window                    |
-| [`capsid blender run`](/docs/reference/cli/blender#capsid-blender-run) | Run Blender in the background on the files of this directory, once or once per input |
+| Command                                                                    | What it does                                                                                                |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| [`capsid blender`](/docs/reference/cli/blender#capsid-blender)             | Blender in sandboxes, to build models and render without a window                                           |
+| [`capsid blender run`](/docs/reference/cli/blender#capsid-blender-run)     | Run Blender in the background on the files of this directory, once or once per input                        |
+| [`capsid blender start`](/docs/reference/cli/blender#capsid-blender-start) | Start a sandbox where Blender stays open, and wait until it takes code from `capsid blender exec`           |
+| [`capsid blender exec`](/docs/reference/cli/blender#capsid-blender-exec)   | Run Python code in a Blender that stays open, from standard input or `--code`, and print its result as JSON |
 
 ## Images
 

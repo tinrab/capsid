@@ -1,0 +1,16 @@
+#!/bin/sh
+# Keeps Blender running in the sandbox: `start BLENDER [OPTIONS...]`. After a
+# crash the next one opens the copy of the scene that the last one left.
+state=/var/lib/capsid-blender
+mkdir -p "$state" /work
+cd /work || exit
+while :; do
+    rm -f "$state/socket"
+    "$@" -b --python-exit-code 1 --python /opt/capsid-blender/server.py
+    status=$?
+    # It never took any code, and wouldn't the next time, unless it was the copy
+    # that it couldn't open.
+    if [ ! -e "$state/socket" ] && [ ! -e "$state/opening.blend" ]; then
+        exit "$status"
+    fi
+done

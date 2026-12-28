@@ -15,6 +15,11 @@ pub(crate) fn stdin(what: &str) -> Result<StdinLock<'static>> {
     Ok(input.lock())
 }
 
+// The code that a program in a sandbox runs, which `--code` may give instead.
+pub(crate) fn code(given: Option<String>) -> Result<String> {
+    given.map_or_else(|| Ok(io::read_to_string(io::stdin())?), Ok)
+}
+
 // A secret of at most `most` bytes of text, without the space around it.
 pub(crate) fn secret(what: &str, most: u64) -> Result<Zeroizing<String>> {
     let bytes = Zeroizing::new(read_bounded(stdin(what)?, most)?);

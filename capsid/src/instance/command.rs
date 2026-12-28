@@ -18,7 +18,10 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{cli::parse, instance::exec};
+use crate::{
+    cli::parse,
+    instance::{exec, files::Files},
+};
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -63,6 +66,22 @@ pub(crate) struct Reading {
     // Where the next reading goes on.
     #[serde(skip)]
     pub(crate) next: u64,
+}
+
+impl Reading {
+    // What the program printed that takes code for `what` in a sandbox.
+    pub(crate) fn printed(&self, what: &str) -> Result<&str> {
+        match self.exit {
+            Some(ExitOutcome::Code(0)) => Ok(&self.stdout),
+            None => Err(Error::timed_out(format!("{what} did not answer"))),
+            _ if self.timed_out => Err(Error::timed_out(format!("{what} did not answer"))),
+            Some(ExitOutcome::Signal(_)) => Err(Error::conflict("a signal ended the command")),
+            Some(_) => Err(Error::invalid(format!(
+                "{what} in this sandbox takes no code from Capsid: {}",
+                self.stderr.trim()
+            ))),
+        }
+    }
 }
 
 // The end of each output stream, up to `keep` bytes.
@@ -137,6 +156,26 @@ pub(crate) async fn start(
     .await
 }
 
+// Starts a command that reads `content` from `file`, and then removes it.
+pub(crate) async fn start_with_file(
+    client: &Client,
+    instance: &Instance,
+    request: RequestId,
+    command: Command,
+    file: &str,
+    content: String,
+) -> Result<()> {
+    // A repeated request leaves the file of the first one alone.
+    if exists(client, instance.id, request).await? {
+        return Ok(());
+    }
+
+    Files::of(client, instance)?
+        .write_at(file, 0, content.into_bytes(), true)
+        .await?;
+    start(client, instance, request, command).await
+}
+
 fn accept(
     instance: &Instance,
     request_id: RequestId,
@@ -168,11 +207,7 @@ fn accept(
 }
 
 // Whether a request started a command in the sandbox's current attempt.
-pub(crate) async fn exists(
-    client: &Client,
-    instance: InstanceId,
-    request: RequestId,
-) -> Result<bool> {
+async fn exists(client: &Client, instance: InstanceId, request: RequestId) -> Result<bool> {
     match read(client, instance, request, 0, 0, Instant::now()).await {
         Err(error) if error.category() == Category::NotFound => Ok(false),
         found => found.map(|_| true),

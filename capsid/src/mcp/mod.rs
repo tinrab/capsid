@@ -1,3 +1,4 @@
+mod blender;
 mod browser;
 mod checkpoint;
 mod files;
@@ -61,7 +62,15 @@ Before a step you can't take back, checkpoint_create or sandbox_fork the browser
 its tabs and sign-ins too. Where a page asks for a sign-in, a code, or a CAPTCHA, ask the \
 person to do it on the screen: first tell them where it is, which browser_start returned as \
 `screen`, then call browser_ask, which shows them what to do until they click Done. \
-Never ask for a password in the conversation.";
+Never ask for a password in the conversation.
+
+For 3D models, renders, and .blend files, blender_start starts Blender, and blender_exec runs \
+Python code in it. Build in small steps: write code, look at the pictures it returns, and fix \
+what is wrong. Objects that float, intersect, or have the wrong size show best from two sides. \
+Export under /work, as in `bpy.ops.export_scene.gltf(filepath='/work/chair.glb')`. For final \
+light and materials, render to a PNG file and open it with fs_read. To build many models or \
+frames with a script that works, `capsid blender run` in the person's shell does them side by \
+side on many machines.";
 
 // Claude Code cuts longer ones.
 const _: () = assert!(INSTRUCTIONS.len() <= 4096);
@@ -139,6 +148,7 @@ impl Tools {
             + Self::file_tools()
             + Self::checkpoint_tools()
             + Self::browser_tools()
+            + Self::blender_tools()
             + Self::screen_tools()
             + Self::wait_tools()
     }

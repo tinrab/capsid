@@ -1,10 +1,14 @@
 ---
 title: Blender
-description: What capsid blender run uploads and downloads, which Blender it starts and with which options, and how it uses GPUs.
+description: Which Blender runs in a sandbox and with which options, how files and code reach it, what an answer holds, and how it uses GPUs.
 ---
 
-`capsid blender run` starts Blender without a window in a sandbox, with the files of the current directory.
-[Build models with Blender](/docs/guides/build-models-with-blender) and [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster) use it step by step.
+Capsid runs Blender without a window in two ways:
+
+- `capsid blender run` runs it once, or on many inputs at once, with the files of the current directory.
+  [Build models with Blender](/docs/guides/build-models-with-blender) and [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster) use it step by step.
+- `capsid blender start` keeps it open in a sandbox, where `capsid blender exec` runs [one piece of code after another](#a-blender-that-stays-open).
+  [Model in Blender with an agent](/docs/guides/model-in-blender-with-an-agent) uses it step by step.
 
 ```sh
 capsid blender run -- --version
@@ -14,17 +18,18 @@ capsid blender run --only tools --each-line names.txt --batch 40 --out models \
 ```
 
 What follows the first `--` goes to `blender -b`.
-[The command's page](/docs/reference/cli/blender#capsid-blender-run) lists the options.
+[The commands' page](/docs/reference/cli/blender) lists the options.
 
 ## The image
 
 Without `--image`, the sandbox has Blender 5.3.1 from `docker.io/blendergrid/blender`, which is Debian with the official archive.
 The publisher of that image isn't part of Capsid.
 Capsid names it by its digest, so it stays the same until you upgrade Capsid.
-The first run downloads 617 MiB, and later runs start from what is on the hosts.
+The first sandbox downloads 617 MiB, and later ones start from what is on the hosts.
 
-Another image works if its entrypoint is Blender.
-If it starts something else, name Blender's path with `--program`:
+With `capsid blender run`, another image works if its entrypoint is Blender.
+With `capsid blender start`, it works if `blender` is on its `PATH`, and it needs a shell at `/bin/sh`.
+Otherwise, name Blender's path with `--program`:
 
 ```sh
 capsid blender run --image studio-blender --program /opt/blender/blender -- --version
@@ -32,7 +37,7 @@ capsid blender run --image studio-blender --program /opt/blender/blender -- --ve
 
 For add-ons and Python packages, [build an image](/docs/guides/build-an-image-from-a-dockerfile) that starts with `FROM docker.io/blendergrid/blender:5.3.1`.
 
-## Files
+## Files of a run
 
 Blender runs in `/work`, which has a copy of the current directory, so relative paths are the same as on your machine.
 The copy leaves out what [snapshots](/docs/reference/dev-file#snapshots) leave out: `.git`, and what `.gitignore` files name.
@@ -53,14 +58,81 @@ The copy leaves out what [snapshots](/docs/reference/dev-file#snapshots) leave o
 
 ## Options that Capsid adds
 
+Both ways start Blender with these:
+
 | Option                 | Why                                                                          |
 | ---------------------- | ---------------------------------------------------------------------------- |
 | `-b`                   | Blender runs without a window                                                |
 | `--python-exit-code 1` | A Python script that fails makes the run fail. Your own value replaces the 1 |
-| `--offline-mode`       | Blender doesn't try to reach the internet. Not with `--egress public`        |
+| `--offline-mode`       | Blender doesn't try to reach the internet. Only without a network            |
 
-A run has 1 CPU, 2 GiB of memory, and 2 GiB of disk space unless you ask for more, and no network.
-It's a Firecracker VM, or a gVisor sandbox if it has a GPU or none of the online workers has KVM.
+A run has 1 CPU and a Blender that stays open has 2.
+Both have 2 GiB of memory, 2 GiB of disk space, and no network, unless you ask for more.
+The sandbox is a Firecracker VM, or a gVisor sandbox if it has a GPU or none of the online workers has KVM.
+
+## A Blender that stays open
+
+```sh
+capsid blender start studio chair.blend
+capsid blender exec studio --code 'result = [o.name for o in bpy.data.objects]' --look iso=chair.png
+```
+
+`start` waits until Blender takes code.
+With a file, it copies the file to `/work` and opens it, and otherwise Blender has its usual scene with a cube, a light, and a camera.
+`exec` takes Python from `--code` or standard input, and prints one JSON object:
+
+```json
+{
+  "result": ["Cube", "Light", "Camera"],
+  "scene": { "objects": 3, "names": ["Cube", "Light", "Camera"], "triangles": 12 },
+  "pictures": [{ "view": "iso", "path": "/var/lib/capsid-blender/pictures/0198f0b2-…-iso.png" }]
+}
+```
+
+| Field       | Meaning                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `result`    | What the code assigned to `result`. Vectors and sets are lists, and what JSON has no type for is its `repr` |
+| `output`    | The last 8 KiB of what the code printed                                                                     |
+| `error`     | Why the code failed, with the traceback                                                                     |
+| `scene`     | The number of objects, the names of the first 50, and the triangles of the visible meshes                   |
+| `pictures`  | The pictures of `--look`, and where they are in the sandbox                                                 |
+| `notes`     | What went wrong beside the code, such as a picture from a camera that the scene doesn't have                |
+| `restarted` | Whether Blender crashed since the last answer                                                               |
+
+**Rules**
+
+- The code has `bpy`.
+  Its variables, functions, and imports stay for the next code, and so does the scene, also when the code fails.
+- `result` can hold 32 KiB of JSON.
+  Write more than that to a file under `/work`, and get it with [`capsid cp`](/docs/reference/cli/files#capsid-cp).
+- Code can take 5 minutes, or up to an hour with `--timeout`.
+  Python code is then interrupted.
+  An operator such as a render can't be, so Blender is killed 15 seconds later.
+- Blender runs one piece of code at a time, and a second one fails with `conflict`.
+- Timers, modal operators, and what else needs Blender's event loop don't run.
+- When Blender crashes or is killed, it starts again with the scene as it was before that code, and without variables.
+  Capsid saves a copy of the scene after each piece of code for that.
+- The command exits with status 1 if the code failed.
+- The sandbox sleeps after 10 minutes without code, or as `--sleep-after` says, and the next code wakes it.
+  You can [checkpoint and fork](/docs/guides/checkpoint-and-fork) it with everything that is open.
+  Under gVisor, none of this works, and it stays awake.
+
+### Views
+
+`--look VIEW=FILE.png` writes a picture of the scene after the code, also if the code failed.
+Repeat it for up to 4 views.
+
+| View                                              | Shows                                            |
+| ------------------------------------------------- | ------------------------------------------------ |
+| `iso`                                             | All visible objects from the front right, above  |
+| `front`, `back`, `left`, `right`, `top`, `bottom` | All visible objects from that side               |
+| `camera`                                          | What the scene's camera sees, in its proportions |
+
+The longer side of a picture has 768 pixels.
+Only `camera` can have perspective.
+They show shapes and the base colors of materials, without lights and textures.
+For those, render to a file in your code.
+The sandbox keeps the last 32 pictures.
 
 ## GPUs
 
