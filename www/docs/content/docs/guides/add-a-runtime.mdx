@@ -1,5 +1,5 @@
 ---
-title: Add gVisor or Docker
+title: Add gVisor or Docker to a host
 description: Let a host run sandboxes in gVisor or Docker as well as Firecracker, for GPUs or for trusted images.
 ---
 
@@ -17,7 +17,7 @@ On a worker of a cluster, the steps are the same, and the service is `capsid-wor
 ## gVisor
 
 gVisor runs a sandbox on a kernel of its own, in user space, so it suits code that you don't trust.
-It's also the runtime for [GPUs](/docs/guides/use-gpus).
+It's also the runtime for [GPUs](/docs/guides/give-a-sandbox-a-gpu).
 It doesn't need Docker.
 
 Install gVisor's `runsc` in a directory on the daemon's `PATH`, such as `/usr/local/bin`:
@@ -56,13 +56,14 @@ Many rented VMs have no KVM, since their provider doesn't pass virtualization on
 Capsid works there with gVisor alone.
 Unpack gVisor into `/usr/local/bin` as above, then [install Capsid](/docs/installation#install).
 
-Sandboxes on such a host have to ask for gVisor:
+If no online worker has KVM, `capsid run` uses gVisor without being asked:
 
 ```sh
-sudo capsid run --rm --runtime gvisor docker.io/library/alpine:3.22 -- dmesg
+sudo capsid run --rm docker.io/library/alpine:3.22 -- dmesg
 ```
 
-[`capsid blender run`](/docs/reference/blender) uses gVisor there without being asked.
+A [manifest](/docs/reference/manifest) has to ask for it with `runtime = "gvisor"`.
+
 [Some features need Firecracker](/docs/architecture/runtimes#what-works-in-which-runtime), such as checkpoints and sleep.
 `capsid build`, `capsid dev`, and `capsid browser` start Firecracker VMs too, so they need a host with KVM.
 
@@ -95,7 +96,7 @@ sudo capsid project create legacy --profile with-docker
 ## The host runtime
 
 The host runtime runs images as normal processes, with no protection from them.
-[Run an image on this machine](/docs/guides/run-image-locally#use-the-host-runtime-with-a-daemon) shows how to turn it on.
+[Run an image on your own machine without root](/docs/guides/run-image-locally#use-the-host-runtime-with-a-daemon) shows how to turn it on.
 
 ## Clean up
 
@@ -114,6 +115,6 @@ If the daemon never had that flag, restart it with `sudo systemctl restart capsi
 
 ## Next
 
-- [Give a sandbox a GPU](/docs/guides/use-gpus)
+- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu)
 - [Runtimes and isolation](/docs/architecture/runtimes)
 - [Profiles](/docs/reference/profiles)

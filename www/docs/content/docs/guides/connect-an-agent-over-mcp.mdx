@@ -67,7 +67,7 @@ In a client that reads `.mcp.json`, such as Claude Code, write this, with the pa
 You can also pass `--context` or `--project` before `mcp` in `args`.
 Without a credentials file, it acts with your own rights, which on the host itself are root's.
 
-## Try it by hand
+## Test the connection
 
 The server reads one JSON-RPC message per line, so a shell can list its tools:
 
@@ -92,13 +92,15 @@ capsid --project coding-agent ps
 ## Give it a network and a browser
 
 The sandboxes that the tools start have no network, and the agent can't give them one.
-You allow it in `args`:
+It therefore can't install anything, so put what it needs, such as a compiler, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
+
+To give the sandboxes a network, allow it in `args`:
 
 ```json title=".mcp.json"
 "args": ["mcp", "--egress", "public"]
 ```
 
-To allow only some hosts, write an [egress policy](/docs/guides/restrict-outbound-traffic) and name it with `--egress-policy` instead.
+To allow only some hosts, write an [egress policy](/docs/guides/restrict-outbound-traffic), store it in the agent's project with `capsid --project coding-agent egress put`, and name it with `--egress-policy` instead.
 
 With a network, the agent can start browsers.
 Build their image in the project first, which takes about 5 minutes:
@@ -163,18 +165,6 @@ capsid --project coding-agent access grant member --to workload/assistant
 
 Every process in the sandbox can use these roles.
 
-## Know what the tools can do
-
-The agent can start, stop, and fork sandboxes, run commands in them, work with their files, take checkpoints, and use Blender and browsers.
-
-- A sandbox has 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
-- Without a network, the agent can't install anything.
-  Put what it needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
-- A command runs until it ends, or until a time limit that the model sets.
-  The model gets [a handle](/docs/reference/mcp#longer-work) for one that takes longer than 30 seconds, and can do other things meanwhile.
-
-[MCP tools](/docs/reference/mcp) lists every tool with its limits.
-
 ## Clean up
 
 Remove the server from your client's configuration, and the credentials file.
@@ -191,7 +181,7 @@ If you made the route, remove it with `capsid route rm api`.
 ## Next
 
 - [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): the same browsers from the command line
-- [Model in Blender with an agent](/docs/guides/model-in-blender-with-an-agent): 3D models from code and pictures
+- [Let an agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): 3D models from code and pictures
 - [MCP tools](/docs/reference/mcp): every tool, its limits, and what a failed call returns
 - [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): for an agent that runs in Capsid
 - [Checkpoint and fork](/docs/guides/checkpoint-and-fork): what the checkpoint tools do

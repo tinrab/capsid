@@ -1,5 +1,5 @@
 ---
-title: Build an operator
+title: Build an operator with a script
 description: Declare a kind of your own, let a script start jobs for its objects, and let a tenant create objects without any other rights.
 ---
 
@@ -187,12 +187,13 @@ capsid --project arcade/pixel object rm counter one --force
 capsid project rm arcade --purge --yes
 capsid role rm counter-writer
 capsid context rm pixel
+rm pixel.json
 ```
 
 To remove only the operator, remove the kind before its script: `kind rm` is refused while the kind has objects, and `script rm` while a kind names the script.
 
 ## Next
 
-- [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) uses Python or Node instead of a script.
+- [Build an operator in Python](/docs/guides/build-an-operator-in-python) uses a service in a sandbox instead of a script.
 - [Kinds](/docs/reference/kinds) lists every field and limit, and which records an object can own.
 - [Objects in the Python SDK](/docs/reference/python-sdk#objects-of-kinds) creates, reads, and watches objects from a program.

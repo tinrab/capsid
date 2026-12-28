@@ -1,5 +1,5 @@
 ---
-title: Watch a cluster
+title: Monitor a cluster with logs and metrics
 description: See what runs on each worker of a Capsid cluster, follow events and logs, send logs to your own system, and collect metrics with Prometheus.
 ---
 
@@ -31,7 +31,7 @@ With `--once`, or if you send the output to a file, it prints one picture and ex
 
 - The first table has the workers.
   `VCPUS` and `MEMORY MIB` are what sandboxes asked for, out of what Capsid may give them.
-  `RESERVED` is what of the memory they have for sure, and `GRANTED` what they got [beyond that](/docs/architecture/workers#promising-memory-more-than-once).
+  `RESERVED` is the part of that memory that they always have, and `GRANTED` is what they got [beyond that part](/docs/architecture/workers#promising-memory-more-than-once).
   The `USED` columns are what they take now.
 - The second table has what the sandboxes belong to.
   `STALLED` counts those that stand still until their worker has memory for them.
@@ -204,6 +204,7 @@ A customer can collect the metrics of their own project at `/v1/project-metrics`
 
 ```sh
 capsid log-sink rm
+capsid secret rm otel-key
 sudo capsid token revoke prometheus
 sudo capsid role rm metrics-reader
 rm prometheus.json token ca.pem

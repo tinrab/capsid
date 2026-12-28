@@ -6,7 +6,7 @@ description: Every field of a durable class file, how its keys are stored and re
 A durable class file says what runs for each key of a kind of durable, which you address as `CLASS/KEY`.
 A class has one of two backings:
 
-- With `image`, each key gets a [durable sandbox](/docs/guides/keep-state-per-key).
+- With `image`, each key gets a [durable sandbox](/docs/guides/give-each-user-a-sandbox).
 - With `script`, each key is an [object](/docs/reference/durable-object) of a JavaScript class that a [script](/docs/reference/script) exports.
 
 [`capsid durable class create FILE`](/docs/reference/cli/durables-and-ledgers#capsid-durable-class-create) creates the class, and `capsid durable class set NAME FILE` changes it.

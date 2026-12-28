@@ -1,5 +1,5 @@
 ---
-title: Keep state per key
+title: Give each user or chat room its own sandbox
 description: Give every room, user, or document its own sandbox with its own data, which the first request starts and which stops when nobody uses it.
 ---
 
@@ -7,7 +7,7 @@ In this guide, you build a counter with a separate count for each room.
 Each room gets a VM and a disk of its own, and its VM runs only while someone uses it.
 Then you keep data on several workers instead, and write a durable as a Python class.
 
-A room here is a [durable](/docs/concepts/durables): the one place in the cluster that runs a certain key.
+Each room is a [durable](/docs/concepts/durables): Capsid runs at most one sandbox for its key, here the room's name, and sends every request for the key there.
 
 ## Before you start
 
@@ -118,7 +118,7 @@ curl http://127.0.0.1:9000/count
 This prints `3`.
 Stop the first command with Ctrl+C.
 
-## See it stop
+## See idle rooms stop
 
 Wait 40 seconds, and list the rooms:
 
@@ -162,7 +162,8 @@ capsid durable restart visits/room-42
 You can't change the volume of a class that exists, so choose its size and its backups before you create the class.
 
 A volume is on one worker.
-With backups, a room can start on another worker after its own is lost, with the data of the last backup:
+With backups, a room can start on another worker after its own is lost, with the data of the last backup.
+You first have to declare the worker lost with [`capsid cluster forget`](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back):
 
 ```toml
 [volume]

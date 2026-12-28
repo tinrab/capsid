@@ -133,7 +133,7 @@ capsid egress put browser-agent --file policy.json
 If the task needs only a few sites, [list their hosts](/docs/reference/egress#policy) in place of `"any"`.
 A page can try to give the agent orders of its own, and with a list the agent can send what it read only to these hosts.
 
-## Give it a task
+## Give the agent a task
 
 `agent.toml` describes the job.
 Its first argument is the task, and the second one is a JSON Schema with the fields of the answer:
@@ -199,7 +199,7 @@ capsid result INSTANCE | jq
 For another task, change `name` and the arguments in `agent.toml`, and deploy it again.
 Without the second argument, the answer is text.
 
-## Give it many tasks
+## Run many tasks at once
 
 A [job group](/docs/guides/run-a-batch-of-jobs) runs many tasks, a few at a time.
 Each task is a job with a manifest of its own, so write a template.
@@ -275,7 +275,7 @@ A line has the fields of your schema after the name:
 { "name": "country-france", "capital": "Paris", "currency": "euro" }
 ```
 
-## Watch it
+## Watch the agent work
 
 While the agent works, `capsid ps` lists its sandbox.
 With the ID from there, you can look at the browser's screen, and use your mouse if the agent is stuck:
@@ -288,7 +288,14 @@ For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/
 
 ## Send the browser through a proxy
 
-Add `via` to `policy.json`, as in [Browse through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy).
+Add `via` to `policy.json`, as in [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy), and store the changed policy:
+
+```sh
+capsid egress put browser-agent --file policy.json \
+  --expect "$(capsid egress inspect browser-agent --json | jq -r '.reference | "\(.id):\(.revision)"')"
+```
+
+In `country.toml`, set `revision` to the number after the ID in the command's output.
 The browser then uses the proxy, and the requests to the model don't.
 
 ## Clean up

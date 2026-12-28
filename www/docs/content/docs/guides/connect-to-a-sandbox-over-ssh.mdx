@@ -4,7 +4,7 @@ description: Open a shell, run a command, copy files, or forward a port in a san
 ---
 
 A controller can serve SSH for its sandboxes.
-`ssh studio@acme` then opens a shell in the sandbox `studio`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
+`ssh annex@acme` then opens a shell in the sandbox `annex`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
 
 The sandbox runs no `sshd`: the **SSH gateway** of the controller does the work.
 People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and need no Capsid token and no `capsid` command.
@@ -35,8 +35,8 @@ If a [cluster file](/docs/reference/cluster-file) describes the hosts, set `ssh_
 ## Start a sandbox
 
 ```sh
-capsid run -d --name studio docker.io/library/python:3.13-slim -- sleep infinity
-capsid fs mkdir studio /work
+capsid run -d --name annex docker.io/library/python:3.13-slim -- sleep infinity
+capsid fs mkdir annex /work
 ```
 
 ## Make a certificate
@@ -61,7 +61,7 @@ It's valid for 8 hours, or for as long as `--lifetime` says, up to a day.
 A principal holds roles as a token does, under the name `ssh/AUTHORITY/PRINCIPAL`:
 
 ```sh
-capsid access grant member --on instance/studio --to ssh/crew/alice
+capsid access grant member --on instance/annex --to ssh/crew/alice
 ```
 
 Everything over SSH needs `instance.exec` on the sandbox, which `member` has.
@@ -96,8 +96,8 @@ Every controller presents the same host key, so one line is enough for a cluster
 The login name is the sandbox, by name or ID:
 
 ```sh
-ssh studio@acme
-ssh studio@acme 'python3 --version'
+ssh annex@acme
+ssh annex@acme 'python3 --version'
 ```
 
 | What the client asks for   | What runs in the sandbox                                                    |
@@ -115,9 +115,9 @@ When the client disconnects first, the command gets `SIGHUP`.
 
 ```sh
 echo 'a,b' > report.csv
-scp report.csv studio@acme:/work/
-scp -r studio@acme:/work ./work
-sftp studio@acme
+scp report.csv annex@acme:/work/
+scp -r annex@acme:/work ./work
+sftp annex@acme
 ```
 
 New files belong to the sandbox's user, with the mode the client asks for, less `022`.
@@ -129,8 +129,8 @@ You can't change a file's owner, or make symlinks and hard links.
 Start a web server in the sandbox, and reach it on your machine:
 
 ```sh
-ssh studio@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'
-ssh -N -L 8080:localhost:8080 studio@acme
+ssh annex@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'
+ssh -N -L 8080:localhost:8080 annex@acme
 ```
 
 `curl http://localhost:8080` in another terminal lists `/work`.
@@ -140,14 +140,14 @@ Port 7377 is refused, because the [guest API](/docs/reference/guest-api) answers
 
 Agent forwarding, X11 forwarding, and remote forwarding (`ssh -R`) are refused too.
 
-## When it fails
+## When a connection is refused
 
 `Permission denied (publickey)` with exit status 255 means that the gateway refused the certificate: it has expired, no authority of the cluster signed it, or `ssh` offered only the key.
 
 If the certificate is valid but can't use the sandbox, you see the reason, and `ssh` exits with the same status as `capsid` would:
 
 ```txt
-capsid: no principal of the certificate (alice) of crew may instance.exec on instance studio
+capsid: no principal of the certificate (alice) of crew may instance.exec on instance annex
 ```
 
 | Status | Failure                                                            |
@@ -165,8 +165,8 @@ After you revoke a grant, the next one is refused, and those already running con
 
 ```sh
 capsid ca rm crew --yes
-capsid stop studio
-capsid rm studio
+capsid stop annex
+capsid rm annex
 ```
 
 Removing the authority also removes the grants of its principals.

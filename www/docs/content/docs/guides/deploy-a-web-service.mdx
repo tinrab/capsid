@@ -74,7 +74,7 @@ capsid workload inspect site
 
 `inspect` prints the whole record, with the ID of each replica's instance for `capsid logs` and `capsid exec`.
 
-## Update it
+## Update the service without downtime
 
 Change the image to `docker.io/library/nginx:1.29-alpine` in `site.toml`, and look at what a deploy would do:
 
@@ -110,7 +110,7 @@ To watch an update, run this in another terminal:
 capsid events --follow --kind workload --name site
 ```
 
-## Roll it back
+## Go back to an earlier version
 
 List the revisions, the oldest first, and go back to the first one:
 
@@ -185,7 +185,8 @@ curl -s http://site.localhost:8000 -H "Authorization: Bearer $KEY" | grep title
 Without the key, the edge answers with a 401.
 
 On a host that clients reach over the internet, give the route a real name with `--host site.example.com`, and let the edge [serve it over HTTPS](/docs/guides/serve-routes-over-https).
-You can then remove `published_ports` from the file, but not with an update: the ports of a service can't change, so remove the service and deploy it again.
+You can then remove `published_ports` from the file.
+An update can't change which host ports a service has, so remove the service and deploy it again.
 
 ## Clean up
 

@@ -1,5 +1,5 @@
 ---
-title: Test a web app in a browser
+title: Test a web app with Playwright
 description: Sign in once, start every Playwright test in its own copy of the browser and the app, and open the browser of a test that failed.
 ---
 
@@ -56,7 +56,7 @@ createServer(async (request, response) => {
 }).listen(3000);
 ```
 
-## Start it once
+## Start the app and sign in once
 
 The setup runs before the first test.
 It starts the app inside the browser's sandbox, signs in, and saves the sandbox as a [checkpoint](/docs/concepts/checkpoints):
@@ -180,7 +180,7 @@ export default defineConfig({
 `workers` is how many tests run at once.
 Each one needs 2 GiB of the host's memory.
 
-## Run them
+## Run the tests
 
 ```sh
 npx playwright test
@@ -234,7 +234,7 @@ const browser = await client.startBrowser('http://todo:3000', {
 
 Copies of this browser all call the same app, so its data is shared between the tests.
 
-## Run them in CI
+## Run the tests in CI
 
 The machine that runs the tests needs Node and an account on your cluster.
 Create a [token](/docs/concepts/access) in a project for tests, and name its credentials file in `CAPSID_CREDENTIALS`.
@@ -246,13 +246,15 @@ A run that is killed leaves its browsers behind, which `capsid ps` lists.
 ## Clean up
 
 ```sh
-rm -r server.mjs setup.ts browser.ts todo.spec.ts playwright.config.ts test-results
+rm -r server.mjs setup.ts browser.ts todo.spec.ts playwright.config.ts test-results \
+  package.json package-lock.json node_modules
 ```
 
-The tests removed their sandboxes and the checkpoint themselves.
+The tests removed the checkpoint and the sandboxes of the tests that passed.
+Each run keeps the browsers of tests that failed: find them with `capsid ps`, and remove each with `capsid rm --force NAME`.
 
 ## Next
 
 - [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): the same for programs without a browser.
-- [Branch a database](/docs/guides/branch-a-database): a copy of a larger database for each test.
+- [Branch a database on a ledger](/docs/guides/branch-a-database): a copy of a larger database for each test.
 - [TypeScript SDK](/docs/reference/typescript-sdk#browsers): every option of `startBrowser`.

@@ -1,5 +1,5 @@
 ---
-title: Branch a database
+title: Branch a database on a ledger
 description: Copy a database on a ledger as it was at some write, with capsid ledger fork, and run the copy beside the original.
 ---
 
@@ -91,7 +91,8 @@ capsid exec $PREVIEW -- curl -s http://localhost:8080/exec \
 ```
 
 Entry 3 is the release at the end of the fork, and entry 4 the replica's claim.
-If the answer has the `failure` `busy`, the replica hasn't claimed the ledger yet; run the command again.
+If the answer contains `"failure": "busy"`, the replica hasn't claimed the ledger yet.
+Run the command again.
 
 Read the row in both databases:
 

@@ -76,7 +76,7 @@ These things are different:
 - The disk has a fixed size, 2 GiB unless you set `--writable-mib`.
 - You can't mount a directory of the host. Copy files with `capsid cp`, or use a volume, which you create first with `capsid volume create data --size 10GiB`.
 - Ctrl-C stops the VM if you started it without `-d`. In `capsid logs -f`, it only ends the output.
-- `capsid stop` and `capsid rm` take one sandbox at a time, and `rm` only takes one that has stopped.
+- `capsid stop` and `capsid rm` take one sandbox at a time. As with Docker, `rm` needs `--force` for one that still runs.
 
 The [command reference](/docs/reference/cli/sandboxes#capsid-run) lists every flag of `capsid run`.
 

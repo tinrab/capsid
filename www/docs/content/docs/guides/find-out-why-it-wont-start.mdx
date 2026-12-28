@@ -18,6 +18,7 @@ Look for your message here, and follow the link:
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `placement blocked: …`                                                  | No worker can take it now. See [Waiting for room](#its-waiting-for-room)    |
 | `placement blocked: no online worker has enough GPUs`                   | See [Waiting for a GPU](#its-waiting-for-a-gpu)                             |
+| `placement blocked: compatible workers lack free GPUs…`                 | See [Waiting for a GPU](#its-waiting-for-a-gpu)                             |
 | `image acquisition […]: …`                                              | [The image can't be pulled](#the-image-cant-be-pulled)                      |
 | `the image was prepared with guest assets this worker never had; …`     | [Prepare the image again](#the-image-is-from-another-release)               |
 | The state `failed` or `stopped` in `capsid ps`                          | [The program exits](#the-program-exits)                                     |
@@ -67,7 +68,7 @@ capsid node gpus
 
 - If no worker has that kind of GPU, the instance waits forever.
 - `capsid project inspect PROJECT` lists the kinds that the project may use.
-- A GPU with an error takes no work until it's [back in service](/docs/guides/use-gpus#take-a-gpu-out-of-service).
+- A GPU with an error takes no work until it's [back in service](/docs/guides/give-a-sandbox-a-gpu#take-a-gpu-out-of-service).
 
 ## The image can't be pulled
 
@@ -164,5 +165,5 @@ On a worker of a cluster, the service is `capsid-worker`.
 ## Next
 
 - [Failures and exit codes](/docs/reference/failures): what each category means.
-- [Watch a cluster](/docs/guides/watch-a-cluster): metrics, logs, and alerts, so that you hear of it first.
+- [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster): metrics, logs, and alerts, so that you hear of it first.
 - [Scheduling](/docs/architecture/scheduling): what goes first, and why.

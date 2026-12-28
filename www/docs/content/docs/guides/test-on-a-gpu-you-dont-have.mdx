@@ -4,14 +4,14 @@ description: Run a repository's GPU tests on a GPU of your cluster with capsid d
 ---
 
 In this guide, you write a Rust test that needs an NVIDIA GPU, and run it on a worker's GPU from a machine without one.
-First you run it once, and then in a box that keeps the build, so that the next test starts sooner.
+First you run it once, and then in a [box](/docs/guides/work-in-a-development-box), a sandbox that stays between commands and keeps the build, so that the next test starts sooner.
 
 ## Before you start
 
-- A worker with an NVIDIA GPU that gVisor can use, as [Use GPUs](/docs/guides/use-gpus) sets up.
+- A worker with an NVIDIA GPU that gVisor can use, as [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu) sets up.
   `capsid node gpus` lists the GPUs, their kinds, and the reasons why one can't be used.
 - A project that may use GPUs.
-  `default` may; another one needs [a profile with GPU kinds](/docs/guides/use-gpus#let-a-project-use-them).
+  `default` may; another one needs [a profile with GPU kinds](/docs/guides/give-a-sandbox-a-gpu#let-a-project-use-gpus).
 - The `capsid` command on the machine with your code, [connected to the host](/docs/guides/use-capsid-from-another-machine).
 
 ## Write a test that needs a GPU
@@ -132,6 +132,9 @@ packages = ["cudaPackages.cudatoolkit"]
 vcpus = 4
 memory_mib = 8192
 
+[environment.variables]
+PATH = "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 [environment.nix]
 allow_unfree = true
 caches = [{ url = "CACHE_URL", key = "CACHE_KEY" }]
@@ -141,6 +144,7 @@ exclude = ["target/"]
 ```
 
 `CACHE_KEY` has the form `NAME:BASE64`, as the cache's owner publishes it.
+With `packages`, Capsid doesn't use the image's own `PATH`, so the file sets one that has `cargo`.
 Run `capsid dev lock` again after you add the packages.
 
 ## Clean up
@@ -149,11 +153,11 @@ Run `capsid dev lock` again after you add the packages.
 capsid dev down --purge --yes
 ```
 
-This removes your instance with its snapshots, its image, and the volume.
+This removes your [instance](/docs/guides/set-up-a-development-environment#find-your-runs-and-snapshots), the project that `capsid dev` made for you, with its snapshots, its image, and the volume.
 Then delete the `kernels` directory.
 
 ## Next
 
-- [Use GPUs](/docs/guides/use-gpus): GPUs in other sandboxes, and taking one out of service
+- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu): GPUs in other sandboxes, and taking one out of service
 - [Set up a development environment](/docs/guides/set-up-a-development-environment): packages and build steps
 - [`capsid.toml`](/docs/reference/dev-file#environmentnix): Nix packages and caches

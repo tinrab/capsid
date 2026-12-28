@@ -4,7 +4,7 @@ description: Let Capsid get certificates from Let's Encrypt or another ACME CA f
 ---
 
 In this guide, you put a web service behind `https://www.example.com`.
-The leader gets the certificate from Let's Encrypt and renews it, and an **edge**, which accepts the requests, serves it.
+The [leader](/docs/concepts/clusters#roles), the controller that makes changes, gets the certificate from Let's Encrypt and renews it, and an **edge**, which accepts the requests, serves it.
 
 To use certificates that you have already, start the edge with [`--edge-certificates`](/docs/reference/edge#daemon-options) instead.
 

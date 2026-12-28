@@ -36,7 +36,7 @@ writable_mib = 512
 capsid pool deploy pool.toml
 ```
 
-Capsid keeps 2 sandboxes waiting (`ready`), on different workers if it can.
+Capsid keeps 2 sandboxes waiting (`ready`), on different [workers](/docs/concepts/clusters#roles) if it can.
 There are never more than 4 (`max_total`), including the ones in use.
 
 ## Take a sandbox
@@ -67,7 +67,7 @@ If no sandbox is ready, the pool starts one for you, and the command waits for i
 `--wait 10s` sets another limit, and with `--wait 0s` the claim fails at once.
 A claim that fails says why, for example that the pool has its maximum of 4 sandboxes.
 
-## Keep it longer
+## Renew the lease
 
 ```sh
 capsid pool renew LEASE
@@ -76,7 +76,7 @@ capsid pool renew LEASE
 The lease starts again from now, with the same length.
 A program that may run for hours can take a short lease and renew it, so that a crash doesn't keep the sandbox for long.
 
-## Give it back
+## Release the sandbox
 
 ```sh
 capsid pool release LEASE

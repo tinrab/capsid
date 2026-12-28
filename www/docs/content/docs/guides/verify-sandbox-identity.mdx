@@ -9,6 +9,7 @@ You check the token, and then the sandbox uses one to sign in to AWS with no key
 ## Before you start
 
 The daemon needs its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because the signing keys are stored encrypted.
+To publish the keys, you also need the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has.
 
 The part on AWS also needs an AWS account, the `aws` command, and a web server that serves files over HTTPS at a public name.
 
@@ -31,7 +32,7 @@ name = "aws"
 audience = "sts.amazonaws.com"
 ```
 
-## Check it
+## Check the token
 
 ```sh
 capsid exec uploader -- cat /run/capsid/identity/aws.jwt \
@@ -167,6 +168,8 @@ aws iam delete-open-id-connect-provider \
 ```
 
 If you stopped before the part on AWS, remove the sandbox with `capsid stop uploader && capsid rm uploader` instead.
+
+Then remove the cron job that writes `jwks.json`, and the directory `public` from your web server.
 
 ## Next
 

@@ -1,5 +1,5 @@
 ---
-title: Run steps that survive restarts
+title: Write a Python workflow that survives restarts
 description: Write a Python function that charges an order once, sleeps, and waits for an approval, even if its sandbox or the daemon restarts.
 ---
 
@@ -70,7 +70,7 @@ NAME           REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
 orders-fulfil  1         active  1       0        0          -
 ```
 
-The first call takes longer to get there if Capsid has to pull the Python image.
+`python3 orders.py` takes longer the first time, if Capsid has to pull the Python image.
 
 ## Restart the daemon
 

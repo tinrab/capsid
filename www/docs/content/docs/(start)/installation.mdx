@@ -78,7 +78,7 @@ Only root can use the daemon's socket, so run `capsid` with `sudo`, or in a root
 The other pages leave out the `sudo`.
 
 To pass flags to the daemon, or to change them later, see [Change the daemon's flags](/docs/guides/change-the-daemons-flags).
-Sandboxes run in Firecracker unless you ask for something else, and [Add gVisor or Docker](/docs/guides/add-a-runtime) shows how to offer the other runtimes.
+Sandboxes run in Firecracker unless you ask for something else, and [Add gVisor or Docker to a host](/docs/guides/add-a-runtime) shows how to offer the other runtimes.
 
 ## Check the host
 
@@ -100,7 +100,7 @@ sudo capsid-VERSION/bin/capsid install --upgrade
 
 The daemon restarts on that release with the flags it had, and sandboxes keep running.
 If the two releases store or send data in different formats, `capsid install` refuses the upgrade.
-[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-it) says what happens to images, checkpoints, and sleeping sandboxes, and how to upgrade several hosts.
+[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-the-cluster) says what happens to images, checkpoints, and sleeping sandboxes, and how to upgrade several hosts.
 
 ## Remove Capsid
 

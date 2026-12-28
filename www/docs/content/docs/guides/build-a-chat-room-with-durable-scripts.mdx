@@ -7,7 +7,7 @@ In this guide, you deploy chat rooms, each of which is one JavaScript object.
 Two clients join a room over WebSockets.
 The room keeps their messages in a SQLite database of its own, leaves memory when it's quiet while their connections stay open, and removes messages after two minutes.
 
-Such an object is a [durable](/docs/concepts/durables) of a class that a script backs.
+Such an object is a [durable](/docs/concepts/durables): Capsid keeps one for each room, and its code is a class in a JavaScript [script](/docs/concepts/scripts).
 
 ## Before you start
 
@@ -135,9 +135,10 @@ shards = 8
 storage_mib = 64
 ```
 
+`shards` is the number of groups that Capsid splits a class's objects into, as [Durable class](/docs/reference/durable-class#shards) explains.
 `limits.toml` is the same with `export = "RateLimit"` and `storage_mib = 1`.
 
-## Deploy it
+## Deploy the classes and the script
 
 Create the classes first, because the script names them:
 
@@ -305,7 +306,7 @@ python3 digest.py lobby
 ```
 
 The number is how many messages of each person it has counted so far.
-[Keep state per key](/docs/guides/keep-state-per-key#write-the-class-in-python) explains Python durables.
+[Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox#write-the-class-in-python) explains Python durables.
 
 ## Clean up
 
@@ -329,9 +330,10 @@ If a command says that `chat-digest` still holds sandboxes, wait a few seconds a
 The script host stops with the project's last script.
 
 Then delete the `capsid-source` directory.
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
 
 ## Next
 
 - [Durable object](/docs/reference/durable-object): everything an object can do
 - [Durable class](/docs/reference/durable-class): shards, storage limits, and what happens when a worker is lost
-- [Run JavaScript handlers](/docs/guides/run-javascript-handlers): scripts without durables
+- [Answer HTTP requests with JavaScript](/docs/guides/answer-http-requests-with-javascript): scripts without durables

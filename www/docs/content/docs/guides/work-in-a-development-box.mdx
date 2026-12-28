@@ -54,8 +54,8 @@ kind = "tcp"
 port = 5432
 ```
 
-Capsid delivers connections to a sandbox from its own `127.0.0.1`, which this image trusts without a password.
-`POSTGRES_INITDB_ARGS` makes it ask for the password there too.
+In the database's sandbox, every connection arrives from `127.0.0.1`, and this image asks for no password there.
+`POSTGRES_INITDB_ARGS` makes PostgreSQL ask for one.
 
 Add a test that uses it:
 
@@ -90,7 +90,7 @@ This removes `/work` and the services' data, so save what you need with `capsid 
 
 </Callout>
 
-## Leave it
+## Let the box sleep
 
 The box and the services [sleep](/docs/guides/let-idle-sandboxes-sleep) after 30 minutes without use, and give their memory back.
 The next `capsid dev exec` or shell wakes the box, and its first connection to the database wakes the database.
@@ -110,6 +110,7 @@ capsid dev up agent-1
 capsid dev exec --instance agent-1 -- sh -c 'echo "// Prices are in cents." >> price.js'
 capsid dev diff --instance agent-1 > agent-1.patch
 git apply agent-1.patch
+rm agent-1.patch
 ```
 
 `capsid dev diff` prints what changed in the box since the last push, new files included.

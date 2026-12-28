@@ -13,10 +13,10 @@ You build its image, start it, and create a workspace in it.
 
 You need:
 
-- a [host with Capsid](/docs/installation) that runs Firecracker, the only runtime with workspaces;
+- a [host with Capsid](/docs/installation) that runs Firecracker, the only runtime with workspaces, with 2 vCPUs, 4 GiB of memory, and 20 GiB of disk to spare while the image builds;
 - a checkout of Capsid at the version that the host runs, with Nix and Rust as in [Get a release](/docs/installation#get-a-release), because no release has the image of the storage sandbox yet.
 
-For large data that doesn't change, use a [dataset](/docs/guides/share-a-model).
+For large data that doesn't change, use a [dataset](/docs/guides/share-an-ai-model).
 For files that are written once and read by name, use a [bucket](/docs/guides/share-files-with-a-bucket).
 
 ## Build the storage image
@@ -156,4 +156,4 @@ The image `workspace-storage` stays until `capsid image prune --all`, which remo
 ## Next
 
 - [Storage](/docs/concepts/storage): volumes, backups, and the writable disk.
-- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): files for many writers, over HTTP.
+- [Share files between sandboxes with a bucket](/docs/guides/share-files-with-a-bucket): files for many writers, over HTTP.

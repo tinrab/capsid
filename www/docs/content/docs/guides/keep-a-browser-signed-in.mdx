@@ -93,7 +93,19 @@ If that matters, sign in on the screen yourself, and limit the hosts that the br
 ## Limit the sites
 
 By default, a browser reaches the whole public internet.
-Write a policy with only the hosts that the site needs:
+Most sites load files from several hosts, and a page can look broken if the browser can't reach one of them.
+While `buyer` has no policy, print the hosts that a page asks for:
+
+```sh
+capsid browser run buyer --code '
+  const hosts = new Set();
+  page.on("request", (request) => hosts.add(new URL(request.url()).host));
+  await page.goto("https://shop.example.com", { waitUntil: "networkidle" });
+  return [...hosts];
+'
+```
+
+Write a policy with the hosts that the site needs:
 
 ```json title="shop.json"
 {
@@ -114,6 +126,8 @@ Write a policy with only the hosts that the site needs:
 }
 ```
 
+Store it, and start the browser again with it:
+
 ```sh
 capsid egress put shop --file shop.json
 capsid stop buyer && capsid rm buyer
@@ -121,18 +135,6 @@ capsid browser start buyer https://shop.example.com \
   --profile shopping \
   --secret PASSWORD=shop-password@shop.example.com \
   --egress-policy shop
-```
-
-Most sites load files from several hosts, so a page can look broken until you list them all.
-This prints the hosts that a page asks for, from a browser without a policy:
-
-```sh
-capsid browser run reader --code '
-  const hosts = new Set();
-  page.on("request", (request) => hosts.add(new URL(request.url()).host));
-  await page.goto("https://shop.example.com", { waitUntil: "networkidle" });
-  return [...hosts];
-'
 ```
 
 ## Clean up
@@ -145,10 +147,12 @@ capsid secret rm shop-password
 rm shop.json
 ```
 
+If you stored `shop-code`, remove it with `capsid secret rm shop-code`.
+
 ## Next
 
 - [Browser](/docs/reference/browser): profiles, secrets, and the limits.
-- [Browse through a proxy](/docs/guides/browse-through-a-proxy): visit sites from another address.
-- [Download a report every morning](/docs/guides/download-a-report-every-morning): use a profile on a schedule.
+- [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): visit sites from another address.
+- [Download a report from a website every morning](/docs/guides/download-a-report-every-morning): use a profile on a schedule.
 - [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): how a policy works, and API keys that stay outside.
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): how to change a secret, and who can use it.

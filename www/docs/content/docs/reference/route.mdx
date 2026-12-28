@@ -169,7 +169,7 @@ Requests arrive as HTTP/1.1, whichever version the client uses, with these heade
 - The edge sends a request to one replica only.
   If that replica fails, the client decides whether to try again.
 
-A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-sleep#services) wakes the replica and waits for it, for at most `--wait-timeout`.
+A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep) wakes the replica and waits for it, for at most `--wait-timeout`.
 An open request or WebSocket keeps the replica awake.
 If the replica can't wake in that time, the client gets a 504.
 `capsid inspect` on the replica shows the reason in `sleep_error`.

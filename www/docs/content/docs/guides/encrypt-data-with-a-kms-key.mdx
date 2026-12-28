@@ -5,7 +5,7 @@ description: Encrypt card numbers or tokens with a Capsid KMS key, so that the s
 
 In this guide, one sandbox encrypts customers' payment tokens and can't decrypt them.
 A second one, for billing, can.
-Only the leader opens the key, and neither sandbox ever has it.
+Only the [leader](/docs/concepts/clusters#roles), the controller that makes changes, opens the key, and neither sandbox ever has it.
 
 ## Before you start
 
@@ -62,7 +62,7 @@ capsid:v1:9mJ0…
 The ciphertext is text that you can store in any database.
 The context ties it to one customer: copied to another customer's row, it doesn't decrypt.
 
-The program to decrypt it is refused in this sandbox:
+This program decrypts a token, and Capsid refuses it in this sandbox:
 
 ```python title="open.py"
 import sys
@@ -81,7 +81,7 @@ capsid exec -i checkout -- python3 - "$(cat sealed.txt)" customer-7 < open.py
 capsid.errors.PermissionDenied: permission_denied: the caller binds KMS key card-tokens only to encrypt, so it can't decrypt
 ```
 
-## Decrypt in another
+## Decrypt in another sandbox
 
 Without `:encrypt`, a sandbox may use the key for everything:
 

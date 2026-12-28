@@ -1,5 +1,5 @@
 ---
-title: Model in Blender with an agent
+title: Let an agent build a 3D model in Blender
 description: Let an agent build a 3D model step by step in a Blender that stays open, look at pictures of it, and export a .glb file.
 ---
 
@@ -13,6 +13,7 @@ You can also do every step by hand, with the commands below.
 ## Before you start
 
 - For the agent, a [connection over MCP](/docs/guides/connect-an-agent-over-mcp), here to the project `coding-agent`.
+  To run only the commands below, leave out `--project coding-agent`.
 - At least one worker with 4 GiB of memory and 10 GiB of disk free.
   Forks need a worker with KVM.
 
@@ -97,7 +98,7 @@ The code ran without an error, and the scene has all four objects.
 Only the pictures show the mistake: the legs lean inward, and their tops stand beside the seat.
 Over MCP, the agent gets the pictures with the answer.
 
-## Correct it
+## Correct the model
 
 Variables and functions stay, so the next code can call `stool` again:
 
@@ -133,7 +134,7 @@ stool(height=0.45, lean=-0.25)
 The scene in `workshop` doesn't change.
 Over MCP, the tool is `sandbox_fork`.
 
-## Get the file
+## Export the model and copy it out
 
 Export the model under `/work`, and copy it out:
 
@@ -147,21 +148,22 @@ An agent does the same with `fs_download`, which gives it a command to run in it
 To change the model later in your own Blender, save the scene too, with `bpy.ops.wm.save_as_mainfile(filepath="/work/stool.blend")`.
 `capsid blender start NAME stool.blend` opens such a file in a sandbox again.
 
-## Make many
+## Build many models
 
 An open Blender is for finding out how to build something.
-When the code works, ask the agent for a script that builds a model from a name, and run it for the whole list with [`capsid blender run`](/docs/guides/build-models-with-blender), which uses many sandboxes at once.
+When the code works, ask the agent for a script that builds a model from a name, and run it for the whole list with [`capsid blender run`](/docs/guides/build-3d-models-with-blender), which uses many sandboxes at once.
 
 ## Clean up
 
 ```sh
 capsid --project coding-agent rm --force workshop
 capsid --project coding-agent rm --force workshop-low
+rm stool.py iso.png front.png low.png stool.glb
 ```
 
 ## Next
 
 - [Blender](/docs/reference/blender#a-blender-that-stays-open): what an answer holds, the views, and the limits
-- [Build models with Blender](/docs/guides/build-models-with-blender): one script for a list of names
+- [Build many 3D models with a Blender script](/docs/guides/build-3d-models-with-blender): one script for a list of names
 - [Checkpoint and fork](/docs/guides/checkpoint-and-fork): go back to an earlier state of a sandbox
 - [MCP tools](/docs/reference/mcp#blender): the tools with their limits

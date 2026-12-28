@@ -75,12 +75,12 @@ Check the host as your user:
 capsid doctor --storage-path ~ --guest-assets ~/capsid/guest/builder.json
 ```
 
-The line `runtime_mode` says `confined`, and every line has to start with `PASS`.
+The line `runtime_mode` says `confined`, and every line except `userfaultfd` has to start with `PASS`.
 Under a line with `FAIL` is what to do about it.
 Two failures are common:
 
 - `user_systemd`: the systemd manager doesn't delegate the `cpu` controller.
-  Add it as below, and restart the host.
+  Make the directory with `sudo mkdir -p /etc/systemd/system/user@.service.d`, add the file below, and restart the host.
 - `userfaultfd`: the kernel is older than Linux 6.1.
   The daemon works without it, but restores a checkpoint's memory through a decrypted copy on disk.
 
@@ -96,6 +96,12 @@ Make the [seal file](/docs/concepts/secrets-and-identity#the-keyring), which hol
 ```sh
 mkdir -p -m 700 ~/.config/capsid
 capsid keyring keygen --output ~/.config/capsid/seal.key
+```
+
+Make the directory for your services:
+
+```sh
+mkdir -p ~/.config/systemd/user
 ```
 
 Save this service, which keeps the daemon's state and socket in your own directories:
@@ -160,8 +166,11 @@ sudo rm -f /etc/apparmor.d/capsid
 sudo loginctl disable-linger "$USER"
 ```
 
+If you added `delegate.conf`, remove it with `sudo rm /etc/systemd/system/user@.service.d/delegate.conf`.
+Take the `PATH` line out of your shell's startup file, and leave the group with `sudo gpasswd -d "$USER" kvm` if nothing else needs it.
+
 ## Next
 
 - [Quickstart](/docs/quickstart)
-- [Run an image on this machine](/docs/guides/run-image-locally): a single run without a daemon that you manage
+- [Run an image on your own machine without root](/docs/guides/run-image-locally): a single run without a daemon that you manage
 - [Runtimes and isolation](/docs/architecture/runtimes)

@@ -1,5 +1,5 @@
 ---
-title: Fill in a form for every row
+title: Fill in a web form for every row of a CSV file
 description: Type the rows of a CSV file into a website, several at a time, from copies of one signed-in browser, and finish the rows that failed by hand.
 ---
 
@@ -138,10 +138,11 @@ The code compares the cart with the row before it clicks **Finish**, and returns
 
 `run` waits up to a minute, and each step up to 10 seconds.
 
-## Run it
+## Place the orders
 
 Try it with one row in the file first.
-Then run all of them:
+Then put the other rows back and run it again, which skips the row that is done.
+With all rows in one run, the output is:
 
 ```sh
 python3 orders.py
@@ -170,6 +171,7 @@ capsid screen order-1004
 
 The page shows the list of products, where the program looked for a hoverboard.
 You can place the order yourself on this screen, with what the shop has instead.
+Then add the line `{"number": "1004"}` to `results.jsonl`, so that the next run skips the order.
 
 If the row was wrong, correct it in the file, remove the browser, and start the program again:
 
@@ -207,9 +209,10 @@ rm orders.py orders.csv results.jsonl
 ```
 
 The program removes its browser, the checkpoint, and the copies whose rows succeeded.
+If `order-1004` still runs, remove it with `capsid rm --force order-1004`.
 
 ## Next
 
 - [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): when the steps differ from row to row, let a model find them.
-- [Browse through a proxy](/docs/guides/browse-through-a-proxy): use the address that the site knows.
+- [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): use the address that the site knows.
 - [Browsers in the Python SDK](/docs/reference/python-sandboxes#browsers): everything that `Browser` can do.

@@ -57,7 +57,7 @@ capsid bundle import agent
 The last command prints the bundle's ID, `sha256:` and 64 hexadecimal digits.
 The same files give the same ID on any machine.
 
-## Give it a budget
+## Give the agent a budget
 
 Write the agent's manifest.
 Replace `BUNDLE_ID` with the ID that the import printed, `sha256:` included:
@@ -83,7 +83,7 @@ A job without this table can't start any.
 Capsid reserves the budget when the agent starts, so its sandboxes don't have to wait for room.
 A sandbox counts until the agent removes it, even when its program has ended.
 
-## Run it
+## Run the agent
 
 ```sh
 capsid deploy agent.toml
@@ -119,7 +119,7 @@ A child can also be a service that stays up: pass `kind="service"`, and run comm
 With `children={...}`, it gets a part of the agent's budget and can start children too.
 The [guest API](/docs/reference/guest-api#child-sandboxes) has all the rules.
 
-## Use another language
+## Start a sandbox from another language
 
 `capsid.spawn` sends an HTTP request that any program in the agent's sandbox can send:
 

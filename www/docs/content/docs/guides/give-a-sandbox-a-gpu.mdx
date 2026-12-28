@@ -1,9 +1,9 @@
 ---
-title: Use GPUs
+title: Give a sandbox a GPU
 description: Give a Capsid sandbox an NVIDIA GPU under gVisor or Docker, choose its kind, allow GPUs in a project, and take a GPU out of service.
 ---
 
-A sandbox can have one or more NVIDIA GPUs of its worker, and no other sandbox uses them until it stops.
+A sandbox can have one or more NVIDIA GPUs of its [worker](/docs/concepts/clusters#roles), the host that runs it, and no other sandbox uses them until it stops.
 In this guide, you check which GPUs your cluster has, run a program on one, and let another project use them.
 
 ## Before you start
@@ -14,7 +14,10 @@ Firecracker can't give a VM a GPU, so [add another runtime](/docs/guides/add-a-r
 - `gvisor`, for code that you don't trust;
 - `docker`, for images that you trust, which also needs the NVIDIA Container Toolkit with its CDI files.
 
-## Check what you have
+GPUs have been tested under both, on a host with one GPU and a worker that doesn't run as root.
+Two cases haven't been tested on real hardware: a sandbox with several GPUs, and a worker that runs as root, as `capsid install` sets it up.
+
+## List the GPUs
 
 ```sh
 capsid node gpus
@@ -23,7 +26,7 @@ capsid node gpus
 The list shows each GPU with its UUID, its kind, such as `h100-80gb`, its driver, its state, the runtimes that can use it, and the instance that has it.
 Below it are the reasons why a GPU, or a runtime on it, can't be used.
 
-## Run a program
+## Run a program on a GPU
 
 ```sh
 capsid run --rm --runtime gvisor --gpu any --memory-mib 8192 \
@@ -61,10 +64,10 @@ If you only run code that you trust, `--accept-gpu-driver VERSION` on the [daemo
 With `docker`, there are no such checks, because a container shares the host's kernel anyway.
 A stopped Docker sandbox keeps its GPU until you remove it, and a gVisor sandbox gives it back when it stops.
 
-## Let a project use them
+## Let a project use GPUs
 
 The project `default` can use every GPU.
-Others can't use any until their profile lists the kinds and how many they may have:
+Others can't use any until their [profile](/docs/concepts/profiles) lists the kinds and how many they may have:
 
 ```sh
 capsid profile put with-gpus --runtimes firecracker,gvisor \
@@ -89,11 +92,6 @@ Programs already on a withdrawn GPU keep running, and no new ones start on it.
 
 A GPU that fails is taken out of service [automatically](/docs/architecture/scheduling#gpus).
 
-## Tested hardware
-
-GPUs have been tested under gVisor and Docker, on a host with one GPU and a worker that doesn't run as root.
-Two cases haven't been tested on real hardware: a sandbox with several GPUs, and a worker that runs as root, as `capsid install` sets it up.
-
 ## Clean up
 
 The sandboxes of this guide are removed when they end.
@@ -106,6 +104,6 @@ capsid profile rm with-gpus
 
 ## Next
 
-- [Serve a model from Python](/docs/guides/serve-a-model): answer requests with a model on a GPU.
-- [Share a model between sandboxes](/docs/guides/share-a-model): download the weights once.
+- [Serve an AI model from Python](/docs/guides/serve-an-ai-model): answer requests with a model on a GPU.
+- [Share an AI model between sandboxes](/docs/guides/share-an-ai-model): download the weights once.
 - [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): spread work over many GPUs.

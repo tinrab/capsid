@@ -1,5 +1,5 @@
 ---
-title: Browse through a proxy
+title: Send a browser's traffic through a proxy
 description: Send a browser's traffic through a proxy that you rent or run, so that sites see its address, and keep the proxy's password out of the sandbox.
 ---
 
@@ -88,7 +88,15 @@ Write `{instance}` where the word goes, and Capsid puts the sandbox's ID there:
 "username": "ana-country-de-session-{instance}"
 ```
 
-Each browser with this policy then has an address of its own, and keeps it for as long as the company allows.
+Store the changed policy, and name the revision that it replaces:
+
+```sh
+capsid egress put germany --file germany.json \
+  --expect "$(capsid egress inspect germany --json | jq -r '.reference | "\(.id):\(.revision)"')"
+```
+
+A browser that runs keeps the old policy, so start it again.
+Each browser that you start with this policy has an address of its own, and keeps it for as long as the company allows.
 The company's documentation says how its names are built.
 
 ## Clean up

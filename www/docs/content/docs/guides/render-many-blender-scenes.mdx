@@ -1,5 +1,5 @@
 ---
-title: Render many files on a cluster
+title: Render many Blender scenes on a cluster
 description: Render each Blender scene of a directory as a job of its own on your workers, and download the frames.
 ---
 
@@ -91,7 +91,7 @@ A scene's textures and linked files have to be in the directory too, with [relat
 
 If something more urgent needs the room, such as a teammate's single `capsid run`, Capsid may stop these jobs and start them again later.
 
-## Leave it running
+## Let the jobs run without your terminal
 
 Press Ctrl+C, and `capsid` asks whether to cancel the jobs.
 If you answer no, they continue without your terminal.
@@ -110,8 +110,8 @@ capsid blender run --each 'scenes/*.blend' --gpu any --out renders \
   -- {} -E CYCLES -o 'renders/{stem}_####' -a -- --cycles-device OPTIX
 ```
 
-The jobs then run under gVisor on workers with [GPUs](/docs/guides/use-gpus), one job for each GPU.
-EEVEE renders on the CPU there too.
+The jobs then run under gVisor on workers with [GPUs](/docs/guides/give-a-sandbox-a-gpu), one job for each GPU.
+`-E CYCLES` renders every scene with Cycles, because EEVEE uses the CPU even in a sandbox with a GPU.
 
 ## Clean up
 
@@ -122,10 +122,10 @@ capsid dataset rm blender-out --yes
 
 This removes the uploads.
 Jobs are already removed if all of them succeeded, and otherwise `capsid job-group rm GROUP` does it.
-Your `renders/` directory stays.
+Your `renders/` directory stays, and so do `make_scenes.py` and `scenes/` if you made them.
 
 ## Next
 
-- [Build models with Blender](/docs/guides/build-models-with-blender): a script instead of scenes, and several inputs for each sandbox
+- [Build many 3D models with a Blender script](/docs/guides/build-3d-models-with-blender): a script instead of scenes, and several inputs for each sandbox
 - [Blender](/docs/reference/blender): the image, the files, and other versions of Blender
 - [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): job groups with your own images

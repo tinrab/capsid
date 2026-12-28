@@ -1,5 +1,5 @@
 ---
-title: Serve a model from Python
+title: Serve an AI model from Python
 description: Load a model once into a sandbox with a GPU, send it many calls, stream its answers over HTTP, and free the GPU when nobody asks.
 ---
 
@@ -8,9 +8,9 @@ Programs reach it from Python, from the shell, and over HTTP.
 
 ## Before you start
 
-- A worker with a [GPU](/docs/guides/use-gpus) and the `gvisor` runtime.
+- A worker with a [GPU](/docs/guides/give-a-sandbox-a-gpu) and the `gvisor` runtime.
 - The [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) in Python 3.13, the version of the image below.
-- The model in the dataset `smollm`, which [Share a model between sandboxes](/docs/guides/share-a-model) downloads.
+- The model in the dataset `smollm`, which [Share an AI model between sandboxes](/docs/guides/share-an-ai-model) downloads.
 - For the HTTP part, a daemon with an [edge](/docs/concepts/routes).
 
 ## Write the class
@@ -154,7 +154,7 @@ If you already have a server that speaks OpenAI's API, such as vLLM, run it as a
 ## Put a script in front
 
 The route sends the model's answers as they are.
-To check a question, change it, or keep the answers, put a [script](/docs/guides/run-javascript-handlers) in front.
+To check a question, change it, or keep the answers, put a [script](/docs/guides/answer-http-requests-with-javascript) in front.
 [`examples/scripts/assistant`](https://github.com/tinrab/capsid/tree/main/examples/scripts/assistant) calls `tell`, sends each piece as a server-sent event, and keeps the whole answer in a [bucket](/docs/concepts/buckets).
 
 It binds the function `llm-chat` and the bucket `answers`, which must exist before you deploy it:
@@ -204,7 +204,7 @@ class Chat:
 Connections don't survive in a copy, so open them in a function with `after_snapshot=True`.
 
 Capsid moves the GPU's memory into the sandbox before it saves the copy, so `memory_mib` has to be large enough for both.
-The NVIDIA driver has to support this.
+The NVIDIA driver has to support this, and gVisor has to be [version 20261026 or later](/docs/reference/function#snapshots).
 If it doesn't work, `capsid logs function/llm-chat` says so, and sandboxes start without a copy.
 
 ## Offer several sizes
@@ -264,5 +264,5 @@ The dataset `smollm` stays for other sandboxes.
 ## Next
 
 - [Python functions](/docs/reference/python-functions#classes) lists the options of classes.
-- [Use GPUs](/docs/guides/use-gpus) explains kinds, drivers, and limits.
-- [Run JavaScript handlers](/docs/guides/run-javascript-handlers) introduces scripts.
+- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu) explains kinds, drivers, and limits.
+- [Answer HTTP requests with JavaScript](/docs/guides/answer-http-requests-with-javascript) introduces scripts.

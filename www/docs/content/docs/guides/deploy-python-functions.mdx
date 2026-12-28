@@ -14,7 +14,7 @@ Each call runs in a VM of its own, unless you let calls share one.
   On another machine, you need a [context](/docs/guides/use-capsid-from-another-machine).
 
 A function runs in the `slim` Python image from Docker Hub with your Python's version, such as `python:3.13-slim`.
-Capsid pulls that image for the first call.
+The first deploy pulls that image, if Capsid doesn't have it yet.
 
 ## Install the SDK
 
@@ -63,7 +63,7 @@ No sandbox runs until somebody calls it.
 
 An attempt at a call may take 60 seconds, and a call that fails runs again up to twice.
 
-## Call it
+## Call the function
 
 From the shell, pass arguments as JSON:
 
@@ -183,7 +183,7 @@ Don't use it for code that you don't trust.
 When several calls share a sandbox, `capsid function logs` tells their lines apart.
 Lines from threads that your code started, or from other programs, belong to no call, so they show up in the logs of each.
 
-To load something once and use it for many calls, write a class, as in [Serve a model from Python](/docs/guides/serve-a-model).
+To load something once and use it for many calls, write a class, as in [Serve an AI model from Python](/docs/guides/serve-an-ai-model).
 [`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through a class, up to 64 at a time.
 
 ## Call one function from another
@@ -203,7 +203,7 @@ count_words = capsid.Function.lookup("texts", "count_words")
 app = capsid.App("essays", calls=[count_words])
 ```
 
-The sandbox can call these functions and no others, and it gets no token.
+The sandbox can call these functions and no others, and you don't have to give it a token for that.
 
 ## Try a change without deploying it
 
@@ -228,5 +228,5 @@ This also cancels calls that haven't finished.
 ## Next
 
 - [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python) calls a function at set times.
-- [Run steps that survive restarts](/docs/guides/run-steps-that-survive-restarts) is for calls that wait for hours or days.
+- [Write a Python workflow that survives restarts](/docs/guides/write-a-python-workflow) is for calls that wait for hours or days.
 - [Python functions](/docs/reference/python-functions) lists every option.

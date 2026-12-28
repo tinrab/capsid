@@ -1,5 +1,5 @@
 ---
-title: Build models with Blender
+title: Build many 3D models with a Blender script
 description: Run a Blender script for a list of names in many sandboxes at once, and download a .glb file for each.
 ---
 
@@ -9,7 +9,7 @@ Then you render a picture of each.
 
 ## Before you start
 
-- The `capsid` command, on the server where [Capsid is installed](/docs/installation) or [connected to it](/docs/guides/use-capsid-from-another-machine).
+- The `capsid` command, on the host where [Capsid is installed](/docs/installation) or [connected to it](/docs/guides/use-capsid-from-another-machine).
 - At least one worker with 4 GiB of memory and 10 GiB of disk free.
 
 You don't need Blender on any machine.
@@ -93,7 +93,7 @@ Capsid uploads the current directory without what `.gitignore` names, runs the c
 What the script writes to `assets/models` comes back, and the rest is lost.
 The first run takes several minutes, because it downloads the image.
 
-## Build all of them
+## Build a model for each name
 
 ```sh
 seq -f 'tree_%02g' 1 200 > names.txt
@@ -137,7 +137,7 @@ printf '%s\n' tree_61 tree_62 | capsid blender run --only tools --each-line - \
   --out assets/models -- --python tools/build.py -- --out assets/models {}
 ```
 
-## Look at them
+## Render a picture of each model
 
 This script renders a picture of each `.glb` file with Cycles:
 
@@ -193,7 +193,7 @@ If jobs failed, `capsid job-group rm GROUP` removes them with their logs.
 
 ## Next
 
-- [Model in Blender with an agent](/docs/guides/model-in-blender-with-an-agent): write a script like this one step by step
-- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): `.blend` files, animations, and GPUs
+- [Let an agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): write a script like this one step by step
+- [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes): `.blend` files, animations, and GPUs
 - [Blender](/docs/reference/blender): the image, the files, and other versions of Blender
 - [Add workers](/docs/guides/add-workers): more models at once

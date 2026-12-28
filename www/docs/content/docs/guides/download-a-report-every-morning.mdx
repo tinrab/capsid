@@ -1,5 +1,5 @@
 ---
-title: Download a report every morning
+title: Download a report from a website every morning
 description: Run a browser on a schedule with the sign-in that you made once, store the file it downloads in a bucket, and renew the sign-in when it ends.
 ---
 
@@ -132,11 +132,11 @@ capsid deploy usage-report.toml
 ```
 
 This also runs the job once, and returns when it's done.
-Look at the file:
+List the files, and print one with its key from the list in place of `DAY.csv`:
 
 ```sh
 capsid bucket object ls usage
-capsid bucket object get usage 2026-12-26.csv -
+capsid bucket object get usage DAY.csv -
 ```
 
 ```txt
@@ -201,5 +201,5 @@ rm usage-report.toml
 ## Next
 
 - [Schedule a cron job](/docs/guides/schedule-cron-jobs): schedules, runs, and how to change a job.
-- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): read the reports from other sandboxes.
+- [Share files between sandboxes with a bucket](/docs/guides/share-files-with-a-bucket): read the reports from other sandboxes.
 - [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): for a site whose pages change too often for fixed steps.

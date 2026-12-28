@@ -3,7 +3,7 @@ title: Let idle sandboxes sleep
 description: Make a Capsid sandbox give its memory back after it sits idle, and wake it with the next command, file operation, SSH session, or connection.
 ---
 
-A sandbox holds all its memory on a worker, even while it only waits for an agent's next tool call.
+A sandbox holds all its memory on its [worker](/docs/concepts/clusters#roles), the host that runs it, even while it only waits for an agent's next tool call.
 With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops its VM.
 The next command wakes it, and its programs continue where they were.
 
@@ -11,6 +11,7 @@ The next command wakes it, and its programs continue where they were.
 
 You need a host with 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints) on its disk.
 For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that have the same CPU model, kernel, and Firecracker version.
+For the part on memory that others need, you need a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host).
 
 ## Start a sandbox that sleeps
 
@@ -26,7 +27,7 @@ Leave a file and a program in it, so you can see both again later:
 capsid exec napper -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid'
 ```
 
-## Let it sleep
+## Put the sandbox to sleep
 
 After ten minutes without a command or a connection, the sandbox sleeps.
 You don't have to wait for that:
@@ -46,7 +47,7 @@ napper  sleeping  firecracker         INSTANCE  ATTEMPT
 A program that uses the CPU doesn't keep its sandbox awake, but a running `capsid exec` does.
 [Sleep and standby](/docs/reference/sleep-and-standby#what-counts-as-idle) has the rules, and shows how a program holds its sandbox awake.
 
-## Wake it
+## Wake the sandbox
 
 Use it as if it were running:
 
@@ -73,8 +74,9 @@ capsid run -d --name sharer --memory-mib 1024 --memory-reserve-mib 512 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-When the worker runs out of memory, the sandboxes that sat idle longest sleep, with the reason `pressure`.
-They wake with the next command, or when memory is free again.
+When the worker runs out of memory, idle sandboxes that reserve less than their size sleep, the longest idle first, with the reason `pressure`.
+They wake with the next command.
+One without `--sleep-after`, such as `sharer`, also wakes when memory is free again.
 
 ## Know when it slept
 
@@ -91,7 +93,7 @@ for event in capsid.lifecycle():
 
 Without the SDK, read the same events from the [guest API](/docs/reference/guest-api#sleep-and-wake).
 
-## Services
+## Let a service sleep
 
 A service with one replica sleeps too, with `sleep_after_ms` in its [manifest](/docs/reference/manifest):
 
@@ -121,7 +123,7 @@ About a minute after the `curl`, `capsid ps` shows the replica as `sleeping`, un
 The next `curl` wakes it, and waits until it answers.
 
 Any use of the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call on a [private network](/docs/guides/connect-services).
-A client that gives up sooner than that has to try again.
+A client that stops waiting before the replica answers has to try again.
 
 The replica keeps its volumes and its place in the service while it sleeps, and nothing starts another one for it.
 To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) instead.
@@ -161,5 +163,5 @@ capsid workload rm napping-web
 ## Next
 
 - [Sleep and standby](/docs/reference/sleep-and-standby): every rule, from what can't sleep to published ports.
-- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host): save a sandbox while it runs.
+- [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host): save a sandbox while it runs.
 - [Move, sleep, and standby](/docs/architecture/moving-and-sleeping): how it works.

@@ -1,5 +1,5 @@
 ---
-title: Let customers resell
+title: Let your customers resell sandboxes
 description: Give a customer's project customers of its own, with plans and prices that they set, and run their backend as a script.
 ---
 
@@ -11,8 +11,9 @@ Then its backend runs as a script in its project, without a token to store.
 
 - A host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
 - For the address of the backend, an [edge](/docs/concepts/routes) that serves a domain of yours, here `apps.example`.
+  The DNS record `*.apps.example` must point at it, and it must [get a certificate for each route](/docs/guides/serve-routes-over-https) or have one for `*.cedar.apps.example`.
 
-[Build a platform](/docs/guides/build-a-platform) explains plans, tokens, and bills for customers without customers of their own.
+[Build a platform that sells sandboxes](/docs/guides/build-a-platform) explains plans, tokens, and bills for customers without customers of their own.
 
 ## Create the reseller
 
@@ -144,6 +145,7 @@ As root on the host:
 capsid project rm cedar --purge --yes
 capsid profile rm reseller
 capsid context rm cedar
+rm cedar.json fir-app.json
 ```
 
 This removes the reseller with all its customers and everything they have.

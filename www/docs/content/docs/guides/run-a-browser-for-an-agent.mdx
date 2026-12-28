@@ -13,7 +13,7 @@ If you only need the text of many pages, [a swarm of headless browsers](/docs/gu
 
 - The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that runs Firecracker.
 - 25 GiB of free disk on the host, and 6 GiB of memory for a browser and two copies of it.
-- For the part with browser-use, Python 3.12 on your machine and an API key for a model.
+- For the part with browser-use, Python 3.12 or later with `venv` on your machine and an API key for a model.
 
 ## Build the image
 
@@ -38,7 +38,7 @@ Press Ctrl+C in the terminal to close it.
 The browser is an ordinary sandbox, so `capsid ps`, `exec`, `cp`, and `stop` work with it.
 It [sleeps](/docs/guides/let-idle-sandboxes-sleep) after 10 idle minutes, and every command below wakes it.
 
-## Drive it with code
+## Drive the browser with code
 
 `capsid browser run` runs [Playwright](https://playwright.dev/docs/api/class-page) code next to the browser and prints the result:
 
@@ -89,6 +89,8 @@ http://127.0.0.1:9222
 Leave it running, and start an agent in another terminal:
 
 ```sh
+python3 -m venv venv
+. venv/bin/activate
 pip install browser-use
 export ANTHROPIC_API_KEY=KEY
 ```
@@ -207,7 +209,7 @@ capsid checkpoint rm signed-in
 for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
-rm -r agent.py recordings
+rm -r agent.py recordings venv
 ```
 
 The image `browser` stays until `capsid image prune --all`, which removes every image that nothing uses.
@@ -216,6 +218,6 @@ The image `browser` stays until `capsid image prune --all`, which removes every 
 
 - [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
 - [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): show the screen to your users while an agent works.
-- [Fill in a form for every row](/docs/guides/fill-in-a-form-for-every-row): copies of one signed-in browser, several at a time.
+- [Fill in a web form for every row of a CSV file](/docs/guides/fill-in-a-form-for-every-row): copies of one signed-in browser, several at a time.
 - [Browser](/docs/reference/browser): the image, what code can use, and the limits.
 - [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.

@@ -3,7 +3,7 @@ title: Publish a TCP service through a proxy
 description: Give a service that isn't HTTP a fixed address that stays the same when the leader or a worker is lost.
 ---
 
-In a cluster, the published port of a service is open on the leader's host, and moves when another controller becomes the leader.
+In a cluster, the published port of a service is open on the host of the [leader](/docs/concepts/clusters#roles), and moves when another controller becomes the leader.
 In this guide, a host of its own runs a **proxy**, which gives Redis one address that doesn't move.
 
 For HTTP, use an [edge](/docs/guides/serve-routes-over-https) instead, or several that [share an address](/docs/guides/share-an-address-between-edges).
@@ -65,7 +65,7 @@ install capsid-VERSION/bin/capsid /usr/local/bin/capsid
 capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
 ```
 
-## Run it as a service
+## Run the proxy with systemd
 
 `capsid proxy serve` runs in the foreground, so give it a systemd unit:
 
@@ -137,19 +137,21 @@ One host can run several proxies.
 
 ## Clean up
 
-On a controller, remove the service.
-The proxy then closes its port and exits:
+On the leader, remove the service.
+The proxy then closes its port and exits.
+Revoke the proxy too, with its ID from `capsid cluster nodes` in place of `NODE`:
 
 ```sh
 capsid workload rm session-store
 capsid cluster revoke NODE
+rm /root/proxy.json
 ```
 
 On the proxy's host:
 
 ```sh
 systemctl disable --now capsid-proxy
-rm -r /etc/systemd/system/capsid-proxy.service /var/lib/capsid-proxy /usr/local/bin/capsid
+rm -r /etc/systemd/system/capsid-proxy.service /var/lib/capsid-proxy /usr/local/bin/capsid /root/proxy.json
 systemctl daemon-reload
 ```
 
@@ -157,4 +159,4 @@ systemctl daemon-reload
 
 - [Proxies and relays](/docs/architecture/cluster-network#proxies-and-relays): how connections reach the workers
 - [Commands of `capsid proxy`](/docs/reference/cli/clusters#capsid-proxy)
-- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host)
+- [Drain or replace a host](/docs/guides/drain-or-replace-a-host)
