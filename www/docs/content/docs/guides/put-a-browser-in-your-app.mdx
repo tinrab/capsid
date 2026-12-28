@@ -281,7 +281,7 @@ If your server restarts, the browser is still there and the conversation is lost
 
 A new address in the frame is all it takes to give the person the mouse, or to take it away.
 
-## Try it
+## Start the app and give the agent a task
 
 ```sh
 node server.ts
@@ -327,12 +327,12 @@ Leave out the last command if other sandboxes use the route.
 ```sh
 capsid stop desk-ana && capsid rm desk-ana
 capsid volume rm desk-ana --yes
-rm agent.ts server.ts page.html
+rm -r agent.ts server.ts page.html package.json package-lock.json node_modules
 capsid route rm screens
 ```
 
 ## Next
 
 - [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): passwords that the agent types and can't read, and a list of allowed sites.
-- [Browse through a proxy](/docs/guides/browse-through-a-proxy): another address for each user.
-- [Build a platform](/docs/guides/build-a-platform): a project, limits, and usage for each customer.
+- [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): another address for each user.
+- [Build a platform that sells sandboxes](/docs/guides/build-a-platform): a project, limits, and usage for each customer.

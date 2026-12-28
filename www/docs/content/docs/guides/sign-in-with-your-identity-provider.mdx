@@ -31,7 +31,8 @@ curl -s https://acme.okta.example/.well-known/openid-configuration | jq .device_
 
 ## Add the provider
 
-Write the client secret to a file, and add the provider as `corp`:
+Write the client secret to a file, and add the provider as `corp`.
+If your provider gave you no secret, leave out the lines with `CLIENT_SECRET` and `client-secret`:
 
 ```sh
 read -rs CLIENT_SECRET
@@ -162,11 +163,19 @@ For a provider with a certificate from a private CA, add `--ca-file roots.pem`.
 
 ## Clean up
 
-On your machine, end the session.
-Then, as an administrator, remove the provider, which also removes its sessions and the roles of its people:
+On your machine, end the session and remove its context:
 
 ```sh
 capsid logout
+capsid context use local
+capsid context rm corp
+```
+
+If you ran `capsid ssh setup`, take its block out of `~/.ssh/config`.
+
+As an administrator, remove the provider, which also removes its sessions and the roles of its people:
+
+```sh
 capsid oidc rm corp --cluster
 capsid project rm atelier
 ```

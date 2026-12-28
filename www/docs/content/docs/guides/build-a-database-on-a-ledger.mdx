@@ -13,7 +13,7 @@ You write through one replica, read from another, and then crash the one that wr
 ## Before you start
 
 - A cluster with [three workers](/docs/guides/add-workers) or more, so that the databases survive the loss of one.
-  On a single host, every other step works too.
+  The steps also work on a single host, but the databases don't survive its loss.
 - 6 vCPUs and 2 GiB of memory free.
 - On the machine where you run `capsid`: `git`, `jq`, `bash`, Node.js 22.18 or later, [pnpm](https://pnpm.io/installation) 12, and [Docker](https://docs.docker.com/engine/install/) with Buildx.
   Docker only builds the image.
@@ -88,7 +88,7 @@ docker buildx build --builder capsid-oci \
 capsid image import --name database-examples databases.tar
 ```
 
-## Deploy
+## Deploy the two services
 
 ```sh
 capsid deploy examples/databases/kv.toml
@@ -231,7 +231,7 @@ replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state
 
 ## Clean up
 
-[Branch a database](/docs/guides/branch-a-database) and [Test a database under faults](/docs/guides/test-a-database-under-faults) use what you made here.
+[Branch a database on a ledger](/docs/guides/branch-a-database) and [Test a database under faults](/docs/guides/test-a-database-under-faults) use what you made here.
 If you want to continue with them, do that first.
 
 ```sh
@@ -248,6 +248,6 @@ The image stays until `capsid image prune --all`, which removes every image that
 
 ## Next
 
-- [Branch a database](/docs/guides/branch-a-database): a copy of `sql` that you can change
+- [Branch a database on a ledger](/docs/guides/branch-a-database): a copy of `sql` that you can change
 - [Test a database under faults](/docs/guides/test-a-database-under-faults): check that `kv` loses nothing
 - [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#replicas): every method of `Replica`

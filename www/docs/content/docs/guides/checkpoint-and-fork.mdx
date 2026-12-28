@@ -29,7 +29,7 @@ while True:
 capsid exec tally -- cat /root/n
 ```
 
-## Save it
+## Save the sandbox in a checkpoint
 
 ```sh
 capsid checkpoint create tally --name tally-ready --keep-running
@@ -44,9 +44,9 @@ Without `--keep-running`, the checkpoint stops the sandbox.
 
 The command waits until the checkpoint is encrypted and `ready`.
 With `--no-wait-sealed`, it returns as soon as the sandbox runs again, while the checkpoint is `sealing`.
-You can already fork it then, on the worker that has it.
+You can already fork it then, on the [worker](/docs/concepts/clusters#roles) that has it.
 
-## Make copies
+## Start copies from the checkpoint
 
 ```sh
 capsid checkpoint fork tally-ready --name tally-copy
@@ -64,14 +64,8 @@ capsid checkpoint fork tally-ready --name idea --count 3
 This starts `idea-1`, `idea-2`, and `idea-3`.
 If there isn't room for all of them, or one fails to start, none is left.
 
-To start more than fit right now, add `--gradually`:
-
-```sh
-capsid checkpoint fork tally-ready --name many --count 100 --gradually
-```
-
+To start more than fit right now, add `--gradually`.
 The forks that have room start, and the others wait in line.
-One line counts how many run, sleep, start, and wait, each time that changes.
 A waiting fork starts when a sandbox stops, or when an idle one [sleeps to make room](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory).
 If one fails, the others stay, and if you interrupt the command, the forks that started keep running.
 
@@ -90,7 +84,7 @@ capsid fork tally --name now --count 2
 It copies `tally` as it is at that moment, and `tally` keeps running.
 Capsid takes a checkpoint for this and removes it once the copies run.
 
-## Go back
+## Take the sandbox back to the checkpoint
 
 Take the sandbox back to the checkpoint, and continue it from there.
 Its files and its volumes go back too, so what it did since then is lost:
@@ -144,7 +138,7 @@ Connections through the network that were open at the checkpoint end in the copy
 capsid checkpoint share tally-ready --with subtree
 ```
 
-The projects below can then use the name `tally-ready` in `capsid checkpoint fork`, and as the [`seed`](/docs/guides/start-replicas-from-a-checkpoint) of a service.
+The [projects below](/docs/concepts/projects) yours can then use the name `tally-ready` in `capsid checkpoint fork`, and as the [`seed`](/docs/guides/start-replicas-from-a-checkpoint) of a service.
 To fork it, a person there needs `checkpoint.write` in their own project, which `member` has.
 `--with none` stops new forks.
 
@@ -184,7 +178,7 @@ In both, `fork` has the option `gradually`.
 Remove the copies first:
 
 ```sh
-for name in tally-copy idea-1 idea-2 idea-3 writer-copy; do
+for name in tally-copy idea-1 idea-2 idea-3 now-1 now-2 writer-copy; do
   capsid stop $name
   capsid rm $name
 done

@@ -77,7 +77,7 @@ What a running sandbox did after its last save is lost, or happens a second time
 ## What it needs
 
 Only VMs can be checkpointed, so all of this needs the `firecracker` runtime.
-It doesn't work for a sandbox that runs with `--rm`, mounts a [workspace](/docs/concepts/storage#workspaces), or has a [database user](/docs/guides/connect-to-a-database) from Capsid.
+It doesn't work for a sandbox that runs with `--rm`, mounts a [workspace](/docs/concepts/storage#workspaces), or has a [database user](/docs/guides/give-each-sandbox-a-postgresql-user) from Capsid.
 
 A checkpoint works only on hosts with the same CPU model, kernel, and Firecracker version.
 Don't use it as a backup: after an upgrade, it may not start.
@@ -95,6 +95,6 @@ It contains whatever was in memory, so whoever can fork it can read the secrets 
 
 - [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
 - [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep) sets up sleep for a sandbox and a service.
-- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host) keeps a standby and measures what's lost.
+- [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host) keeps a standby and measures what's lost.
 - [Sleep and standby](/docs/reference/sleep-and-standby) lists the fields, defaults, and limits.
 - [How checkpoints work](/docs/architecture/checkpoints) explains capture, restore, and matching hosts.

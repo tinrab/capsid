@@ -1,5 +1,5 @@
 ---
-title: Share an address between edges
+title: Share an IP address between edges
 description: Give several Capsid edges one IP address, by BGP or as a floating address, so that clients reach another edge when a host dies.
 ---
 
@@ -9,10 +9,10 @@ In this guide, two edges serve one address, and when one host dies, clients reac
 
 ## Pick a way to share it
 
-| Way                      | Who has the address                                     | What it needs                                               |
-| ------------------------ | ------------------------------------------------------- | ----------------------------------------------------------- |
-| [BGP](#by-bgp)           | All edges, and the router spreads connections over them | A provider or a router of your own that takes a BGP session |
-| [Floating](#as-floating) | One edge, and another takes it over                     | Edges on one local network, such as a rack or an office     |
+| Way                                         | Who has the address                                     | What it needs                                               |
+| ------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------- |
+| [BGP](#share-the-address-by-bgp)            | All edges, and the router spreads connections over them | A provider or a router of your own that takes a BGP session |
+| [Floating](#share-it-as-a-floating-address) | One edge, and another takes it over                     | Edges on one local network, such as a rack or an office     |
 
 With both, you point the DNS name of each route at the shared address once.
 
@@ -26,7 +26,9 @@ You need:
 - the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has;
 - an [account at a CA](/docs/guides/serve-routes-over-https#set-the-account), for certificates from the leader.
 
-Capsid starts BIRD or keepalived itself and writes their configuration.
+BIRD announces an address to routers by BGP.
+keepalived moves an address between hosts on one network with a protocol called VRRP.
+Capsid starts the one that it needs and writes its configuration.
 Disable the services that your distribution starts for them, on both hosts:
 
 ```sh
@@ -59,7 +61,7 @@ capsid node allow-edge NODE
 capsid cluster label NODE site=ams
 ```
 
-## By BGP
+## Share the address by BGP
 
 Write the address, the labels of its edges, and the routers that they talk to into a file:
 
@@ -95,12 +97,7 @@ When the daemon or BIRD on a host dies, the router hears of it at once.
 When the host freezes or loses its network, the router waits for `hold_seconds`, which is 9 by default.
 Connections to the lost edge break, and clients that connect again reach the other one.
 
-<Callout type="info">
-
-The next two sections come from the providers' documentation.
-They haven't been run there.
-
-</Callout>
+The next two sections follow the providers' documentation and haven't been run there.
 
 ### At Latitude.sh
 
@@ -130,7 +127,7 @@ Capsid stores the password encrypted, and no command shows it again.
 Vultr's own example turns on graceful restart, which keeps the route of a dead host.
 Capsid turns it off.
 
-## As floating
+## Share it as a floating address
 
 ```toml title="rack.toml"
 address = "192.168.1.50"
@@ -173,12 +170,12 @@ For this, the edges need a network in common, such as a private VLAN, over which
 Without one, the drain resets the connections that move, and `inspect` says so beforehand.
 
 After the restart, `capsid cluster resume NODE` gives the edge its address back.
-[Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host#edges-with-a-shared-address) describes each step.
+[Drain or replace a host](/docs/guides/drain-or-replace-a-host#edges-with-a-shared-address) describes each step.
 
 ## When an edge doesn't have the address
 
 ```sh
-capsid cluster address inspect web
+capsid cluster address inspect public
 ```
 
 The output gives the reason for each edge, such as `no BGP session is up`.
@@ -192,17 +189,23 @@ With many connections, or if transfers hang for clients behind a VPN, you may ha
 
 ## Clean up
 
+Remove the address that you made, `public` or `rack`:
+
 ```sh
 capsid cluster address rm public
-capsid cluster address rm rack
-capsid node deny-edge NODE
 ```
 
-Run the last command for each of the two workers.
+Then take the permission and the label from each of the two workers:
+
+```sh
+capsid node deny-edge NODE
+capsid cluster label NODE site-
+```
+
 Then install the workers again without `--edge`, `--edge-acme`, and `--edge-shared`.
 
 ## Next
 
 - [Shared addresses](/docs/reference/edge-address): every field and limit, and what Capsid changes on the host
 - [Serve users from several regions](/docs/guides/serve-users-from-several-regions): one address in more than one place
-- [Watch a cluster](/docs/guides/watch-a-cluster)
+- [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster)

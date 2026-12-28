@@ -15,7 +15,7 @@ Then you open a server in your box in a browser, and copy your instance to try t
   In these commands, the team's project is the current one, such as `default` in a root shell on the host.
   For another one, add `--project TEAM` to each command.
 - 9 vCPUs, 9 GiB of memory, and 40 GiB of disk free, for an instance and two copies of it.
-- For [Open a server in a browser](#open-it-in-a-browser), an edge.
+- For [Open a server in a browser](#open-a-server-in-a-browser), an edge.
   On one host, [add the flag](/docs/guides/change-the-daemons-flags) `--edge 127.0.0.1:8000`.
 
 ## Share a service and a secret
@@ -60,7 +60,7 @@ capsid secret share shipping-key --with subtree
 
 Anyone who can run code in a project below can read the secret.
 
-## Use them in the environment
+## Use the service and the secret in the environment
 
 Add the secret to `[environment]` in `capsid.toml`, as the value of a variable:
 
@@ -122,10 +122,10 @@ test-key-123
 A prebuild fits only the image, settings, and commands that it was made with.
 After you change one of them, run `capsid dev prebuild` again, such as from CI on the main branch.
 
-If you changed one of them, the old prebuild stays until you remove it.
-Run `capsid dev prebuild --rm` before you edit the file, or find the old one later with `capsid checkpoint ls`.
+The prebuild of the old settings then stays.
+To avoid that, run `capsid dev prebuild --rm` before you edit the file, or find the old one later with `capsid checkpoint ls` and remove it with `capsid checkpoint rm`.
 
-## Open it in a browser
+## Open a server in a browser
 
 Add a server to the repository:
 
@@ -204,12 +204,14 @@ Removing your instance removes its copies too, and has to come before the shared
 ```sh
 capsid dev down --purge --yes
 capsid dev prebuild --rm
+capsid dataset rm dev-src-bookshop --yes
 capsid workload rm pictures
 capsid network rm shared
 capsid secret rm shipping-key
 ```
 
 Boxes that started from a prebuild keep running without it.
+The environment's image stays in the team's project until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next
 

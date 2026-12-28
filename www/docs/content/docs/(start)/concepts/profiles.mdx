@@ -30,18 +30,18 @@ The `default` profile is safe for people you don't know well.
 The `unrestricted` profile is for the people who run the hosts, and the project `default` always has it.
 Since you're in the project `default` until you name another, a command that works there can be refused in the first project you create.
 
-| What a project may do                                                                        | `default`               | `unrestricted`                     |
-| -------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------- |
-| Runtimes                                                                                     | `firecracker`, `gvisor` | `firecracker`, `gvisor`, `docker`  |
-| GPUs                                                                                         | None                    | All kinds, in `gvisor` or `docker` |
-| [Published ports](/docs/concepts/networking#in)                                              | None                    | All, on any address                |
-| [Route hosts](/docs/concepts/routes#names)                                                   | None                    | Any                                |
-| Routes without a key                                                                         | Yes                     | Yes                                |
-| [Outbound access](/docs/concepts/networking#out)                                             | Up to `--egress public` | Up to `--egress public`            |
-| Network speed of an instance                                                                 | 8 MiB/s each way        | 1 GiB/s each way                   |
-| Where Capsid connects for [database users](/docs/guides/connect-to-a-database) and log sinks | Nowhere                 | Any address                        |
-| Taints its instances tolerate                                                                | None                    | Any                                |
-| [Priority](/docs/concepts/clusters#when-its-full) of an instance                             | Up to 50                | Up to 100                          |
+| What a project may do                                                                                      | `default`               | `unrestricted`                     |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------- |
+| Runtimes                                                                                                   | `firecracker`, `gvisor` | `firecracker`, `gvisor`, `docker`  |
+| GPUs                                                                                                       | None                    | All kinds, in `gvisor` or `docker` |
+| [Published ports](/docs/concepts/networking#in)                                                            | None                    | All, on any address                |
+| [Route hosts](/docs/concepts/routes#names)                                                                 | None                    | Any                                |
+| Routes without a key                                                                                       | Yes                     | Yes                                |
+| [Outbound access](/docs/concepts/networking#out)                                                           | Up to `--egress public` | Up to `--egress public`            |
+| Network speed of an instance                                                                               | 8 MiB/s each way        | 1 GiB/s each way                   |
+| Where Capsid connects for [database users](/docs/guides/give-each-sandbox-a-postgresql-user) and log sinks | Nowhere                 | Any address                        |
+| Taints its instances tolerate                                                                              | None                    | Any                                |
+| [Priority](/docs/concepts/clusters#when-its-full) of an instance                                           | Up to 50                | Up to 100                          |
 
 Neither has a budget, or a quota on vCPUs, memory, or disk.
 Neither allows the `host` runtime, which runs a program without isolation; you allow that with `--runtimes` in a profile of your own.
@@ -93,7 +93,7 @@ They can't raise them.
 
 ## Next
 
-- [Build a platform](/docs/guides/build-a-platform) gives each customer a project with a profile.
+- [Build a platform that sells sandboxes](/docs/guides/build-a-platform) gives each customer a project with a profile.
 - The [profile reference](/docs/reference/profiles) lists every setting with its range.
 - [Projects and access commands](/docs/reference/cli/projects-and-access#capsid-profile-put) has the options of `capsid profile put`.
 - [Security](/docs/architecture/security) explains what each runtime protects the host from.

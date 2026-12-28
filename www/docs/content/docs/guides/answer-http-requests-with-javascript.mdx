@@ -1,5 +1,5 @@
 ---
-title: Run JavaScript handlers
+title: Answer HTTP requests with JavaScript
 description: Deploy a JavaScript handler for HTTP requests and a cron schedule, call it through a route, update it, and size the host that runs it.
 ---
 
@@ -136,21 +136,18 @@ capsid script rollback greetings
 `inspect` lists the versions with a `*` at the active one.
 `rollback` activates the one before it, or another with `--version N`.
 
-To move a version to another project or cluster, push it to a registry and deploy it from there.
-It keeps its hash:
-
-```sh
-capsid script push greetings registry.example.com/team/greetings:v2
-capsid --project production script deploy registry.example.com/team/greetings:v2
-```
+To move a version to another project or cluster, [push it to a registry](/docs/reference/script#registries) and deploy it from there.
 
 ## Use a secret
 
 ```sh
-printf '%s' "$API_TOKEN" | capsid secret put greetings-token
+printf '%s' 'TOKEN' | capsid secret put greetings-token
 ```
 
-```toml title="greetings/script.toml"
+Put your token in the place of `TOKEN`.
+Then add this to the end of `greetings/script.toml`:
+
+```toml
 [secrets]
 API_TOKEN = "greetings-token"
 ```
@@ -166,7 +163,9 @@ A script reads and writes the [buckets](/docs/concepts/buckets) that its `script
 capsid bucket create greeting-cards
 ```
 
-```toml title="greetings/script.toml"
+Add this to the end of `greetings/script.toml`:
+
+```toml
 [buckets]
 CARDS = "greeting-cards"
 ```
@@ -205,7 +204,7 @@ If the client disconnects, the stream is cancelled, and the generator stops at i
 A stream may take 10 minutes, unless you change [`stream_ms`](/docs/reference/script#limits).
 
 To pass on another server's answer, return its response with `return fetch(url)`, or pipe `response.body` through a `TransformStream` to change it.
-[Serve a model from Python](/docs/guides/serve-a-model#put-a-script-in-front) has a script that streams what a function yields.
+[Serve an AI model from Python](/docs/guides/serve-an-ai-model#put-a-script-in-front) has a script that streams what a function yields.
 
 ## The script host
 

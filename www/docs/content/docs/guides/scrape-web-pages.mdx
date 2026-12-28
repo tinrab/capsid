@@ -1,5 +1,5 @@
 ---
-title: Build a web scraper
+title: Scrape many web pages with Python
 description: Fetch and parse web pages in parallel with Python, each in a VM of its own that can reach the internet but not your private network.
 ---
 
@@ -57,7 +57,7 @@ if __name__ == "__main__":
 - `timeout` and `retries` apply to each call, and a retry gets a new VM.
 - `max_sandboxes=4` runs up to four calls at once.
 
-## Run it
+## Run the scraper
 
 ```sh
 python3 scraper.py

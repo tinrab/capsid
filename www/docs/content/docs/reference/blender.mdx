@@ -6,9 +6,9 @@ description: Which Blender runs in a sandbox and with which options, how files a
 Capsid runs Blender without a window in two ways:
 
 - `capsid blender run` runs it once, or on many inputs at once, with the files of the current directory.
-  [Build models with Blender](/docs/guides/build-models-with-blender) and [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster) use it step by step.
+  [Build many 3D models with a Blender script](/docs/guides/build-3d-models-with-blender) and [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes) use it step by step.
 - `capsid blender start` keeps it open in a sandbox, where `capsid blender exec` runs [one piece of code after another](#a-blender-that-stays-open).
-  [Model in Blender with an agent](/docs/guides/model-in-blender-with-an-agent) uses it step by step.
+  [Let an agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent) uses it step by step.
 
 ```sh
 capsid blender run -- --version
@@ -136,7 +136,7 @@ The sandbox keeps the last 32 pictures.
 
 ## GPUs
 
-`--gpu any` gives each run a GPU of a [worker that has one](/docs/guides/use-gpus), and runs it under gVisor.
+`--gpu any` gives each run a GPU of a [worker that has one](/docs/guides/give-a-sandbox-a-gpu), and runs it under gVisor.
 Cycles still renders on the CPU until you select a device.
 
 - For a `.blend` file, end the command with `-- --cycles-device OPTIX`, or `CUDA`.

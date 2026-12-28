@@ -163,7 +163,7 @@ Set a replica's clock an hour ahead, and back when the fault ends:
 capsid fault clock workload/kv/FOLLOWER --by 1h --for 20s
 ```
 
-Make another worker sequence the ledger, which means number its entries:
+Move the ledger's **sequencer**, the worker that numbers its entries, to another worker:
 
 ```sh
 capsid fault ledger-move kv

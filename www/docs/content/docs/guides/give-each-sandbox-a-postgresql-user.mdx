@@ -1,5 +1,5 @@
 ---
-title: Connect to a database
+title: Give each sandbox its own PostgreSQL user
 description: Let Capsid create a separate PostgreSQL user for each sandbox, and remove it when the sandbox stops.
 ---
 
@@ -80,7 +80,7 @@ The passwords of new users never travel over it in readable form.
 
 In a project other than `default`, the project's [profile](/docs/concepts/profiles) also has to allow the address in the secret, with `--destination HOST:PORT`.
 
-## Use it
+## Start a sandbox with its own user
 
 `--credential` asks for a user, here under the name `db`:
 
@@ -150,6 +150,6 @@ capsid network rm bookings
 
 ## Next
 
-- [Run a database](/docs/guides/run-a-database): keep the data on a volume, with backups
+- [Run PostgreSQL with backups](/docs/guides/run-postgresql): keep the data on a volume, with backups
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a password that you manage yourself
 - [Commands for issuers](/docs/reference/cli/network-and-secrets#capsid-issuer)

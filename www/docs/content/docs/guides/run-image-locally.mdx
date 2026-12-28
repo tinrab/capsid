@@ -1,5 +1,5 @@
 ---
-title: Run an image on this machine
+title: Run an image on your own machine without root
 description: Run an image in a Firecracker VM on your own machine with capsid run --local, without root or a daemon to manage, or as a plain process.
 ---
 
@@ -11,6 +11,8 @@ A CI runner, or an agent on your machine, can use it to run code it doesn't trus
 You need an x86-64 Linux machine with KVM that is set up for VMs without root.
 Follow [Run Capsid without root](/docs/guides/run-capsid-without-root) up to and including "Unpack the release", and stop before you start the daemon.
 That installs `pasta` for the network, lets your user open `/dev/kvm` and make user namespaces, and puts the release into `~/capsid`.
+
+For [an image you built](#run-an-image-you-built), you also need Docker with buildx.
 
 Check the setup:
 
@@ -87,7 +89,7 @@ Capsid refuses what the host runtime can't do: egress policies, private networks
 ## Use the host runtime with a daemon
 
 On a [host with a daemon](/docs/installation), you can allow the host runtime for some projects.
-The daemon has to offer it, and the project's profile has to list it.
+The daemon has to offer it, and the project's [profile](/docs/concepts/profiles) has to list it.
 `capsid install` replaces the daemon's flags, so [pass the ones it has](/docs/guides/change-the-daemons-flags) too:
 
 ```sh
@@ -110,7 +112,8 @@ This removes the images and everything else that local runs kept:
 rm -rf ~/.local/state/capsid
 ```
 
-On the host with the daemon, remove the sandbox, the project, and the profile, and run `capsid install` without the flag:
+On the host with the daemon, remove the sandbox, the project, and the profile.
+Then run `capsid install` with the daemon's other flags, if it had any, and without `--allow-host-runtime`:
 
 ```sh
 sudo capsid --project tools stop local-files

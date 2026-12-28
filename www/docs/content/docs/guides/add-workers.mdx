@@ -80,7 +80,7 @@ ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    
 ```
 
 You can change a worker's labels at any time.
-This sets one and removes another:
+This sets one and removes another on the worker `NODE`, an ID from the list:
 
 ```sh
 sudo capsid cluster label NODE disk=ssd zone-
@@ -89,12 +89,14 @@ sudo capsid cluster label NODE disk=ssd zone-
 ## Run something there
 
 Capsid picks a host for everything you start.
-To choose it yourself, name the worker by its ID, here `NODE`:
+To choose it yourself, name the worker by its ID:
 
 ```sh
 sudo capsid run -d --name far-box --node NODE docker.io/library/alpine:3.22 -- sleep infinity
-sudo capsid exec far-box -- uname -n
+sudo capsid inspect far-box | grep '^worker:'
 ```
+
+The last command prints the ID of the worker.
 
 You don't pull images on the workers; they get them from the controller.
 
@@ -113,7 +115,7 @@ sudo capsid deploy spread.toml
 sudo capsid --json ps
 ```
 
-In the output, the two replicas have a different `node`.
+In the output, the two replicas have a different `worker`.
 
 To run a service only on some hosts, require their label in the manifest:
 
@@ -150,8 +152,10 @@ Then, on the first one, remove it from the list of workers:
 sudo capsid cluster forget NODE --yes
 ```
 
+The enrollment file no longer works, so remove it with `sudo rm /root/worker-1.json` on both hosts.
+
 ## Next
 
 - [Run three controllers](/docs/guides/run-three-controllers), so that the cluster survives the loss of one.
-- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host)
+- [Drain or replace a host](/docs/guides/drain-or-replace-a-host)
 - [Clusters](/docs/concepts/clusters) explains labels, taints, and how Capsid spreads work.

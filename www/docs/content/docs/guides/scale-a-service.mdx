@@ -91,11 +91,15 @@ If `progress` isn't `balanced`, it says what Capsid waits for, such as `observin
 
 A client that keeps an idle connection open counts as load on a published port.
 For HTTP, a [route](/docs/concepts/routes) counts the requests that are in progress or waiting, so idle connections don't matter.
-The service lists its port in `exposed_ports`, at the top of the file, and `[autoscale.source]` becomes:
+Add the service's port above the first `[table]` of the file:
 
 ```toml
 exposed_ports = [80]
+```
 
+Then replace the `[autoscale.source]` table:
+
+```toml
 [autoscale.source]
 kind = "http"
 concurrency_per_replica = 4
@@ -106,7 +110,7 @@ An open WebSocket counts as a request.
 
 Services that use their CPU rather than many connections can scale by `cpu_percent`; the [manifest reference](/docs/reference/manifest#autoscaling) has its rules.
 
-## Pause it
+## Pause autoscaling
 
 `capsid scale` and `capsid workload rollback` pause autoscaling, so that it doesn't undo what you did.
 To pause it without a change, and to let it work again:
@@ -152,7 +156,7 @@ curl -s http://127.0.0.1:8081 | grep title
 - A UDP packet doesn't start a replica.
 - In a cluster, a connection also waits while the controllers elect a leader.
 
-To keep the memory of a program instead of starting it again each time, let the service [sleep](/docs/guides/let-idle-sandboxes-sleep#services).
+To keep the memory of a program instead of starting it again each time, let the service [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep).
 
 ## When clients connect through a proxy
 

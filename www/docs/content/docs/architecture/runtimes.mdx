@@ -106,7 +106,7 @@ For a sandbox with a GPU, the launcher adds the GPU's device files and the drive
 `nvproxy` knows the calls of each driver version and passes on those that compute needs.
 
 The driver itself runs in the host's kernel, so a sandbox can reach bugs in it.
-A worker therefore checks the driver's version before it [offers a GPU](/docs/guides/use-gpus#choose-a-runtime) to this runtime.
+A worker therefore checks the driver's version before it [offers a GPU](/docs/guides/give-a-sandbox-a-gpu#choose-a-runtime) to this runtime.
 
 The worker picks the GPUs and writes them to its journal before the sandbox starts.
 No two sandboxes get the same GPU, even if the daemon restarts in between.

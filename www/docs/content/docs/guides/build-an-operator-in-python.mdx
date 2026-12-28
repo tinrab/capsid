@@ -1,5 +1,5 @@
 ---
-title: Run an operator in a sandbox
+title: Build an operator in Python
 description: Reconcile the objects of a kind with a Python service in an image of your own, with a standby replica that takes over.
 ---
 
@@ -46,20 +46,7 @@ The SDK writes the status and the finalizers after the function returns.
 If it raises an exception, nothing is written, and it runs again after 1 second, then 2, doubling up to 5 minutes.
 To have it run again for the same object later, return a number of seconds.
 
-For Node, [`@capsidjs/sdk/guest`](/docs/reference/typescript-in-a-sandbox#operators) has the same loop:
-
-```ts title="main.ts"
-import { guest } from '@capsidjs/sdk/guest';
-
-await guest().operator('parcel', (parcel, ctx) => {
-  if (parcel.removing_since !== null) {
-    ctx.release('parcel');
-    return;
-  }
-  ctx.finalize('parcel');
-  ctx.status({ observed_generation: parcel.generation });
-});
-```
+For Node, [`@capsidjs/sdk/guest`](/docs/reference/typescript-in-a-sandbox#operators) has the same loop.
 
 ## Build the image
 
@@ -103,7 +90,7 @@ It then gets every object again.
 
 Until the next step, the replicas print that asking for the objects failed, because the kind doesn't exist yet.
 
-## Name it in the kind
+## Declare the kind
 
 ```toml title="parcel.toml"
 name = "parcel"
@@ -143,9 +130,9 @@ If it stays empty, read what the operator printed:
 capsid --project depot logs service/parcel-operator
 ```
 
-A tenant can create objects with a token that allows nothing else, as in [Build an operator](/docs/guides/build-an-operator#give-a-tenant-the-kind).
+A tenant can create objects with a token that allows nothing else, as in [Build an operator with a script](/docs/guides/build-an-operator#give-a-tenant-the-kind).
 
-## Give it more rights
+## Let the operator deploy jobs
 
 The operator needs no grant to write the status and the finalizers of its kind's objects, and it can't do anything else.
 To let it deploy jobs, grant its workload a role with only that:

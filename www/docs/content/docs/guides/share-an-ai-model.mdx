@@ -1,5 +1,5 @@
 ---
-title: Share a model between sandboxes
+title: Share an AI model between sandboxes
 description: Download a model from Hugging Face into a Capsid dataset with a token that stays secret, and read it from any number of sandboxes.
 ---
 
@@ -44,13 +44,13 @@ printf '%s' "$HF_TOKEN" | capsid secret put hf-token
 Then add `--secret-env HF_TOKEN=hf-token` to the `capsid run` above.
 `hf` reads the variable, and the token stays out of the dataset.
 
-## Read it
+## Read the model in other sandboxes
 
 ```sh
 capsid run --rm --dataset smollm=/model docker.io/library/python:3.13-slim -- ls -l /model
 ```
 
-The first sandbox on each worker waits until the files are copied there.
+The first sandbox on each [worker](/docs/concepts/clusters#roles) waits until the files are copied there.
 The next ones start right away, and all of them share that copy.
 
 In a [manifest](/docs/reference/manifest):
@@ -74,7 +74,7 @@ It sends only what is missing.
 
 ## Let the projects below read it
 
-If the dataset is in a project above your customers' projects, share it:
+If the dataset is in a [project above](/docs/concepts/projects) your customers' projects, share it:
 
 ```sh
 capsid dataset share smollm --with subtree
@@ -93,5 +93,5 @@ If you stored a token, remove it with `capsid secret rm hf-token`.
 
 ## Next
 
-- [Serve a model from Python](/docs/guides/serve-a-model): answer requests with it.
+- [Serve an AI model from Python](/docs/guides/serve-an-ai-model): answer requests with it.
 - [Datasets](/docs/concepts/datasets): versions, where the files are, and what they cost.

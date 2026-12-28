@@ -6,7 +6,7 @@ description: Build an agent that reads websites with many headless browsers at o
 In this guide, you build an agent that takes a list of websites, loads their pages in Chromium, and returns a report.
 Each page gets a VM with a browser, which is removed when the page has been read.
 
-If your pages don't need a browser, [the web scraper](/docs/guides/build-a-web-scraper) is simpler.
+If your pages don't need a browser, [the web scraper](/docs/guides/scrape-web-pages) is simpler.
 If they need clicks, a sign-in, or a person who watches, [run one browser that stays](/docs/guides/run-a-browser-for-an-agent).
 
 ## Before you start
@@ -97,7 +97,7 @@ It could still send data out as part of a URL, so don't give the agent secrets.
 
 With `return_exceptions=True`, a page that fails three times doesn't stop the others.
 
-## Deploy and try it
+## Deploy the app and visit one page
 
 ```sh
 python3 swarm.py

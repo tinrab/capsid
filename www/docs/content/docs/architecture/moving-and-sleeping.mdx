@@ -168,7 +168,7 @@ Only the sandbox itself can start from a save, and `capsid checkpoint ls` leaves
 
 A save gives way to a stop, a checkpoint, a move, or a deploy of the sandbox.
 If a save fails, the leader tries again later.
-On a filesystem that can't share blocks between files, a save is refused if it would copy more than 1 GiB of disks; [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host) says how to avoid that.
+On a filesystem that can't share blocks between files, a save is refused if it would copy more than 1 GiB of disks; [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host) says how to avoid that.
 
 ### What happens when the sandbox ends
 

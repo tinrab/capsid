@@ -116,7 +116,7 @@ capsid stop catalog && capsid rm catalog
 ```
 
 Each connection to `catalog:8080` now goes to a replica that's ready.
-If the replicas [sleep](/docs/guides/let-idle-sandboxes-sleep#services) or the service [has none while idle](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it), a call starts one and waits up to a minute for it.
+If the replicas [sleep](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep) or the service [has none while idle](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it), a call starts one and waits up to a minute for it.
 
 ## When a call doesn't work
 

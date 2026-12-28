@@ -6,6 +6,8 @@ description: Describe your hosts in cluster.toml, and let capsid cluster up inst
 In this guide, you set up a controller and a worker from one file, then add hosts, put the API behind a name, and upgrade the cluster.
 `capsid cluster up` checks what each host has, and does only what's missing.
 
+A **controller** decides what runs where, and a **worker** runs the sandboxes, as [Clusters](/docs/concepts/clusters) explains.
+
 ## Before you start
 
 - You need hosts that meet the [requirements](/docs/installation#requirements).
@@ -66,7 +68,7 @@ w1    worker      copy the release, install, join the cluster
 This signs in to every host and changes nothing.
 If a host can't run Capsid or belongs to another cluster, the command names it with the reason.
 
-## Bring it up
+## Install and start the cluster
 
 ```sh
 capsid cluster up cluster.toml --release capsid-VERSION-x86_64-linux.tar.zst
@@ -96,7 +98,7 @@ Without it, nobody can read the cluster's secrets and encrypted volumes after yo
 
 </Callout>
 
-## Change it
+## Change or add hosts
 
 Edit the file and run `cluster up` again.
 A host whose entry changed gets another service and a restart, during which its sandboxes keep running.
@@ -150,7 +152,7 @@ Point `capsid.example.com` at the edge's public address.
 `agree_terms = true` accepts the terms of Let's Encrypt, which is the CA unless you name another `directory`.
 Your context then uses `https://capsid.example.com`, which works once the DNS record and the certificate are there.
 
-## Upgrade it
+## Upgrade the cluster
 
 Get the next release, and use its own `capsid`:
 
@@ -195,7 +197,7 @@ If something can't move, or not in time, the command stops and leaves the host i
 Then delete its entry from the file.
 If it was one of three controllers, add its replacement in the same edit, because the file can't have two.
 
-## When it stops halfway
+## When `cluster up` stops halfway
 
 Fix what the message says, and run the same command again.
 It continues from what each host has.
@@ -216,8 +218,15 @@ To stop every sandbox and remove Capsid with all its state and secrets from ever
 capsid cluster down cluster.toml --purge --yes
 ```
 
+Your machine still has the context, so remove it too:
+
+```sh
+capsid context use local
+capsid context rm prod
+```
+
 ## Next
 
 - [Back up the controllers](/docs/guides/back-up-the-controllers)
-- [Watch a cluster](/docs/guides/watch-a-cluster)
+- [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster)
 - [Clusters](/docs/concepts/clusters) explains controllers, workers, labels, and taints.

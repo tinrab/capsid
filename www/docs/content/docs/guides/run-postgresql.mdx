@@ -1,5 +1,5 @@
 ---
-title: Run a database
+title: Run PostgreSQL with backups
 description: Run PostgreSQL as a service with its data on a volume, back it up every hour, and restore a table that was dropped.
 ---
 
@@ -83,7 +83,7 @@ capsid exec INSTANCE -- psql -U postgres -c "INSERT INTO notes VALUES ('first')"
 
 To let other sandboxes connect, put them on a [private network](/docs/guides/connect-services) with the database.
 
-## Back it up
+## Back up the volume
 
 Take a backup, and give it a name:
 
@@ -113,7 +113,7 @@ The schedule removes only the backups it took, so `before-drop` stays until you 
 PostgreSQL keeps running during a backup.
 The backup holds what the disk would hold after a power cut, and PostgreSQL recovers from that when it starts.
 
-## Restore it
+## Restore the table from a backup
 
 Drop the table:
 
@@ -171,7 +171,8 @@ You set up the replication in the database yourself.
 
 <Callout type="warn">
 
-These commands delete the database and all its backups.
+These commands remove the database with its data.
+Once you also remove the backups, nothing can bring the data back.
 
 </Callout>
 

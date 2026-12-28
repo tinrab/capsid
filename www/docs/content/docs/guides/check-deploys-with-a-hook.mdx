@@ -48,9 +48,9 @@ The request has these fields:
 | `request_id` | The request's ID                                                               |
 | `spec`       | What should start, with the fields of its [manifest](/docs/reference/manifest) |
 
-## Turn it on
+## Turn on the hook
 
-Deploy the script, which also starts the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), and make it a hook:
+Deploy the script, which also starts the project's [script host](/docs/guides/answer-http-requests-with-javascript#the-script-host), and make it a hook:
 
 ```sh
 capsid --project factory script deploy image-policy
@@ -66,7 +66,7 @@ capsid --project factory hook put image-policy --script image-policy \
 - `object` isn't in the list, because the `spec` of an [object](/docs/reference/kinds) has the fields of its kind and no image.
   Without `--on`, the hook would see objects too, and refuse them all.
 
-## Try it
+## See the hook refuse an image
 
 ```sh
 capsid --project factory/line run --rm docker.io/library/alpine:3.22 -- true
@@ -94,7 +94,7 @@ If the rule has to hold against them, give them a role without `image.write`, an
 
 Images that you build in the project, such as those of Python functions with packages, have other names, so this script refuses them too.
 
-## Change a request
+## Change what starts with a second hook
 
 With `--mode mutate`, a hook can also change what starts.
 It returns the whole `spec`:
@@ -123,7 +123,7 @@ capsid --project factory hook put log-server --script log-server \
 Hooks that change something run first, and then the ones that only check.
 In each group, the project's own hooks run before those of the projects above, so the hook at the top has the last word.
 
-## Decide what happens when it fails
+## Decide what happens when a hook fails
 
 A hook has 2 seconds to answer.
 If it fails or takes longer, Capsid refuses the request.

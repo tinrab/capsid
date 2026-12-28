@@ -66,7 +66,7 @@ Capsid VERSION runs as capsid.service
 
 The enrollment file works once, in the 15 minutes after you wrote it, so write another one for the next host.
 
-## Check it
+## Check that all three vote
 
 When both have joined, all three are voters:
 
@@ -98,7 +98,7 @@ capsid cluster nodes
 
 The file has the addresses of all controllers that have joined.
 
-## Try it
+## Stop the leader to test it
 
 Stop the daemon on the leader:
 
@@ -128,14 +128,16 @@ If `capsid image push`, `capsid image export`, or `capsid commit` says that the 
 If you lose one of three controllers, replace it on the same day.
 Two still work, but if one of those stops too, the cluster has no leader.
 
-On another controller, remove it by its number:
+Find the leader with `sudo capsid cluster controllers`, and run the commands of this section there.
+Remove the lost controller by its number:
 
 ```sh
 sudo capsid cluster controller-remove 3
 ```
 
 If its host still has its disk, it can join again as another controller, and what runs there keeps running.
-Write an enrollment file and copy it as [above](#add-a-controller), and on that host use `--replace`:
+On the leader, write `/root/controller-3.json` and copy it to the host, as [above](#add-a-controller).
+On that host, use `--replace`:
 
 ```sh
 sudo capsid install --join /root/controller-3.json --replace \
@@ -162,17 +164,40 @@ If two of three are gone, see [Recover a cluster](/docs/guides/recover-a-cluster
 
 ## Clean up
 
-Remove the enrollment files and the copy of the credentials:
+Remove the enrollment files and the credentials file from each host that has them:
 
 ```sh
-sudo rm /root/controller-2.json /root/controller-3.json trio.json
+sudo rm -f /root/controller-2.json /root/controller-3.json trio.json
 ```
 
-To go back to one controller, drain and remove controller 3 as above without adding another, and then do the same with controller 2.
+On your machine, remove the context and your copy of `trio.json`:
+
+```sh
+capsid context use local
+capsid context rm trio
+rm trio.json
+```
+
+On the leader, revoke the token:
+
+```sh
+sudo capsid token revoke trio-admin
+```
+
+To go back to one controller, take out the two that don't lead, one after the other.
+On the leader, drain the worker on the first one, `NODE`, and remove the controller by its number, here 3:
+
+```sh
+sudo capsid cluster drain NODE
+sudo capsid cluster controller-remove 3
+```
+
+On its host, run `sudo capsid uninstall --purge --yes`.
+Then run `sudo capsid cluster forget NODE --yes` on the leader, and do the same for the other one.
 
 ## Next
 
 - [Back up the controllers](/docs/guides/back-up-the-controllers), because three copies don't help against a mistake.
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https), and [share an address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
+- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https), and [share an IP address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
   A service that isn't HTTP can use [a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy).
 - [Replication](/docs/architecture/replication) explains how the controllers agree.

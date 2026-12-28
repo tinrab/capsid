@@ -1,5 +1,5 @@
 ---
-title: Build a platform
+title: Build a platform that sells sandboxes
 description: Give each of your customers a project with a plan, a token, and addresses of their own, and read their usage to bill them.
 ---
 
@@ -92,7 +92,7 @@ capsid project set birch --profile growth --label plan=growth
 
 A project without `--profile` gets the profile `default`, so always name one, or make `default` your smallest plan.
 
-## Give them access
+## Create tokens for the customer
 
 ```sh
 capsid --project birch token create birch-app --role member --ttl 30d --credentials birch-app.json
@@ -119,7 +119,7 @@ capsid --project birch token create birch-ci --role developer --ttl 30d --creden
 They become `admin` of each project they create.
 Those projects have the limits of `birch` and [count against them](/docs/reference/roles#projects-you-create).
 
-## Give them addresses
+## Give the customer addresses
 
 A profile with a domain lets customers put their services on the internet:
 
@@ -173,7 +173,7 @@ At 500, nothing new starts.
 With `:stop`, Capsid also suspends the project until the next month, or until you raise the budget.
 `--budget` replaces all budgets of the profile, so repeat the ones you want to keep.
 
-## Bill them
+## Export usage for the bill
 
 Capsid adds up usage by the hour, and your backend reads the hours that are over:
 
@@ -238,6 +238,7 @@ capsid token revoke billing-backend
 capsid role rm log-reader
 capsid profile rm starter
 capsid profile rm growth
+rm backend.json birch-app.json birch-support.json birch-ci.json
 ```
 
 The prices stay.
@@ -245,6 +246,6 @@ Set one to 0 to stop charging for it, as in `capsid price set vcpu_seconds=0`.
 
 ## Next
 
-- [Let customers resell](/docs/guides/let-customers-resell) gives a customer customers of its own.
+- [Let your customers resell sandboxes](/docs/guides/let-customers-resell) gives a customer customers of its own.
 - [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) adds rules that a plan can't express.
-- [Watch a cluster](/docs/guides/watch-a-cluster) reads metrics by project.
+- [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster) reads metrics by project.

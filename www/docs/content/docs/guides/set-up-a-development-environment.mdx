@@ -12,7 +12,7 @@ You also add packages, and a build step that runs once instead of in every run.
   The host itself works too.
 - `git`, and a repository.
   The steps use a small Node.js project that you make first, but they work for any language.
-- 2 vCPUs, 3 GiB of memory, and 20 GiB of disk free on the host.
+- A host with KVM, and 2 vCPUs, 5 GiB of memory, and 20 GiB of disk free on it.
 
 ## Make a small project
 
@@ -88,7 +88,7 @@ The next run uploads only the files that changed.
 The snapshot leaves out `.git` and what `.gitignore` names.
 To leave out more, list patterns in [`[sync] exclude`](/docs/reference/dev-file#sync).
 
-## Know where it runs
+## Find your runs and snapshots
 
 The first `capsid dev` command makes your **instance**: a project of your own below the current one.
 It's named `dev-` and your name, such as `dev-ana`, or `dev-root` in a root shell on the host.
@@ -159,6 +159,6 @@ capsid dev down --purge --yes
 ## Next
 
 - [Work in a development box](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database
-- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): one command for each of many files
+- [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes): one command for each of many files
 - [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have)
 - [`capsid.toml`](/docs/reference/dev-file): every field and limit

@@ -10,7 +10,8 @@ The edge uses replicas in its own region, and those in the other region when its
 
 You need:
 
-- one cluster with a worker in each region, set up with an edge that takes shared addresses, as in [Share an address between edges](/docs/guides/share-an-address-between-edges);
+- one cluster with a worker in each region, each with an edge that takes shared addresses, as in [Start the edges](/docs/guides/share-an-address-between-edges#start-the-edges).
+  No other shared address may select these edges with the same IP address;
 - a VPN such as WireGuard between all hosts.
   Workers and controllers reach each other only at [private addresses](/docs/guides/add-workers);
 - a prefix of your own, at least an IPv4 `/24` or an IPv6 `/48`, and a provider in each region that takes it by BGP;
@@ -117,7 +118,7 @@ It waits up to 3 seconds for a connection to a worker in another region, and up 
 ## What a client sees
 
 - The networks between the client and your providers pick the region.
-  It's mostly the closest one, but not always, and many providers let you steer it with `communities`.
+  It's mostly the closest one, but not always, and many providers let you steer it with [`communities`](/docs/reference/edge-address#bgp), tags that you add to the announcement.
 - A client can move to the other region while it's connected, when a path changes.
   Its connection is reset, and it connects again.
   Edges in two regions share no network, so they can't pass on packets as edges at one site do.
@@ -131,6 +132,8 @@ capsid cluster address rm news-eu
 capsid cluster address rm news-us
 capsid route rm news
 capsid workload rm news
+capsid cluster label NODE region-
+capsid cluster label OTHER_NODE region-
 ```
 
 Then install the workers again with the flags that they had before.

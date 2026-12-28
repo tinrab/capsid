@@ -21,11 +21,12 @@ It doesn't help if they are all busy at the same time.
 Run your usual sandboxes for a while, and look at the worker:
 
 ```sh
-capsid top --once
+capsid --all-projects top --once
 ```
 
 Compare `MEMORY MIB`, the sizes of all sandboxes, with `MEMORY USED`.
-If they use a third of their sizes at the busiest time, an overcommit of 2 leaves some room for a day with more work.
+The **overcommit** is how many times the sizes of all sandboxes may add up to the host's memory.
+If your sandboxes use a third of their sizes at the busiest time, an overcommit of 2 leaves some room for a day with more work.
 
 Forks of one checkpoint share memory, and `MEMORY USED` divides what they share among them, so the sum is what they take together.
 
@@ -55,7 +56,7 @@ capsid run -d --name helper --memory-mib 2048 --memory-reserve-mib 512 --sleep-a
 It has 512 MiB for sure, and gets the rest while the host has it.
 
 Reserve what the sandbox uses while it sits idle or does light work.
-If you reserve too little, it depends on what others leave.
+If you reserve too little, the sandbox stands still whenever the others leave no memory for the rest of what it needs.
 An idle Linux VM already uses about 500 MiB, most of it files that it has cached.
 
 A [browser](/docs/guides/run-a-browser-for-an-agent) reserves 1 GiB of its 2 GiB by default.
@@ -75,7 +76,7 @@ When they want more, Capsid makes room in this order:
 Until then, a sandbox that needs more memory stands still.
 [When a worker runs out of memory](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory) has the rules.
 
-## Notice that it's too much
+## Tell whether you promised too much memory
 
 ```sh
 capsid ps --all-projects
@@ -101,8 +102,18 @@ If sandboxes wait for a worker although their reserves fit, raise it with `--che
 
 If the host has swap, encrypt it, because the memory of sandboxes can end up there.
 
+## Clean up
+
+Remove the sandbox, then install again with the flags that the daemon had before:
+
+```sh
+capsid stop helper
+capsid rm helper
+sudo capsid install
+```
+
 ## Next
 
 - [Memory on a worker](/docs/architecture/workers#promising-memory-more-than-once): how grants work.
 - [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): give memory back before anybody needs it.
-- [Checkpoint and fork](/docs/guides/checkpoint-and-fork#make-copies): start more forks than fit at once.
+- [Checkpoint and fork](/docs/guides/checkpoint-and-fork#start-copies-from-the-checkpoint): start more forks than fit at once.

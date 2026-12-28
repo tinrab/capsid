@@ -7,7 +7,7 @@ In this guide, you back up what the controllers know: projects, workloads, secre
 Then you restore it, on the same host or another one.
 
 A snapshot has no volumes, images, checkpoints, datasets, or objects of buckets.
-[Backups of volumes](/docs/guides/run-a-database#back-it-up) and datasets are files on the controllers' disks, so copy the ones that you can't lose somewhere else.
+[Backups of volumes](/docs/guides/run-postgresql#back-up-the-volume) and datasets are files on the controllers' disks, so copy the ones that you can't lose somewhere else.
 
 ## Before you start
 
@@ -162,7 +162,7 @@ sudo capsid cluster forget NODE --yes
 
 The controller has another ID on this host, and its certificate names it by that.
 So contexts that were made from a credentials file no longer connect: [make them again](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
-If Prometheus scrapes the controller, change the [`server_name`](/docs/guides/watch-a-cluster) of its job.
+If Prometheus scrapes the controller, change the [`server_name`](/docs/guides/monitor-a-cluster) of its job.
 
 ### At another address
 

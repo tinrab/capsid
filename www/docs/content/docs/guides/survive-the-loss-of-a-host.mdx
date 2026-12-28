@@ -1,5 +1,5 @@
 ---
-title: Survive the loss of a host
+title: Keep a sandbox running when its host dies
 description: Have a running sandbox continue from its last save on another worker when its host dies, choose how often it's saved, and find out what it lost.
 ---
 
@@ -95,7 +95,7 @@ Each save costs three things:
 
 Connections stay open during a save.
 
-## Set it for a service
+## Save a service
 
 A service with one replica takes the same settings in its [manifest](/docs/reference/manifest):
 
@@ -146,8 +146,8 @@ If the program exits, Capsid follows its [restart policy](/docs/reference/manife
 ## When something else fits better
 
 - A service that can run several replicas doesn't need saves. Run three.
-- State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/keep-state-per-key) or a [ledger](/docs/guides/build-a-database-on-a-ledger), which answer only once a majority of workers has it.
-- A function that must finish each of its steps once fits [steps](/docs/guides/run-steps-that-survive-restarts).
+- State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/give-each-user-a-sandbox) or a [ledger](/docs/guides/build-a-database-on-a-ledger), which answer only once a majority of workers has it.
+- A function that must finish each of its steps once fits [steps](/docs/guides/write-a-python-workflow).
 - A sandbox that mostly sleeps needs only `--standby asleep`, a [copy while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
 
 [Sleep and standby](/docs/reference/sleep-and-standby) lists the sandboxes that can't have a standby, such as one pinned with `--node`.

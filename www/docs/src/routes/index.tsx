@@ -131,7 +131,7 @@ if __name__ == "__main__":
     label: 'Scripts',
     summary:
       'Deploy JavaScript handlers that run in V8 isolates, with CPU and memory limits per script. An edge route makes a script reachable from outside.',
-    guide: 'guides/run-javascript-handlers',
+    guide: 'guides/answer-http-requests-with-javascript',
     file: {
       name: 'index.js',
       lang: 'js',
@@ -153,7 +153,7 @@ if __name__ == "__main__":
     label: 'Durables',
     summary:
       'Give each key, such as a chat room or a customer, its own object with a SQLite database that persists between calls. In a cluster, writes are copied to other workers before a call returns.',
-    guide: 'guides/keep-state-per-key',
+    guide: 'guides/give-each-user-a-sandbox',
     file: {
       name: 'rooms.py',
       lang: 'python',

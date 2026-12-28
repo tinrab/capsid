@@ -57,7 +57,7 @@ They start in the order in which you submit them.
 A group holds up to 512 jobs that haven't finished, and 2,048 in all.
 When it's full, remove finished jobs with `capsid workload rm`.
 
-## Wait for them
+## Wait for the jobs
 
 ```sh
 capsid job-group wait thumbnails
@@ -99,25 +99,6 @@ The lost worker may still be running them, so a job with `retry = "on_failure"` 
 A job without retries waits until the worker is back.
 If you know that it won't return, run the job again with `capsid workload retry --allow-unknown`.
 
-## Clean up
-
-```sh
-capsid job-group rm thumbnails
-```
-
-This removes the group with its jobs, their results, and their output.
-
-Capsid refuses to remove a group that still has jobs to run.
-To stop early, cancel the group and wait for the running jobs to end:
-
-```sh
-capsid job-group cancel thumbnails
-capsid job-group wait thumbnails
-capsid job-group rm thumbnails
-```
-
-`wait` exits with status 130 here, because the group was cancelled.
-
 ## Do the same in Python
 
 If the work is a Python function, `map` replaces the group, the manifests, and the results.
@@ -142,6 +123,25 @@ if __name__ == "__main__":
 
 Each call runs in a sandbox of its own, and `map` takes any number of inputs.
 Nothing stays deployed when the program ends.
+
+## Clean up
+
+```sh
+capsid job-group rm thumbnails
+```
+
+This removes the group with its jobs, their results, and their output.
+
+Capsid refuses to remove a group that still has jobs to run.
+To stop early, cancel the group and wait for the running jobs to end:
+
+```sh
+capsid job-group cancel thumbnails
+capsid job-group wait thumbnails
+capsid job-group rm thumbnails
+```
+
+`wait` exits with status 130 here, because the group was cancelled.
 
 ## Next
 

@@ -329,9 +329,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     request::seal(&request)?;
 
     if !packages::has_kvm() {
-        output.progress(
-            "warning: the host has no KVM, so it runs only sandboxes that ask for gVisor with --runtime gvisor",
-        );
+        output.progress("warning: the host has no KVM, so it runs sandboxes only in gVisor");
     }
 
     output.progress("running capsid doctor");

@@ -3,7 +3,7 @@ title: The script host
 description: How Capsid runs many small JavaScript handlers in one VM with V8 isolates, limits each one, and replaces versions without a restart.
 ---
 
-[Scripts](/docs/guides/run-javascript-handlers) of one project share a script host, an ordinary Capsid service that runs a program built on V8, the JavaScript engine in Chrome.
+[Scripts](/docs/guides/answer-http-requests-with-javascript) of one project share a script host, an ordinary Capsid service that runs a program built on V8, the JavaScript engine in Chrome.
 Each script gets an **isolate** in it, a JavaScript environment with its own memory that can't see the others.
 Creating an isolate takes far less work than booting a VM, which matters for a handler that runs for two milliseconds.
 

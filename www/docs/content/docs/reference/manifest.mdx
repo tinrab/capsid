@@ -41,7 +41,7 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 | `failover`         | `"retain"`          | `retain`, `replace_unreachable`               | Whether an unreachable worker's replicas wait for it or get replacements                                       |
 | `ordering`         | `"ordered"`         | `ordered`, `parallel`                         | Whether replicas with `[volumes]` start one after another or all at once                                       |
 | `seed`             | none                | a name or an ID                               | A [checkpoint](/docs/guides/start-replicas-from-a-checkpoint) that new replicas start from instead of booting  |
-| `sleep_after_ms`   | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the replica stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services)             |
+| `sleep_after_ms`   | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the replica stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#let-a-service-sleep)  |
 | `standby`          | `"none"`            | `none`, `asleep`, `always`                    | When a second worker keeps a copy of the replica                                                               |
 | `standby_every_ms` | 300,000 (5 minutes) | 60,000 to 86,400,000 (1 minute to 1 day)      | How long after one save the next one starts                                                                    |
 
@@ -432,7 +432,7 @@ A value names a secret of the project, and can add a revision and what to do whe
 
 ### `[secrets.credentials.NAME]`
 
-Each table asks an [issuer](/docs/guides/connect-to-a-database) for a database user.
+Each table asks an [issuer](/docs/guides/give-each-sandbox-a-postgresql-user) for a database user.
 
 | Field         | Default  | Range                                            | Meaning                                       |
 | ------------- | -------- | ------------------------------------------------ | --------------------------------------------- |
@@ -596,13 +596,13 @@ A deploy that replaces replicas fails with `conflict` while an earlier update ru
 
 `[autoscale.source]` has a `kind` and the fields of that kind, which are all required:
 
-| Field                     | Kind          | Range                   | Meaning                                                                  |
-| ------------------------- | ------------- | ----------------------- | ------------------------------------------------------------------------ |
-| `connections_per_replica` | `connections` | 1 to 1,024              | Open connections for each replica, private calls included                |
-| `concurrency_per_replica` | `http`        | 1 to 1,024              | Requests of [routes](/docs/reference/route) in progress for each replica |
-| `capacity_per_replica`    | `queue`       | 1 to 1,000,000          | Queued items for each replica                                            |
-| `report_ttl_ms`           | `queue`       | 1 to 86,400,000 (1 day) | How long a report of the queue's length counts                           |
-| `idle_timeout_ms`         | `queue`       | 1 to 86,400,000 (1 day) | How long the queue must be empty before the replicas stop                |
+| Field                     | Kind          | Range                   | Meaning                                                                            |
+| ------------------------- | ------------- | ----------------------- | ---------------------------------------------------------------------------------- |
+| `connections_per_replica` | `connections` | 1 to 1,024              | Open connections for each replica, private calls included                          |
+| `concurrency_per_replica` | `http`        | 1 to 1,024              | Requests of [routes](/docs/reference/route) in progress for each replica           |
+| `capacity_per_replica`    | `queue`       | 1 to 1,000,000          | Queued items for each replica                                                      |
+| `report_ttl_ms`           | `queue`       | 1 to 86,400,000 (1 day) | How long a report of the queue's length counts                                     |
+| `idle_timeout_ms`         | `queue`       | 1 to 86,400,000 (1 day) | How long the reporter has to confirm that a worker is idle, before Capsid keeps it |
 
 **Rules**
 
