@@ -10,12 +10,18 @@ use capsid_model::{Instance, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::instance::command::{self, Command, MAX_TIMEOUT, Reading};
+use crate::instance::command::{self, Command, Reading};
 
 const CLIENT: &str = "/opt/browser/client.mjs";
 
 // The driver's answers have at most half of this.
 const KEPT_BYTES: usize = bytes_usize(512 * KIB);
+
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_mins(1);
+
+pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(5);
+
+const MAX_TIMEOUT: Duration = Duration::from_mins(10);
 
 const FILL_TIMEOUT: Duration = Duration::from_secs(20);
 

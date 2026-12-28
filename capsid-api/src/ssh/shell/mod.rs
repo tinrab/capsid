@@ -357,13 +357,10 @@ fn inputs(message: Option<ChannelMsg>, tty: bool) -> Option<Vec<Input>> {
 async fn input(channel: &mut Channel<Msg>, to_guest: &mut WriteHalf<GuestChannel>, tty: bool) {
     loop {
         let Some(inputs) = inputs(channel.wait().await, tty) else {
-            let _ = net::write_frame(
-                to_guest,
-                &Input::Signal {
-                    signal: Signal::HUP,
-                },
-            )
-            .await;
+            let hangup = Input::Signal {
+                signal: Signal::HUP,
+            };
+            let _ = net::write_frame(to_guest, &hangup).await;
             return;
         };
         for input in inputs {

@@ -17,6 +17,7 @@ Requires KVM and a network, to pull 646 MB from Docker Hub.
 import json
 import os
 import shutil
+from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
@@ -59,8 +60,7 @@ def check_open_blender(session, report):
     )
     assert looked["result"] == [4, True], looked
     assert looked["scene"]["triangles"] == 12, looked
-    with open("cart.png", "rb") as picture:
-        assert picture.read(len(PNG)) == PNG
+    assert Path("cart.png").read_bytes().startswith(PNG)
     report.check("the scene and variables stay between calls, and a picture comes back")
 
     endless = "bpy.ops.mesh.primitive_cone_add()\nwhile True: pass"

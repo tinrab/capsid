@@ -19,18 +19,14 @@ use tokio::{fs, net::TcpListener};
 
 use crate::{
     cli::parse,
-    instance::{command::DEFAULT_TIMEOUT, forward, screen},
+    instance::{forward, screen},
     output::{self, Output},
     piped,
 };
 
-pub(crate) use crate::browser::driver::Answer;
-
 // Where Chromium listens for the DevTools protocol, in the sandbox and by
 // default here too.
 const DEVTOOLS_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(9221);
-
-pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(5);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -152,7 +148,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             message,
             timeout,
         } => {
-            let timeout = timeout.unwrap_or(ASK_TIMEOUT);
+            let timeout = timeout.unwrap_or(driver::ASK_TIMEOUT);
             let browser = forward::wake(client, &target).await?;
             let done = driver::ask(client, &browser, message, timeout).await?;
             output.line(
@@ -184,7 +180,7 @@ async fn connect(client: &Client, target: &Selector, port: u16, output: Output) 
 // got.
 async fn evaluate(client: &Client, args: RunArgs) -> Result<ExitCode> {
     let code = piped::code(args.code)?;
-    let timeout = args.timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let timeout = args.timeout.unwrap_or(driver::DEFAULT_TIMEOUT);
     let browser = forward::wake(client, &args.target).await?;
     let answer = driver::run(client, &browser, code, timeout).await?;
     if let Some(path) = args.screenshot {

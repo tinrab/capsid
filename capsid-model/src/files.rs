@@ -199,6 +199,7 @@ pub enum FsReply {
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Direction {
         Download = "download",
         Upload = "upload",
@@ -208,6 +209,7 @@ named_enum! {
 // Asks for a URL that carries one file of a sandbox in one direction, for
 // programs that hold no credential, such as curl in an agent's shell.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateFileLink {
     pub direction: Direction,
@@ -228,6 +230,7 @@ impl Validate for CreateFileLink {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FileLink {
     pub url: String,
@@ -237,6 +240,7 @@ pub struct FileLink {
 
 // What a link's upload wrote.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Uploaded {
     pub bytes: u64,

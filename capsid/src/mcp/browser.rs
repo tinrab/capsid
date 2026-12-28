@@ -17,11 +17,11 @@ use serde::Serialize;
 
 use crate::{
     browser::{
-        ASK_TIMEOUT, Answer, driver,
+        driver::{self, Answer},
         start::{self, StartArgs},
     },
     instance::{
-        command::{self, DEFAULT_TIMEOUT, Reading},
+        command::{self, Reading},
         create,
     },
     mcp::{Call, QUIET, Tools, handle::Handle, input, request_id, screen, text},
@@ -187,7 +187,7 @@ impl Call {
         let request = request_id(input.request_id.as_deref())?;
         let timeout = input
             .timeout_ms
-            .map_or(DEFAULT_TIMEOUT, Duration::from_millis);
+            .map_or(driver::DEFAULT_TIMEOUT, Duration::from_millis);
         let browser = self.wake(&input.sandbox).await?;
         driver::start(&self.client, &browser, request, input.code, timeout).await?;
         let handle = Handle::Code {
@@ -221,7 +221,9 @@ impl Call {
     async fn ask(self, input: input::Question) -> Result<Vec<ContentBlock>> {
         let deadline = self.starts_until(input.wait_ms)?;
         let request = request_id(input.request_id.as_deref())?;
-        let timeout = input.timeout_ms.map_or(ASK_TIMEOUT, Duration::from_millis);
+        let timeout = input
+            .timeout_ms
+            .map_or(driver::ASK_TIMEOUT, Duration::from_millis);
         let question = driver::question_command(input.message, timeout)?;
         let browser = self.wake(&input.sandbox).await?;
         command::start(&self.client, &browser, request, question).await?;
