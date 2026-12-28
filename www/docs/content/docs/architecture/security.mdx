@@ -85,6 +85,10 @@ Its holder sees everything on the screen, but not what someone copies there, suc
 A link to DevTools is worth more than one to control: it reads the cookies of every site that the browser is signed in to.
 Only pages of the origins in `--embed` can show a screen in a frame, so another site can't put it under a page of its own and catch your clicks.
 
+A [link to a file](/docs/reference/files#links) gives whoever has its URL one file in one direction, for 10 minutes.
+What it says is sealed with the cluster's root key, so nobody can change the path or read who made it.
+The controller checks the maker's rights again at each use, and sends the file as a download, so a page that a sandbox wrote never opens on the API's host.
+
 A [recording](/docs/reference/browser#recordings) of a browser helps you find out what an agent did, but it proves nothing.
 Code in the browser can't change the files, but it can end the program that is the screen and start another in its place.
 

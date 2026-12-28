@@ -38,6 +38,8 @@ HOST = f"api.{PROJECT_DOMAIN}"
 
 ECHO_PORT = 7100
 
+MODEL_BYTES = 40 * 1024 * 1024
+
 CLIENT_ID = "capsid-suite"
 
 CLIENT_SECRET = "suite-secret"
@@ -235,7 +237,7 @@ def browser_sign_in(report, current, edge, trusted):
         "the access token acts as the person",
         status == 200 and PERSON in body,
     )
-    over_mcp(report, current, browser, issuer, tokens["access_token"])
+    over_mcp(report, current, browser, trusted, issuer, tokens["access_token"])
 
     status, renewed = token(
         grant_type="refresh_token",
@@ -344,7 +346,7 @@ def browser_sign_in(report, current, edge, trusted):
     )
 
 
-def over_mcp(report, current, browser, issuer, access):
+def over_mcp(report, current, browser, trusted, issuer, access):
     """An MCP client over streamable HTTP uses a sandbox with the person's
     access token, in the project its URL names."""
     endpoint = f"{issuer}/v1/mcp/ops"
@@ -418,7 +420,7 @@ def over_mcp(report, current, browser, issuer, access):
         command=["-c", "exec sleep 3600"],
         user="0:0",
         memory_mib=128,
-        writable_mib=64,
+        writable_mib=128,
     )
     slow = ["/bin/sh", "-c", "sleep 3; echo over mcp"]
     running, _ = call("sandbox_exec", sandbox="mcp-box", command=slow, wait_ms=0)
@@ -427,7 +429,6 @@ def over_mcp(report, current, browser, issuer, access):
         "fs_write", sandbox="mcp-box", path="/tmp/mcp.txt", content="written over MCP\n"
     )
     read = answer("fs_read", sandbox="mcp-box", path="/tmp/mcp.txt")
-    answer("sandbox_remove", sandbox="mcp-box")
     report["mcp_sandbox"] = started
     report.check(
         "tools over HTTP run a sandbox, wait for a command, write and read a file, and remove",
@@ -436,6 +437,43 @@ def over_mcp(report, current, browser, issuer, access):
         and ran["stdout"] == "over mcp\n"
         and read["content"] == "written over MCP\n",
     )
+
+    model = {"sandbox": "mcp-box", "path": "/tmp/it's a model.bin"}
+    sent = report.root / "sent model.bin"
+    sent.write_bytes(os.urandom(MODEL_BYTES))
+
+    def shell(command):
+        subprocess.run(
+            command,
+            shell=True,
+            check=True,
+            cwd=report.root,
+            env={**os.environ, "CURL_CA_BUNDLE": str(trusted)},
+            timeout=120,
+        )
+
+    upload = answer("fs_upload", **model, local=sent.name)
+    shell(upload["command"])
+    download = answer("fs_download", **model)
+    shell(download["command"])
+    report.check(
+        "a file larger than any request body goes in and comes back with curl",
+        (report.root / "it's a model.bin").read_bytes() == sent.read_bytes(),
+    )
+
+    def used(link, method):
+        return browser.request(link["url"], method)[0]
+
+    crossed = [used(download, "PUT"), used(upload, "GET")]
+    role = ("member", "--from", f"person/corp/{PERSON}")
+    current.command("--project", "ops", "access", "revoke", *role)
+    revoked = used(download, "GET")
+    current.command("--project", "ops", "access", "grant", "member", "--to", role[-1])
+    report.check(
+        "a link works in one direction, and only while its maker holds the role",
+        crossed == [403, 403] and revoked == 403,
+    )
+    answer("sandbox_remove", sandbox="mcp-box")
 
     current.command("project", "create", "other", "--profile", "operators")
     value, failed = call("sandbox_list", url=f"{issuer}/v1/mcp/other")

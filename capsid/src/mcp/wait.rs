@@ -17,8 +17,11 @@ use serde_json::json;
 use tokio::time::Instant;
 
 use crate::{
-    browser::Answer,
-    instance::{self, command},
+    browser::driver::Answer,
+    instance::{
+        self,
+        command::{self, Reading},
+    },
     mcp::{Call, Tools, handle::Handle, input, text},
     wait::{self, Progress},
 };
@@ -75,7 +78,7 @@ fn running<T: Serialize>(handle: Handle, so_far: T) -> Result<Vec<ContentBlock>>
 impl Tools {
     #[tool(
         title = "Wait",
-        description = "Wait for what another call started and returned a handle for. Returns that call's result, or a handle again if there is none within wait_ms; then call this again, or do something else first. A command's output is what it wrote since the handle was returned.",
+        description = "Wait for what another call started and returned a handle for. Returns that call's result, or a handle again if there is none within wait_ms; then call this again, or do something else first. A command's output is what it wrote since the handle was returned; code in a browser or in Blender returns what it printed only at the end.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -239,35 +242,38 @@ impl Call {
                 request,
                 picture,
             } => {
-                let reading =
-                    command::read(&self.client, browser, request, 0, BUFFER_BYTES, deadline)
-                        .await?;
-                if reading.exit.is_none() {
+                let Some(reading) = self.ended(browser, request, deadline).await? else {
                     return waiting(handle, "running the code");
-                }
+                };
                 self.ran_code(browser, &reading, picture).await
             }
             Handle::Question { browser, request } => {
-                let reading =
-                    command::read(&self.client, browser, request, 0, BUFFER_BYTES, deadline)
-                        .await?;
-                if reading.exit.is_none() {
+                let Some(reading) = self.ended(browser, request, deadline).await? else {
                     return waiting(handle, "waiting for the person to click Done");
-                }
+                };
 
                 let done = Answer::of(&reading)?.done()?;
                 Ok(vec![text(&Asked { done })?])
             }
             Handle::Script { blender, request } => {
-                let reading =
-                    command::read(&self.client, blender, request, 0, BUFFER_BYTES, deadline)
-                        .await?;
-                if reading.exit.is_none() {
+                let Some(reading) = self.ended(blender, request, deadline).await? else {
                     return waiting(handle, "running the code");
-                }
+                };
                 self.ran_script(blender, &reading).await
             }
         }
+    }
+
+    // All that a client in the sandbox printed, if it ended by the deadline.
+    async fn ended(
+        &self,
+        sandbox: InstanceId,
+        request: RequestId,
+        deadline: Instant,
+    ) -> Result<Option<Reading>> {
+        let reading =
+            command::read(&self.client, sandbox, request, 0, BUFFER_BYTES, deadline).await?;
+        Ok(reading.exit.is_some().then_some(reading))
     }
 
     // Looks at something that Capsid works on until it is done.

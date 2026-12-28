@@ -381,6 +381,23 @@ pub(crate) fn session_caller(
     select(store, session_identity(session), None, now)
 }
 
+// Who made a link, acting in the link's project and no other.
+pub(crate) fn opener_caller(
+    store: &mut ControllerStore,
+    opener: Opener,
+    project: ProjectId,
+    now: UnixMillis,
+) -> Result<Caller> {
+    let identity = Identity {
+        principal: opener.principal,
+        subject: opener.subject,
+        groups: opener.groups,
+        home: Some(project),
+        expires_at: opener.expires_at,
+    };
+    select(store, identity, None, now)
+}
+
 // A session of a grant works only at the origin of the API it was granted for.
 fn granted_at(session: &Session, origin: Option<&str>) -> bool {
     match (&session.grant, origin) {

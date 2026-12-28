@@ -494,7 +494,7 @@ impl DaemonCommands {
             Self::Activity(args) => activity::run(args, client, output).await,
             Self::Events(args) => events::run(args, client, output).await,
             Self::Api => api::run(client.clone()).await,
-            Self::Mcp(settings) => mcp::run(client, settings).await,
+            Self::Mcp(settings) => mcp::run(client, target, settings).await,
             Self::Top(args) => top::run(args, client, output).await,
             Self::Pending => pending::run(client, output).await,
             Self::Limits => limits::run(client, output).await,

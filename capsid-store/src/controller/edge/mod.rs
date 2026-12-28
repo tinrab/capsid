@@ -1,4 +1,5 @@
 mod addresses;
+mod file_links;
 mod links;
 mod opener;
 mod passes;
@@ -49,7 +50,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-pub use self::{links::MadeLink, opener::Opener, passes::OPEN_ROUTE};
+pub use self::{file_links::LinkedFile, links::MadeLink, opener::Opener, passes::OPEN_ROUTE};
 
 // Of one project, in a route to its screens.
 const MAX_SCREENS: usize = 256;

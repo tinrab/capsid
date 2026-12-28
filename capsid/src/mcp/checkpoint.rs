@@ -168,10 +168,7 @@ impl Call {
         checkpoint: CheckpointId,
     ) -> Result<Progress<Value>> {
         let record = self.client.get(&route::checkpoint(checkpoint)).await?;
-        Ok(match checkpoint::progress(record)? {
-            Progress::Done(record) => Progress::Done(summary(&record)),
-            Progress::Pending(reason) => Progress::Pending(reason),
-        })
+        Ok(checkpoint::progress(record)?.map(|record| summary(&record)))
     }
 
     pub(crate) async fn restored(

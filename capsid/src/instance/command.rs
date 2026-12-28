@@ -23,10 +23,6 @@ use crate::{
     instance::{exec, files::Files},
 };
 
-pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
-
-pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
-
 const READ_INTERVAL: Duration = Duration::from_millis(100);
 
 // The daemon holds a read this long while the command writes nothing.

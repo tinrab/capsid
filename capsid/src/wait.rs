@@ -56,6 +56,15 @@ pub(crate) enum Progress<T> {
     Pending(String),
 }
 
+impl<T> Progress<T> {
+    pub(crate) fn map<U>(self, done: impl FnOnce(T) -> U) -> Progress<U> {
+        match self {
+            Self::Done(value) => Progress::Done(done(value)),
+            Self::Pending(status) => Progress::Pending(status),
+        }
+    }
+}
+
 // Waits for a record of the cluster. The probe looks again when something in
 // the caller's projects changed.
 pub(crate) async fn until_changed<T>(

@@ -1,6 +1,6 @@
 ---
 title: Files in a sandbox
-description: The rules and limits of capsid fs, the failures it returns, and the operations of its API route.
+description: The rules and limits of capsid fs, the failures it returns, the operations of its API route, and links to a file.
 ---
 
 `capsid fs` reads and changes the files of a running sandbox one at a time, for programs and agents that work on a few files between commands.
@@ -109,3 +109,33 @@ An optional `expected_attempt` beside `operation` does what `--attempt` does.
 - `mode` is a number up to 4,095 (`0o7777`), and `write` uses it only for a file that it creates.
 - `set` follows a symlink at the end of the path, and `size` cuts or extends the file.
 - `times` is `{"accessed_at": MS, "modified_at": MS}`.
+
+## Links
+
+A link is a URL that carries one file in one direction, for a program without a credential, such as `curl` in an agent's shell or a person's browser.
+`POST /v1/instances/SANDBOX/file-links` makes one:
+
+```json
+{ "direction": "download", "path": "/work/stool.glb" }
+```
+
+The answer has `url` and `expires_at`.
+Fetch the file with a `GET`, or with `"direction": "upload"`, send it with a `PUT`:
+
+```sh
+curl -fSs -o stool.glb 'https://capsid.example.com/v1/file-links/…'
+curl -fSs -T scene.blend 'https://capsid.example.com/v1/file-links/…'
+```
+
+**Rules**
+
+- The URL leads through a [route to the API](/docs/reference/route#the-api), and only a request that came through it can make a link.
+  Elsewhere the request fails with `conflict`; use `capsid cp`.
+- A link works for 10 minutes, as many times as you like, and it can't be ended sooner.
+  It stops when the token or session that made it ends, or loses `instance.exec` on the sandbox.
+- A file has at most 256 MiB.
+- An upload writes a hidden file in the same directory and moves it to the path at the end, so nobody sees half of it, and a failed one leaves the old file.
+  The directory must exist.
+  A file that was there keeps its permission bits, and a symlink is replaced.
+- A download follows symlinks, and a browser always saves it instead of showing it.
+- A sleeping sandbox wakes for both.

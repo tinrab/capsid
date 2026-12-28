@@ -202,14 +202,11 @@ impl Call {
     }
 
     pub(crate) async fn started_run(&self, request: RequestId) -> Result<Progress<Started>> {
-        Ok(match self.launched(request).await? {
-            Progress::Done(instance) => Progress::Done(Started {
-                name: instance.spec.name,
-                id: instance.id,
-                attempt: instance.attempt,
-            }),
-            Progress::Pending(reason) => Progress::Pending(reason),
-        })
+        Ok(self.launched(request).await?.map(|instance| Started {
+            name: instance.spec.name,
+            id: instance.id,
+            attempt: instance.attempt,
+        }))
     }
 
     // The sandbox of a run once it was launched.
@@ -217,7 +214,7 @@ impl Call {
         let response: RunResponse = self.client.get(&route::run(request)).await?;
         let creation = match create::run_progress(response)? {
             Progress::Done(creation) => creation,
-            Progress::Pending(reason) => return Ok(Progress::Pending(reason)),
+            Progress::Pending(status) => return Ok(Progress::Pending(status)),
         };
         let operation = self
             .client
@@ -228,7 +225,7 @@ impl Call {
                 let instance = route::instance(operation.instance);
                 Ok(Progress::Done(self.client.get(&instance).await?))
             }
-            Progress::Pending(reason) => Ok(Progress::Pending(reason)),
+            Progress::Pending(status) => Ok(Progress::Pending(status)),
         }
     }
 
@@ -288,12 +285,8 @@ impl Call {
 
     pub(crate) async fn changed(&self, operation: OperationId) -> Result<Progress<Value>> {
         let operation: Operation = self.client.get(&route::operation(operation)).await?;
-        Ok(
-            match instance::operation_progress(&self.client, operation).await? {
-                Progress::Done(operation) => Progress::Done(json!({ "id": operation.instance })),
-                Progress::Pending(reason) => Progress::Pending(reason),
-            },
-        )
+        let progress = instance::operation_progress(&self.client, operation).await?;
+        Ok(progress.map(|operation| json!({ "id": operation.instance })))
     }
 
     async fn fork_sandbox(self, input: input::Fork) -> Result<Vec<ContentBlock>> {

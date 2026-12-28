@@ -30,6 +30,7 @@ No tool takes these from the model, because a page or a file that the model read
 | `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
 | `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
 | `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
+| `fs_download`, `fs_upload`                                                                           | Return a command that copies [a whole file](#whole-files) out of a sandbox or into one          |
 | `browser_start`                                                                                      | Starts a [browser](/docs/reference/browser) at a page, with a profile if the model names one    |
 | `browser_run`                                                                                        | Runs [Playwright code](/docs/reference/browser#code) in a browser, and can return a picture     |
 | `browser_fill`                                                                                       | Types a secret into a field, on pages of the secret's host                                      |
@@ -59,6 +60,26 @@ No tool takes these from the model, because a page or a file that the model read
 - Every tool has a title and MCP's hints: whether it only reads, destroys something, is safe to repeat, and reaches the outside.
   Clients use them to decide when to ask you first.
 
+## Whole files
+
+`fs_read` and `fs_write` pass a file through the conversation, which suits source code but not a model, a video, or an archive.
+`fs_download` and `fs_upload` return a command instead, which the agent runs in its own shell:
+
+```json
+{
+  "command": "curl -fSs -o ./stool.glb https://capsid.example.com/v1/file-links/…",
+  "url": "https://capsid.example.com/v1/file-links/…",
+  "expires_at": 1798456200000
+}
+```
+
+- Over HTTP the command is a `curl` line with a [link to the file](/docs/reference/files#links), which works for 10 minutes and for up to 256 MiB.
+  A person can open the `url` of a download in a browser, for agents without a shell.
+- From `capsid mcp` it is a `capsid cp` line, with the context, the project, and the credentials file that the server uses, and without `url`.
+- `local` names the file on the agent's side, and is the file's own name in the current directory by default.
+- Each call is for one file.
+  For a directory, make an archive with `sandbox_exec` first.
+
 ## Longer work
 
 No call takes longer than about 45 seconds, because many clients give up after 60.
@@ -80,6 +101,7 @@ The model passes the handle to `wait`, which returns the result of the first cal
 
 - `status` says what the work waits for.
   A command has its `stdout` and `stderr` so far instead, and `wait` returns what it wrote since.
+  Code in a browser or in Blender returns what it printed only at the end.
 - `wait` changes nothing, so work gets done also if nobody waits for it, and several calls can wait for the same thing.
 - `cancel` ends a command, code in a browser or in Blender, or a question on a screen, with SIGTERM and 10 seconds later with SIGKILL.
   It also takes back a sandbox that hasn't been created yet.
@@ -114,7 +136,7 @@ The model passes the handle to `wait`, which returns the result of the first cal
 
 - `blender_start` takes a name, `cpus` (2 by default), and `memory_mib` (2,048 by default).
   It returns the version of Blender, and `checkpoints`, which is `false` under gVisor.
-- To open a `.blend` file, write it with `fs_write` and call `bpy.ops.wm.open_mainfile` in the code.
+- To open a `.blend` file, copy it in with `fs_upload` and call `bpy.ops.wm.open_mainfile` in the code.
 - `blender_exec` returns the same JSON as [`capsid blender exec`](/docs/reference/blender#a-blender-that-stays-open), and the pictures of the [views](/docs/reference/blender#views) that `look` names.
   Code that fails is a result with `error`, not a failed call.
 - Code can take 5 minutes, or up to an hour with `timeout_ms`.
