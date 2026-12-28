@@ -30,7 +30,9 @@ const MAX_CONFIG_BYTES: u64 = 256 * KIB;
 
 const LOCAL: &str = "local";
 
-const CREDENTIALS_ENV: &str = "CAPSID_CREDENTIALS";
+pub(crate) const CREDENTIALS_ENV: &str = "CAPSID_CREDENTIALS";
+
+pub(crate) const CONFIG_ENV: &str = "CAPSID_CONFIG_DIR";
 
 // The directories beside the configuration that hold what contexts need.
 const CREDENTIALS: &str = "credentials";
@@ -206,7 +208,7 @@ fn name(value: &str) -> Result<()> {
 }
 
 fn directory() -> Result<PathBuf> {
-    let value = match env::var_os("CAPSID_CONFIG_DIR") {
+    let value = match env::var_os(CONFIG_ENV) {
         Some(path) => PathBuf::from(path),
         None => home::directory("XDG_CONFIG_HOME", ".config")
             .ok_or_else(|| {

@@ -193,6 +193,8 @@ routes! {
         INSTANCE_EXEC_SIGNAL, instance_exec_signal = "/v1/instances/{target}/exec/{id}/signal" (target, id);
         INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
         INSTANCE_FS, instance_fs = "/v1/instances/{target}/fs" (target);
+        INSTANCE_FILE_LINKS, instance_file_links = "/v1/instances/{target}/file-links" (target);
+        FILE_LINK, file_link = "/v1/file-links/{link}" (link);
         INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
         INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
         INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);

@@ -153,6 +153,21 @@ pub(crate) struct Read {
     pub(crate) length: Option<u64>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Transfer {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = PATH)]
+    pub(crate) path: String,
+
+    #[schemars(
+        description = "The file on the machine of your shell, as an absolute path or one from the shell's working directory; by default the name that the file has in the sandbox"
+    )]
+    pub(crate) local: Option<String>,
+}
+
 named_enum! {
     #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
     pub(crate) enum Encoding {

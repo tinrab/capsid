@@ -8,6 +8,7 @@ pub(crate) mod remote;
 mod sandbox;
 mod screen;
 mod settings;
+mod shell;
 mod wait;
 
 use std::{process::ExitCode, sync::Arc, time::Duration};
@@ -37,14 +38,15 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use crate::{output::Output, version::VERSION};
+use crate::{output::Output, session, version::VERSION};
 
 pub(crate) use self::settings::Settings;
 
 const INSTRUCTIONS: &str = "\
 Capsid runs each sandbox in its own microVM. Start one with sandbox_run, running a command \
 that stays up such as [\"sleep\", \"infinity\"], then work in it with sandbox_exec and the \
-fs_* tools, which read and change one file at a time. A call waits up to 30 seconds for what \
+fs_* tools, which read and change one file at a time; fs_download and fs_upload return a \
+command for your own shell instead, for files that are too big or no text. A call waits up to 30 seconds for what \
 it starts. Longer work goes on by itself, and the answer has \"running\": true and a handle: \
 pass it to wait until the result is there, or to cancel. A failed call returns \
 {\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and invalid_input are worth \
@@ -90,7 +92,7 @@ const QUIET: Output = Output { json: true };
 // person who sent it, and its settings in the URL.
 #[derive(Clone)]
 pub(crate) struct Tools {
-    served: Option<(Client, Settings)>,
+    served: Option<Served>,
 
     pictures: Arc<Semaphore>,
 }
@@ -104,20 +106,40 @@ impl Default for Tools {
     }
 }
 
+#[derive(Clone)]
+struct Served {
+    client: Client,
+
+    settings: Settings,
+
+    // How the agent's own shell runs the CLI, when it is on this machine.
+    cli: Option<String>,
+}
+
 // One tool call, through the client it acts with.
 struct Call {
     client: Client,
 
     settings: Settings,
 
+    cli: Option<String>,
+
     pictures: Arc<Semaphore>,
 
     started: Instant,
 }
 
-pub(crate) async fn run(client: &Client, settings: Settings) -> Result<ExitCode> {
+pub(crate) async fn run(
+    client: &Client,
+    target: session::Target<'_>,
+    settings: Settings,
+) -> Result<ExitCode> {
     let tools = Tools {
-        served: Some((client.clone(), settings)),
+        served: Some(Served {
+            client: client.clone(),
+            settings,
+            cli: Some(shell::command_line(target)),
+        }),
         ..Tools::default()
     };
     let service = tools
@@ -189,13 +211,18 @@ impl Tools {
     }
 
     fn call(&self, extensions: &Extensions) -> Result<Call> {
-        let (client, settings) = match &self.served {
+        let Served {
+            client,
+            settings,
+            cli,
+        } = match &self.served {
             Some(served) => served.clone(),
             None => asked(extensions)?,
         };
         Ok(Call {
             client,
             settings,
+            cli,
             pictures: Arc::clone(&self.pictures),
             started: Instant::now(),
         })
@@ -203,11 +230,15 @@ impl Tools {
 }
 
 // The client and the settings that a request over HTTP brought.
-fn asked(extensions: &Extensions) -> Result<(Client, Settings)> {
+fn asked(extensions: &Extensions) -> Result<Served> {
     let missing = || Error::internal("an MCP request came without a client to act with");
     let parts = extensions.get::<Parts>().ok_or_else(missing)?;
     let client = parts.extensions.get::<Client>().ok_or_else(missing)?;
-    Ok((client.clone(), Settings::from_url(&parts.uri)?))
+    Ok(Served {
+        client: client.clone(),
+        settings: Settings::from_url(&parts.uri)?,
+        cli: None,
+    })
 }
 
 impl Call {

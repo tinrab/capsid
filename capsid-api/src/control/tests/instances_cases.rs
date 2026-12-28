@@ -4,11 +4,12 @@ use capsid_core::units::MINUTE_MS;
 use capsid_model::{
     LinkId, Valid,
     edge::links::{CreateLink, LinkKind},
+    files::{CreateFileLink, Direction},
     standby::Standby,
 };
 
 use super::*;
-use crate::control::edge;
+use crate::control::{edge, file_links};
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
@@ -236,6 +237,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     bundle: world.bundle.id.clone(),
                     target: "/app".into(),
                 }],
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_FILE_LINKS],
+        dispatch(
+            file_links::Create {
+                caller: world.caller.clone(),
+                target: target(),
+                create: Valid::create(CreateFileLink {
+                    direction: Direction::Download,
+                    path: "/etc/hostname".into(),
+                })?,
             },
             &mut world.core,
         ),

@@ -4,8 +4,12 @@ use capsid_core::{
     units::{MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
-use capsid_model::files::{FsOperation, FsReply};
-use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
+use capsid_model::{
+    Selector, Validate as _,
+    api::route,
+    files::{CreateFileLink, Direction, FileLink, FsOperation, FsReply},
+};
+use capsid_protocol::fs::{Entry, Kind, MAX_DATA_BYTES};
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, Extensions},
@@ -17,7 +21,7 @@ use serde_json::{Value, json};
 use crate::{
     cli::parse,
     instance::files::Files,
-    mcp::{Call, Tools, input, text},
+    mcp::{Call, Tools, input, shell::quote, text},
 };
 
 // Clients scale a picture down themselves, from at least this size.
@@ -32,6 +36,15 @@ struct Read {
     bytes: u64,
 
     end: bool,
+}
+
+// A command that carries a file past the model, for the agent's own shell.
+#[derive(Serialize)]
+struct Transfer {
+    command: String,
+
+    #[serde(flatten)]
+    link: Option<FileLink>,
 }
 
 #[tool_router(router = file_tools, vis = "pub(crate)")]
@@ -106,6 +119,42 @@ impl Tools {
         extensions: Extensions,
     ) -> CallToolResult {
         self.answer(&extensions, input, Call::write_file).await
+    }
+
+    #[tool(
+        title = "Get a file out",
+        description = "Get a command that copies one file out of a sandbox, such as a model, a video, or an archive. Run it in your own shell; the file doesn't pass through the conversation. When the answer has a url, a person can open it to download the file, until expires_at. For a directory, make an archive with sandbox_exec first.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn fs_download(
+        &self,
+        Parameters(input): Parameters<input::Transfer>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, input, Call::download).await
+    }
+
+    #[tool(
+        title = "Put a file in",
+        description = "Get a command that copies one file into a sandbox, replacing what is at the path. Run it in your own shell; the file doesn't pass through the conversation. The parent directory must exist. For many files, send an archive and unpack it with sandbox_exec.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn fs_upload(
+        &self,
+        Parameters(input): Parameters<input::Transfer>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer(&extensions, input, Call::upload).await
     }
 
     #[tool(
@@ -237,6 +286,70 @@ impl Call {
             offset += len_u64(piece.len());
         }
         Ok(json!({ "bytes": data.len() }))
+    }
+
+    async fn download(self, input: input::Transfer) -> Result<Transfer> {
+        let entry = self
+            .files(&input.sandbox)
+            .await?
+            .stat(&input.path, true)
+            .await?;
+        if entry.kind != Kind::File {
+            return Err(Error::conflict(format!(
+                "{} is no file; make an archive of a directory first",
+                input.path
+            )));
+        }
+        self.transfer(input, Direction::Download).await
+    }
+
+    async fn upload(self, input: input::Transfer) -> Result<Transfer> {
+        self.wake(&input.sandbox).await?;
+        self.transfer(input, Direction::Upload).await
+    }
+
+    async fn transfer(self, input: input::Transfer, direction: Direction) -> Result<Transfer> {
+        let input::Transfer {
+            sandbox,
+            path,
+            local,
+        } = input;
+        let create = CreateFileLink {
+            direction,
+            path: path.clone(),
+        };
+        create.validate()?;
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let local = local.as_deref().unwrap_or(name);
+        // `capsid cp` would take it for a sandbox's file, and both commands
+        // could take it for an option.
+        let local = if local.starts_with('/') {
+            local.to_owned()
+        } else {
+            format!("./{local}")
+        };
+        let here = quote(&local);
+        let Some(cli) = &self.cli else {
+            let route = route::instance_file_links(&Selector::create(&sandbox)?);
+            let link: FileLink = self.client.post(&route, &create).await?;
+            let url = quote(&link.url);
+            return Ok(Transfer {
+                command: match direction {
+                    Direction::Download => format!("curl -fSs -o {here} {url}"),
+                    Direction::Upload => format!("curl -fSs -T {here} {url}"),
+                },
+                link: Some(link),
+            });
+        };
+        let there = format!("{sandbox}:{path}");
+        let there = quote(&there);
+        Ok(Transfer {
+            command: match direction {
+                Direction::Download => format!("{cli} cp {there} {here}"),
+                Direction::Upload => format!("{cli} cp {here} {there}"),
+            },
+            link: None,
+        })
     }
 
     async fn chmod(self, input: input::Chmod) -> Result<FsReply> {

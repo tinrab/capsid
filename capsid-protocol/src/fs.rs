@@ -108,6 +108,16 @@ pub enum Operation {
     },
 }
 
+pub fn validate_path(path: &str) -> Result<()> {
+    if !is_absolute(path.as_bytes()) || path.split('/').any(|part| part == "..") {
+        return Err(Error::invalid(format!(
+            "a file path is absolute, at most {} bytes, and has no `..`",
+            path::MAX_BYTES
+        )));
+    }
+    Ok(())
+}
+
 impl Operation {
     pub fn validate(&self) -> Result<()> {
         let paths: &[&String] = match self {
@@ -121,12 +131,7 @@ impl Operation {
             Self::Rename { from, to } => &[from, to],
         };
         for path in paths {
-            if !is_absolute(path.as_bytes()) || path.split('/').any(|part| part == "..") {
-                return Err(Error::invalid(format!(
-                    "a file path is absolute, at most {} bytes, and has no `..`",
-                    path::MAX_BYTES
-                )));
-            }
+            validate_path(path)?;
         }
 
         match self {

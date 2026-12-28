@@ -1,8 +1,15 @@
-use capsid_core::{encoding, is_default, len_u64};
+use capsid_core::{encoding, is_default, len_u64, named_enum, units::MIB};
 use capsid_protocol::fs;
 use serde::{Deserialize, Serialize};
 
-use crate::AttemptId;
+use crate::{
+    AttemptId, Validate,
+    error::{Error, Result},
+    time::UnixMillis,
+};
+
+// The largest file that a link carries.
+pub const MAX_LINKED_BYTES: u64 = 256 * MIB;
 
 // One operation on the files of a running sandbox. Each is safe to send again:
 // a write lands the same bytes at the same offset, and `parents` and
@@ -188,4 +195,49 @@ pub enum FsReply {
     },
 
     Done,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Direction {
+        Download = "download",
+        Upload = "upload",
+    }
+}
+
+// Asks for a URL that carries one file of a sandbox in one direction, for
+// programs that hold no credential, such as curl in an agent's shell.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateFileLink {
+    pub direction: Direction,
+
+    pub path: String,
+}
+
+impl Validate for CreateFileLink {
+    fn validate(&self) -> Result<()> {
+        fs::validate_path(&self.path)?;
+        if self.path.ends_with('/') {
+            return Err(Error::invalid(
+                "a link carries one file, whose path has no `/` at its end",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileLink {
+    pub url: String,
+
+    pub expires_at: UnixMillis,
+}
+
+// What a link's upload wrote.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uploaded {
+    pub bytes: u64,
 }

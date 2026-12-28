@@ -92,6 +92,7 @@ enum Purpose {
     VolumeKey = 20,
     LedgerKey = 21,
     ClusterCaKey = 22,
+    FileLink = 23,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -216,6 +217,11 @@ impl Context {
     // key.
     pub fn sign_in_ssh_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
         Self::of_cluster(Purpose::SignInSshKey, authority, key)
+    }
+
+    // What a link to a sandbox's file says, sealed by the root key.
+    pub fn file_link(authority: AuthorityEpoch) -> Result<Self> {
+        Self::create(Purpose::FileLink, authority, None, None, [0, 0])
     }
 
     // One version of a project's KMS key, sealed by the project's data key of

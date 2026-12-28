@@ -113,6 +113,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "names no record; it reads which runtimes the online workers offer and the caller's project allows",
     ),
     (
+        route::FILE_LINK,
+        "the link is the credential, sealed with its project; scripts/test_public_api.py",
+    ),
+    (
         route::ACTIVITY,
         "lists with the caller's project as its filter; capsid-store activity tests",
     ),

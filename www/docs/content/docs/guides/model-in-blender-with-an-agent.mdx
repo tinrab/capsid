@@ -143,6 +143,7 @@ capsid --project coding-agent blender exec workshop --code \
 capsid --project coding-agent cp workshop:/work/stool.glb .
 ```
 
+An agent does the same with `fs_download`, which gives it a command to run in its own shell.
 To change the model later in your own Blender, save the scene too, with `bpy.ops.wm.save_as_mainfile(filepath="/work/stool.blend")`.
 `capsid blender start NAME stool.blend` opens such a file in a sandbox again.
 
