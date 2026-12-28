@@ -84,6 +84,14 @@ const SIGNALS: [&str; 31] = [
 pub struct Signal(u8);
 
 impl Signal {
+    pub const HUP: Self = Self(1);
+
+    pub const INT: Self = Self(2);
+
+    pub const QUIT: Self = Self(3);
+
+    pub const TERM: Self = Self(15);
+
     pub fn number(self) -> i32 {
         i32::from(self.0)
     }
@@ -91,7 +99,7 @@ impl Signal {
 
 impl Default for Signal {
     fn default() -> Self {
-        Self(15)
+        Self::TERM
     }
 }
 

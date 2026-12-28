@@ -7,16 +7,14 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Error, ExecOverrides, ProcessSettings, Result, WorkspaceGrantId, check, checkpoint,
-    claim,
+    AttemptId, Error, ExecOverrides, ProcessSettings, Result, Signal, WorkspaceGrantId, check,
+    checkpoint, claim,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
     secrets, session,
     time::UnixMillis,
     volume, workspace,
 };
-
-pub const MAX_EXEC_OUTPUT: usize = bytes_usize(4 * KIB);
 
 pub const MAX_LOG_CHUNK: usize = bytes_usize(4 * KIB);
 
@@ -117,21 +115,24 @@ pub enum GuestAction {
 
         #[serde(default)]
         overrides: ExecOverrides,
-    },
 
-    ExecSession {
-        argv: Vec<String>,
-
-        overrides: ExecOverrides,
-
+        #[serde(default)]
         options: session::Options,
 
         #[serde(default)]
         initial_size: Option<session::Size>,
     },
 
-    ExecStatus {
+    ExecRead {
         exec_id: String,
+
+        offset: u64,
+    },
+
+    ExecSignal {
+        exec_id: String,
+
+        signal: Signal,
     },
 
     Logs {
@@ -239,29 +240,6 @@ pub enum GuestState {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ExecState {
-    Running,
-
-    Exited {
-        outcome: ExitOutcome,
-
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        stdout: Vec<u8>,
-
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        stderr: Vec<u8>,
-
-        truncated: bool,
-    },
-
-    Unknown,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -302,22 +280,18 @@ pub enum GuestResult {
         message: String,
     },
 
-    ExecSession {
-        version: u32,
-    },
-
     State {
         state: GuestState,
     },
 
-    // A command or exec session runs, a program holds the guest awake, or a
-    // connection from outside is open.
+    // A command runs, a program holds the guest awake, or a connection from
+    // outside is open.
     Activity {
         busy: bool,
     },
 
     Exec {
-        state: ExecState,
+        output: session::Output,
     },
 
     Logs {
@@ -397,11 +371,7 @@ impl GuestResult {
             {
                 Err(Error::invalid("invalid guest log bounds"))
             }
-            Self::Exec {
-                state: ExecState::Exited { stdout, stderr, .. },
-            } if stdout.len() > MAX_EXEC_OUTPUT || stderr.len() > MAX_EXEC_OUTPUT => {
-                Err(Error::invalid("guest exec output exceeds retention bound"))
-            }
+            Self::Exec { output } => output.validate(),
             _ => Ok(()),
         }
     }

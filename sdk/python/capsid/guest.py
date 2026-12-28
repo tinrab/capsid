@@ -517,31 +517,47 @@ class Child:
         argv: Iterable[str],
         replica: int = 0,
         wait: float = 30,
+        timeout: float | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Run `argv` in a running replica and wait up to `wait` seconds for it.
 
-        Returns `state` (`running` or `exited`), the command's `request_id` and
-        `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
-        Retrying with the same `request_id` never runs the command twice.
+        Returns the command's `request_id` and `attempt`, its `stdout` and
+        `stderr` so far, `next`, from which `command` reads on, and its `exit`
+        once it exited. The replica ends it after `timeout` seconds, which
+        `timed_out` says. Retrying with the same `request_id` never runs the
+        command twice.
         """
+        body: dict[str, Any] = {"argv": list(argv), "replica": replica}
+        if timeout is not None:
+            body["timeout_ms"] = _milliseconds(timeout)
         return self.client.call(
             "POST",
             self._path("/exec"),
             {"wait_ms": _milliseconds(wait)},
-            {"argv": list(argv), "replica": replica},
+            body,
             _request_id(request_id),
         )
 
     def command(
-        self, request: str, attempt: str, replica: int = 0, wait: float = 30
+        self,
+        request: str,
+        attempt: str,
+        replica: int = 0,
+        offset: int = 0,
+        wait: float = 30,
     ) -> dict[str, Any]:
-        """Status of a command `exec` started, waiting up to `wait` seconds."""
-        return self.client.call(
-            "GET",
-            self._path(f"/exec/{_segment(request)}"),
-            {"replica": replica, "attempt": attempt, "wait_ms": _milliseconds(wait)},
-        )
+        """What a command `exec` started wrote from `offset`.
+
+        Waits up to `wait` seconds for its exit.
+        """
+        query = {
+            "replica": replica,
+            "attempt": attempt,
+            "offset": offset,
+            "wait_ms": _milliseconds(wait),
+        }
+        return self.client.call("GET", self._path(f"/exec/{_segment(request)}"), query)
 
     def wait(self, poll: float = 30) -> dict[str, Any]:
         """Wait for a job child's final result and return its inspection.

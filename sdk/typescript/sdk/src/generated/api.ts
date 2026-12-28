@@ -423,17 +423,14 @@ export type Command = {
 };
 
 export type CommandStatus = {
-  request_id: RequestId;
   attempt: AttemptId;
-  state: "running";
-} | {
+  exit?: ExitOutcome | null;
+  next: number;
+  offset: number;
   request_id: RequestId;
-  attempt: AttemptId;
-  outcome: ExitOutcome;
-  state: "exited";
   stderr: string;
   stdout: string;
-  truncated: boolean;
+  timed_out: boolean;
 };
 
 export type Compatibility = {
@@ -746,6 +743,15 @@ export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" |
 
 export type EventPhase = "preparing" | "starting" | "switching" | "draining" | "retiring" | "aborting" | "succeeded" | "failed";
 
+export type ExecOutput = {
+  exit?: ExitOutcome | null;
+  next: number;
+  offset: number;
+  stderr?: string;
+  stdout?: string;
+  timed_out?: boolean;
+};
+
 export type ExecOverrides = {
   environment?: Record<string, string>;
   user?: string | null;
@@ -756,29 +762,10 @@ export type ExecRequest = {
   argv: string[];
   bundles?: BundleMount[];
   expected_attempt?: AttemptId | null;
-  overrides?: ExecOverrides;
-  request_id: RequestId;
-};
-
-export type ExecSessionRequest = {
-  argv: string[];
-  expected_attempt?: AttemptId | null;
   initial_size?: Size | null;
-  options: Options;
+  options?: Options;
   overrides?: ExecOverrides;
   request_id: RequestId;
-};
-
-export type ExecState = {
-  kind: "running";
-} | {
-  kind: "exited";
-  outcome: ExitOutcome;
-  stderr: string;
-  stdout: string;
-  truncated: boolean;
-} | {
-  kind: "unknown";
 };
 
 export type ExecutionLifecycle = {
@@ -1050,9 +1037,6 @@ export type GuestResult = {
   kind: "credentials_pending";
   message: string;
 } | {
-  kind: "exec_session";
-  version: number;
-} | {
   kind: "state";
   state: GuestState;
 } | {
@@ -1060,7 +1044,7 @@ export type GuestResult = {
   kind: "activity";
 } | {
   kind: "exec";
-  state: ExecState;
+  output: ExecOutput;
 } | {
   bytes: string;
   kind: "logs";
@@ -1578,8 +1562,9 @@ export type OperationState = {
 };
 
 export type Options = {
-  stdin: boolean;
-  tty: boolean;
+  stdin?: boolean;
+  timeout_ms?: number | null;
+  tty?: boolean;
 };
 
 export type Ordering = "ordered" | "parallel";
@@ -2399,6 +2384,7 @@ export type SessionEvent = {
 } | {
   kind: "exit";
   outcome: ExitOutcome;
+  timed_out?: boolean;
 } | {
   kind: "error";
   message: string;
@@ -2416,7 +2402,7 @@ export type SessionInput = {
   kind: "eof";
 } | {
   kind: "signal";
-  signal: number;
+  signal: Signal;
 };
 
 export type SessionRejection = "unknown" | "busy" | "offset_ahead";
@@ -2448,6 +2434,11 @@ export type SidecarStatus = {
 };
 
 export type Signal = number;
+
+export type SignalRequest = {
+  expected_attempt?: AttemptId | null;
+  signal: Signal;
+};
 
 export type Size = {
   columns: number;

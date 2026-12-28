@@ -16,8 +16,8 @@ use capsid_core::{
 };
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
-    ProcessSettings, boot::Platform, validate_process_input,
+    ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_LOG_CHUNK, ProcessSettings, boot::Platform,
+    validate_process_input,
 };
 use nix::{sys::signal, unistd};
 use rustix::{
@@ -42,8 +42,9 @@ pub(crate) fn kill_all() {
     let _ = signal::kill(unistd::Pid::from_raw(-1), signal::Signal::SIGKILL);
 }
 
-pub(crate) fn to_signal(number: i32) -> Result<Signal> {
-    Signal::from_named_raw(number).ok_or_else(|| Error::invalid(format!("unknown signal {number}")))
+pub(crate) fn to_signal(signal: capsid_protocol::Signal) -> Result<Signal> {
+    Signal::from_named_raw(signal.number())
+        .ok_or_else(|| Error::invalid(format!("unknown signal {signal}")))
 }
 
 pub(crate) struct LaunchContext {
@@ -54,23 +55,13 @@ pub(crate) struct LaunchContext {
     pub(crate) env: BTreeMap<String, String>,
 }
 
-#[derive(Default)]
-struct Output {
-    stdout: Vec<u8>,
-
-    stderr: Vec<u8>,
-
-    truncated: bool,
-
-    drained: usize,
-}
-
 pub(crate) struct Process {
     pub(crate) pid: Pid,
 
     pub(crate) outcome: Option<ExitOutcome>,
 
-    output: Arc<Mutex<Output>>,
+    // Each stream's reader holds one until the stream ends.
+    streams: Arc<()>,
 }
 
 impl Process {
@@ -79,7 +70,7 @@ impl Process {
         Self {
             pid,
             outcome: None,
-            output: Arc::default(),
+            streams: Arc::default(),
         }
     }
 
@@ -87,17 +78,10 @@ impl Process {
         self.outcome.is_none()
     }
 
-    pub(crate) fn state(&self) -> ExecState {
-        let output = lock(&self.output);
-        match (self.outcome, output.drained) {
-            (Some(outcome), 2) => ExecState::Exited {
-                outcome,
-                stdout: output.stdout.clone(),
-                stderr: output.stderr.clone(),
-                truncated: output.truncated,
-            },
-            _ => ExecState::Running,
-        }
+    // How the process ended, once all that it wrote is in the log.
+    pub(crate) fn finished(&self) -> Option<ExitOutcome> {
+        self.outcome
+            .filter(|_| Arc::strong_count(&self.streams) == 1)
     }
 }
 
@@ -108,8 +92,8 @@ pub(crate) struct LogBuffer {
     end: u64,
 }
 
-// Where a process's output goes besides its own capture: the attempt's log,
-// with each line led by `[prefix] ` for a process other than the application.
+// Where a process's output goes: the attempt's log, with each line led by
+// `[prefix] ` for a process other than the application.
 #[derive(Clone)]
 pub(crate) struct Sink {
     buffer: Arc<Mutex<LogBuffer>>,
@@ -335,26 +319,26 @@ pub(crate) fn spawn(
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::internal("missing child output pipes"));
     };
-    let output = Arc::new(Mutex::new(Output::default()));
+    let streams = Arc::new(());
     // One PID-1 event loop owns all reaping, including orphaned grandchildren.
     drop(child);
-    let captured = capture(stdout, false, Arc::clone(&output), logs.clone())
-        .and_then(|()| capture(stderr, true, Arc::clone(&output), logs));
-    if let Err(error) = captured {
+    let drained = drain(stdout, Arc::clone(&streams), logs.clone())
+        .and_then(|()| drain(stderr, Arc::clone(&streams), logs));
+    if let Err(error) = drained {
         let _ = kill_process_group(pid, Signal::KILL);
         return Err(error.into());
     }
     Ok(Process {
         pid,
         outcome: None,
-        output,
+        streams,
     })
 }
 
-fn capture(
+// Reads one stream to its end, into the log if there is one.
+fn drain(
     mut reader: impl Read + Send + 'static,
-    stderr: bool,
-    output: Arc<Mutex<Output>>,
+    stream: Arc<()>,
     logs: Option<Sink>,
 ) -> io::Result<()> {
     thread::Builder::new()
@@ -378,25 +362,13 @@ fn capture(
                         None => lock(&sink.buffer).append(bytes),
                     }
                 }
-
-                let mut output = lock(&output);
-                let target = if stderr {
-                    &mut output.stderr
-                } else {
-                    &mut output.stdout
-                };
-                let keep = bytes
-                    .len()
-                    .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
-                target.extend_from_slice(&bytes[..keep]);
-                output.truncated |= keep < bytes.len();
             }
 
             if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
                 lines.finish(&sink.buffer);
             }
 
-            lock(&output).drained += 1;
+            drop(stream);
         })?;
     Ok(())
 }

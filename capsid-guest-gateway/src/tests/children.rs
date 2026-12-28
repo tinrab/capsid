@@ -44,17 +44,20 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let mut report = candidate(instance.worker).report;
     report.capabilities.insert(Capability::Attachments);
     online_worker(&state, &store, report)?;
-    let command = |name: &str, attempt| GuestCall {
+    let call = |operation| GuestCall {
         instance: parent.id,
         attempt: parent.attempt,
         script: None,
-        operation: GuestOperation::Child(ChildOperation::Exec {
+        operation: GuestOperation::Child(operation),
+    };
+    let start = |name: &str| {
+        call(ChildOperation::Exec {
+            request: RequestId::new(),
             name: name.into(),
             replica: 0,
-            attempt,
-            request: RequestId::new(),
-            argv: Some(vec!["/bin/true".into()]),
-        }),
+            argv: vec!["/bin/true".into()],
+            timeout_ms: None,
+        })
     };
     let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
         &state,
@@ -70,18 +73,19 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         Ok(_) => "accepted",
     };
     // Another sandbox's workload is not a child of this parent.
-    assert_eq!(
-        refusal(&mut store, &command("coordinator", None)),
-        "not_found"
-    );
+    assert_eq!(refusal(&mut store, &start("coordinator")), "not_found");
     // A replica that has not booted has no VM to run a command in.
-    assert_eq!(refusal(&mut store, &command("worker", None)), "conflict");
-    // A command pinned to an earlier attempt is refused, never rerun.
+    assert_eq!(refusal(&mut store, &start("worker")), "conflict");
+    // Another attempt has none of an earlier one's commands.
     let stale = AttemptId::new();
     assert_ne!(stale, instance.attempt);
-    assert_eq!(
-        refusal(&mut store, &command("worker", Some(stale))),
-        "conflict"
-    );
+    let read = call(ChildOperation::ExecRead {
+        request: RequestId::new(),
+        name: "worker".into(),
+        replica: 0,
+        attempt: Some(stale),
+        offset: 0,
+    });
+    assert_eq!(refusal(&mut store, &read), "conflict");
     Ok(())
 }

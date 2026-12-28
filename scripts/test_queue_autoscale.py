@@ -132,7 +132,7 @@ def main():
         report.check(
             "only the acknowledged idle worker retires and the busy sibling continues",
             busy != first["instance"]
-            and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
+            and "exit" not in coordinator.task_output(coordinator.active[busy]),
         )
         wait(lambda value: coordinator.retirement(value, "completed"))
 
@@ -151,7 +151,7 @@ def main():
         report.check(
             "idle acknowledgement timeout preserves both workers and useful work",
             coordinator.inspect()["workload"]["desired_replicas"] == 2
-            and coordinator.task_state(coordinator.active[busy])["kind"] == "running",
+            and "exit" not in coordinator.task_output(coordinator.active[busy]),
         )
         coordinator.acknowledge(timed, "acknowledge_idle", expected=FAILURE)
         coordinator.enqueue()

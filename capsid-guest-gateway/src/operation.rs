@@ -484,6 +484,23 @@ pub enum ChildOperation {
     },
 
     Exec {
+        request: RequestId,
+
+        name: String,
+
+        #[serde(default)]
+        replica: u16,
+
+        argv: Vec<String>,
+
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+
+    // What the command of `request` wrote from `offset` on.
+    ExecRead {
+        request: RequestId,
+
         name: String,
 
         #[serde(default)]
@@ -492,10 +509,8 @@ pub enum ChildOperation {
         #[serde(default)]
         attempt: Option<AttemptId>,
 
-        request: RequestId,
-
         #[serde(default)]
-        argv: Option<Vec<String>>,
+        offset: u64,
     },
 
     Remove {

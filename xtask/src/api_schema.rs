@@ -12,7 +12,7 @@ use capsid_model::{
     function, guest_api, kind, ledger, project, run, usage,
 };
 use capsid_protocol::{
-    GuestResult, MAX_FRAME_BYTES, VERSION, entries, fs as files, guest, identity, session,
+    GuestResult, MAX_FRAME_BYTES, entries, fs as files, guest, identity, session,
 };
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
@@ -117,7 +117,6 @@ fn shared_constants() -> Vec<(&'static str, Value)> {
 fn client_constants() -> Vec<(&'static str, Value)> {
     vec![
         ("API_VERSION", json!(api::VERSION)),
-        ("GUEST_PROTOCOL_VERSION", json!(VERSION)),
         ("EXEC_PROTOCOL", json!(api::EXEC_PROTOCOL)),
         ("VERSION_HEADER", json!(api::VERSION_HEADER)),
         ("PROJECT_HEADER", json!(api::PROJECT_HEADER)),
@@ -183,7 +182,7 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<api::Creation>(generator);
     root::<api::InstanceRequest>(generator);
     root::<api::ExecRequest>(generator);
-    root::<api::ExecSessionRequest>(generator);
+    root::<api::SignalRequest>(generator);
     root::<FsRequest>(generator);
     root::<FsReply>(generator);
     root::<api::Limits>(generator);

@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File},
     path::{Component, Path, PathBuf},
-    process::ExitCode,
     time::Duration,
 };
 
@@ -393,7 +392,10 @@ async fn commit_step(
     shell::run_script(client, sandbox, "the script", script, timeout).await?;
     if !planned.inputs.is_empty() {
         let argv = ["rm", "-rf", INPUTS].map(str::to_owned).to_vec();
-        if exec::streamed(client, sandbox, argv).await? != ExitCode::SUCCESS {
+        if !exec::streamed(client, sandbox, argv, None)
+            .await?
+            .succeeded()
+        {
             return Err(Error::internal("the step's inputs could not be removed"));
         }
     }

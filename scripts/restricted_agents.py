@@ -129,8 +129,7 @@ def run(lab):
     check(
         "a planner follows a running answerer's output and runs a command in it",
         "answered" in summary["followed"]
-        and probe["state"] == "exited"
-        and probe["outcome"] == {"kind": "code", "value": 0}
+        and probe["exit"] == {"kind": "code", "value": 0}
         and len(probe["stdout"].split()) == len(QUESTIONS) // ANSWERERS,
     )
     [broker] = summary["brokers"]

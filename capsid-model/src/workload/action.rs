@@ -37,5 +37,8 @@ pub struct ActionStatusQuery {
     pub attempt: AttemptId,
 
     #[serde(default)]
+    pub offset: u64,
+
+    #[serde(default)]
     pub wait_ms: u64,
 }

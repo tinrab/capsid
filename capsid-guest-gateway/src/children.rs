@@ -16,7 +16,7 @@ use capsid_model::{
     time::UnixMillis,
     workload::Workload,
 };
-use capsid_protocol::{ExecOverrides, ExecState, GuestAction, GuestResult};
+use capsid_protocol::{GuestAction, GuestResult, session::Options};
 use capsid_store::{ChildDefinition, ControllerStore, Parent, Scope};
 use capsid_workload::inspect;
 use serde::{Deserialize, Serialize};
@@ -101,22 +101,37 @@ pub fn execute(
             child_logs(root, store, &instance, *attempt, *offset, *stream, now)
         }
         ChildOperation::Exec {
+            request,
+            name,
+            replica,
+            argv,
+            timeout_ms,
+        } => {
+            let instance = replica_instance(store, parent, name, *replica)?;
+            let action = GuestAction::Exec {
+                argv: argv.clone(),
+                overrides: Default::default(),
+                options: Options {
+                    timeout_ms: *timeout_ms,
+                    ..Options::default()
+                },
+                initial_size: None,
+            };
+            child_command(root, store, &instance, None, *request, action, now)
+        }
+        ChildOperation::ExecRead {
+            request,
             name,
             replica,
             attempt,
-            request,
-            argv,
+            offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            child_exec(
-                root,
-                store,
-                &instance,
-                *attempt,
-                *request,
-                argv.as_deref(),
-                now,
-            )
+            let action = GuestAction::ExecRead {
+                exec_id: request.to_string(),
+                offset: *offset,
+            };
+            child_command(root, store, &instance, *attempt, *request, action, now)
         }
         ChildOperation::Result {
             name,
@@ -225,13 +240,13 @@ fn child_result(
     }
 }
 
-fn child_exec(
+fn child_command(
     root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
     attempt: Option<AttemptId>,
     request: RequestId,
-    argv: Option<&[String]>,
+    action: GuestAction,
     now: UnixMillis,
 ) -> Result<GuestReply> {
     let expected = attempt.unwrap_or(instance.attempt);
@@ -247,19 +262,9 @@ fn child_exec(
         return Err(Error::conflict("child replica is not running"));
     };
 
-    let request_id = request.to_string();
-    let action = match argv {
-        Some(argv) => GuestAction::Exec {
-            argv: argv.to_vec(),
-            overrides: ExecOverrides::default(),
-        },
-        None => GuestAction::ExecStatus {
-            exec_id: request_id.clone(),
-        },
-    };
     Ok(GuestReply::Attach(Box::new(Attachment::Exec {
         target,
-        request_id,
+        request_id: request.to_string(),
         action: Box::new(action),
     })))
 }
@@ -294,7 +299,12 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
                 request_id,
                 action: *action,
             };
-            exec(broker.request(target, operation).await?, attempt)
+            match broker.request(target, operation).await? {
+                GuestResult::Exec { output } => {
+                    Ok(GuestReply::Command(ChildCommand { attempt, output }))
+                }
+                _ => Err(Error::unexpected_reply("the child's agent")),
+            }
         }
         Attachment::Stream { target, request } => Ok(GuestReply::Stream(
             read_stream(broker, target, &request).await?,
@@ -322,36 +332,6 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
         _ => return Err(Error::unexpected_reply("the child's agent")),
     };
     Ok(GuestReply::Logs(logs))
-}
-
-fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
-    let command = match reply {
-        GuestResult::Exec {
-            state: ExecState::Running,
-        } => ChildCommand::Running { attempt },
-        GuestResult::Exec {
-            state:
-                ExecState::Exited {
-                    outcome,
-                    stdout,
-                    stderr,
-                    truncated,
-                },
-        } => ChildCommand::Exited {
-            attempt,
-            outcome,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            truncated,
-        },
-        GuestResult::Exec {
-            state: ExecState::Unknown,
-        } => {
-            return Err(Error::not_found("the child has no record of this command"));
-        }
-        _ => return Err(Error::unexpected_reply("the child's agent")),
-    };
-    Ok(GuestReply::Command(command))
 }
 
 fn replica_instance(

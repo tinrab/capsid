@@ -1,20 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import {
-  Busy,
-  Conflict,
-  failure,
-  Internal,
-  InvalidInput,
-  NotFound,
-  TimedOut,
-  Unsupported,
-} from './errors.ts';
+import { Busy, Conflict, failure, Internal, InvalidInput, NotFound, TimedOut } from './errors.ts';
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
   Creation,
   Entry,
+  ExecOutput,
   ExitOutcome,
   FsOperation,
   FsReply,
@@ -28,11 +20,7 @@ import type {
   RunSpec,
   Size,
 } from './generated/api.ts';
-import {
-  EXEC_PROTOCOL,
-  GUEST_PROTOCOL_VERSION,
-  MAX_FILE_PIECE_BYTES,
-} from './generated/constants.ts';
+import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
 import { segment } from './route.ts';
 import { Session } from './session.ts';
 import { deadline, milliseconds, sleep } from './time.ts';
@@ -54,10 +42,6 @@ const FORKS_IN_LINE = 4;
 const FORK_INTERVAL = 1;
 
 const POLL_INTERVAL = 0.2;
-
-// What a command gets when it runs past its timeout; the guest forwards no
-// SIGKILL.
-const SIGTERM = 15;
 
 // How long an attach waits for the command's earlier attachment to let go.
 const ATTACH_TIMEOUT = 5;
@@ -188,9 +172,21 @@ export interface ExecOptions {
   user?: string;
   // A terminal of this size; its output then comes as standard output only.
   tty?: Size;
-  // Seconds after which the command gets SIGTERM and the call throws
-  // `TimedOut`, without limit by default.
+  // Seconds after which the command gets SIGTERM, and SIGKILL 10 seconds later,
+  // even if this process is gone. Waiting for it then throws `TimedOut`.
   timeout?: number;
+}
+
+export interface CommandOutput {
+  stdout: Buffer;
+  stderr: Buffer;
+  // Where this output starts, which is past the offset asked for when the
+  // sandbox no longer keeps what lies between, and where the next read starts.
+  offset: number;
+  next: number;
+  timedOut: boolean;
+  // Set once the command exited and `next` is the end of its output.
+  outcome?: ExitOutcome;
 }
 
 export interface ExecResult {
@@ -231,7 +227,7 @@ export class Process {
   }
 
   private route(suffix: string): string {
-    return `/instances/${segment(this.sandbox)}/exec-sessions/${this.request}${suffix}`;
+    return `/instances/${segment(this.sandbox)}/exec/${this.request}${suffix}`;
   }
 
   // Attaches to the command, with its output from `offset`.
@@ -256,45 +252,71 @@ export class Process {
     }
   }
 
+  // What the command wrote from `offset`, waiting up to `wait` seconds, at most
+  // 10, for something new. Any number of readers may do this at once, also
+  // while a session is attached.
+  async read(options: { offset?: number; wait?: number } = {}): Promise<CommandOutput> {
+    const { stdout, stderr, offset, next, timed_out, exit } = execOutput(
+      await this.transport.call<GuestResult>('GET', this.route(''), {
+        query: {
+          attempt: this.attempt,
+          offset: options.offset ?? 0,
+          wait_ms: milliseconds(options.wait),
+        },
+      }),
+    );
+    return {
+      stdout: Buffer.from(stdout ?? '', 'base64'),
+      stderr: Buffer.from(stderr ?? '', 'base64'),
+      offset,
+      next,
+      timedOut: timed_out ?? false,
+      outcome: exit ?? undefined,
+    };
+  }
+
+  // Sends the command a signal by number, such as 15 for SIGTERM.
+  async signal(signal: number): Promise<void> {
+    await this.transport.call('POST', this.route('/signal'), {
+      body: { expected_attempt: this.attempt, signal },
+    });
+  }
+
   // Waits for the command and returns what it wrote from `offset`.
   async wait(options: { offset?: number } = {}): Promise<ExecResult> {
     return collect(await this.attach(options));
   }
 }
 
-async function collect(session: Session, timeout?: number): Promise<ExecResult> {
+function execOutput(result: GuestResult): ExecOutput {
+  if (result.kind === 'error') {
+    throw failure(result.category, result.message);
+  }
+  if (result.kind !== 'exec') {
+    throw new Internal(`exec answered ${result.kind}`);
+  }
+  return result.output;
+}
+
+async function collect(session: Session): Promise<ExecResult> {
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
-  let expired = false;
-  const timer =
-    timeout === undefined
-      ? undefined
-      : setTimeout(() => {
-          expired = true;
-          session.signal(SIGTERM);
-          session.close();
-        }, milliseconds(timeout));
-  try {
-    const events = session.events();
-    while (true) {
-      const next = await events.next().catch((error: unknown) => {
-        if (expired) {
-          throw new TimedOut(`the command ran longer than ${timeout} s`);
-        }
-        throw error;
-      });
-      if (next.done) {
-        return {
-          exitCode: exitCode(next.value),
-          outcome: next.value,
-          stdout: Buffer.concat(stdout),
-          stderr: Buffer.concat(stderr),
-        };
+  const events = session.events();
+  while (true) {
+    const next = await events.next();
+    if (next.done) {
+      const { outcome, timedOut } = next.value;
+      if (timedOut) {
+        throw new TimedOut('the command ran longer than its time limit and was ended');
       }
-      (next.value.stderr ? stderr : stdout).push(Buffer.from(next.value.bytes));
+      return {
+        exitCode: exitCode(outcome),
+        outcome,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      };
     }
-  } finally {
-    clearTimeout(timer);
+    (next.value.stderr ? stderr : stdout).push(Buffer.from(next.value.bytes));
   }
 }
 
@@ -660,7 +682,7 @@ export class Sandbox {
       throw new Internal(`${this.name} has no attempt`);
     }
     const request = randomUUID();
-    const result = await this.transport.call<GuestResult>('POST', this.route('/exec-sessions'), {
+    const result = await this.transport.call<GuestResult>('POST', this.route('/exec'), {
       body: {
         expected_attempt: woken.attempt,
         request_id: request,
@@ -673,18 +695,12 @@ export class Sandbox {
         options: {
           tty: options.tty !== undefined,
           stdin: options.stdin ?? options.input !== undefined,
+          timeout_ms: milliseconds(options.timeout),
         },
         initial_size: options.tty,
       },
     });
-    if (result.kind === 'error') {
-      throw failure(result.category, result.message);
-    }
-    if (result.kind !== 'exec_session' || result.version !== GUEST_PROTOCOL_VERSION) {
-      throw new Unsupported(
-        `the sandbox's guest agent doesn't speak version ${GUEST_PROTOCOL_VERSION} of the protocol`,
-      );
-    }
+    execOutput(result);
     return new Process(this.transport, this.name, request, woken.attempt);
   }
 
@@ -696,7 +712,7 @@ export class Sandbox {
       session.write(options.input);
       session.end();
     }
-    return collect(session, options.timeout);
+    return collect(session);
   }
 
   // Starts `argv` with its input open and attaches to it, for a program to

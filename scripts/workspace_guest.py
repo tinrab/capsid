@@ -1,6 +1,5 @@
 """The guest storage service over vsock: protocol constants, RPCs, routes, and the storage guest."""
 
-import base64
 import select
 import subprocess
 import threading
@@ -14,15 +13,14 @@ from guest_vm import Guest, launch
 
 def execute(guest, command, *, success=True):
     result = guest.execute(["/bin/sh", "-c", command])
-    assert not result["truncated"], "probe output exceeded its observation bound"
-    passed = result["outcome"] == {"kind": "code", "value": 0}
+    passed = result["exit"] == {"kind": "code", "value": 0}
     assert passed == success, {
         "command": command,
-        "outcome": result["outcome"],
-        "stdout": base64.b64decode(result["stdout"]).decode(errors="replace"),
-        "stderr": base64.b64decode(result["stderr"]).decode(errors="replace"),
+        "exit": result["exit"],
+        "stdout": result["stdout"].decode(errors="replace"),
+        "stderr": result["stderr"].decode(errors="replace"),
     }
-    return base64.b64decode(result["stdout"]).decode()
+    return result["stdout"].decode()
 
 
 def constant(source, name):
@@ -128,8 +126,8 @@ def mount(report, client, storage, port, grant, target="/mnt/alpha"):
     def mounted():
         if f" {target} fuse.sshfs " in execute(client, "cat /proc/mounts"):
             return True
-        status = client.request({"kind": "exec_status", "exec_id": f"mount-{port}"})
-        assert status["state"]["kind"] != "exited", status
+        output = client.command(f"mount-{port}")
+        assert "exit" not in output, output
         return False
 
     wait_until(mounted, 10, description="workspace service mount")
@@ -165,8 +163,8 @@ def start_service(storage, number):
     assert result["kind"] == "exec", result
 
     def hello():
-        status = storage.request({"kind": "exec_status", "exec_id": request_id})
-        assert status["state"]["kind"] != "exited", status
+        output = storage.command(request_id)
+        assert "exit" not in output, output
         return rpc(storage, {"kind": "hello"})
 
     # The service answers hello once it listens; until then connecting fails.

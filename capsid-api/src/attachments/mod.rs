@@ -55,7 +55,7 @@ impl ApiState {
     ) -> Result<Selection> {
         let target = match purpose {
             Purpose::Command | Purpose::Files => self.awake(&target).await?.id.to_string(),
-            Purpose::Logs { .. } | Purpose::Status | Purpose::Result => target,
+            Purpose::Logs { .. } | Purpose::Result => target,
         };
         self.call_worker(|| Select {
             target: target.clone(),

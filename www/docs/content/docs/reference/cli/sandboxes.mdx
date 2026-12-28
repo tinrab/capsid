@@ -165,27 +165,28 @@ Run a command in a running sandbox, or attach to one that already runs there.
 capsid exec [OPTIONS] <TARGET> [-- <ARGV>...]
 ```
 
-| Option                          | Default | Meaning                                                              |
-| ------------------------------- | ------- | -------------------------------------------------------------------- |
-| `--attempt ATTEMPT`             | none    | Run only while this attempt runs                                     |
-| `-i`, `--interactive`           | none    | Pass standard input on to the command                                |
-| `-t`, `--tty`                   | none    | Give the command a terminal                                          |
-| `--output-offset OUTPUT_OFFSET` | `0`     | Skip this many bytes of the command's output                         |
-| `-d`, `--detach`                | none    | Return once the command started; `--attach` goes back to it          |
-| `--attach REQUEST_ID`           | none    | Go back to the command that this request started                     |
-| `--signal SIGNAL`               | none    | Send the attached command this signal, such as TERM or 15            |
-| `-w`, `--workdir PATH`          | none    | The directory the command starts in                                  |
-| `-u`, `--user USER`             | none    | The user the command runs as                                         |
-| `-e`, `--env NAME=VALUE`        | none    | A variable for the command; repeat for several                       |
-| `--bundle ID:/TARGET`           | none    | Give the command this bundle first; repeat for several               |
-| `--request-id REQUEST_ID`       | none    | Give the request this ID, which a retry repeats to have it done once |
+| Option                          | Default | Meaning                                                                               |
+| ------------------------------- | ------- | ------------------------------------------------------------------------------------- |
+| `--attempt ATTEMPT`             | none    | Run only while this attempt runs                                                      |
+| `-i`, `--interactive`           | none    | Pass standard input on to the command                                                 |
+| `-t`, `--tty`                   | none    | Give the command a terminal                                                           |
+| `--output-offset OUTPUT_OFFSET` | `0`     | Skip this many bytes of the command's output                                          |
+| `-d`, `--detach`                | none    | Return once the command started; `--attach` goes back to it                           |
+| `--attach REQUEST_ID`           | none    | Go back to the command that this request started                                      |
+| `--signal SIGNAL`               | none    | Send the attached command this signal, such as TERM or 15                             |
+| `-w`, `--workdir PATH`          | none    | The directory the command starts in                                                   |
+| `-u`, `--user USER`             | none    | The user the command runs as                                                          |
+| `-e`, `--env NAME=VALUE`        | none    | A variable for the command; repeat for several                                        |
+| `--timeout DURATION`            | none    | End the command after this long, such as 30s, with SIGTERM and 10s later with SIGKILL |
+| `--bundle ID:/TARGET`           | none    | Give the command this bundle first; repeat for several                                |
+| `--request-id REQUEST_ID`       | none    | Give the request this ID, which a retry repeats to have it done once                  |
 
 **Rules**
 
-- `--interactive` can't be used with `--detach`, `--attach`, or `--bundle`.
-- `--tty` can't be used with `--detach`, `--attach`, or `--bundle`.
-- `--detach` can't be used with `--attach` or `--bundle`.
-- `--attach` can't be used with `--bundle`.
+- `--interactive` can't be used with `--detach` or `--attach`.
+- `--tty` can't be used with `--detach` or `--attach`.
+- `--detach` can't be used with `--attach`.
+- `--attach` can't be used with `--timeout` or `--bundle`.
 
 ## capsid forward
 

@@ -109,16 +109,16 @@ child.remove()
 A `Child` has these methods.
 `replica` is the number of a replica.
 
-| Method                                                          | Meaning                                                                                                                  |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `inspect(wait=0)`                                               | Returns the child, as a dictionary. For a job, it waits up to `wait` seconds for the end                                 |
-| `wait(poll=30)`                                                 | Waits for the end of a job, and returns the child                                                                        |
-| `logs(replica=0, attempt=None, serial=False, offset=0, wait=0)` | Returns a part of the output: `text`, `offset`, `next`, `attempt`, and `truncated`                                       |
-| `follow(replica=0, offset=0)`                                   | Yields the output as text as it arrives, forever                                                                         |
-| `exec(argv, replica=0, wait=30, request_id=None)`               | Runs a command, and returns its [state](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds |
-| `command(request, attempt, replica=0, wait=30)`                 | Returns the state of a command that `exec` started. Pass the `request_id` and `attempt` that `exec` returned             |
-| `result(replica=0, attempt=None)`                               | Returns the bytes that the child posted with `capsid.result`, or raises `NotFound`                                       |
-| `remove(request_id=None)`                                       | Removes the child                                                                                                        |
+| Method                                                          | Meaning                                                                                                                                                                 |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inspect(wait=0)`                                               | Returns the child, as a dictionary. For a job, it waits up to `wait` seconds for the end                                                                                |
+| `wait(poll=30)`                                                 | Waits for the end of a job, and returns the child                                                                                                                       |
+| `logs(replica=0, attempt=None, serial=False, offset=0, wait=0)` | Returns a part of the output: `text`, `offset`, `next`, `attempt`, and `truncated`                                                                                      |
+| `follow(replica=0, offset=0)`                                   | Yields the output as text as it arrives, forever                                                                                                                        |
+| `exec(argv, replica=0, wait=30, timeout=None, request_id=None)` | Runs a command, and returns [what it wrote](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds. The child ends it after `timeout` seconds |
+| `command(request, attempt, replica=0, offset=0, wait=30)`       | Returns what a command that `exec` started wrote from `offset`. Pass the `request_id` and `attempt` that `exec` returned                                                |
+| `result(replica=0, attempt=None)`                               | Returns the bytes that the child posted with `capsid.result`, or raises `NotFound`                                                                                      |
+| `remove(request_id=None)`                                       | Removes the child                                                                                                                                                       |
 
 ## Ledgers
 

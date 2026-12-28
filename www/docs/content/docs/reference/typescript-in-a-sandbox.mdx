@@ -102,15 +102,16 @@ await child.remove();
 A `Child` has its `name` and these methods.
 `replica` is the number of a replica, 0 by default.
 
-| Method                                     | Meaning                                                                                                                                 |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `inspect({ wait })`                        | Returns the child's record. For a job, it waits up to `wait` seconds for the end                                                        |
-| `wait()`                                   | Waits for the end of a job, and returns its record                                                                                      |
-| `logs({ replica, attempt, offset, wait })` | Returns a part of the output as `text`, and `next`, the `offset` of the next part                                                       |
-| `follow({ replica, offset })`              | Yields the output as text as it arrives, forever                                                                                        |
-| `exec(argv, { replica, wait, requestId })` | Runs a command, and returns its [state](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds, 30 by default |
-| `result({ replica, attempt })`             | Returns the bytes that the child posted with `result`, or throws `NotFound`                                                             |
-| `remove({ requestId })`                    | Removes the child                                                                                                                       |
+| Method                                                 | Meaning                                                                                                                                                                                |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inspect({ wait })`                                    | Returns the child's record. For a job, it waits up to `wait` seconds for the end                                                                                                       |
+| `wait()`                                               | Waits for the end of a job, and returns its record                                                                                                                                     |
+| `logs({ replica, attempt, offset, wait })`             | Returns a part of the output as `text`, and `next`, the `offset` of the next part                                                                                                      |
+| `follow({ replica, offset })`                          | Yields the output as text as it arrives, forever                                                                                                                                       |
+| `exec(argv, { replica, wait, timeout, requestId })`    | Runs a command, and returns [what it wrote](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds, 30 by default. The child ends it after `timeout` seconds |
+| `command(request, { replica, attempt, offset, wait })` | Returns what a command that `exec` started wrote from `offset`                                                                                                                         |
+| `result({ replica, attempt })`                         | Returns the bytes that the child posted with `result`, or throws `NotFound`                                                                                                            |
+| `remove({ requestId })`                                | Removes the child                                                                                                                                                                      |
 
 ## Ledgers
 

@@ -1,9 +1,8 @@
-use std::{process::ExitCode, time::Duration};
+use std::time::Duration;
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{Instance, Launch};
-use tokio::time;
 
 use crate::instance::exec;
 
@@ -38,13 +37,15 @@ pub(crate) async fn run_script(
     text: String,
     timeout: Duration,
 ) -> Result<()> {
-    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
-    let code = time::timeout(timeout, exec::streamed(client, sandbox, script(text)))
-        .await
-        .map_err(|_| {
-            Error::timed_out(format!("{what} ran longer than {}s", timeout.as_secs()))
-        })??;
-    if code != ExitCode::SUCCESS {
+    let ended = exec::streamed(client, sandbox, script(text), Some(timeout)).await?;
+    if ended.timed_out {
+        return Err(Error::timed_out(format!(
+            "{what} ran longer than {}s",
+            timeout.as_secs()
+        )));
+    }
+
+    if !ended.succeeded() {
         return Err(Error::invalid(format!(
             "{what} failed; its output is above"
         )));

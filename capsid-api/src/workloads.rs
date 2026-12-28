@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     Json,
     extract::{Path, Query},
@@ -27,7 +29,7 @@ use crate::{
     access::{Routes, collection, record},
     admission,
     control::workloads as control,
-    instances::exec_outcome,
+    instances::CommandRead,
     kinds,
     pages::{Listed, PageQuery},
 };
@@ -197,6 +199,8 @@ async fn action(
             GuestAction::Exec {
                 argv: run.action.argv.clone(),
                 overrides: run.action.overrides(),
+                options: Default::default(),
+                initial_size: None,
             },
         )
         .await?;
@@ -220,12 +224,15 @@ async fn action_status(
             instance: query.instance,
         })
         .await?;
-    exec_outcome(
+    let read = CommandRead {
+        id,
+        offset: query.offset,
+        wait: Duration::from_millis(query.wait_ms),
+    };
+    read.answer(
         &state,
         query.instance.to_string(),
-        id,
         Some(query.attempt),
-        query.wait_ms,
         &headers,
     )
     .await

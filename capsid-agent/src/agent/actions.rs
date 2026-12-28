@@ -3,14 +3,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::Category;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
-    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
+    ExecOverrides, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
     guest::DURABLE_KEY_VARIABLE,
     identity::Delivery,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     path, reason, secrets,
-    session::{self, Options, Size},
+    session::{Options, Output, Size},
     volume,
     workspace::{self, Mount},
 };
@@ -19,18 +20,21 @@ use rustix::process::Signal;
 use crate::{
     agent::{
         AcceptedLaunch, Agent, BootMode, Claim, Exit, Launch, MainProcess, ManagementOwner,
-        PRE_STOP, RetainedExec, RetainedSession, derive,
+        PRE_STOP, RetainedCommand, derive,
     },
     checks::Check,
     credentials::{Issued, Renewal, Secrets},
     identity::{self, Identity},
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
-    sessions, volumes,
+    sessions::{self, Session},
+    volumes,
     workspaces::Mounts,
 };
 
-const MAX_EXECS: usize = 256;
+const MAX_COMMANDS: usize = 256;
+
+const MAX_RUNNING: usize = 64;
 
 const MAX_FREEZE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -454,7 +458,7 @@ impl Agent {
         })
     }
 
-    pub(crate) fn exec_session(
+    pub(crate) fn exec(
         &mut self,
         request_id: String,
         argv: Vec<String>,
@@ -462,18 +466,12 @@ impl Agent {
         options: Options,
         initial_size: Option<Size>,
     ) -> Result<GuestResult> {
-        if self.execs.contains_key(&request_id) {
-            return Err(Error::conflict(
-                "exec request_id was already used for a noninteractive command",
-            ));
-        }
-
-        if let Some(record) = self.sessions.get(&request_id) {
+        if let Some(record) = self.commands.get(&request_id) {
             return if record.argv == argv
                 && record.overrides == overrides
                 && record.options == options
             {
-                Ok(GuestResult::ExecSession { version: VERSION })
+                self.exec_read(&request_id, 0)
             } else {
                 Err(Error::conflict(
                     "exec request_id was already used with different command settings",
@@ -481,133 +479,87 @@ impl Agent {
             };
         }
 
-        if !self.make_exec_room() {
-            return Err(Error::conflict(
-                "exec history limit reached; every retained command is still running",
+        if !self.make_command_room() {
+            return Err(Error::failure(
+                Category::Busy,
+                "every command that the sandbox remembers still runs",
             ));
         }
 
-        let mut active = 0;
-        for record in self.sessions.values() {
-            active += usize::from(record.session.active());
+        let mut running = 0;
+        for record in self.commands.values() {
+            running += usize::from(record.session.active());
         }
 
-        if active >= session::MAX_ACTIVE {
-            return Err(Error::conflict("streaming exec concurrency limit reached"));
+        if running >= MAX_RUNNING {
+            return Err(Error::failure(
+                Category::Busy,
+                format!("a sandbox runs at most {MAX_RUNNING} commands at once"),
+            ));
         }
 
         let context = self.exec_context(&argv, &overrides)?;
-        let session = sessions::spawn(&argv, &context, options, initial_size)?;
+        let session = sessions::spawn(&argv, &context, options, initial_size).map_err(|error| {
+            Error::failure(error.category(), "exec launch failed").with_source(error)
+        })?;
         self.session_registry.insert(request_id.clone(), &session);
-        self.sessions.insert(
+        self.commands.insert(
             request_id,
-            RetainedSession {
+            RetainedCommand {
                 argv,
                 overrides,
                 options,
                 session,
             },
         );
-        Ok(GuestResult::ExecSession { version: VERSION })
-    }
-
-    pub(crate) fn exec(
-        &mut self,
-        request_id: String,
-        argv: Vec<String>,
-        overrides: ExecOverrides,
-    ) -> Result<GuestResult> {
-        if self.sessions.contains_key(&request_id) {
-            return Err(Error::conflict(
-                "exec request_id was already used for a streaming command",
-            ));
-        }
-
-        if let Some(record) = self.execs.get(&request_id) {
-            return if record.argv == argv && record.overrides == overrides {
-                Ok(GuestResult::Exec {
-                    state: record.process.state(),
-                })
-            } else {
-                Err(Error::conflict(
-                    "exec request_id was already used with different arguments or process overrides",
-                ))
-            };
-        }
-
-        if self.stop_deadline.is_some() || self.main.running().is_none() {
-            return Err(Error::conflict("exec requires a running application"));
-        }
-
-        if !self.make_exec_room() {
-            return Err(Error::conflict(
-                "exec history limit reached; every retained command is still running",
-            ));
-        }
-
-        let context = self.exec_context(&argv, &overrides)?;
-        let process = spawn(&argv, &context, None).map_err(|error| {
-            Error::failure(error.category(), "exec launch failed").with_source(error)
-        })?;
-        self.execs.insert(
-            request_id,
-            RetainedExec {
-                argv,
-                overrides,
-                process,
-            },
-        );
         Ok(GuestResult::Exec {
-            state: ExecState::Running,
+            output: Output::default(),
         })
     }
 
     // A long-lived sandbox runs far more commands than the agent retains, so
     // a finished command is forgotten to admit a new one; its request ID then
-    // reports an unknown outcome instead of replaying.
-    fn make_exec_room(&mut self) -> bool {
-        if self.execs.len() + self.sessions.len() < MAX_EXECS {
+    // names nothing instead of replaying.
+    fn make_command_room(&mut self) -> bool {
+        if self.commands.len() < MAX_COMMANDS {
             return true;
         }
 
-        let exec = self
-            .execs
-            .iter()
-            .find(|(_, record)| !matches!(record.process.state(), ExecState::Running))
-            .map(|(id, _)| id.clone());
-        if let Some(id) = exec {
-            self.execs.remove(&id);
-            return true;
-        }
-
-        let session = self
-            .sessions
+        let finished = self
+            .commands
             .iter()
             .find(|(_, record)| !record.session.active())
             .map(|(id, _)| id.clone());
-        if let Some(id) = session {
-            self.sessions.remove(&id);
-            self.session_registry.remove(&id);
-            return true;
-        }
-        false
+        let Some(id) = finished else {
+            return false;
+        };
+        self.commands.remove(&id);
+        self.session_registry.remove(&id);
+        true
     }
 
     pub(crate) fn activity(&self) -> GuestResult {
-        let busy = self.execs.values().any(|exec| exec.process.is_running())
-            || self.sessions.values().any(|exec| exec.session.active())
+        let busy = self.commands.values().any(|record| record.session.active())
             || self.wakefulness.held(Instant::now())
             || self.carried.any();
         GuestResult::Activity { busy }
     }
 
-    pub(crate) fn exec_status(&self, exec_id: &str) -> GuestResult {
-        GuestResult::Exec {
-            state: match self.execs.get(exec_id) {
-                Some(record) => record.process.state(),
-                None => ExecState::Unknown,
-            },
-        }
+    pub(crate) fn command(&self, exec_id: &str) -> Result<&Session> {
+        self.commands
+            .get(exec_id)
+            .map(|record| &record.session)
+            .ok_or_else(|| {
+                Error::not_found(format!(
+                    "the sandbox knows no command {exec_id}; it remembers the last {MAX_COMMANDS} since it started"
+                ))
+            })
+    }
+
+    pub(crate) fn exec_read(&self, exec_id: &str, offset: u64) -> Result<GuestResult> {
+        Ok(GuestResult::Exec {
+            output: self.command(exec_id)?.read(offset)?,
+        })
     }
 
     // Runs the pre-stop hook, then signals the application, and kills what

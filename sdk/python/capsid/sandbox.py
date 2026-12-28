@@ -43,9 +43,6 @@ MOVE_TIMEOUT = 660
 
 POLL_INTERVAL = 0.2
 
-# How long a timed-out command has to exit after SIGTERM before the CLI is killed.
-TERMINATE_GRACE = 10
-
 
 class Files:
     """The files of a running sandbox, one operation at a time.
@@ -198,6 +195,7 @@ class Process:
         self.stderr = b""
         self.returncode: int | None = None
         self.signal: int | None = None
+        self.timed_out = False
         self.gaps = 0
 
     @property
@@ -205,17 +203,20 @@ class Process:
         """Standard output as text."""
         return self.stdout.decode(errors="replace")
 
-    def wait(self, timeout: float | None = None, stream: bool = False) -> int | None:
-        """Wait for a spawned command, collect its output, and return its status."""
+    def wait(self, stream: bool = False) -> int | None:
+        """Wait for a spawned command, collect its output, and return its status.
+
+        Raises `TimedOut` if the command's own `timeout` ended it.
+        """
         if self.returncode is None:
-            self.sandbox._run_exec(self, self._attached(), None, timeout, stream)
+            self.sandbox._run_exec(self, self._attached(), None, stream)
         return self.returncode
 
-    def kill(self) -> int | None:
-        """Send SIGTERM to the command and wait for it to exit."""
+    def kill(self, number: int = signal.SIGTERM) -> int | None:
+        """Send the command a signal and wait for it to exit."""
         if self.returncode is None:
-            arguments = [*self._attached(), "--signal", signal.SIGTERM.value]
-            self.sandbox._run_exec(self, arguments, None, None, False)
+            arguments = [*self._attached(), "--signal", int(number)]
+            self.sandbox._run_exec(self, arguments, None, False)
         return self.returncode
 
     def _attached(self):
@@ -240,6 +241,7 @@ class Process:
             else:
                 self.signal = outcome["value"]
                 self.returncode = 128 + outcome["value"]
+            self.timed_out = event.get("timed_out", False)
             return True
         return False
 
@@ -515,20 +517,20 @@ class Sandbox:
         """Run a command to completion and return its `Process`.
 
         `input` (bytes or str) is the command's standard input; `stream=True`
-        writes its output here as it arrives; `timeout` sends SIGTERM to the
-        command and raises `TimedOut`; `check=True` raises `ExecError` on a
-        failure status.
+        writes its output here as it arrives; `check=True` raises `ExecError` on
+        a failure status. After `timeout` seconds the sandbox sends the command
+        SIGTERM, and SIGKILL 10 seconds later, and the call raises `TimedOut`.
         """
         if not argv:
             raise ValueError("exec needs a command")
         if isinstance(input, str):
             input = input.encode()
         process = Process(self, argv, str(uuid.uuid4()))
-        flags = self._flags(env, workdir, user)
+        flags = self._flags(env, workdir, user, timeout)
         flags += ["--request-id", process.request]
         if input is not None:
             flags.append("-i")
-        self._run_exec(process, [*flags, "--", *argv], input, timeout, stream)
+        self._run_exec(process, [*flags, "--", *argv], input, stream)
         if check and process.returncode != 0:
             raise ExecError(process)
         return process
@@ -539,12 +541,17 @@ class Sandbox:
         env: Mapping[str, str] | None = None,
         workdir: str | None = None,
         user: str | None = None,
+        timeout: float | None = None,
     ) -> Process:
-        """Start a command in the background and return its `Process` at once."""
+        """Start a command in the background and return its `Process` at once.
+
+        The sandbox ends the command after `timeout` seconds, even if this
+        process is gone.
+        """
         if not argv:
             raise ValueError("spawn needs a command")
         process = Process(self, argv, str(uuid.uuid4()))
-        flags = self._flags(env, workdir, user)
+        flags = self._flags(env, workdir, user, timeout)
         self.cli.json(
             "exec", "-d", "--request-id", process.request, *flags, "--", *argv
         )
@@ -689,13 +696,15 @@ class Sandbox:
             if self._observed() is not None:
                 raise
 
-    def _flags(self, env, workdir, user):
+    def _flags(self, env, workdir, user, timeout):
         flags = [self.name]
         workdir = workdir or self.workdir
         if workdir is not None:
             flags += ["--workdir", workdir]
         if user is not None:
             flags += ["--user", user]
+        if timeout is not None:
+            flags += ["--timeout", f"{max(1, round(timeout * 1000))}ms"]
         for key, value in (env or {}).items():
             flags += ["--env", f"{key}={value}"]
         return flags
@@ -726,7 +735,7 @@ class Sandbox:
                 )
             time.sleep(POLL_INTERVAL)
 
-    def _run_exec(self, process, arguments, input, timeout, stream):
+    def _run_exec(self, process, arguments, input, stream):
         import subprocess
 
         # An attached command sends its output from the start again.
@@ -749,36 +758,17 @@ class Sandbox:
                     child.stdin.close()
 
             threading.Thread(target=feed, daemon=True).start()
-        timer = None
-        timed_out = []
-        if timeout:
-            import threading
-
-            def expire():
-                timed_out.append(True)
-                child.terminate()
-                try:
-                    child.wait(TERMINATE_GRACE)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-
-            timer = threading.Timer(timeout, expire)
-            timer.start()
         exited = False
-        try:
-            for line in child.stdout:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                exited = process._record(event, stream) or exited
-        finally:
-            if timer is not None:
-                timer.cancel()
+        for line in child.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            exited = process._record(event, stream) or exited
         stderr = child.stderr.read().decode(errors="replace")
         status = child.wait()
-        if timed_out:
-            raise TimedOut(f"{' '.join(process.argv)} ran longer than {timeout} s")
+        if process.timed_out:
+            raise TimedOut(f"{' '.join(process.argv)} ran longer than its timeout")
         if not exited:
             raise cli_failure(stderr, status)
         return process

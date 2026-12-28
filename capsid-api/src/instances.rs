@@ -25,15 +25,15 @@ use capsid_model::{
     access::ObjectKind,
     admission::Operation as AdmissionOperation,
     api::{
-        CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
+        CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, FILES_PROTOCOL,
+        InstanceRequest, RunRequest, SignalRequest, route,
     },
     files::{FsOperation, FsReply, FsRequest},
     logs::LogStream,
     placement::Pending,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
 };
-use capsid_protocol::{ExecState, GuestAction, GuestResult, MAX_FRAME_BYTES, copy, fs};
+use capsid_protocol::{GuestAction, GuestResult, MAX_FRAME_BYTES, copy, fs};
 use capsid_runtime::label;
 use serde::Deserialize;
 use tokio::{
@@ -61,11 +61,12 @@ const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 // A write's data, base64 in JSON, and the rest of the request.
 const MAX_FS_BODY_BYTES: usize = bytes_usize(2 * MIB);
 
-// A status request with `wait_ms` asks the guest again at this interval until
-// the command exits, so a waiting client sends one request instead of many.
-const STATUS_INTERVAL: Duration = Duration::from_millis(20);
+// How often a read that waits asks the guest, at first and after a while.
+const READ_INTERVAL: Duration = Duration::from_millis(20);
 
-const MAX_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_READ_INTERVAL: Duration = Duration::from_millis(500);
+
+const MAX_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn create(state: ApiState, Json(mut request): Json<CreateRequest>) -> Result<Json<Creation>> {
     let name = request.spec.name.to_string();
@@ -217,29 +218,6 @@ async fn exec(
             GuestAction::Exec {
                 argv: request.argv,
                 overrides: request.overrides,
-            },
-            attachments::accepts_proxy(&headers),
-        )
-        .await
-}
-
-async fn exec_session(
-    state: ApiState,
-    Path(target): Path<String>,
-    headers: HeaderMap,
-    Json(request): Json<ExecSessionRequest>,
-) -> Result<Response> {
-    reject_internal(request.request_id)?;
-    let selection = state
-        .attachment_target(target, request.expected_attempt, Purpose::Command)
-        .await?;
-    state
-        .guest_control(
-            selection,
-            request.request_id.to_string(),
-            GuestAction::ExecSession {
-                argv: request.argv,
-                overrides: request.overrides,
                 options: request.options,
                 initial_size: request.initial_size,
             },
@@ -250,18 +228,18 @@ async fn exec_session(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SessionQuery {
+pub(crate) struct AttachQuery {
     attempt: Option<AttemptId>,
 
     #[serde(default)]
     offset: u64,
 }
 
-async fn session_attach(
+async fn exec_attach(
     state: ApiState,
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path((target, id)): Path<(String, RequestId)>,
-    Query(query): Query<SessionQuery>,
+    Query(query): Query<AttachQuery>,
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, &peer, EXEC_PROTOCOL, "streaming exec")?;
@@ -385,69 +363,101 @@ fn reply_of(reply: fs::Reply) -> Result<FsReply> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StatusQuery {
+pub(crate) struct OutputQuery {
     attempt: Option<AttemptId>,
+
+    #[serde(default)]
+    offset: u64,
 
     #[serde(default)]
     wait_ms: u64,
 }
 
-async fn exec_status(
+async fn exec_output(
     state: ApiState,
     Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
-    Query(query): Query<StatusQuery>,
+    Query(query): Query<OutputQuery>,
 ) -> Result<Response> {
-    exec_outcome(&state, target, id, query.attempt, query.wait_ms, &headers).await
+    let read = CommandRead {
+        id,
+        offset: query.offset,
+        wait: Duration::from_millis(query.wait_ms),
+    };
+    read.answer(&state, target, query.attempt, &headers).await
 }
 
-// Where the command `id` in `target` stands, waiting up to `wait_ms` while it
-// runs.
-pub(crate) async fn exec_outcome(
-    state: &ApiState,
-    target: String,
-    id: RequestId,
-    attempt: Option<AttemptId>,
-    wait_ms: u64,
-    headers: &HeaderMap,
-) -> Result<Response> {
-    let action = GuestAction::ExecStatus {
-        exec_id: id.to_string(),
-    };
-    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_TIMEOUT);
-    let target = match state
-        .attachment_target(target, attempt, Purpose::Status)
-        .await?
-    {
-        Selection::Complete { result } => return Ok(Json(result).into_response()),
-        Selection::Worker { target } => target,
-    };
-    loop {
-        let selection = Selection::Worker {
-            target: target.clone(),
+// A read of what a command wrote from `offset` on, which waits up to `wait`
+// for something new or the command's exit.
+pub(crate) struct CommandRead {
+    pub(crate) id: RequestId,
+
+    pub(crate) offset: u64,
+
+    pub(crate) wait: Duration,
+}
+
+impl CommandRead {
+    pub(crate) async fn answer(
+        self,
+        state: &ApiState,
+        target: String,
+        attempt: Option<AttemptId>,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let action = GuestAction::ExecRead {
+            exec_id: self.id.to_string(),
+            offset: self.offset,
         };
+        let deadline = time::Instant::now() + self.wait.min(MAX_READ_TIMEOUT);
+        let selection = state
+            .attachment_target(target, attempt, Purpose::Command)
+            .await?;
         let proxy = attachments::accepts_proxy(headers);
-        if proxy && state.relay_plan(target.node, proxy).await?.is_some() {
+        if let Selection::Worker { target } = &selection
+            && state.relay_plan(target.node, proxy).await?.is_some()
+        {
             return state
-                .guest_control(selection, label::EXEC_STATUS.into(), action, proxy)
+                .guest_control(selection, label::EXEC_READ.into(), action, proxy)
                 .await;
         }
 
-        let result = state
-            .guest_result(selection, label::EXEC_STATUS.into(), action.clone())
-            .await?;
-        let running = matches!(
-            result,
-            GuestResult::Exec {
-                state: ExecState::Running
+        let mut pause = READ_INTERVAL;
+        loop {
+            let result = state
+                .guest_result(selection.clone(), label::EXEC_READ.into(), action.clone())
+                .await?;
+            let idle = matches!(
+                &result,
+                GuestResult::Exec { output } if output.is_empty() && output.exit.is_none()
+            );
+            if !idle || time::Instant::now() + pause > deadline {
+                return Ok(Json(result).into_response());
             }
-        );
-        if !running || time::Instant::now() + STATUS_INTERVAL > deadline {
-            return Ok(Json(result).into_response());
-        }
 
-        time::sleep(STATUS_INTERVAL).await;
+            time::sleep(pause).await;
+            pause = (pause * 2).min(MAX_READ_INTERVAL);
+        }
     }
+}
+
+async fn exec_signal(
+    state: ApiState,
+    Path((target, id)): Path<(String, RequestId)>,
+    headers: HeaderMap,
+    Json(request): Json<SignalRequest>,
+) -> Result<Response> {
+    let selection = state
+        .attachment_target(target, request.expected_attempt, Purpose::Command)
+        .await?;
+    let action = GuestAction::ExecSignal {
+        exec_id: id.to_string(),
+        signal: request.signal,
+    };
+    let proxy = attachments::accepts_proxy(&headers);
+    state
+        .guest_control(selection, label::EXEC_SIGNAL.into(), action, proxy)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -645,19 +655,19 @@ pub(crate) fn routes() -> Routes {
             get(tcp::attach),
         )
         .route(
-            route::INSTANCE_EXEC_SESSIONS,
-            record(ObjectKind::Instance).exec(),
-            post(exec_session),
-        )
-        .route(
-            route::INSTANCE_EXEC_SESSION_ATTACH,
-            record(ObjectKind::Instance).exec(),
-            get(session_attach),
-        )
-        .route(
-            route::INSTANCE_EXEC_STATUS,
+            route::INSTANCE_EXEC_OUTPUT,
             record(ObjectKind::Instance).output(),
-            get(exec_status),
+            get(exec_output),
+        )
+        .route(
+            route::INSTANCE_EXEC_ATTACH,
+            record(ObjectKind::Instance).exec(),
+            get(exec_attach),
+        )
+        .route(
+            route::INSTANCE_EXEC_SIGNAL,
+            record(ObjectKind::Instance).exec(),
+            post(exec_signal),
         )
         .route(
             route::INSTANCE_LOGS,

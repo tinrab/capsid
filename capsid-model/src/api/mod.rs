@@ -3,7 +3,7 @@ pub mod route;
 use std::borrow::Cow;
 
 use capsid_core::{Category, is_default};
-use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, session};
+use capsid_protocol::{ContentDigest, ExecOverrides, Signal, copy, forwarding, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     pool, time::UnixMillis, workload,
 };
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const VERSION_HEADER: &str = "x-capsid-api";
 
@@ -150,26 +150,22 @@ pub struct ExecRequest {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<bundle::Mount>,
+
+    #[serde(default)]
+    pub options: session::Options,
+
+    #[serde(default)]
+    pub initial_size: Option<session::Size>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct ExecSessionRequest {
+pub struct SignalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_attempt: Option<AttemptId>,
 
-    pub request_id: RequestId,
-
-    pub argv: Vec<String>,
-
-    #[serde(default)]
-    pub overrides: ExecOverrides,
-
-    pub options: session::Options,
-
-    #[serde(default)]
-    pub initial_size: Option<session::Size>,
+    pub signal: Signal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

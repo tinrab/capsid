@@ -204,7 +204,7 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
         return;
     };
     for signal in signals {
-        if let Ok(signal) = to_signal(signal.number()) {
+        if let Ok(signal) = to_signal(*signal) {
             let _ = kill_process_group(main, signal);
         }
     }

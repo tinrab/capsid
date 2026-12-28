@@ -1,4 +1,4 @@
-pub const CLUSTER_PROTOCOL: u32 = 13;
+pub const CLUSTER_PROTOCOL: u32 = 14;
 
 pub const STATE_RECORD: u32 = 8;
 

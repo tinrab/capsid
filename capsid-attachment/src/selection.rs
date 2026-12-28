@@ -4,7 +4,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{AttemptId, Instance, InstanceId, logs::LogStream, time::UnixMillis};
 use capsid_placement::node::Capability;
-use capsid_protocol::{ExecState, GuestResult};
+use capsid_protocol::GuestResult;
 use capsid_store::{ControllerStore, PoolAccess};
 use serde::{Deserialize, Serialize};
 
@@ -33,9 +33,6 @@ pub enum Purpose {
     // An operation on the files of a running instance, through the guest's
     // copy service.
     Files,
-
-    // Where a command stands; one whose attempt no longer runs is unknown.
-    Status,
 
     Result,
 }
@@ -67,7 +64,6 @@ pub fn select(
                 &[Capability::Attachments, Capability::RemoteCopy],
             )
         }
-        Purpose::Status => select_status(root, store, &instance, attempt),
         Purpose::Result => {
             let attempt = attempt.unwrap_or(instance.attempt);
             store.find_attempt(instance.id, attempt)?;
@@ -140,21 +136,4 @@ fn select_running(
     check_execution(store, &target, Access::Application)?;
     require_online_worker(root, store, target.node, required)?;
     Ok(Selection::Worker { target })
-}
-
-fn select_status(
-    root: &StateRoot,
-    store: &ControllerStore,
-    instance: &Instance,
-    expected: Option<AttemptId>,
-) -> Result<Selection> {
-    check_expected(instance, expected)?;
-    if !instance.is_running() {
-        return Ok(Selection::Complete {
-            result: GuestResult::Exec {
-                state: ExecState::Unknown,
-            },
-        });
-    }
-    select_running(root, store, instance, &[Capability::Attachments])
 }

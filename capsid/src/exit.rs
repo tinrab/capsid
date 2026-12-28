@@ -15,7 +15,7 @@ pub(crate) const INTERRUPTED: u8 = 130;
 
 const SIGNAL_BASE: i32 = 128;
 
-pub(crate) const SIGTERM: i32 = 15;
+const SIGTERM: i32 = 15;
 
 pub(crate) fn outcome(outcome: ExitOutcome) -> ExitCode {
     ExitCode::from(status_code(outcome))

@@ -9,7 +9,7 @@ use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{RequestId, api::exit_code};
 use capsid_protocol::{
-    ExecOverrides, ExitOutcome, GuestAction, GuestResult, VERSION,
+    ExecOverrides, ExitOutcome, GuestAction, GuestResult, Signal,
     session::{CHUNK, Event, Input, Options, Size},
 };
 use russh::{
@@ -28,14 +28,6 @@ use crate::{
 // The sandbox user's login shell, or `/bin/sh` when the image's passwd names
 // none or lacks the tools to read it, as a login shell.
 const LOGIN_SHELL: &str = r#"shell=$( (getent passwd "$(id -un)" | cut -d: -f7) 2>/dev/null ); exec "${shell:-/bin/sh}" -l"#;
-
-const HANGUP: i32 = 1;
-
-const INTERRUPT: i32 = 2;
-
-const QUIT: i32 = 3;
-
-const TERMINATE: i32 = 15;
 
 // SSH's extended data type for stderr.
 const STDERR: u32 = 1;
@@ -86,23 +78,31 @@ fn size(columns: u32, rows: u32) -> Option<Size> {
     size.validate().ok().map(|()| size)
 }
 
-// The signals the guest agent forwards to a command.
-fn signal_number(signal: &Sig) -> Option<i32> {
-    match signal {
-        Sig::HUP => Some(HANGUP),
-        Sig::INT => Some(INTERRUPT),
-        Sig::QUIT => Some(QUIT),
-        Sig::TERM => Some(TERMINATE),
-        _ => None,
-    }
+fn signal(named: &Sig) -> Option<Signal> {
+    let name = match named {
+        Sig::HUP => "HUP",
+        Sig::INT => "INT",
+        Sig::QUIT => "QUIT",
+        Sig::ILL => "ILL",
+        Sig::ABRT => "ABRT",
+        Sig::FPE => "FPE",
+        Sig::KILL => "KILL",
+        Sig::USR1 => "USR1",
+        Sig::SEGV => "SEGV",
+        Sig::PIPE => "PIPE",
+        Sig::ALRM => "ALRM",
+        Sig::TERM => "TERM",
+        Sig::Custom(name) => name,
+    };
+    name.parse().ok()
 }
 
 // The signals SSH has a name for.
 fn named(signal: i32) -> Option<Sig> {
     Some(match signal {
-        HANGUP => Sig::HUP,
-        INTERRUPT => Sig::INT,
-        QUIT => Sig::QUIT,
+        1 => Sig::HUP,
+        2 => Sig::INT,
+        3 => Sig::QUIT,
         4 => Sig::ILL,
         6 => Sig::ABRT,
         8 => Sig::FPE,
@@ -111,7 +111,7 @@ fn named(signal: i32) -> Option<Sig> {
         11 => Sig::SEGV,
         13 => Sig::PIPE,
         14 => Sig::ALRM,
-        TERMINATE => Sig::TERM,
+        15 => Sig::TERM,
         _ => return None,
     })
 }
@@ -124,7 +124,7 @@ fn status(code: i32) -> Exit {
 fn exit(outcome: ExitOutcome) -> Exit {
     match outcome {
         ExitOutcome::Code(code) => status(code),
-        ExitOutcome::Unhealthy => Exit::Signal(TERMINATE),
+        ExitOutcome::Unhealthy => Exit::Signal(Signal::TERM.number()),
         ExitOutcome::Signal(signal) if named(signal).is_some() => Exit::Signal(signal),
         // A shell's convention for a signal SSH has no name for.
         ExitOutcome::Signal(signal) => status(128_i32.wrapping_add(signal)),
@@ -248,7 +248,7 @@ async fn start(
     };
     let target = target.clone();
     let exec_id = RequestId::new().to_string();
-    let action = GuestAction::ExecSession {
+    let action = GuestAction::Exec {
         argv: argv(command),
         overrides: ExecOverrides {
             user: None,
@@ -258,6 +258,7 @@ async fn start(
         options: Options {
             tty: terminal.tty,
             stdin: true,
+            timeout_ms: None,
         },
         initial_size: terminal.size,
     };
@@ -265,8 +266,8 @@ async fn start(
         .guest_result(selection, exec_id.clone(), action)
         .await?;
     match started {
-        GuestResult::ExecSession { version } if version == VERSION => {}
-        _ => return Err(Error::unsupported("unsupported streaming exec response")),
+        GuestResult::Exec { .. } => {}
+        _ => return Err(Error::unexpected_reply("the sandbox's agent")),
     }
 
     let guest = attachments::open_session(&state, target, exec_id, 0).await?;
@@ -304,7 +305,7 @@ async fn output(
                 handle.extended_data(id, STDERR, bytes).await.is_ok()
             }
             Ok(Event::Data { bytes, .. }) => handle.data(id, bytes).await.is_ok(),
-            Ok(Event::Exit { outcome }) => return exit(outcome),
+            Ok(Event::Exit { outcome, .. }) => return exit(outcome),
             Ok(Event::Error { message }) => {
                 return fail(handle, id, tty, &Error::internal(message)).await;
             }
@@ -344,7 +345,7 @@ fn inputs(message: Option<ChannelMsg>, tty: bool) -> Option<Vec<Input>> {
             .map(|size| Input::Resize { size })
             .into_iter()
             .collect(),
-        Some(ChannelMsg::Signal { signal }) => signal_number(&signal)
+        Some(ChannelMsg::Signal { signal: named }) => signal(&named)
             .map(|signal| Input::Signal { signal })
             .into_iter()
             .collect(),
@@ -356,7 +357,13 @@ fn inputs(message: Option<ChannelMsg>, tty: bool) -> Option<Vec<Input>> {
 async fn input(channel: &mut Channel<Msg>, to_guest: &mut WriteHalf<GuestChannel>, tty: bool) {
     loop {
         let Some(inputs) = inputs(channel.wait().await, tty) else {
-            let _ = net::write_frame(to_guest, &Input::Signal { signal: HANGUP }).await;
+            let _ = net::write_frame(
+                to_guest,
+                &Input::Signal {
+                    signal: Signal::HUP,
+                },
+            )
+            .await;
             return;
         };
         for input in inputs {

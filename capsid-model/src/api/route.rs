@@ -186,9 +186,9 @@ routes! {
         INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);
         INSTANCE_ATTEMPT, instance_attempt = "/v1/instances/{target}/attempts/{attempt}" (target, attempt);
         INSTANCE_EXEC, instance_exec = "/v1/instances/{target}/exec" (target);
-        INSTANCE_EXEC_STATUS, instance_exec_status = "/v1/instances/{target}/exec/{id}" (target, id);
-        INSTANCE_EXEC_SESSIONS, instance_exec_sessions = "/v1/instances/{target}/exec-sessions" (target);
-        INSTANCE_EXEC_SESSION_ATTACH, instance_exec_session_attach = "/v1/instances/{target}/exec-sessions/{id}/attach" (target, id);
+        INSTANCE_EXEC_OUTPUT, instance_exec_output = "/v1/instances/{target}/exec/{id}" (target, id);
+        INSTANCE_EXEC_ATTACH, instance_exec_attach = "/v1/instances/{target}/exec/{id}/attach" (target, id);
+        INSTANCE_EXEC_SIGNAL, instance_exec_signal = "/v1/instances/{target}/exec/{id}/signal" (target, id);
         INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
         INSTANCE_FS, instance_fs = "/v1/instances/{target}/fs" (target);
         INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);

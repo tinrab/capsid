@@ -12,8 +12,8 @@ use std::{
 use capsid_core::{diagnostic, procfs, sync::lock};
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
-    GuestState, Probe, ProcessSettings,
+    AttemptId, ExecOverrides, ExitOutcome, GuestAction, GuestRequest, GuestResult, GuestState,
+    Probe, ProcessSettings,
     boot::{BootConfig, Purpose},
     check,
     checkpoint::{Phase as BarrierPhase, Status},
@@ -105,15 +105,7 @@ pub(crate) struct Claim {
     armed: bool,
 }
 
-struct RetainedExec {
-    argv: Vec<String>,
-
-    overrides: ExecOverrides,
-
-    process: Process,
-}
-
-struct RetainedSession {
+struct RetainedCommand {
     argv: Vec<String>,
 
     overrides: ExecOverrides,
@@ -222,9 +214,7 @@ pub(crate) struct Agent {
 
     pre_stop: Option<Process>,
 
-    execs: BTreeMap<String, RetainedExec>,
-
-    sessions: BTreeMap<String, RetainedSession>,
+    commands: BTreeMap<String, RetainedCommand>,
 
     session_registry: sessions::Registry,
 
@@ -279,8 +269,7 @@ impl Agent {
             main: MainProcess::Ready,
             sidecars: Sidecars::default(),
             pre_stop: None,
-            execs: BTreeMap::new(),
-            sessions: BTreeMap::new(),
+            commands: BTreeMap::new(),
             session_registry: sessions::Registry::default(),
             carried: Connections::default(),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
@@ -456,12 +445,10 @@ impl Agent {
             MainProcess::InitFailed(message) => GuestState::InitFailed {
                 message: reason::truncate(message),
             },
-            MainProcess::Started { process, .. } => match process.state() {
+            MainProcess::Started { process, .. } => match process.finished() {
                 // Sidecars that outlive the application during a stop keep
                 // the attempt running until they exit or the grace ends.
-                ExecState::Exited { outcome, .. } if !self.sidecars.running() => {
-                    GuestState::Exited { outcome }
-                }
+                Some(outcome) if !self.sidecars.running() => GuestState::Exited { outcome },
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
@@ -564,15 +551,18 @@ impl Agent {
                     secrets,
                 },
             ),
-            GuestAction::ExecSession {
+            GuestAction::Arm { settings } => self.arm(id, *settings),
+            GuestAction::Exec {
                 argv,
                 overrides,
                 options,
                 initial_size,
-            } => self.exec_session(id, argv, overrides, options, initial_size),
-            GuestAction::Arm { settings } => self.arm(id, *settings),
-            GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
-            GuestAction::ExecStatus { exec_id } => Ok(self.exec_status(&exec_id)),
+            } => self.exec(id, argv, overrides, options, initial_size),
+            GuestAction::ExecRead { exec_id, offset } => self.exec_read(&exec_id, offset),
+            GuestAction::ExecSignal { exec_id, signal } => {
+                self.command(&exec_id)?.signal(to_signal(signal)?);
+                Ok(GuestResult::Accepted)
+            }
             GuestAction::Activity => Ok(self.activity()),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
@@ -611,7 +601,7 @@ impl Agent {
             mounts.tick()?;
         }
 
-        for record in self.sessions.values_mut() {
+        for record in self.commands.values_mut() {
             record.session.tick();
         }
 
@@ -702,14 +692,7 @@ impl Agent {
             _ => {}
         }
 
-        for record in self.execs.values_mut() {
-            let process = &mut record.process;
-            if process.pid == pid && process.is_running() {
-                process.outcome = Some(outcome);
-                return;
-            }
-        }
-        for record in self.sessions.values() {
+        for record in self.commands.values() {
             let session = &record.session;
             if session.pid == pid && session.exited(outcome) {
                 return;
@@ -848,7 +831,7 @@ impl Agent {
         if let MainProcess::Started { process, context } = &self.main
             && process.is_running()
         {
-            let signal = to_signal(context.settings.stop_signal.number())?;
+            let signal = to_signal(context.settings.stop_signal)?;
             let _ = kill_process_group(process.pid, signal);
         }
         Ok(())

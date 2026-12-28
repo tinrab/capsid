@@ -235,7 +235,7 @@ def main():
         busy = next(iter(queue.active))
         report.check(
             "only the acknowledged idle worker retires and its busy sibling continues",
-            busy != idle and queue.task_state(queue.active[busy])["kind"] == "running",
+            busy != idle and "exit" not in queue.task_output(queue.active[busy]),
         )
         collect(busy)
         final = wait(lambda value: queue.retirement(value, "quiescing"))

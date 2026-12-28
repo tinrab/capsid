@@ -171,7 +171,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/children/{name}/exec", post(children::exec))
         .route(
             "/children/{name}/exec/{request}",
-            get(children::exec_status),
+            get(children::exec_output),
         );
     Router::new()
         .nest(PATH_PREFIX, routes)

@@ -136,6 +136,7 @@ Without these headers, the answer is `invalid_input`.
 Each frame is a 4-byte big-endian length and that many bytes of JSON, at most 64 KiB.
 The client sends `SessionInput`, such as `{"kind": "data", "bytes": BASE64}` with up to 4 KiB, `eof`, `resize`, or `signal`.
 The API sends `SessionEvent`: `attached`, `data` with its `offset`, `gap` where output was lost, and `exit` at the end.
+The `options` of the [command](#commands) say whether it has a terminal (`tty`) and a standard input (`stdin`).
 If the connection breaks, the command keeps running.
 Connect again with the `offset` after the last byte that you read.
 
@@ -245,20 +246,61 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 
 #### Programs in a sandbox
 
-| Route                                              | Input                                                   | Returns                                         | Action            | Meaning                                                           |
-| -------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------- | ----------------- | ----------------------------------------------------------------- |
-| `GET /v1/instances/TARGET/logs`                    | Query: `offset`, `serial`, `attempt`, `wait_ms`         | `GuestResult` of kind `logs`                    | `instance.output` | Read what the program wrote                                       |
-| `GET /v1/instances/TARGET/result`                  | Query: `attempt`                                        | The bytes                                       | `instance.output` | Read the result that the program posted                           |
-| `POST /v1/instances/TARGET/exec`                   | `ExecRequest`                                           | `GuestResult`                                   | `instance.exec`   | Run a command                                                     |
-| `GET /v1/instances/TARGET/exec/ID`                 | Query: `attempt`, `wait_ms`                             | `GuestResult` of kind `exec`                    | `instance.output` | Read a command's state and output by its request ID               |
-| `POST /v1/instances/TARGET/exec-sessions`          | `ExecSessionRequest`                                    | `GuestResult`                                   | `instance.exec`   | Start a command with a terminal or an open standard input         |
-| `GET /v1/instances/TARGET/exec-sessions/ID/attach` | Query: `attempt`, `offset`. Upgrade to `capsid-exec-v1` | [Session frames](#sessions)                     | `instance.exec`   | Connect to such a command                                         |
-| `GET /v1/instances/TARGET/tcp/PORT`                | Upgrade to `capsid-tcp-v1`                              | The connection's bytes                          | `instance.exec`   | Connect to a port in the sandbox                                  |
-| `POST /v1/instances/TARGET/fs`                     | `FsRequest`                                             | `FsReply`                                       | `instance.exec`   | Read or change [one file](/docs/reference/files)                  |
-| `POST /v1/instances/TARGET/files`                  | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                                    | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
-| `POST /v1/instances/TARGET/commit`                 | `api::CommitRequest`                                    | `image::Preparation`                            | `instance.exec`   | Save the sandbox's files as an image                              |
-| `GET /v1/instances/TARGET/credentials`             |                                                         | List of `issuer::Credential`                    | `instance.read`   | List the database users issued for the sandbox, without passwords |
-| `GET /v1/instances/TARGET/egress`                  |                                                         | `capsid_egress::grants::inspection::Inspection` | `instance.read`   | Read what the sandbox may reach, and what it used                 |
+| Route                                      | Input                                                   | Returns                                         | Action            | Meaning                                                           |
+| ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------- | ----------------- | ----------------------------------------------------------------- |
+| `GET /v1/instances/TARGET/logs`            | Query: `offset`, `serial`, `attempt`, `wait_ms`         | `GuestResult` of kind `logs`                    | `instance.output` | Read what the program wrote                                       |
+| `GET /v1/instances/TARGET/result`          | Query: `attempt`                                        | The bytes                                       | `instance.output` | Read the result that the program posted                           |
+| `POST /v1/instances/TARGET/exec`           | `ExecRequest`                                           | `GuestResult` of kind `exec`                    | `instance.exec`   | Start a [command](#commands)                                      |
+| `GET /v1/instances/TARGET/exec/ID`         | Query: `attempt`, `offset`, `wait_ms`                   | `GuestResult` of kind `exec`                    | `instance.output` | Read what a command wrote, and its exit                           |
+| `GET /v1/instances/TARGET/exec/ID/attach`  | Query: `attempt`, `offset`. Upgrade to `capsid-exec-v1` | [Session frames](#sessions)                     | `instance.exec`   | Connect to a command                                              |
+| `POST /v1/instances/TARGET/exec/ID/signal` | `SignalRequest`                                         | `GuestResult` of kind `accepted`                | `instance.exec`   | Send a command a signal                                           |
+| `GET /v1/instances/TARGET/tcp/PORT`        | Upgrade to `capsid-tcp-v1`                              | The connection's bytes                          | `instance.exec`   | Connect to a port in the sandbox                                  |
+| `POST /v1/instances/TARGET/fs`             | `FsRequest`                                             | `FsReply`                                       | `instance.exec`   | Read or change [one file](/docs/reference/files)                  |
+| `POST /v1/instances/TARGET/files`          | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                                    | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
+| `POST /v1/instances/TARGET/commit`         | `api::CommitRequest`                                    | `image::Preparation`                            | `instance.exec`   | Save the sandbox's files as an image                              |
+| `GET /v1/instances/TARGET/credentials`     |                                                         | List of `issuer::Credential`                    | `instance.read`   | List the database users issued for the sandbox, without passwords |
+| `GET /v1/instances/TARGET/egress`          |                                                         | `capsid_egress::grants::inspection::Inspection` | `instance.read`   | Read what the sandbox may reach, and what it used                 |
+
+#### Commands
+
+`POST /v1/instances/TARGET/exec` starts a command and answers at once.
+Its request ID names the command in the other routes, and the same ID never starts it twice:
+
+```json
+{
+  "request_id": "0198c2f4-6c1e-7a52-9d5e-3f6b1c0a7e11",
+  "argv": ["/bin/sh", "-c", "make test"],
+  "options": { "timeout_ms": 600000 }
+}
+```
+
+`GET /v1/instances/TARGET/exec/ID` returns what the command wrote from `offset` on:
+
+```json
+{
+  "kind": "exec",
+  "output": { "offset": 0, "next": 3, "stdout": "b2sK", "exit": { "kind": "code", "value": 0 } }
+}
+```
+
+| Field of `output`  | Meaning                                                                                             |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| `offset`           | Where this output starts. Past the one that you asked for, if the sandbox no longer keeps that part |
+| `next`             | The `offset` of the next read                                                                       |
+| `stdout`, `stderr` | Up to 32 KiB of output in base64. The offsets count the bytes of both together                      |
+| `timed_out`        | `true` once the command ran longer than its `timeout_ms`                                            |
+| `exit`             | How the command ended, such as `{"kind": "signal", "value": 9}`. Only with the end of its output    |
+
+**Rules**
+
+- A command runs on without a client.
+  The sandbox keeps the last 64 KiB of its output, and remembers its last 256 commands until it stops.
+- Any number of clients can read a command's output at the same time, but only one can be [connected](#sessions) to it.
+  Connect to a command that needs a terminal or standard input, or that writes faster than you read.
+- `timeout_ms` is at most 86,400,000 (1 day).
+  When it's over, the sandbox sends the command SIGTERM, and SIGKILL 10 seconds later.
+- One sandbox runs at most 64 commands at once.
+  One more fails with `busy`.
 
 #### Checkpoints
 
@@ -308,28 +350,28 @@ An image's name, such as `docker.io/library/alpine:3.22`, goes into the path as 
 
 #### Workloads
 
-| Route                                              | Input                                   | Returns                                            | Action           | Meaning                                          |
-| -------------------------------------------------- | --------------------------------------- | -------------------------------------------------- | ---------------- | ------------------------------------------------ |
-| `GET /v1/workloads`                                | Query: `after`                          | List of `Workload`                                 | `workload.read`  | List the workloads                               |
-| `POST /v1/workloads`                               | `workload::DeployRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Deploy a manifest                                |
-| `POST /v1/workload-plans`                          | `workload::plan::PlanRequest`           | `workload::plan::DeployPlan`                       | `workload.write` | Read what a deploy would change                  |
-| `GET /v1/workloads/TARGET`                         |                                         | `workload::inspection::Inspection`                 | `workload.read`  | Read a workload with its replicas                |
-| `POST /v1/workloads/TARGET/scale`                  | `workload::ScaleRequest`                | `workload::inspection::Inspection`                 | `workload.write` | Change the number of replicas                    |
-| `GET /v1/workloads/TARGET/revisions`               |                                         | List of `workload::inspection::RevisionInspection` | `workload.read`  | List the revisions                               |
-| `POST /v1/workloads/TARGET/rollback`               | `workload::rollout::RollbackRequest`    | `workload::inspection::Inspection`                 | `workload.write` | Return to an earlier revision                    |
-| `POST /v1/workloads/TARGET/promote`                | `workload::rollout::PromoteRequest`     | `workload::inspection::Inspection`                 | `workload.write` | Continue an update that waits after its canaries |
-| `POST /v1/workloads/TARGET/traffic`                | `workload::rollout::TrafficRequest`     | `workload::inspection::Inspection`                 | `workload.write` | Set the canaries' share of the traffic           |
-| `POST /v1/workloads/TARGET/move`                   | `relocation::MoveRequest`               | `relocation::Relocation`                           | `workload.write` | Move a service of one replica with its volumes   |
-| `POST /v1/workloads/TARGET/retry`                  | `job::RetryRequest`                     | `workload::inspection::Inspection`                 | `workload.write` | Run a failed job again                           |
-| `GET /v1/workloads/TARGET/runs`                    | Query: `after`                          | List of `Run`                                      | `workload.read`  | List a job's runs                                |
-| `GET /v1/workloads/TARGET/runs/RUN`                |                                         | `Run`                                              | `workload.read`  | Read a run of a job                              |
-| `POST /v1/workloads/TARGET/remove`                 | `workload::RemoveRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Remove a workload                                |
-| `POST /v1/workloads/TARGET/actions/ACTION`         | `workload::action::ActionRequest`       | `workload::action::ActionStarted`                  | `workload.act`   | Run an action of the manifest in a replica       |
-| `GET /v1/workloads/TARGET/actions/ACTION/ID`       | Query: `instance`, `attempt`, `wait_ms` | `GuestResult` of kind `exec`                       | `workload.act`   | Read an action's state and output                |
-| `POST /v1/workloads/TARGET/autoscale`              | `autoscale::Mutation`                   | `workload::inspection::Inspection`                 | `workload.write` | Pause or resume autoscaling                      |
-| `GET /v1/workloads/TARGET/autoscale/queue`         |                                         | `QueueState`                                       | `workload.read`  | Read the queue that a service scales by          |
-| `POST /v1/workloads/TARGET/autoscale/queue`        | `autoscale::queue::Mutation`            | `QueueState`                                       | `workload.write` | Change who reports the queue                     |
-| `POST /v1/workloads/TARGET/autoscale/queue/report` | `Report`                                | `QueueState`                                       | `workload.write` | Report how long the queue is                     |
+| Route                                              | Input                                             | Returns                                            | Action           | Meaning                                          |
+| -------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------- | ---------------- | ------------------------------------------------ |
+| `GET /v1/workloads`                                | Query: `after`                                    | List of `Workload`                                 | `workload.read`  | List the workloads                               |
+| `POST /v1/workloads`                               | `workload::DeployRequest`                         | `workload::inspection::Inspection`                 | `workload.write` | Deploy a manifest                                |
+| `POST /v1/workload-plans`                          | `workload::plan::PlanRequest`                     | `workload::plan::DeployPlan`                       | `workload.write` | Read what a deploy would change                  |
+| `GET /v1/workloads/TARGET`                         |                                                   | `workload::inspection::Inspection`                 | `workload.read`  | Read a workload with its replicas                |
+| `POST /v1/workloads/TARGET/scale`                  | `workload::ScaleRequest`                          | `workload::inspection::Inspection`                 | `workload.write` | Change the number of replicas                    |
+| `GET /v1/workloads/TARGET/revisions`               |                                                   | List of `workload::inspection::RevisionInspection` | `workload.read`  | List the revisions                               |
+| `POST /v1/workloads/TARGET/rollback`               | `workload::rollout::RollbackRequest`              | `workload::inspection::Inspection`                 | `workload.write` | Return to an earlier revision                    |
+| `POST /v1/workloads/TARGET/promote`                | `workload::rollout::PromoteRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Continue an update that waits after its canaries |
+| `POST /v1/workloads/TARGET/traffic`                | `workload::rollout::TrafficRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Set the canaries' share of the traffic           |
+| `POST /v1/workloads/TARGET/move`                   | `relocation::MoveRequest`                         | `relocation::Relocation`                           | `workload.write` | Move a service of one replica with its volumes   |
+| `POST /v1/workloads/TARGET/retry`                  | `job::RetryRequest`                               | `workload::inspection::Inspection`                 | `workload.write` | Run a failed job again                           |
+| `GET /v1/workloads/TARGET/runs`                    | Query: `after`                                    | List of `Run`                                      | `workload.read`  | List a job's runs                                |
+| `GET /v1/workloads/TARGET/runs/RUN`                |                                                   | `Run`                                              | `workload.read`  | Read a run of a job                              |
+| `POST /v1/workloads/TARGET/remove`                 | `workload::RemoveRequest`                         | `workload::inspection::Inspection`                 | `workload.write` | Remove a workload                                |
+| `POST /v1/workloads/TARGET/actions/ACTION`         | `workload::action::ActionRequest`                 | `workload::action::ActionStarted`                  | `workload.act`   | Run an action of the manifest in a replica       |
+| `GET /v1/workloads/TARGET/actions/ACTION/ID`       | Query: `instance`, `attempt`, `offset`, `wait_ms` | `GuestResult` of kind `exec`                       | `workload.act`   | Read what an action wrote, and its exit          |
+| `POST /v1/workloads/TARGET/autoscale`              | `autoscale::Mutation`                             | `workload::inspection::Inspection`                 | `workload.write` | Pause or resume autoscaling                      |
+| `GET /v1/workloads/TARGET/autoscale/queue`         |                                                   | `QueueState`                                       | `workload.read`  | Read the queue that a service scales by          |
+| `POST /v1/workloads/TARGET/autoscale/queue`        | `autoscale::queue::Mutation`                      | `QueueState`                                       | `workload.write` | Change who reports the queue                     |
+| `POST /v1/workloads/TARGET/autoscale/queue/report` | `Report`                                          | `QueueState`                                       | `workload.write` | Report how long the queue is                     |
 
 #### Job groups
 

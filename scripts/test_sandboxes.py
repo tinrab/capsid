@@ -11,6 +11,7 @@ With `--cluster`, sandboxes also fork onto the other worker, and move there and
 back.
 """
 
+import base64
 import contextlib
 import hashlib
 import os
@@ -538,7 +539,7 @@ def cluster(report, session, cli, args):
     stops_at_its_lifetime(report, cli, image, node=nodes[1])
 
 
-def runs_commands(report, box):
+def runs_commands(report, session, box):
     """Use one sandbox the way a session does: commands, streams, files, and processes."""
     box.exec("sh", "-c", "echo first > note.txt", check=True)
     second = box.exec("sh", "-c", "pwd; cat note.txt", check=True)
@@ -600,7 +601,35 @@ def runs_commands(report, box):
     later = box.spawn("sh", "-c", "sleep 1; echo done")
     report.check(
         "a spawned command's output is collected when it is waited for",
-        later.wait(timeout=30) == 0 and later.text == "done\n",
+        later.wait() == 0 and later.text == "done\n",
+    )
+
+    # Nobody reads the first until it exited, and nobody is there to see the
+    # second one ignore SIGTERM.
+    lines = box.spawn("sh", "-c", "for i in $(seq 500); do echo line $i; done")
+    stubborn = box.spawn(
+        "sh", "-c", "trap '' TERM; while :; do sleep 1; done", timeout=1
+    )
+
+    def read(process):
+        found = session.request(
+            "GET",
+            f"/v1/instances/main/exec/{process.request}?wait_ms=1000",
+            timeout=20,
+        )
+        return found["output"] if "exit" in found["output"] else None
+
+    first, second = (wait_until(lambda: read(lines), 30, 0.2) for _ in range(2))
+    report.check(
+        "a command that nobody watched keeps every line, for more than one reader",
+        base64.b64decode(first["stdout"]).split(b"\n")[:-1]
+        == [b"line %d" % number for number in range(1, 501)]
+        and first == second,
+    )
+    ended = wait_until(lambda: read(stubborn), 30, 0.5)
+    report.check(
+        "a command that ignores SIGTERM ends at its limit without a client",
+        ended["timed_out"] and ended["exit"] == {"kind": "signal", "value": 9},
     )
 
     box.exec("mkdir", "-p", "/root/data", check=True)
@@ -891,7 +920,7 @@ def single(report, session, cli, args):
     session.start()
     session.command("pull", image, timeout=900)
     box = capsid.Sandbox.create(image, name="main", workdir="/root", cli=cli)
-    runs_commands(report, box)
+    runs_commands(report, session, box)
     box.fs.write("before.txt", "written before the fork\n")
     ticker = tick(box)
     seals_checkpoints(report, session, box)
