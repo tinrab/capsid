@@ -369,7 +369,7 @@ pub(crate) struct Code {
     pub(crate) code: String,
 
     #[schemars(
-        description = "Milliseconds that the code may take; 60000 by default, at most 600000"
+        description = "Milliseconds that the code may take; 60000 by default, at most 600000, so set it for a long script. After that the result has an `error`, `state` stays, and the code may still run; only code that never awaits is killed, which empties `state`"
     )]
     pub(crate) timeout_ms: Option<u64>,
 

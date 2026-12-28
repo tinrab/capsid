@@ -44,7 +44,7 @@ pub(crate) struct Started {
 impl Tools {
     #[tool(
         title = "Start Blender",
-        description = "Start Blender without a window in a sandbox of its own, where it stays open for blender_exec. Returns its version, and `checkpoints`: whether sandbox_fork and the checkpoint_ tools work on it. It has a network only if the person who set up this server allowed one.",
+        description = "Start Blender without a window in a sandbox of its own, where it stays open for blender_exec. The first start on a server downloads Blender, which can take minutes. Returns its version, and `checkpoints`: whether sandbox_fork and the checkpoint_ tools work on it. It has a network only if the person who set up this server allowed one.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -63,7 +63,7 @@ impl Tools {
 
     #[tool(
         title = "Run code in Blender",
-        description = "Run Python code in a Blender of blender_start. The scene, variables, and imports stay between calls. Assign what you want back to `result`. Name views in `look` to get pictures of the visible objects after the code, also when it failed; look after each change. Returns `result`, the end of what was printed, `error` with the traceback if it failed, and what the scene holds. `restarted` means that Blender crashed: it has the scene as it was before that code, without variables. Save and export under /work.",
+        description = "Run Python code in a Blender of blender_start. The scene, variables, and imports stay between calls. Assign what you want back to `result`. Name views in `look` to get pictures of the visible objects after the code, also when it failed; look after each change. Returns `result`, the end of what was printed, `error` with the traceback if it failed, and what the scene holds: the number of objects, the names of the first 50, hidden ones too, and the triangles. `restarted` means that Blender crashed: it has the scene as it was before that code, without variables. Save and export under /work.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

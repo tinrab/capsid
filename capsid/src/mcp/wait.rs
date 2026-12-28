@@ -75,7 +75,7 @@ fn running<T: Serialize>(handle: Handle, so_far: T) -> Result<Vec<ContentBlock>>
 impl Tools {
     #[tool(
         title = "Wait",
-        description = "Wait for what another call started and returned a handle for. Returns that call's result, or a handle again if there is none within wait_ms; then call this again, or do something else first. A command's output is what it wrote since the handle was returned.",
+        description = "Wait for what another call started and returned a handle for. Returns that call's result, or a handle again if there is none within wait_ms; then call this again, or do something else first. A command's output is what it wrote since the handle was returned; code in a browser or in Blender returns what it printed only at the end.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
