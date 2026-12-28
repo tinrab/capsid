@@ -46,6 +46,21 @@ fn test_routes_need_the_action_their_method_implies() {
         rule(&Method::POST, route::INSTANCES),
         Some(act(ObjectKind::Instance, Verb::Write, None))
     );
+    // Reading what a sandbox wrote doesn't let anyone run something in it.
+    for (method, pattern, verb) in [
+        (Method::GET, route::INSTANCE_LOGS, Verb::Output),
+        (Method::GET, route::INSTANCE_EXEC_STATUS, Verb::Output),
+        (Method::POST, route::INSTANCE_EXEC, Verb::Exec),
+        (Method::POST, route::INSTANCE_EXEC_SESSIONS, Verb::Exec),
+        (Method::GET, route::INSTANCE_EXEC_SESSION_ATTACH, Verb::Exec),
+    ] {
+        assert_eq!(
+            rule(&method, pattern),
+            Some(act(ObjectKind::Instance, verb, instance)),
+            "{method} {pattern}"
+        );
+    }
+
     assert_eq!(
         rule(&Method::GET, route::PROJECTS),
         Some(Rule::Authenticated)

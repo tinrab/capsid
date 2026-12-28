@@ -646,7 +646,7 @@ pub(crate) fn routes() -> Routes {
         )
         .route(
             route::INSTANCE_EXEC_SESSIONS,
-            record(ObjectKind::Instance).output(),
+            record(ObjectKind::Instance).exec(),
             post(exec_session),
         )
         .route(
