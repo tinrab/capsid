@@ -166,7 +166,11 @@ def main():
         )
         report.check(
             "a shell runs over an interactive session",
-            seen["shell"] == ["interactive\n", {"kind": "code", "value": 5}],
+            seen["shell"]
+            == [
+                "interactive\n",
+                {"outcome": {"kind": "code", "value": 5}, "timedOut": False},
+            ],
         )
         report.check(
             "a fork has the sandbox's files", seen["fork"] == "from typescript"
