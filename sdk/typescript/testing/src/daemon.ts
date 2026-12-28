@@ -376,6 +376,8 @@ export class FakeDaemon {
           groups: [],
           api_endpoints: [],
         };
+      case 'GET runtimes':
+        return ['firecracker'];
       case 'POST runs':
         return this.run(body);
       case 'GET runs':

@@ -17,14 +17,14 @@ use crate::{
     dataset::Audience,
     fork,
     output::{Output, Table, or_dash},
-    wait,
+    wait::{self, Progress},
 };
 
 pub(crate) const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -323,7 +323,7 @@ async fn settle(
 }
 
 // Starts the checkpoint's instance again from it, and waits until it runs.
-pub(crate) async fn resume(
+async fn resume(
     client: &Client,
     target: impl Display,
     request_id: RequestId,
@@ -347,18 +347,37 @@ pub(crate) async fn resume(
                     operation: client.get(&operation).await?,
                 },
             };
-            match &reply.operation.state {
-                OperationState::Failed { reason, category } => Err(Error::failure(
-                    category.unwrap_or(Category::Internal),
-                    reason.clone(),
-                )),
-                OperationState::Complete if !restoring(&reply) => Ok(Some(reply)),
-                _ => Ok(None),
-            }
+            restored(reply)
         },
         || pending(request.request_id),
     )
     .await
+}
+
+// The checkpoint once it stays as it is.
+pub(crate) fn progress(record: Checkpoint) -> Result<Progress<Checkpoint>> {
+    let status = match record.state {
+        State::Creating | State::Captured => "capturing the sandbox",
+        State::Sealing => "storing the checkpoint",
+        State::Deleting => "removing the checkpoint",
+        State::Failed { error, .. } => return Err(Error::internal(error)),
+        State::Ready | State::Restoring { .. } | State::Deleted => {
+            return Ok(Progress::Done(record));
+        }
+    };
+    Ok(Progress::Pending(status.into()))
+}
+
+// The reply once the sandbox runs from the checkpoint.
+pub(crate) fn restored(reply: RestoreReply) -> Result<Option<RestoreReply>> {
+    match &reply.operation.state {
+        OperationState::Failed { reason, category } => Err(Error::failure(
+            category.unwrap_or(Category::Internal),
+            reason.clone(),
+        )),
+        OperationState::Complete if !restoring(&reply) => Ok(Some(reply)),
+        _ => Ok(None),
+    }
 }
 
 fn restoring(reply: &RestoreReply) -> bool {

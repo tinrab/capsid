@@ -110,7 +110,7 @@ const EXEMPT: &[(&str, &str)] = &[
     (route::WHOAMI, "reports the caller's own relationships"),
     (
         route::RUNTIMES,
-        "names no record; it reads which runtimes the online workers offer",
+        "names no record; it reads which runtimes the online workers offer and the caller's project allows",
     ),
     (
         route::ACTIVITY,

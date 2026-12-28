@@ -32,7 +32,7 @@ use crate::{
     cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     instance::terminal::Sink,
     output::{self, Output, Table, joined, or_dash},
-    wait,
+    wait::{self, Progress},
 };
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -345,7 +345,7 @@ async fn cancel(client: &Client, request: RequestId, output: Output) -> Result<E
 }
 
 // Takes a run request that still waits out of the queue.
-async fn cancel_run(client: &Client, request: RequestId) -> Result<RunIntent> {
+pub(crate) async fn cancel_run(client: &Client, request: RequestId) -> Result<RunIntent> {
     let intent: RunIntent = client.post_empty(&route::run_cancel(request)).await?;
     if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
@@ -507,7 +507,7 @@ pub(crate) async fn change(
     wait_operation(client, operation, output).await
 }
 
-async fn request_change(
+pub(crate) async fn request_change(
     client: &Client,
     target: impl Display,
     change: Change,
@@ -566,52 +566,60 @@ pub(crate) async fn wait_operation_for(
         timeout,
         async || {
             let operation: Operation = observed.next().await?;
-            let launching = matches!(
-                operation.action,
-                OperationKind::Create | OperationKind::Start
-            );
-            if launching && operation.state == OperationState::Pending {
-                let instance: Instance = client
-                    .get(&route::instance(operation.instance))
-                    .await?;
-                if let ObservedState::Unknown { reason } = &instance.observed {
-                    let action = if operation.action == OperationKind::Start {
-                        "start"
-                    } else {
-                        "creation"
-                    };
-                    return Err(Error::internal(format!(
-                        "{action} outcome is unknown: {reason}; inspect instance {} before retrying the original request",
-                        operation.instance
-                    )));
-                }
-
-                report_pending(&instance, &mut previous, output);
-            }
-
-            match &operation.state {
-                OperationState::Complete => {
+            let (launching, instance) = (launches(&operation), operation.instance);
+            match operation_progress(client, operation).await? {
+                Progress::Done(operation) => {
                     if operation.action == OperationKind::Create {
-                        output.progress(format_args!(
-                            "instance {}: creation complete",
-                            operation.instance
-                        ));
+                        output.progress(format_args!("instance {instance}: creation complete"));
                     }
                     Ok(Some(operation))
                 }
-                OperationState::Failed { reason, category } if launching => {
-                    Err(launch_failure(client, &operation, reason, *category).await)
+                Progress::Pending(status) => {
+                    if launching && previous.as_ref() != Some(&status) {
+                        output.progress(format_args!("instance {instance}: {status}"));
+                        previous = Some(status);
+                    }
+                    Ok(None)
                 }
-                OperationState::Failed { reason, category } => Err(Error::failure(
-                    category.unwrap_or(Category::Internal),
-                    reason.clone(),
-                )),
-                OperationState::Pending => Ok(None),
             }
         },
         || format!("operation {id} remains pending; inspect the instance before retrying"),
     )
     .await
+}
+
+fn launches(operation: &Operation) -> bool {
+    matches!(
+        operation.action,
+        OperationKind::Create | OperationKind::Start
+    )
+}
+
+pub(crate) async fn operation_progress(
+    client: &Client,
+    operation: Operation,
+) -> Result<Progress<Operation>> {
+    match &operation.state {
+        OperationState::Complete => Ok(Progress::Done(operation)),
+        OperationState::Failed { reason, category } if launches(&operation) => {
+            Err(launch_failure(client, &operation, reason, *category).await)
+        }
+        OperationState::Failed { reason, category } => Err(Error::failure(
+            category.unwrap_or(Category::Internal),
+            reason.clone(),
+        )),
+        OperationState::Pending if launches(&operation) => {
+            let instance: Instance = client.get(&route::instance(operation.instance)).await?;
+            match &instance.observed {
+                ObservedState::Unknown { reason } => Err(Error::internal(format!(
+                    "whether the instance started is unknown: {reason}; inspect instance {} before retrying the original request",
+                    operation.instance
+                ))),
+                observed => Ok(Progress::Pending(observed.to_string())),
+            }
+        }
+        OperationState::Pending => Ok(Progress::Pending("waiting for the instance to stop".into())),
+    }
 }
 
 // The attempt record names the startup stage that failed, which the operation

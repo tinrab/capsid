@@ -6,7 +6,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     EgressPolicy, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
     VolumeMountRequest,
-    api::route,
+    api::{RunRequest, route},
     bundle::Mount,
     edge,
     image::ImageInspection,
@@ -24,7 +24,7 @@ use crate::{
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
-    volume,
+    runtime, volume,
 };
 
 // The driver's socket, which is there once it holds a connection to Chromium.
@@ -225,6 +225,18 @@ fn language(value: &str) -> Result<String> {
 }
 
 pub(crate) async fn start(client: &Client, args: StartArgs, output: Output) -> Result<Instance> {
+    let request = prepare(client, args, output).await?;
+    let browser = create::start(client, request, output).await?;
+    create::wait_ready(client, browser.id, START_TIMEOUT).await
+}
+
+// The request that starts the browser, once there is all that it needs.
+pub(crate) async fn prepare(
+    client: &Client,
+    args: StartArgs,
+    output: Output,
+) -> Result<RunRequest> {
+    runtime::require_firecracker(client, "a browser").await?;
     require_image(client, &args.image).await?;
     if let Some(profile) = &args.profile {
         let spec = VolumeSpec {
@@ -240,8 +252,7 @@ pub(crate) async fn start(client: &Client, args: StartArgs, output: Output) -> R
 
     let request_id = args.request.announce("run", output);
     let run = run_spec(client, args).await?;
-    let browser = create::start(client, request_id, run, output).await?;
-    create::wait_ready(client, browser.id, START_TIMEOUT).await
+    Ok(RunRequest { request_id, run })
 }
 
 async fn require_image(client: &Client, name: &str) -> Result<()> {

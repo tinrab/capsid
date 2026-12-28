@@ -23,6 +23,7 @@ import type {
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
 import { segment } from './route.ts';
+import { usualRuntime } from './runtime.ts';
 import { Session } from './session.ts';
 import { deadline, milliseconds, sleep } from './time.ts';
 import type { Transport } from './transport.ts';
@@ -147,6 +148,7 @@ export interface CreateOptions {
   // all of it by default. With less, it may sleep to make room for others.
   memoryReserveMib?: number;
   writableMib?: number;
+  // `firecracker` by default, or `gvisor` with a GPU or if no worker has KVM.
   runtime?: RunSpec['runtime'];
   egress?: RunSpec['egress'];
   // The private network it joins, by name or ID.
@@ -643,7 +645,10 @@ export class Sandbox {
         memory_reserve_mib: options.memoryReserveMib,
         writable_mib: options.writableMib ?? 1024,
       },
-      runtime: options.runtime ?? 'firecracker',
+      runtime:
+        options.runtime ??
+        options.spec?.runtime ??
+        (await usualRuntime(transport, options.spec?.resources?.gpu != null)),
       egress: options.egress ?? 'none',
       private_network: attachment(options),
       environment: options.env ?? {},

@@ -48,6 +48,14 @@ impl<'a> Cursor<'a> {
     }
 }
 
+// What a look at something that Capsid works on found.
+pub(crate) enum Progress<T> {
+    Done(T),
+
+    // With what it waits for.
+    Pending(String),
+}
+
 // Waits for a record of the cluster. The probe looks again when something in
 // the caller's projects changed.
 pub(crate) async fn until_changed<T>(

@@ -64,6 +64,7 @@ mod rebuild;
 mod recovery;
 mod registry;
 mod route;
+mod runtime;
 mod script;
 mod secret;
 mod service;
@@ -89,7 +90,7 @@ use capsid_daemon::internal;
 use capsid_error::Result;
 use capsid_model::api::{ALL_PROJECTS, FailureBody, exit_code};
 use clap::Parser;
-use tokio::runtime;
+use tokio::runtime::Builder;
 
 use crate::{
     cli::{Cli, Commands},
@@ -187,7 +188,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn block_on(command: impl Future<Output = Result<ExitCode>>) -> Result<ExitCode> {
-    runtime::Builder::new_multi_thread()
+    Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?

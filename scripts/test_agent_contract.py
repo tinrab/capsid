@@ -9,7 +9,8 @@ category of each refusal.
 
 `capsid mcp`, driven as an agent's client would drive it, lists its tools,
 runs a sandbox, runs commands in it, writes and reads its files, checkpoints,
-restores, and forks it, and answers a failure with the same body.
+restores, and forks it, and answers a failure with the same body. What takes
+long returns a handle in time, and goes on until it is done or cancelled.
 
 A program in a service's sandbox runs a command in another sandbox through the
 guest API, with the roles of its workload: the exec's upgrade reaches the
@@ -18,6 +19,8 @@ leader and back.
 
 import base64
 import json
+import time
+import uuid
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_suite import suite
@@ -25,6 +28,11 @@ from cli_session import EXIT_CODES, CliSession
 from manifest import write_manifest
 from mcp_client import Mcp
 from node_observer import NodeObserver
+
+# A PNG of one pixel.
+DOT = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 
 
 def failure(result):
@@ -46,7 +54,67 @@ def idle(session, name):
     )
 
 
-def mcp_session(report, mcp):
+def mcp_waits(report, session, mcp):
+    """Long work goes on without its call, and answers to its handle."""
+
+    def shell(script, **options):
+        command = ["/bin/sh", "-c", script]
+        return mcp.first("sandbox_exec", sandbox="agent", command=command, **options)
+
+    began = time.monotonic()
+    slow = shell("echo started; sleep 40; echo done")
+    took = time.monotonic() - began
+    report["slow_command"] = {"first": slow, "seconds": took}
+    assert slow["running"] and slow["stdout"] == "started\n" and took < 35, slow
+    done = mcp.first("wait", handle=slow["handle"])
+    assert done["exit"] == {"kind": "code", "value": 0}, done
+    report.check(
+        "MCP returns a handle for a long command, and wait what it wrote since",
+        done["stdout"] == "done\n",
+    )
+
+    endless = shell("sleep 3600", wait_ms=0)
+    waiting = mcp.start("wait", handle=endless["handle"])
+    cancelled = mcp.first("cancel", handle=endless["handle"])
+    waited, _, _ = mcp.finish(waiting)
+    report.check(
+        "MCP cancels a command while another call waits for it",
+        cancelled["exit"] == waited["exit"] == {"kind": "signal", "value": 15},
+    )
+
+    request = str(uuid.uuid4())
+    for _ in range(2):
+        shell("echo once >> /tmp/count", request_id=request)
+    report.check(
+        "MCP runs a command once for a request ID",
+        shell("cat /tmp/count")["stdout"] == "once\n",
+    )
+
+    fork = mcp.first("sandbox_fork", sandbox="agent", wait_ms=0)
+    assert fork["running"], fork
+
+    def forked():
+        names = [box["name"] for box in mcp.answer("sandbox_list")]
+        forks = [name for name in names if name.startswith("agent-")]
+        captures = session.json("checkpoint", "ls")
+        return forks if forks and not captures else None
+
+    [name] = session.wait(forked, 120, description="the fork to run by itself")
+    wait = mcp.first("wait", handle=fork["handle"])
+    report.check(
+        "MCP forks a sandbox without its caller, and leaves no checkpoint",
+        wait == {"names": [name]},
+    )
+    mcp.answer("sandbox_remove", sandbox=name)
+
+    lost, failed = mcp.call("wait", handle="command/what")
+    report.check(
+        "MCP finds nothing for a damaged handle",
+        failed and lost["failure"] == "not_found",
+    )
+
+
+def mcp_session(report, session, mcp):
     initialized = mcp.initialize()
     assert initialized["serverInfo"]["name"] == "capsid", initialized
     assert "sandbox_run" in initialized["instructions"], initialized
@@ -63,9 +131,10 @@ def mcp_session(report, mcp):
         "memory_mib": 128,
         "writable_mib": 64,
     }
-    started = mcp.answer("sandbox_run", **wanted)
+    request = str(uuid.uuid4())
+    started = mcp.answer("sandbox_run", **wanted, request_id=request)
     assert started["name"] == "agent", started
-    again = mcp.answer("sandbox_run", **wanted, request_id=started["request_id"])
+    again = mcp.answer("sandbox_run", **wanted, request_id=request)
     assert again["id"] == started["id"], (started, again)
     report.check("MCP runs a sandbox once for a request ID")
 
@@ -73,7 +142,7 @@ def mcp_session(report, mcp):
         "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
     )
     assert echoed["exit"] == {"kind": "code", "value": 0}, echoed
-    assert echoed["stdout"] == "hi\n" and not echoed["timed_out"], echoed
+    assert echoed["stdout"] == "hi\n" and "timed_out" not in echoed, echoed
     slow = mcp.answer(
         "sandbox_exec",
         sandbox="agent",
@@ -82,6 +151,7 @@ def mcp_session(report, mcp):
     )
     assert slow["timed_out"], slow
     report.check("MCP exec stops at its timeout")
+    mcp_waits(report, session, mcp)
 
     mcp.answer("fs_mkdir", sandbox="agent", path="/work", parents=True)
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="first")
@@ -97,9 +167,18 @@ def mcp_session(report, mcp):
     )
     read = mcp.answer("fs_read", sandbox="agent", path="/work/data.bin")
     assert (read["encoding"], read["content"]) == ("base64", binary), read
+    mcp.answer(
+        "fs_write",
+        sandbox="agent",
+        path="/work/dot.png",
+        content=base64.b64encode(DOT).decode(),
+        encoding="base64",
+    )
+    about, picture = mcp.picture("fs_read", sandbox="agent", path="/work/dot.png")
+    assert about == {"type": "image/png", "bytes": len(DOT)} and picture == DOT, about
     missing, failed = mcp.call("fs_read", sandbox="agent", path="/work/absent")
     assert failed and missing["failure"] == "not_found", missing
-    report.check("MCP reads and writes files as text or base64")
+    report.check("MCP reads files as text, base64, or a picture, and writes them")
 
     captured = mcp.answer("checkpoint_create", sandbox="agent", name="before")
     mcp.answer("fs_write", sandbox="agent", path="/work/plan.txt", content="second")
@@ -318,7 +397,7 @@ def main():
         with (report.directory / "mcp.log").open("wb") as log:
             mcp = Mcp(session, log)
         report.defer(mcp.process.kill)
-        mcp_session(report, mcp)
+        mcp_session(report, session, mcp)
         mcp.close()
         exec_from_a_sandbox(report, session)
         report.succeed()

@@ -248,9 +248,7 @@ class Process:
         return False
 
 
-def _fork_names(
-    source: "Sandbox", n: int, names: Iterable[str] | None
-) -> list[str]:
+def _fork_names(source: "Sandbox", n: int, names: Iterable[str] | None) -> list[str]:
     names = list(names or [f"{source.name}-{uuid.uuid4().hex[:8]}" for _ in range(n)])
     if len(names) != n:
         raise ValueError("pass one name per fork")
@@ -416,8 +414,8 @@ class Sandbox:
         sleep to make room for others. With `screen`, its image has a VNC server
         on port 5900, which a route with screens shows. It runs on a worker that
         has every label of `labels`, or on `node`. `gpu` takes kinds and a
-        number, as in `"a100-40gb,a100-80gb:2"`, and makes gVisor the default
-        `runtime`.
+        number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
+        or gVisor with a GPU or if no worker has KVM.
         `datasets` maps directories to datasets, and `volumes` maps directories
         to the project's volumes by name. On the private `network`, it provides
         the `provide` services and calls the `allow` ones, each as
@@ -433,9 +431,8 @@ class Sandbox:
         if memory_reserve_mib is not None:
             command += ["--memory-reserve-mib", memory_reserve_mib]
         command += ["--egress", egress]
-        if runtime is None:
-            runtime = "gvisor" if gpu else "firecracker"
-        command += ["--runtime", runtime]
+        if runtime is not None:
+            command += ["--runtime", runtime]
         if gpu is not None:
             command += ["--gpu", gpu]
         for target, dataset in (datasets or {}).items():
@@ -663,7 +660,11 @@ class Sandbox:
             checkpoint.remove()
 
     def _start_forks(
-        self, command: list[str], names: list[str], placement: list[str], gradually: bool
+        self,
+        command: list[str],
+        names: list[str],
+        placement: list[str],
+        gradually: bool,
     ) -> list["Sandbox"]:
         self.cli.json(
             *command,

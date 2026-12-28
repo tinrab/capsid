@@ -6,13 +6,21 @@ use capsid_error::{Error, Result};
 use capsid_host::with_deadline;
 use capsid_model::InstanceId;
 use capsid_screen::{Button, Screen};
-use rmcp::model::ContentBlock;
+use rmcp::{
+    handler::server::wrapper::Parameters,
+    model::{CallToolResult, ContentBlock, Extensions},
+    tool, tool_router,
+};
 use serde::Serialize;
 use tokio::{sync::Semaphore, time};
 
 use crate::{
-    instance::screen,
-    mcp::input::{Action, Direction},
+    instance::{forward, screen},
+    mcp::{
+        Call, Tools,
+        input::{self, Action, Direction},
+        text,
+    },
 };
 
 // Claude's models scale a larger picture down before they look at it, and then
@@ -32,7 +40,7 @@ const EVENT_DELAY: Duration = Duration::from_millis(100);
 const SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 // The sandbox may stop reading what it is sent.
-const ACT_TIMEOUT: Duration = Duration::from_secs(60);
+const ACT_TIMEOUT: Duration = Duration::from_secs(20);
 
 const MAX_ACTIONS: usize = 32;
 
@@ -55,6 +63,65 @@ impl Shot {
     pub(crate) fn block(&self) -> ContentBlock {
         ContentBlock::image(STANDARD.encode(&self.png), "image/png")
     }
+
+    fn content(&self) -> Result<Vec<ContentBlock>> {
+        Ok(vec![text(self)?, self.block()])
+    }
+}
+
+#[tool_router(router = screen_tools, vis = "pub(crate)")]
+impl Tools {
+    #[tool(
+        title = "Look at a screen",
+        description = "Take a picture of a sandbox's screen: a browser's, or that of any sandbox with a VNC server on port 5900.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn screen_shot(
+        &self,
+        Parameters(input): Parameters<input::Sandbox>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer_with(&extensions, input, Call::shoot).await
+    }
+
+    #[tool(
+        title = "Act on a screen",
+        description = "Click, type, press keys, and scroll on a sandbox's screen, in the order given, and return a picture of it afterwards. Look at the picture before you act again; if the screen was still changing, take another with screen_shot.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn screen_act(
+        &self,
+        Parameters(input): Parameters<input::Act>,
+        extensions: Extensions,
+    ) -> CallToolResult {
+        self.answer_with(&extensions, input, Call::act).await
+    }
+}
+
+impl Call {
+    async fn shoot(self, input: input::Sandbox) -> Result<Vec<ContentBlock>> {
+        let sandbox = forward::reachable(self.wake(&input.sandbox).await?)?;
+        shoot(&self.client, sandbox.id, &self.pictures)
+            .await?
+            .content()
+    }
+
+    async fn act(self, input: input::Act) -> Result<Vec<ContentBlock>> {
+        let sandbox = forward::reachable(self.wake(&input.sandbox).await?)?;
+        act(&self.client, sandbox.id, &input.actions, &self.pictures)
+            .await?
+            .content()
+    }
 }
 
 pub(crate) async fn shoot(
@@ -65,7 +132,7 @@ pub(crate) async fn shoot(
     picture(&mut screen::open(client, sandbox).await?, pictures).await
 }
 
-pub(crate) async fn act(
+async fn act(
     client: &Client,
     sandbox: InstanceId,
     actions: &[Action],

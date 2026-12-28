@@ -18,7 +18,7 @@ use crate::{
 
 // A fork on another worker waits while the checkpoint travels there through
 // the controllers.
-pub(crate) const FORK_TIMEOUT: Duration = Duration::from_secs(600);
+const FORK_TIMEOUT: Duration = Duration::from_secs(600);
 
 // What forks of a sandbox and of a checkpoint have in common.
 #[derive(Args)]
@@ -150,7 +150,7 @@ async fn show(client: &Client, ids: &[InstanceId], output: Output) -> Result<()>
 }
 
 // Starts every fork and waits until they run, or leaves none.
-pub(crate) async fn start(
+async fn start(
     client: &Client,
     route: &str,
     request: &ForkRequest,

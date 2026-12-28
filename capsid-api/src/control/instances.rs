@@ -59,16 +59,19 @@ impl Request for ReserveUpload {
     }
 }
 
-// The runtimes that the online workers offer between them.
+// The runtimes that the online workers offer between them, and the caller's
+// project allows.
 pub(crate) struct Runtimes;
 
 impl Request for Runtimes {
     type Reply = BTreeSet<Runtime>;
 
     fn run(self, context: Context<'_>) -> Result<BTreeSet<Runtime>> {
+        let terms = context.store.project_terms(context.store.project())?;
         Ok(placement_candidates(context.root, context.store)?
             .into_iter()
             .flat_map(|candidate| candidate.report.runtimes)
+            .filter(|runtime| terms.policy().runtimes.contains(runtime))
             .collect())
     }
 }
