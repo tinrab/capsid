@@ -1,23 +1,21 @@
-use std::{fmt::Display, io::Write, num::NonZeroU16, process::ExitCode, time::Duration};
+use std::{fmt::Display, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, Name, OperationState, RequestId, Selector,
-    api::{Creation, route},
+    IdempotentRequest, OperationState, RequestId, Selector,
+    api::route,
     checkpoint::{
-        Checkpoint, CreateRequest, Export, ForkRequest, Manifest, PageCache, RestoreReply,
-        ShareRequest, State,
+        Checkpoint, CreateRequest, Export, Manifest, PageCache, RestoreReply, ShareRequest, State,
     },
 };
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{PlacementArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
+    cli::{RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     dataset::Audience,
-    gradual,
-    instance::{self, Change},
+    fork,
     output::{Output, Table, or_dash},
     wait,
 };
@@ -38,8 +36,13 @@ pub(crate) enum Command {
     )]
     Checkpoint(CheckpointCommand),
 
-    #[command(about = "Start a stopped sandbox again where its checkpoint left it")]
+    #[command(about = "Take a sandbox back to its checkpoint, which stops it first if it runs")]
     Restore(RestoreArgs),
+
+    #[command(
+        about = "Start copies of a running sandbox, with its processes, memory, and files as they are now"
+    )]
+    Fork(fork::SandboxArgs),
 }
 
 #[derive(Subcommand)]
@@ -54,7 +57,7 @@ pub(crate) enum CheckpointCommand {
     Inspect(TargetArgs),
 
     #[command(about = "Start new sandboxes from a checkpoint")]
-    Fork(ForkArgs),
+    Fork(fork::CheckpointArgs),
 
     #[command(about = "Copy a checkpoint to the controllers, where it outlives its worker")]
     Export {
@@ -123,49 +126,6 @@ pub(crate) struct CreateArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ForkArgs {
-    target: Selector,
-
-    #[arg(
-        long = "name",
-        required = true,
-        help = "The new sandbox's name; repeat it to start several, which all start or none"
-    )]
-    names: Vec<Name>,
-
-    #[arg(
-        long,
-        value_name = "N",
-        help = "Start N forks, named after the one `--name` with -1 to -N added"
-    )]
-    count: Option<NonZeroU16>,
-
-    #[arg(
-        long,
-        help = "Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted"
-    )]
-    gradually: bool,
-
-    #[command(flatten)]
-    placement: PlacementArgs,
-
-    #[arg(
-        long,
-        help = "Any online worker that can restore the checkpoint; by default a fork starts beside its source"
-    )]
-    anywhere: bool,
-
-    #[arg(
-        long,
-        help = "A private network the forks join in the source's place, providing its services; by default they only call the source's"
-    )]
-    network: Option<Selector>,
-
-    #[command(flatten)]
-    request: RequestArgs,
-}
-
-#[derive(Args)]
 pub(crate) struct RestoreArgs {
     target: Selector,
 
@@ -185,6 +145,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let restored = resume(client, &args.target, request_id, timeout).await?;
             output.line(&restored, restored.operation.instance)?;
         }
+        Command::Fork(args) => fork::run_sandbox(client, args, output).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -215,7 +176,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
             let record: Checkpoint = client.get(&route::checkpoint(&args.target)).await?;
             output.describe(&record)?;
         }
-        CheckpointCommand::Fork(args) => fork(client, args, output).await?,
+        CheckpointCommand::Fork(args) => fork::run_checkpoint(client, args, output).await?,
         CheckpointCommand::Export { target, wait } => {
             let mut record: Checkpoint = client
                 .post_empty(&route::checkpoint_export(&target))
@@ -304,88 +265,6 @@ async fn list(client: &Client, output: Output) -> Result<()> {
 
     output.table(&records, table)?;
     Ok(())
-}
-
-fn fork_names(names: Vec<Name>, count: Option<NonZeroU16>) -> Result<Vec<Name>> {
-    let Some(count) = count else {
-        return Ok(names);
-    };
-    let [name] = names.as_slice() else {
-        return Err(Error::invalid("--count takes one --name"));
-    };
-    (1..=count.get())
-        .map(|number| Ok(format!("{name}-{number}").parse()?))
-        .collect()
-}
-
-async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<()> {
-    let placement = (args.anywhere || !args.placement.is_empty())
-        .then(|| args.placement.rules())
-        .transpose()?;
-    let request = ForkRequest {
-        request_id: args.request.announce("fork", output),
-        names: fork_names(args.names, args.count)?,
-        placement,
-        network: args.network.as_ref().map(Selector::to_string),
-        queued: args.gradually,
-    };
-    let creations = if args.gradually {
-        gradual::start_forks(client, &args.target, &request, output).await?
-    } else {
-        start_forks(client, &args.target, &request, output).await?
-    };
-    output.show(&creations, |out| {
-        for creation in &creations {
-            writeln!(out, "{}", creation.instance.spec.name)?;
-        }
-        Ok(())
-    })?;
-    Ok(())
-}
-
-// Starts every fork and waits until they run, or leaves none.
-pub(crate) async fn start_forks(
-    client: &Client,
-    target: impl Display,
-    request: &ForkRequest,
-    output: Output,
-) -> Result<Vec<Creation>> {
-    let creations: Vec<Creation> = client
-        .post(&route::checkpoint_fork(target), request)
-        .await?;
-    if let Err(error) = wait_forks(client, &creations, output).await {
-        discard_forks(client, &creations, output).await;
-        return Err(error);
-    }
-    Ok(creations)
-}
-
-// A fork on another worker waits while the checkpoint travels there through
-// the controllers.
-async fn wait_forks(client: &Client, creations: &[Creation], output: Output) -> Result<()> {
-    for creation in creations {
-        instance::wait_operation_for(client, creation.operation.clone(), RESTORE_TIMEOUT, output)
-            .await?;
-    }
-    Ok(())
-}
-
-// Every fork runs or none is left, also when one of them fails to start.
-async fn discard_forks(client: &Client, creations: &[Creation], output: Output) {
-    for creation in creations {
-        let id = creation.instance.id;
-        // One that failed to start has nothing to stop.
-        let _ = instance::change(client, id, Change::Stop, RequestId::new(), None, output).await;
-        let removed =
-            instance::change(client, id, Change::Remove, RequestId::new(), None, output).await;
-        if let Err(error) = removed {
-            diagnostic::warning!(
-                "fork {} is left: {}",
-                creation.instance.spec.name,
-                error.report()
-            );
-        }
-    }
 }
 
 async fn exported(client: &Client, record: &Checkpoint, timeout: Duration) -> Result<Checkpoint> {
@@ -485,7 +364,7 @@ pub(crate) async fn resume(
 fn restoring(reply: &RestoreReply) -> bool {
     matches!(
         reply.checkpoint.state,
-        State::Restoring { attempt, .. } if Some(attempt) == reply.operation.attempt
+        State::Restoring { attempt, .. } if attempt == reply.operation.attempt
     )
 }
 

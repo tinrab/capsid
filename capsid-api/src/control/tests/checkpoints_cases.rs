@@ -36,18 +36,38 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    let fork = || ForkRequest {
+        request_id: RequestId::new(),
+        names: vec![valid_name("fork")],
+        placement: None,
+        network: None,
+        queued: false,
+    };
     cases.hidden(
         &[route::CHECKPOINT_FORK],
         dispatch(
-            checkpoints::Fork {
+            forks::Checkpoint {
                 target: snapshot(),
-                request: ForkRequest {
-                    request_id: RequestId::new(),
-                    names: vec![valid_name("fork")],
-                    placement: None,
-                    network: None,
-                    queued: false,
-                },
+                request: fork(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_FORK],
+        dispatch(
+            forks::Instance {
+                target: target(),
+                request: fork(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::FORK],
+        dispatch(
+            forks::Get {
+                id: RequestId::new(),
             },
             &mut world.core,
         ),

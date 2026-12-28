@@ -11,14 +11,14 @@ use capsid_client::Client;
 use capsid_core::{
     ErrorReport as _, len_u64, millis,
     units::{KIB, bytes_usize},
-    uuid::Uuid,
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
+    AttemptId, Instance, InstanceId, Name, RequestId, Selector,
     api::{FailureBody, route},
-    checkpoint::{Checkpoint, CreateRequest, ForkRequest},
+    checkpoint::{Checkpoint, CreateRequest},
     files::{FsOperation, FsReply},
+    fork::ForkRequest,
 };
 use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::Parser;
@@ -39,6 +39,7 @@ use tokio::{runtime::Handle, sync::Semaphore, task};
 use crate::{
     checkpoint::{self, Until},
     cli::parse,
+    fork,
     instance::{
         self, Change,
         command::{self, Finished},
@@ -211,7 +212,7 @@ impl Tools {
         extensions: Extensions,
     ) -> CallToolResult {
         self.answer(&extensions, move |call| async move {
-            call.change(input, Change::Remove).await
+            call.change(input, Change::Remove { force: true }).await
         })
         .await
     }
@@ -665,64 +666,34 @@ impl Call {
     }
 
     async fn change(&self, input: input::Sandbox, change: Change) -> Result<Value> {
-        let sandbox: Instance = self.client.get(&route::instance(&input.sandbox)).await?;
-        // Capsid removes only a stopped sandbox.
-        if matches!(change, Change::Remove) && sandbox.desired != DesiredState::Stopped {
-            self.change_to(sandbox.id, Change::Stop, RequestId::new())
-                .await?;
-        }
-
-        self.change_to(sandbox.id, change, RequestId::new()).await?;
-        Ok(json!({ "id": sandbox.id }))
-    }
-
-    async fn change_to(
-        &self,
-        sandbox: InstanceId,
-        change: Change,
-        request: RequestId,
-    ) -> Result<()> {
-        instance::change(&self.client, sandbox, change, request, None, QUIET).await?;
-        Ok(())
-    }
-
-    // Captures the sandbox, which keeps running, forks the capture, and removes it,
-    // as `Sandbox.fork` in the Python SDK does. Each step's request ID comes
-    // from the call's, so a retry repeats none.
-    async fn fork_sandbox(&self, input: input::Fork) -> Result<Forks> {
-        let request_id = request_id(input.request_id.as_deref())?;
-        let names = fork_names(&input.sandbox, input.count, request_id)?;
-        let capture = CreateRequest {
-            request_id: step(request_id, 1),
-            instance: input.sandbox,
-            name: None,
-            keep_running: true,
-            page_cache: None,
-        };
-        let record = checkpoint::capture(
+        let changed = instance::change(
             &self.client,
-            &capture,
-            Until::Forkable,
-            checkpoint::CREATE_TIMEOUT,
+            &input.sandbox,
+            change,
+            RequestId::new(),
+            None,
+            QUIET,
         )
         .await?;
-        let fork = ForkRequest {
-            request_id: step(request_id, 2),
+        Ok(json!({ "id": changed.instance }))
+    }
+
+    async fn fork_sandbox(&self, input: input::Fork) -> Result<Forks> {
+        let request_id = request_id(input.request_id.as_deref())?;
+        let route = route::instance_fork(&input.sandbox);
+        let names = fork_names(&input.sandbox, input.count, request_id)?;
+        self.fork(&route, names, request_id).await
+    }
+
+    async fn fork(&self, route: &str, names: Vec<Name>, request_id: RequestId) -> Result<Forks> {
+        let request = ForkRequest {
+            request_id,
             names: names.clone(),
             placement: None,
             network: None,
             queued: false,
         };
-        let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
-        let removed = checkpoint::discard(
-            &self.client,
-            record.id,
-            step(request_id, 3),
-            Some(checkpoint::REMOVE_TIMEOUT),
-        )
-        .await;
-        forked?;
-        removed?;
+        fork::start(&self.client, route, &request, fork::FORK_TIMEOUT).await?;
         Ok(Forks { names, request_id })
     }
 
@@ -850,12 +821,6 @@ impl Call {
             .client
             .get(&route::checkpoint(&input.checkpoint))
             .await?;
-        let sandbox: Instance = self.client.get(&route::instance(record.instance)).await?;
-        if sandbox.desired != DesiredState::Stopped {
-            self.change_to(sandbox.id, Change::Stop, step(request_id, 1))
-                .await?;
-        }
-
         let restored = checkpoint::resume(
             &self.client,
             record.id,
@@ -888,22 +853,9 @@ impl Call {
             .get(&route::checkpoint(&input.checkpoint))
             .await?;
         let source = record.name.as_deref().unwrap_or("fork");
-        let request = ForkRequest {
-            request_id,
-            names: fork_names(source, input.count, request_id)?,
-            placement: None,
-            network: None,
-            queued: false,
-        };
-        let creations =
-            checkpoint::start_forks(&self.client, &input.checkpoint, &request, QUIET).await?;
-        Ok(Forks {
-            names: creations
-                .into_iter()
-                .map(|creation| creation.instance.spec.name)
-                .collect(),
-            request_id,
-        })
+        let names = fork_names(source, input.count, request_id)?;
+        self.fork(&route::checkpoint_fork(record.id), names, request_id)
+            .await
     }
 }
 
@@ -947,12 +899,6 @@ fn request_id(given: Option<&str>) -> Result<RequestId> {
                 .map_err(|error| Error::invalid("request_id is not a UUID").with_source(error))
         },
     )
-}
-
-// The request ID of one step of a call made of several, distinct for each
-// step and the same on every retry of the call.
-fn step(request: RequestId, step: u128) -> RequestId {
-    RequestId::from_uuid(Uuid::from_u128(request.as_uuid().as_u128() ^ step))
 }
 
 // Names that a retry repeats: the source's, the request's first eight hex

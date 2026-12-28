@@ -15,7 +15,7 @@ use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
     OperationKind, RequestId, Runtime, SleepReason, Valid,
-    api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
+    api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RemoveRequest, RunRequest},
     management as remote,
     placement::{Class, Pending},
     run::{RunIntent, RunResponse},
@@ -255,15 +255,13 @@ impl Request for Start {
     }
 }
 
-pub(crate) struct Mutate {
+pub(crate) struct Stop {
     pub target: String,
 
     pub request: InstanceRequest,
-
-    pub kind: OperationKind,
 }
 
-impl Request for Mutate {
+impl Request for Stop {
     type Reply = Operation;
 
     fn request_id(&self) -> Option<RequestId> {
@@ -274,8 +272,61 @@ impl Request for Mutate {
         Some(InstanceUse::Lifecycle(&self.target))
     }
 
-    fn run(self, mut context: Context<'_>) -> Result<Operation> {
-        mutate(&mut context, &self.target, &self.request, self.kind)
+    fn run(self, context: Context<'_>) -> Result<Operation> {
+        let InstanceRequest {
+            request_id,
+            expected_attempt,
+        } = self.request;
+        let (action, now) = (OperationKind::Stop, context.wall);
+        let store = &mut *context.store;
+        let instance = store.find_instance(&self.target)?;
+        if let Some(operation) = store.get_operation_for_request(request_id, instance.id, action)? {
+            return Ok(operation);
+        }
+
+        selection::check_expected(&instance, expected_attempt)?;
+        store.discard_sleep(instance.id, now)?;
+        Ok(store.request_operation(instance.id, request_id, action, now)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub target: String,
+
+    pub request: RemoveRequest,
+}
+
+impl Request for Remove {
+    type Reply = Operation;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lifecycle(&self.target))
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Operation> {
+        let RemoveRequest {
+            request_id,
+            expected_attempt,
+            force,
+        } = self.request;
+        let (action, now) = (OperationKind::Remove, context.wall);
+        let store = &mut *context.store;
+        let instance = store.find_instance(&self.target)?;
+        if let Some(operation) = store.get_operation_for_request(request_id, instance.id, action)? {
+            return Ok(operation);
+        }
+
+        selection::check_expected(&instance, expected_attempt)?;
+        store.discard_sleep(instance.id, now)?;
+        Ok(if force {
+            store.remove_instance(instance.id, request_id, now)?
+        } else {
+            store.request_operation(instance.id, request_id, action, now)?
+        })
     }
 }
 
@@ -505,26 +556,6 @@ fn require_startable(context: &Context<'_>, instance: &Instance) -> Result<()> {
         require_private_worker(root, store, node)?;
     }
     Ok(())
-}
-
-fn mutate(
-    context: &mut Context<'_>,
-    target: &str,
-    request: &InstanceRequest,
-    action: OperationKind,
-) -> Result<Operation> {
-    let store = &mut *context.store;
-    let instance = store.find_instance(target)?;
-    if let Some(operation) =
-        store.get_operation_for_request(request.request_id, instance.id, action)?
-    {
-        return Ok(operation);
-    }
-
-    selection::check_expected(&instance, request.expected_attempt)?;
-
-    store.discard_sleep(instance.id, context.wall)?;
-    Ok(store.request_operation(instance.id, request.request_id, action, context.wall)?)
 }
 
 // A sandbox already asleep answers with the stop that put it to sleep.

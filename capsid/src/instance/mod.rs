@@ -20,7 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Attempt, AttemptId, Instance, ObservedState, Operation, OperationKind, OperationState,
     RequestId, Selector, StartupStage,
-    api::{InstanceRequest, route},
+    api::{InstanceRequest, RemoveRequest, route},
     issuer::Credential,
     relocation::{Relocation, State},
     run::{RunIntent, RunResponse, State as RunState},
@@ -133,7 +133,13 @@ pub(crate) enum Command {
     Cancel { request: RequestId },
 
     #[command(about = "Remove a stopped instance with its files")]
-    Rm(ChangeArgs),
+    Rm {
+        #[command(flatten)]
+        change: ChangeArgs,
+
+        #[arg(long, help = "Stop it first if it runs")]
+        force: bool,
+    },
 
     #[command(
         about = "Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them"
@@ -163,7 +169,8 @@ pub(crate) enum Change {
 
     Sleep,
 
-    Remove,
+    // Stops the instance first if it runs and the removal has force.
+    Remove { force: bool },
 }
 
 impl Change {
@@ -172,7 +179,7 @@ impl Change {
             Self::Start => route::instance_start(target),
             Self::Stop => route::instance_stop(target),
             Self::Sleep => route::instance_sleep(target),
-            Self::Remove => route::instance_remove(target),
+            Self::Remove { .. } => route::instance_remove(target),
         }
     }
 }
@@ -212,8 +219,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             show_change(client, args, Change::Sleep, "sleep", output).await?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Rm(args) => {
-            show_change(client, args, Change::Remove, "instance removal", output).await?;
+        Command::Rm { change, force } => {
+            let remove = Change::Remove { force };
+            show_change(client, change, remove, "instance removal", output).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Move(args) => {
@@ -506,11 +514,24 @@ async fn request_change(
     request_id: RequestId,
     expected_attempt: Option<AttemptId>,
 ) -> Result<Operation> {
-    let request = InstanceRequest {
-        request_id,
-        expected_attempt,
-    };
-    Ok(client.post(&change.route(target), &request).await?)
+    let route = change.route(target);
+    Ok(match change {
+        Change::Remove { force } => {
+            let request = RemoveRequest {
+                request_id,
+                expected_attempt,
+                force,
+            };
+            client.post(&route, &request).await?
+        }
+        Change::Start | Change::Stop | Change::Sleep => {
+            let request = InstanceRequest {
+                request_id,
+                expected_attempt,
+            };
+            client.post(&route, &request).await?
+        }
+    })
 }
 
 fn operation_timeout(operation: &Operation) -> Duration {

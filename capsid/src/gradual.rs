@@ -6,12 +6,12 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_core::{Category, ErrorReport, diagnostic, uuid::Uuid};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, InstanceId, Name, ObservedState,
-    api::{Creation, route},
-    checkpoint::ForkRequest,
+    Instance, InstanceId, Name, ObservedState, RequestId,
+    api::route,
+    fork::{Fork, ForkRequest},
 };
 use tokio::time::sleep;
 
@@ -69,32 +69,44 @@ struct Forks<'a> {
 
     route: String,
 
-    request: &'a ForkRequest,
+    request: ForkRequest,
 
-    waiting: VecDeque<Name>,
+    // With the request that asks for each, which is the same every time.
+    waiting: VecDeque<(Name, RequestId)>,
 
     // Whether the reason why forks wait was given.
     refused: bool,
 
-    started: Vec<Creation>,
+    started: Vec<InstanceId>,
 
     failed: BTreeMap<InstanceId, Category>,
 
     output: Output,
 }
 
+// One of several requests that one of the user's becomes, the same whenever that
+// is repeated.
+fn step(request: RequestId, number: u128) -> RequestId {
+    RequestId::from_uuid(Uuid::from_u128(request.as_uuid().as_u128() ^ number))
+}
+
 // Asks for each fork alone and keeps those that start, until none waits.
 pub(crate) async fn start_forks(
     client: &Client,
-    target: impl Display,
-    request: &ForkRequest,
+    route: String,
+    request: ForkRequest,
     output: Output,
-) -> Result<Vec<Creation>> {
+) -> Result<Vec<InstanceId>> {
     let mut forks = Forks {
         client,
-        route: route::checkpoint_fork(target),
+        route,
+        waiting: request
+            .names
+            .iter()
+            .zip(1..)
+            .map(|(name, number)| (name.clone(), step(request.request_id, number)))
+            .collect(),
         request,
-        waiting: request.names.iter().cloned().collect(),
         refused: false,
         started: Vec::new(),
         failed: BTreeMap::new(),
@@ -122,7 +134,7 @@ pub(crate) async fn start_forks(
             format!(
                 "{} of {} forks failed; the others are kept",
                 forks.failed.len(),
-                request.names.len()
+                forks.request.names.len()
             ),
         ));
     }
@@ -133,32 +145,30 @@ impl Forks<'_> {
     async fn ask(&mut self) -> Result<()> {
         let mut refused = Vec::new();
         while refused.len() < IN_LINE
-            && let Some(name) = self.waiting.pop_front()
+            && let Some((name, request_id)) = self.waiting.pop_front()
         {
             let request = ForkRequest {
+                request_id,
                 names: vec![name.clone()],
+                queued: true,
                 ..self.request.clone()
             };
-            match self
-                .client
-                .post::<_, Vec<Creation>>(&self.route, &request)
-                .await
-            {
-                Ok(created) => self.started.extend(created),
+            match self.client.post::<_, Fork>(&self.route, &request).await {
+                Ok(fork) => self.started.extend(fork.instances),
                 Err(error) if error.is_busy() => {
                     if !mem::replace(&mut self.refused, true) {
                         self.output
                             .progress(format_args!("fork {name} waits: {}", error.report()));
                     }
 
-                    refused.push(name);
+                    refused.push((name, request_id));
                 }
                 Err(error) => return Err(error.into()),
             }
         }
 
-        for name in refused.into_iter().rev() {
-            self.waiting.push_front(name);
+        for fork in refused.into_iter().rev() {
+            self.waiting.push_front(fork);
         }
         Ok(())
     }
@@ -173,9 +183,8 @@ impl Forks<'_> {
             waiting: self.waiting.len(),
             ..Tally::default()
         };
-        for creation in &self.started {
-            let id = creation.instance.id;
-            let Some(instance) = instances.get(&id) else {
+        for id in &self.started {
+            let Some(instance) = instances.get(id) else {
                 tally.stopped += 1;
                 continue;
             };
@@ -194,7 +203,7 @@ impl Forks<'_> {
                 } => {
                     tally.failed += 1;
                     let category = category.unwrap_or(Category::Internal);
-                    if self.failed.insert(id, category).is_none() {
+                    if self.failed.insert(*id, category).is_none() {
                         diagnostic::warning!("fork {} failed: {reason}", instance.spec.name);
                     }
                 }

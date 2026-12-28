@@ -27,7 +27,7 @@ const REVISIONS_KEPT: u32 = 16;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 16] = [
+const STAMPS: [&str; 17] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -44,6 +44,7 @@ const STAMPS: [&str; 16] = [
     "UPDATE egress_catalog SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     // A run keeps its name only while it is pending.
     "UPDATE run_intents SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE forks SET removed_at = ?1 WHERE removed_at IS NULL AND state IN ('started', 'failed')",
     "UPDATE operations SET removed_at = ?1 WHERE removed_at IS NULL AND state <> 'pending'",
 ];
 
@@ -97,7 +98,14 @@ const EGRESS: Rows = Rows {
 // sandbox before its class, a job group before its member workloads, a
 // workspace before its storage instance and volume, a checkpoint before its
 // source instance.
-const KINDS: [Kind; 17] = [
+const KINDS: [Kind; 18] = [
+    Kind {
+        expired: "SELECT id FROM forks WHERE removed_at <= ?1 LIMIT ?2",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM forks WHERE id = ?1",
+        },
+    },
     Kind {
         expired: "SELECT id FROM durables WHERE removed_at <= ?1 LIMIT ?2",
         rows: Rows {

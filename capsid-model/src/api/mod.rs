@@ -134,6 +134,20 @@ pub struct InstanceRequest {
     pub expected_attempt: Option<AttemptId>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRequest {
+    pub request_id: RequestId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    // Stops the instance first if it runs, instead of refusing.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub force: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

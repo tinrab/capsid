@@ -87,7 +87,7 @@ Capsid also takes checkpoints of its own, for [moves](/docs/architecture/moving-
 ## Restoring and forking
 
 A **restore** continues the same instance as a new attempt.
-You have to stop the instance first.
+If the instance runs, the controller stops it first, without waiting for its programs to finish, since what they still do is lost anyway.
 Its volumes return to what the checkpoint holds, because the memory expects those bytes.
 What was written to them since is lost.
 
@@ -100,7 +100,8 @@ A request for several forks places all of them or none.
 With `--gradually`, the CLI sends a request for each fork and repeats those that found no room, and the leader keeps their place in the queue of what waits for a worker.
 Forks start on the worker that has the checkpoint unless you place them elsewhere.
 
-`sandbox.fork()` in the SDKs takes a checkpoint that keeps the sandbox running, starts the forks, and removes the checkpoint.
+A fork of a running sandbox is one request too, as with `capsid fork` or `sandbox.fork()` in the SDKs.
+The leader takes a checkpoint that keeps the sandbox running, starts the forks, and removes the checkpoint once they run or have failed, also if the client is gone by then.
 It doesn't wait for the encryption, unless the forks may start on other workers.
 
 The encrypted files can reach a VM in two ways: through an opened copy, or through a page server.

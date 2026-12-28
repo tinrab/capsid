@@ -236,7 +236,7 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
         return Err("the next request restores the checkpoint".into());
     };
     let restored = fixture.store.find_instance(instance.id)?;
-    assert_eq!(restored.attempt, attempt);
+    assert_eq!(Some(restored.attempt), attempt);
     assert_eq!(restored.desired, DesiredState::Running);
     fixture.ready(&restored)?;
     let mut record = fixture.store.find_checkpoint(id)?;

@@ -211,6 +211,8 @@ export class FakeDaemon {
     { id: string; instance: string; files: Map<string, Buffer>; removed: boolean }
   >();
 
+  private readonly forks = new Map<string, Json>();
+
   private readonly calls = new Map<string, Call>();
 
   private readonly objects = new Map<string, Json>();
@@ -421,6 +423,13 @@ export class FakeDaemon {
             .map((found) => this.checkpoint(found));
         }
         return this.checkpoint(this.findCheckpoint(second));
+      case 'GET forks': {
+        const fork = this.forks.get(second ?? '');
+        if (fork === undefined) {
+          throw notFound(`fork ${second}`);
+        }
+        return fork;
+      }
       case 'POST functions':
         return this.functionAction(second ?? '', third ?? '', body);
       case 'GET functions':
@@ -533,7 +542,7 @@ export class FakeDaemon {
         this.event('instance', sandbox.id, sandbox.name, 'updated', 'stopped');
         return this.operation(sandbox, 'stop');
       case 'remove':
-        if (sandbox.state === 'running') {
+        if (sandbox.state === 'running' && body.force !== true) {
           throw new Failure(
             'conflict',
             409,
@@ -543,6 +552,8 @@ export class FakeDaemon {
         sandbox.state = 'removed';
         this.event('instance', sandbox.id, sandbox.name, 'removed', 'removed');
         return this.operation(sandbox, 'remove');
+      case 'fork':
+        return this.fork(sandbox.files, body);
       case 'exec':
         if (request !== undefined) {
           this.execution(sandbox, request).signal(Number(body.signal));
@@ -671,6 +682,13 @@ export class FakeDaemon {
     }
   }
 
+  private fork(files: Map<string, Buffer>, body: Json): Json {
+    const instances = (body.names as string[]).map((name) => this.create(name, {}, files).id);
+    const fork = { request: body, project: this.project, instances, state: { kind: 'started' } };
+    this.forks.set(String(body.request_id), fork);
+    return fork;
+  }
+
   private findCheckpoint(id: string) {
     const checkpoint = this.checkpoints.get(id);
     if (checkpoint === undefined) {
@@ -711,10 +729,7 @@ export class FakeDaemon {
     const checkpoint = this.findCheckpoint(id);
     switch (action) {
       case 'fork':
-        return (body.names as string[]).map((name) => {
-          const sandbox = this.create(name, {}, checkpoint.files);
-          return { instance: this.instance(sandbox), operation: this.operation(sandbox, 'create') };
-        });
+        return this.fork(checkpoint.files, body);
       case 'restore': {
         const sandbox = this.find(checkpoint.instance);
         sandbox.files = new Map(checkpoint.files);

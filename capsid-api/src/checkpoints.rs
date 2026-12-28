@@ -7,13 +7,13 @@ use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest,
     access::ObjectKind,
-    api::{Creation, route},
-    checkpoint::{Checkpoint, CreateRequest, ForkRequest, RestoreReply, ShareRequest},
+    api::route,
+    checkpoint::{Checkpoint, CreateRequest, RestoreReply, ShareRequest},
 };
 
 use crate::{
     ApiState,
-    access::{Routes, collection, forkable_checkpoint, record},
+    access::{Routes, collection, record},
     control::checkpoints as control,
     pages::{Listed, PageQuery},
 };
@@ -37,14 +37,6 @@ async fn restore(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<RestoreReply>> {
     state.reply(control::Restore { target, request }).await
-}
-
-async fn fork(
-    state: ApiState,
-    Path(target): Path<String>,
-    Json(request): Json<ForkRequest>,
-) -> Result<Json<Vec<Creation>>> {
-    state.reply(control::Fork { target, request }).await
 }
 
 async fn export(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
@@ -84,7 +76,6 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Checkpoint),
             post(restore),
         )
-        .route(route::CHECKPOINT_FORK, forkable_checkpoint(), post(fork))
         .route(
             route::CHECKPOINT_REMOVE,
             record(ObjectKind::Checkpoint),

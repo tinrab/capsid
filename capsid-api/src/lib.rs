@@ -18,6 +18,7 @@ mod edge;
 mod egress;
 mod events;
 mod faults;
+mod forks;
 mod functions;
 mod grants;
 mod groups;

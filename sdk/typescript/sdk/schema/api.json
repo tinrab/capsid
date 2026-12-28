@@ -1598,7 +1598,14 @@
           "additionalProperties": false,
           "properties": {
             "attempt": {
-              "$ref": "#/$defs/AttemptId"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "kind": {
               "const": "restoring",
@@ -1610,8 +1617,7 @@
           },
           "required": [
             "kind",
-            "request_id",
-            "attempt"
+            "request_id"
           ],
           "type": "object"
         },
@@ -3933,6 +3939,66 @@
       ],
       "type": "string"
     },
+    "Fork": {
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Principal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instances": {
+          "items": {
+            "$ref": "#/$defs/InstanceId"
+          },
+          "type": "array"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "request": {
+          "$ref": "#/$defs/ForkRequest"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ForkState"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "target",
+        "project",
+        "state"
+      ],
+      "type": "object"
+    },
     "ForkRequest": {
       "additionalProperties": false,
       "properties": {
@@ -3970,6 +4036,91 @@
         "names"
       ],
       "type": "object"
+    },
+    "ForkState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "capturing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "starting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/Category"
+            },
+            "kind": {
+              "const": "undoing",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "category",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/Category"
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "category",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Format": {
       "enum": [
@@ -5908,6 +6059,16 @@
             "$ref": "#/$defs/RequiredMount"
           },
           "type": "array"
+        },
+        "stops_for": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StopsFor"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "worker": {
           "$ref": "#/$defs/NodeId"
@@ -9658,6 +9819,31 @@
       },
       "type": "object"
     },
+    "RemoveRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AttemptId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "type": "object"
+    },
     "Replica": {
       "additionalProperties": false,
       "properties": {
@@ -12142,6 +12328,13 @@
         "update",
         "drain",
         "move"
+      ],
+      "type": "string"
+    },
+    "StopsFor": {
+      "enum": [
+        "restore",
+        "remove"
       ],
       "type": "string"
     },

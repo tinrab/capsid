@@ -409,7 +409,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::EGRESS_REMOVE],
         dispatch(
             egress::Remove {
-                request: RemoveRequest {
+                request: EgressRemoveRequest {
                     request_id: RequestId::new(),
                     reference: world.entry.reference,
                 },

@@ -149,15 +149,12 @@ A sandbox that is awake when its host dies loses its memory, unless it has [`--s
 
 ## Clean up
 
-`capsid rm` removes a sandbox that sleeps, with its saved memory and its files, but one that's awake has to stop first:
+`capsid rm` removes a sandbox that sleeps, with its saved memory and its files, and with `--force` also one that's awake:
 
 ```sh
-capsid stop napper
-capsid rm napper
-capsid stop napper-2
-capsid rm napper-2
-capsid stop sharer
-capsid rm sharer
+capsid rm --force napper
+capsid rm --force napper-2
+capsid rm --force sharer
 capsid workload rm napping-web
 ```
 

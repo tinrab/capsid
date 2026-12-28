@@ -46,7 +46,25 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
                 next.state = State::Ready;
             }
         }
-        State::Restoring { attempt, .. } => {
+        State::Restoring { attempt: None, .. } => {
+            let instance = context.store.find_instance(record.instance)?;
+            let stopped = instance.observed.ended() && context.store.restart_ready(&instance)?;
+            if !stopped && !context.store.worker_lost(instance.worker)? {
+                return Ok(());
+            }
+
+            match context.store.start_restore(record.id, context.wall) {
+                Err(error) if !error.is_infrastructure() => {
+                    next.last_error = Some(reason::of(&error));
+                    next.state = State::Ready;
+                }
+                started => return Ok(started?),
+            }
+        }
+        State::Restoring {
+            attempt: Some(attempt),
+            ..
+        } => {
             let instance = context.store.find_instance(record.instance)?;
             if instance.attempt != *attempt {
                 return Err(Error::corrupt(

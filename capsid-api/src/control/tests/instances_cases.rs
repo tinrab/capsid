@@ -95,22 +95,30 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
-    for (route, kind) in [
-        (route::INSTANCE_STOP, OperationKind::Stop),
-        (route::INSTANCE_REMOVE, OperationKind::Remove),
-    ] {
-        cases.hidden(
-            &[route],
-            dispatch(
-                instances::Mutate {
-                    target: target(),
-                    request: instance_request(),
-                    kind,
+    cases.hidden(
+        &[route::INSTANCE_STOP],
+        dispatch(
+            instances::Stop {
+                target: target(),
+                request: instance_request(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_REMOVE],
+        dispatch(
+            instances::Remove {
+                target: target(),
+                request: RemoveRequest {
+                    request_id: RequestId::new(),
+                    expected_attempt: None,
+                    force: true,
                 },
-                &mut world.core,
-            ),
-        );
-    }
+            },
+            &mut world.core,
+        ),
+    );
     cases.hidden(
         &[route::INSTANCE_START],
         dispatch(

@@ -346,7 +346,7 @@ export type CheckpointState = {
 } | {
   kind: "ready";
 } | {
-  attempt: AttemptId;
+  attempt?: AttemptId | null;
   kind: "restoring";
   request_id: RequestId;
 } | {
@@ -819,12 +819,39 @@ export type FaultId = string;
 
 export type Filesystem = "ext4" | "ext4_quota";
 
+export type Fork = {
+  checkpoint?: CheckpointId | null;
+  created_by?: Principal | null;
+  instances?: InstanceId[];
+  project: ProjectId;
+  request: ForkRequest;
+  source?: InstanceId | null;
+  state: ForkState;
+  target: string;
+};
+
 export type ForkRequest = {
   names: string[];
   network?: string | null;
   placement?: Rules | null;
   queued?: boolean;
   request_id: RequestId;
+};
+
+export type ForkState = {
+  kind: "capturing";
+} | {
+  kind: "starting";
+} | {
+  kind: "started";
+} | {
+  category: Category;
+  kind: "undoing";
+  reason: string;
+} | {
+  category: Category;
+  kind: "failed";
+  reason: string;
 };
 
 export type Format = "json" | "pickle";
@@ -1195,6 +1222,7 @@ export type Instance = {
   spec: InstanceSpec;
   stalled_since?: number | null;
   startup_workspaces?: RequiredMount[];
+  stops_for?: StopsFor | null;
   worker: NodeId;
 };
 
@@ -1972,6 +2000,12 @@ export type RemoveObjectRequest = {
   force?: boolean;
 };
 
+export type RemoveRequest = {
+  expected_attempt?: AttemptId | null;
+  force?: boolean;
+  request_id: RequestId;
+};
+
 export type Replica = {
   blocked?: Blocked | null;
   failure?: FailureRetirement | null;
@@ -2494,6 +2528,8 @@ export type Standby = "none" | "asleep" | "always";
 export type StartupStage = "admission" | "preparation" | "boot" | "workspaces" | "credentials" | "init" | "sidecars" | "application";
 
 export type StopReason = "retire" | "update" | "drain" | "move";
+
+export type StopsFor = "restore" | "remove";
 
 export type Stored = {
   content: FunctionContent;

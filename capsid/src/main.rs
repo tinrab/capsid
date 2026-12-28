@@ -28,6 +28,7 @@ mod egress;
 mod events;
 mod exit;
 mod fault;
+mod fork;
 mod function;
 mod gradual;
 mod home;

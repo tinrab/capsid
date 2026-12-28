@@ -19,6 +19,7 @@ mod egress;
 mod events;
 mod failure;
 mod faults;
+mod forks;
 mod functions;
 mod gpus;
 mod identity;
@@ -205,6 +206,10 @@ impl ControllerStore {
 
     pub fn set_home(&mut self, home: Option<ProjectId>) {
         self.home = home;
+    }
+
+    pub fn actor(&self) -> Option<&Principal> {
+        self.actor.as_ref()
     }
 
     pub fn set_actor(&mut self, actor: Option<Principal>) {

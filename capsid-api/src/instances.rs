@@ -21,12 +21,12 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_model::{
-    Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId, Runtime,
+    Attempt, AttemptId, Instance, Operation, OperationId, RequestId, Runtime,
     access::ObjectKind,
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, FILES_PROTOCOL,
-        InstanceRequest, RunRequest, SignalRequest, route,
+        InstanceRequest, RemoveRequest, RunRequest, SignalRequest, route,
     },
     files::{FsOperation, FsReply, FsRequest},
     logs::LogStream,
@@ -123,13 +123,7 @@ async fn stop(
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>> {
-    state
-        .reply(control::Mutate {
-            target,
-            request,
-            kind: OperationKind::Stop,
-        })
-        .await
+    state.reply(control::Stop { target, request }).await
 }
 
 async fn start(
@@ -186,15 +180,9 @@ async fn inspect_attempt(
 async fn remove(
     state: ApiState,
     Path(target): Path<String>,
-    Json(request): Json<InstanceRequest>,
+    Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Operation>> {
-    state
-        .reply(control::Mutate {
-            target,
-            request,
-            kind: OperationKind::Remove,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 async fn exec(

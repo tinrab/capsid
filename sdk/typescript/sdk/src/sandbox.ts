@@ -4,10 +4,10 @@ import { Busy, Conflict, failure, Internal, InvalidInput, NotFound, TimedOut } f
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
-  Creation,
   Entry,
   ExecOutput,
   ExitOutcome,
+  Fork,
   FsOperation,
   FsReply,
   GuestResult,
@@ -15,6 +15,7 @@ import type {
   LinkKind,
   Link as LinkRecord,
   Operation,
+  RemoveRequest,
   RestoreReply,
   RunResponse,
   RunSpec,
@@ -34,6 +35,9 @@ const START_TIMEOUT = 300;
 const STOP_TIMEOUT = 60;
 
 const CHECKPOINT_TIMEOUT = 300;
+
+// A fork on another worker waits while the checkpoint travels there.
+const FORK_TIMEOUT = 600;
 
 // How many forks that found no room ask for it, and how often: the daemon
 // forgets a fork's place in line once it isn't asked for anymore.
@@ -83,6 +87,31 @@ async function waitOperation(
     }
     return operation.state.kind === 'complete' ? operation : undefined;
   });
+}
+
+// Waits until every sandbox of a fork started; none is left when one didn't.
+async function settledFork(transport: Transport, { request }: Fork): Promise<void> {
+  const id = request.request_id;
+  await until(FORK_TIMEOUT, `fork ${id}`, async () => {
+    const { state } = await transport.call<Fork>('GET', `/forks/${segment(id)}`);
+    if (state.kind === 'failed') {
+      throw failure(state.category, state.reason);
+    }
+    return state.kind === 'started' ? true : undefined;
+  });
+}
+
+function forked(transport: Transport, { request }: Fork): Sandbox[] {
+  return request.names.map((name) => new Sandbox(transport, name));
+}
+
+async function waitFork(transport: Transport, fork: Fork): Promise<Sandbox[]> {
+  await settledFork(transport, fork);
+  const sandboxes = forked(transport, fork);
+  for (const sandbox of sandboxes) {
+    await sandbox.waitRunning();
+  }
+  return sandboxes;
 }
 
 // Starts a run and returns once its instance was launched.
@@ -507,46 +536,32 @@ export class Checkpoint {
     if (options.gradually) {
       return this.forkGradually(names);
     }
-    const created = await this.request(names, randomUUID());
-    const sandboxes = created.map((creation) => new Sandbox(this.transport, creation.instance.id));
-    try {
-      for (const creation of created) {
-        await waitOperation(this.transport, creation.operation.id, START_TIMEOUT);
-      }
-      for (const sandbox of sandboxes) {
-        await sandbox.waitRunning();
-      }
-    } catch (error) {
-      await Promise.allSettled(sandboxes.map((sandbox) => sandbox.remove()));
-      throw error;
-    }
-    return sandboxes;
+    return waitFork(this.transport, await this.request(names, randomUUID()));
   }
 
-  private request(names: string[], requestId: string, queued = false): Promise<Creation[]> {
+  private request(names: string[], requestId: string, queued = false): Promise<Fork> {
     return this.transport.call('POST', this.route('/fork'), {
       body: { request_id: requestId, names, queued },
     });
   }
 
   private async forkGradually(names: string[]): Promise<Sandbox[]> {
-    const requestId = randomUUID();
-    const started: Creation[] = [];
-    const waiting = [...names];
+    const started: Fork[] = [];
+    const waiting = names.map((name) => ({ name, requestId: randomUUID() }));
     while (waiting.length > 0) {
-      const refused: string[] = [];
+      const refused: typeof waiting = [];
       while (refused.length < FORKS_IN_LINE) {
-        const name = waiting.shift();
-        if (name === undefined) {
+        const next = waiting.shift();
+        if (next === undefined) {
           break;
         }
         try {
-          started.push(...(await this.request([name], requestId, true)));
+          started.push(await this.request([next.name], next.requestId, true));
         } catch (error) {
           if (!(error instanceof Busy)) {
             throw error;
           }
-          refused.push(name);
+          refused.push(next);
         }
       }
       waiting.unshift(...refused);
@@ -556,14 +571,14 @@ export class Checkpoint {
     }
     // Every one of them settles before the first failure is thrown.
     const settled = await Promise.allSettled(
-      started.map(({ operation }) => waitOperation(this.transport, operation.id, START_TIMEOUT)),
+      started.map((fork) => settledFork(this.transport, fork)),
     );
     for (const outcome of settled) {
       if (outcome.status === 'rejected') {
         throw outcome.reason;
       }
     }
-    return started.map(({ instance }) => new Sandbox(this.transport, instance.id));
+    return started.flatMap((fork) => forked(this.transport, fork));
   }
 
   // Restores the sandbox it came from to this checkpoint.
@@ -812,9 +827,16 @@ export class Sandbox {
     return checkpoint;
   }
 
-  // New sandboxes from a checkpoint of this one, which goes on running; the
-  // checkpoint goes once they run.
+  // New sandboxes with what this one has now, which goes on running. All of
+  // them run once this returns, or none is left, unless they start `gradually`.
   async fork(names: string[], options: ForkOptions = {}): Promise<Sandbox[]> {
+    if (!options.gradually) {
+      const body = { request_id: randomUUID(), names };
+      return waitFork(
+        this.transport,
+        await this.transport.call('POST', this.route('/fork'), { body }),
+      );
+    }
     // The forks start beside the sandbox, which they can before the files are sealed.
     const checkpoint = await this.capture({}, ['creating', 'captured']);
     try {
@@ -824,9 +846,12 @@ export class Sandbox {
     }
   }
 
-  private async operation(action: 'stop' | 'remove'): Promise<void> {
+  private async operation(
+    action: 'stop' | 'remove',
+    body: Partial<RemoveRequest> = {},
+  ): Promise<void> {
     const operation = await this.transport.call<Operation>('POST', this.route(`/${action}`), {
-      body: { request_id: randomUUID() },
+      body: { ...body, request_id: randomUUID() },
     });
     await waitOperation(this.transport, operation.id, STOP_TIMEOUT);
   }
@@ -858,9 +883,8 @@ export class Sandbox {
   // Stops the sandbox and removes it with its disk; one that is gone already
   // is no error.
   async remove(): Promise<void> {
-    await this.stop();
     try {
-      await this.operation('remove');
+      await this.operation('remove', { force: true });
     } catch (error) {
       if ((await this.observed()) !== undefined) {
         throw error;

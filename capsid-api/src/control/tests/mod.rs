@@ -25,14 +25,13 @@ use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Entry as EgressEntry, Limits, Operation,
-    Permission as EgressPermission, Permissions, Policy, RemoveRequest,
+    Permission as EgressPermission, Permissions, Policy, RemoveRequest as EgressRemoveRequest,
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
     ApiKeyId, CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState,
-    OperationKind, ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid,
-    VolumeMount,
+    ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget, Token,
@@ -42,17 +41,19 @@ use capsid_model::{
         PutHookRequest, Target as HookTarget,
     },
     api::{
-        ClaimRelease, CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest,
-        SecretShareRequest, route,
+        ClaimRelease, CopyRequest, CreateRequest, Creation, InstanceRequest, RemoveRequest,
+        RunRequest, SecretShareRequest, route,
     },
     bucket,
     bundle::{Bundle, Mount},
     ca::{self, AuthoritySpec},
-    checkpoint::{self, ForkRequest},
+    checkpoint,
     dataset::{self, Dataset, Entry, Manifest},
     durable::{ClassRequest, ClassSpec},
     edge::{ApiKey, Hosts, KeyGrant, RouteSpec},
-    fault, function,
+    fault,
+    fork::ForkRequest,
+    function,
     image::{ImportRequest, Preparation, ShareRequest, pull::PullRequest},
     issuer::{IssuerKind, IssuerSpec},
     job::{RetryRequest, group},
@@ -92,7 +93,7 @@ use crate::{
     access::Rule,
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
-        events, faults, functions, groups, hooks, images, instances, issuers, kinds,
+        events, faults, forks, functions, groups, hooks, images, instances, issuers, kinds,
         kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles,
         projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
         workloads, workspaces,

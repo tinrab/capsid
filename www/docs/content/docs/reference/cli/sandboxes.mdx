@@ -326,6 +326,7 @@ capsid rm [OPTIONS] <TARGET>
 | ------------------------- | -------------------------------------------------------------------- |
 | `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+| `--force`                 | Stop it first if it runs                                             |
 
 ## capsid move
 
@@ -409,13 +410,18 @@ capsid checkpoint fork [OPTIONS] --name <NAMES> <TARGET>
 | ------------------------- | -------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which all start or none                                                                           |
 | `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                                                       |
-| `--gradually`             | none     |           | Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted |
 | `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                                                    |
 | `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                                                     |
 | `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                                                        |
-| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                                                         |
+| `--anywhere`              |          |           | Any online worker that can run the forks; by default they start beside their source                                                                   |
 | `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's                                |
 | `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                                                  |
+| `--timeout TIMEOUT`       | none     |           | How long to wait, such as 10m                                                                                                                         |
+| `--gradually`             | none     |           | Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted |
+
+**Rules**
+
+- `--timeout` can't be used with `--gradually`.
 
 ### capsid checkpoint export
 
@@ -466,7 +472,7 @@ capsid checkpoint rm [OPTIONS] <TARGET>
 
 ## capsid restore
 
-Start a stopped sandbox again where its checkpoint left it.
+Take a sandbox back to its checkpoint, which stops it first if it runs.
 
 ```txt
 capsid restore [OPTIONS] <TARGET>
@@ -476,6 +482,30 @@ capsid restore [OPTIONS] <TARGET>
 | ------------------------- | -------------------------------------------------------------------- |
 | `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid fork
+
+Start copies of a running sandbox, with its processes, memory, and files as they are now.
+
+```txt
+capsid fork [OPTIONS] --name <NAMES> <TARGET>
+```
+
+| Argument | Default  | Meaning                                  |
+| -------- | -------- | ---------------------------------------- |
+| `TARGET` | required | The sandbox to copy, which keeps running |
+
+| Option                    | Default  | Values    | Meaning                                                                                                                |
+| ------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which all start or none                                            |
+| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                        |
+| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                     |
+| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                      |
+| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                         |
+| `--anywhere`              |          |           | Any online worker that can run the forks; by default they start beside their source                                    |
+| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's |
+| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                   |
+| `--timeout TIMEOUT`       | none     |           | How long to wait, such as 10m                                                                                          |
 
 ## capsid pending
 

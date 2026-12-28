@@ -24,6 +24,7 @@ pub mod execution;
 pub mod failure;
 pub mod fault;
 pub mod files;
+pub mod fork;
 pub mod function;
 pub mod gpu;
 pub mod guest_api;
@@ -98,7 +99,7 @@ pub use ids::{
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,
-    Sleep, SleepCopy, SleepReason, StartupStage,
+    Sleep, SleepCopy, SleepReason, StartupStage, StopsFor,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};

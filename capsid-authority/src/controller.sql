@@ -211,6 +211,15 @@ CREATE TABLE IF NOT EXISTS relocations (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS relocations_instance ON relocations(instance, state);
+CREATE TABLE IF NOT EXISTS forks (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    state TEXT NOT NULL,
+    record TEXT NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS forks_state ON forks(state);
+CREATE INDEX IF NOT EXISTS forks_removed ON forks(removed_at) WHERE removed_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sandbox_pools (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

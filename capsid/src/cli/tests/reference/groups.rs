@@ -38,6 +38,7 @@ pub(crate) const GROUPS: &[Group] = &[
             "moves",
             "checkpoint",
             "restore",
+            "fork",
             "pending",
         ],
     },

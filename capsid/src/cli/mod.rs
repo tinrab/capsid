@@ -24,7 +24,7 @@ pub(crate) use crate::cli::args::{
 const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp fs forward screen start stop
-                       cancel rm move moves checkpoint restore
+                       cancel rm move moves checkpoint restore fork
   Jobs and services    deploy workload scale function job-group pool durable script fault
   Images               image pull commit build bundle registry
   Repositories         dev

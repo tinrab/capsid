@@ -21,7 +21,7 @@ use capsid_preparation::{
     self as preparation,
     pull::{self, AcquisitionAdmission as _},
 };
-use capsid_relocation::{self as relocation, capture, pressure, restart};
+use capsid_relocation::{self as relocation, capture, fork, pressure, removal, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
 use capsid_worker_journal::WorkerJournal;
@@ -450,6 +450,8 @@ fn reconcile_controllers(
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::poll(context, due));
     report("checkpoint reconciliation", capture::poll(context));
+    report("removals", removal::poll(context));
+    report("forks", fork::poll(context));
     report("sandbox moves", relocation::poll(context));
 }
 

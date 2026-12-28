@@ -21,6 +21,17 @@ named_enum! {
 }
 
 named_enum! {
+    // What an instance stops for, when one request does both.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum StopsFor {
+        // It goes back to a checkpoint, so it stops without its grace period.
+        Restore = "restore",
+        Remove = "remove",
+    }
+}
+
+named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum StartupStage {
@@ -394,6 +405,10 @@ pub struct Instance {
     // passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<Handover>,
+
+    // What follows once it stopped, in the same request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_for: Option<StopsFor>,
 
     // A fault its worker injects into the current attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
