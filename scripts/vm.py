@@ -9,10 +9,12 @@ Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk.
 import argparse
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from certificate_fixture import ssh_key
 from repository import REPO
@@ -23,6 +25,9 @@ KEY = STATE / "ssh/id_ed25519"
 PID = STATE / "vm.pid"
 CONSOLE = STATE / "console.log"
 PORT = 2222
+
+# The part of the host's files that the VM sees at the same place.
+SHARED = Path("/nix/store")
 
 
 def ssh_command(*argv, tty=False):
@@ -125,9 +130,19 @@ def ssh(args):
     return subprocess.run(ssh_command(*command, tty=tty)).returncode
 
 
+def host_runsc():
+    """The directory of the host's `runsc`, which nixpkgs has only in an older
+    version, if the VM sees it."""
+    program = shutil.which("runsc")
+    directory = Path(program).resolve().parent if program else None
+    return directory if directory and directory.is_relative_to(SHARED) else None
+
+
 def run(args):
     """Run a `just` recipe from /work inside the VM, as root."""
     command = f"cd /work && just {shlex.join(args.recipe)}"
+    if directory := host_runsc():
+        command = f"export PATH={directory}:$PATH && {command}"
     return subprocess.run(ssh_command(command)).returncode
 
 

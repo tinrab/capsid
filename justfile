@@ -310,7 +310,7 @@ release *args:
 publish *args:
     {{ python }} scripts/publish.py "$@"
 
-# Build the root-capable test VM (NixOS with nested KVM, Docker, and gVisor).
+# Build the root-capable test VM (NixOS with nested KVM and Docker; gVisor is the host's).
 vm-build:
     nix build .#nixosConfigurations.capsid-test.config.system.build.vm -o .artifacts/vm/result
 
