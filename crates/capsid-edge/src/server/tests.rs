@@ -556,7 +556,7 @@ async fn test_a_key_has_only_its_routes() -> Result {
 async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     let world = World::create(1, Limits::default()).await?;
     let own = bearer("the-services-own");
-    let forged = "Capsid-Caller: key=admin\r\ncapsid_caller: key=admin\r\nx-forwarded-for: 1.1.1.1\r\nforwarded: for=1.1.1.1\r\n";
+    let forged = "Capsid-Caller: key=admin\r\ncapsid_caller: key=admin\r\nx-forwarded-for: 1.1.1.1\r\nx-real-ip: 1.1.1.1\r\nforwarded: for=1.1.1.1\r\n";
     let answer = world
         .get("open.example", "/", &format!("{own}{forged}"))
         .await?;
@@ -565,6 +565,7 @@ async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     assert!(!answer.contains("admin"), "{answer}");
     assert!(!answer.contains("1.1.1.1"), "{answer}");
     assert!(answer.contains("x-forwarded-for: 127.0.0.1\n"), "{answer}");
+    assert!(answer.contains("x-real-ip: 127.0.0.1\n"), "{answer}");
     Ok(())
 }
 

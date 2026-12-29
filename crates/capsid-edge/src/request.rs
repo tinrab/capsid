@@ -420,8 +420,9 @@ fn prepare(
     let value = |text: &str| HeaderValue::from_str(text).map_err(Refusal::invalid);
     headers.insert(header::HOST, value(host)?);
     headers.insert(FORWARDED_HOST, value(host)?);
-    let address = client_address(headers, client);
-    headers.insert(FORWARDED_FOR, value(&address.to_string())?);
+    let address = value(&client_address(headers, client).to_string())?;
+    headers.insert(REAL_IP, address.clone());
+    headers.insert(FORWARDED_FOR, address);
     let secure = client.tls || client.fronted;
     headers.insert(
         FORWARDED_PROTO,
