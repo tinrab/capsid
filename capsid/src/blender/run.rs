@@ -135,10 +135,7 @@ fn arguments(args: &RunArgs) -> Vec<String> {
 }
 
 async fn launch(client: &Client, args: &RunArgs, output: Output) -> Result<Launch> {
-    let runtime = match args.runtime {
-        Some(runtime) => runtime,
-        None => runtime::usual(client, args.gpu.is_some()).await?,
-    };
+    let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
     pulled(client, &args.image, runtime, output).await?;
     let mut launch = Launch::new(args.image.clone());
     launch.working_directory = Some(WORKING_DIRECTORY.to_owned());

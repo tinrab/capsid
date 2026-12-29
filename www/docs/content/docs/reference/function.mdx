@@ -119,7 +119,6 @@ In a copy:
 | `docker`      | None                             |
 
 The others start as usual.
-Under gVisor, use version 20261026 or later, because a program that stops itself crashes version 20260406.
 The worker needs free disk space of 4 times the sandbox's `memory_mib` and `writable_mib`.
 
 Each worker makes its own copy, and deletes it when no sandbox has used it for a day.

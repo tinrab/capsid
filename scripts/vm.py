@@ -3,16 +3,19 @@
 
 Build it first with `just vm-build`. The VM shares this repository at /work
 and `.artifacts/vm/results` at /results, and its disk lives in `.artifacts/vm`.
-Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk.
+Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk. A second disk,
+for the state of daemons, is new each time.
 """
 
 import argparse
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from certificate_fixture import ssh_key
 from repository import REPO
@@ -22,7 +25,13 @@ RESULTS = STATE / "results"
 KEY = STATE / "ssh/id_ed25519"
 PID = STATE / "vm.pid"
 CONSOLE = STATE / "console.log"
+
+# The launcher keeps the second disk here, which grows to tens of GiB.
+SCRATCH = STATE / "scratch"
 PORT = 2222
+
+# The part of the host's files that the VM sees at the same place.
+SHARED = Path("/nix/store")
 
 
 def ssh_command(*argv, tty=False):
@@ -76,11 +85,15 @@ def up(args):
     if not KEY.exists():
         ssh_key(KEY)
     (RESULTS / "ssh/authorized_keys").write_text(KEY.with_suffix(".pub").read_text())
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    SCRATCH.mkdir()
     environment = dict(
         os.environ,
         CAPSID_REPO=str(REPO),
         CAPSID_RESULTS=str(RESULTS),
         NIX_DISK_IMAGE=str(STATE / "capsid-test.qcow2"),
+        TMPDIR=str(SCRATCH),
+        USE_TMPDIR="1",
     )
     with CONSOLE.open("wb") as console:
         process = subprocess.Popen(
@@ -115,6 +128,7 @@ def down(args):
     if running():
         os.killpg(pid, signal.SIGKILL)
     PID.unlink(missing_ok=True)
+    shutil.rmtree(SCRATCH, ignore_errors=True)
     print("the VM is down")
     return 0
 
@@ -125,9 +139,19 @@ def ssh(args):
     return subprocess.run(ssh_command(*command, tty=tty)).returncode
 
 
+def host_runsc():
+    """The directory of the host's `runsc`, which nixpkgs has only in an older
+    version, if the VM sees it."""
+    program = shutil.which("runsc")
+    directory = Path(program).resolve().parent if program else None
+    return directory if directory and directory.is_relative_to(SHARED) else None
+
+
 def run(args):
     """Run a `just` recipe from /work inside the VM, as root."""
     command = f"cd /work && just {shlex.join(args.recipe)}"
+    if directory := host_runsc():
+        command = f"export PATH={directory}:$PATH && {command}"
     return subprocess.run(ssh_command(command)).returncode
 
 

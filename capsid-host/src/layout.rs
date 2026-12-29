@@ -104,6 +104,9 @@ directory! {
         withdrawn_gpus = "withdrawn-gpus.json";
         // Images unpacked for gVisor, one directory for each prepared image.
         gvisor_images = "gvisor-images";
+        // Where the daemon finds out on start whether gVisor can save a
+        // sandbox.
+        gvisor_trial = "gvisor-trial";
         // A mark for each instance whose files were made, kept apart from them.
         stored_instances = "stored-instances";
         conversions = "conversions";
@@ -231,6 +234,7 @@ directory! {
     InstanceDir {
         private_disk = "private.ext4";
         channel = "channel";
+        calls = "calls.sock";
         // A host-runtime instance's files: its image unpacked, with what the
         // instance changed, kept across attempts.
         host_root = "root";

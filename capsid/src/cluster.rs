@@ -619,7 +619,7 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
                 format!("instance {instance} requires operator action")
             }
             Blocker::Asleep { instance } => format!(
-                "sandbox {instance} sleeps here, and no other worker could take it; its memory needs the same CPU, kernel, and Firecracker, or `capsid stop` gives it up"
+                "sandbox {instance} sleeps here, and no other worker could take it; `capsid moves` says why, and `capsid stop` gives its memory up"
             ),
             Blocker::Pinned { instance } => format!(
                 "instance {instance} is pinned to this worker; move it with `capsid move --node`, or remove it"

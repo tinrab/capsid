@@ -1,24 +1,27 @@
 ---
 title: Checkpoints
-description: What a Capsid checkpoint contains, how restores and forks use it, why it needs a matching host, and how snapshots start VMs faster.
+description: What a Capsid checkpoint contains, how restores and forks use it, why it needs a matching host, and how snapshots start sandboxes faster.
 ---
 
-A checkpoint is a running VM saved to disk: its memory, its CPU state, its private disk, and its volumes.
+A checkpoint is a running sandbox saved to disk: its memory, its CPU state, its private disk, and its volumes.
 When Capsid restores it, the programs inside continue from the instruction they had reached.
 The files are encrypted, and they work only on a host that matches the one where they were made.
 
-Capsid uses the same mechanism to start VMs faster, in snapshots that you don't manage.
+Capsid can save a Firecracker VM, and a gVisor sandbox on a worker that runs as root.
+The next sections are about a VM, and [In a gVisor sandbox](#in-a-gvisor-sandbox) says what differs there.
+
+Capsid uses the same mechanism to start sandboxes faster, in snapshots that you don't manage.
 
 ## Taking a checkpoint
 
 ```mermaid
 flowchart LR
   pause["Pause the programs"] --> write["Write memory,<br/>clone disks"]
-  write -->|"--keep-running"| resume["Resume the VM"]
+  write -->|"--keep-running"| resume["Resume the sandbox"]
   resume --> open["Forks can start<br/>on this host"]
   open --> seal1["Encrypt beside it"]
   write -->|"otherwise"| seal2["Encrypt"]
-  seal2 --> stop["Stop the VM"]
+  seal2 --> stop["Stop the sandbox"]
 ```
 
 1. The supervisor reserves space for the checkpoint.
@@ -156,9 +159,32 @@ A worker that can't connect to the holder, such as one started with `--control-o
 The leader asks the holder for that export the first time a worker needs it.
 If the holder is offline, only an export made earlier helps, and `capsid checkpoint export` makes one.
 
+## In a gVisor sandbox
+
+gVisor saves its own kernel with `runsc checkpoint` and starts it again with `runsc restore`.
+`runsc` writes the sandbox's memory to one file and the state of its kernel to two.
+The disks, the keys, the encryption, and the list of files are the same as for a VM.
+
+A capture differs in these points:
+
+- The host has the sandbox's disks mounted, and its kernel may write to them although the sandbox is paused.
+  Capsid therefore freezes their filesystems until they're cloned.
+- The memory is written to the disk of the state directory, and never to the host's own memory.
+- The page cache stays in the checkpoint, and `page_cache` and `track_changes` are refused.
+- A page of memory has no fixed place in the file that `runsc` writes.
+  The next checkpoint shares the unchanged pieces of the disks, and seldom any of the memory.
+
+A restore differs too:
+
+- There is no page server.
+  The supervisor decrypts all files before the sandbox starts, and deletes the memory and the state once the sandbox answers.
+- Forks use the same opened copy on the disk, but each reads the memory into pages of its own.
+  A fork of a browser takes about 500 MB.
+- A checkpoint from another worker arrives whole before the restore starts.
+
 ## What the agent does after a restore
 
-A restored VM has missed some time, and a fork shares its past with other forks.
+A restored sandbox has missed some time, and a fork shares its past with other forks.
 Before the programs continue, the agent takes these steps:
 
 - It sets the clock.
@@ -168,20 +194,27 @@ Before the programs continue, the agent takes these steps:
 - It zeros the memory that programs marked with `MADV_WIPEONFORK`.
 - It ends the TCP connections and connected UDP sockets that lead out of the sandbox.
 
+In a gVisor sandbox, the time and the random bytes of the kernel come from the host, so the agent sets neither.
+gVisor refuses `MADV_WIPEONFORK`, so no memory is marked there.
+
 The connections can't continue: the other end is gone, or it belongs to the original.
-A program gets the error `ECONNABORTED` from such a connection, so it can connect again at once.
+A program in a VM gets the error `ECONNABORTED` from such a connection, so it can connect again at once.
+In a gVisor sandbox, it reads the end of the stream.
 Connections between programs of the same sandbox stay open.
 
 ### Random numbers in copies
 
 Whether two copies of a program draw the same random numbers depends on where the numbers come from:
 
-| Source                                                       | In copies                                                                 |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| The kernel, through `getrandom` or `/dev/urandom`            | Different                                                                 |
-| BoringSSL, as in Chromium, and AWS-LC                        | Different, because they mark a page with `MADV_WIPEONFORK` and seed again |
-| OpenSSL, as in Node's `crypto` and Python's `ssl`            | The same, if the program used it before the checkpoint                    |
-| `Math.random()`, Python's `random`, and other seeded sources | The same, if they were seeded before the checkpoint                       |
+| Source                                                       | In copies                                              |
+| ------------------------------------------------------------ | ------------------------------------------------------ |
+| The kernel, through `getrandom` or `/dev/urandom`            | Different                                              |
+| BoringSSL, as in Chromium, and AWS-LC                        | Different                                              |
+| OpenSSL, as in Node's `crypto` and Python's `ssl`            | The same, if the program used it before the checkpoint |
+| `Math.random()`, Python's `random`, and other seeded sources | The same, if they were seeded before the checkpoint    |
+
+BoringSSL and AWS-LC mark a page with `MADV_WIPEONFORK`, and seed again when it's empty.
+Where they can't mark one, as in a gVisor sandbox, they mix in fresh bytes at every call.
 
 OpenSSL detects a copy by its process ID, which a restored process keeps.
 Capsid can't seed it from outside the program.
@@ -196,24 +229,37 @@ The same random bytes in two copies can mean the same keys and session IDs, so a
 A program's memory depends on the machine it ran on.
 A program may have checked which instructions the CPU supports, for example, and it crashes on a CPU without them.
 
-A checkpoint therefore records these facts about its host, and restores only on a worker where all of them are the same:
+A checkpoint therefore records facts about its host, and restores only on a worker where all of them are the same:
 
-- the CPU model and its features;
-- the version of the host's kernel;
-- the exact Firecracker binary;
-- whether the worker is [jailed or confined](/docs/architecture/runtimes#firecracker).
+| Fact                                                                                | VM  | gVisor sandbox |
+| ----------------------------------------------------------------------------------- | --- | -------------- |
+| The CPU model and its features                                                      | Yes | Yes            |
+| The version of the host's kernel                                                    | Yes | No             |
+| The exact Firecracker binary                                                        | Yes | No             |
+| The exact files of the gVisor release                                               | No  | Yes            |
+| The guest agent, which comes with Capsid                                            | No  | Yes            |
+| Whether the worker is [jailed or confined](/docs/architecture/runtimes#firecracker) | Yes | Yes            |
 
 In a cluster of different machines, few workers may match.
-After an upgrade of the kernel or of Firecracker, a host can't restore its older checkpoints.
+If a move finds no worker, its error says how many workers differ, and in what.
+
+After an upgrade of the kernel or of Firecracker, a host can't restore its older checkpoints of VMs.
+After an upgrade of gVisor, or of Capsid to a release with another guest agent, it can't restore those of gVisor sandboxes.
+A sandbox that slept through such an upgrade [boots from its files](/docs/reference/sleep-and-standby).
 
 Don't rely on checkpoints for long.
 To keep files, use a volume or `capsid commit`.
 
 ## What can't be checkpointed
 
-Only Firecracker instances can be checkpointed, and these can't:
+Instances of the runtimes `docker` and `host` can't be checkpointed.
+A gVisor instance can if its worker runs as root and its release of gVisor passes a test when the worker starts.
+`capsid doctor` runs the same test and shows the result.
 
-- instances with shared workspaces or issued database users, because part of their state is outside the VM;
+These can't be checkpointed under any runtime:
+
+- instances with a GPU;
+- instances with shared workspaces or issued database users, because part of their state is outside the sandbox;
 - instances that write a new dataset version, because two copies would each publish one;
 - instances started with `--rm`.
 
@@ -241,6 +287,9 @@ A capture first reserves the most it could need, in one ledger that each host ke
 - the private disk, encrypted;
 - unless the checkpoint is in place, also a clone of the private disk, and a clone and an encrypted copy of each volume.
 
+The disks count with the data that was written to them, and not with their full size.
+For a gVisor sandbox with [`containers`](/docs/architecture/runtimes#containers-in-a-sandbox), the files of its own containers count with the memory, because gVisor saves them there.
+
 When the checkpoint is done, it counts with the blocks that it takes, which leaves out empty stretches.
 Blocks that two checkpoints share count for both.
 An opened copy counts once, however many sandboxes use it.
@@ -255,7 +304,7 @@ A fork or a move goes only to a worker that has room for the checkpoint.
 ## Boot snapshots
 
 Two instances with the same image, size, and ports have identical VMs until their programs start.
-Capsid saves a VM at that point and starts the next ones from the snapshot, without booting a kernel.
+Capsid saves the VM at that point and starts the next ones from the snapshot, without booting a kernel.
 
 This is automatic.
 A boot snapshot isn't encrypted, because it holds nothing of yours: no environment, no secrets, and no running program.
@@ -276,13 +325,13 @@ The agent gets the new instance's identity first, and only then continues the pr
 
 What is saved depends on the runtime:
 
-| Runtime       | Contents                                                               | Encrypted                                          |
-| ------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
-| `firecracker` | The VM's memory, CPU state, and private disk                           | Yes, under a key that the host keeps in `/dev/shm` |
-| `gvisor`      | What `runsc checkpoint` writes, and the files that the sandbox changed | No                                                 |
+| Runtime and worker              | Contents                                                               | Encrypted                                          |
+| ------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
+| `firecracker`                   | The VM's memory, CPU state, and private disk                           | Yes, under a key that the host keeps in `/dev/shm` |
+| `gvisor`, a worker with root    | What `runsc checkpoint` writes, and the private disk                   | Yes, under the same key                            |
+| `gvisor`, a worker without root | What `runsc checkpoint` writes, and the files that the sandbox changed | No                                                 |
 
-Under Firecracker, the first sandbox that starts from the snapshot decrypts it once, and later ones share that copy like forks.
-Under gVisor, open sessions and connections end when the snapshot is taken, because gVisor can't save the agent's sockets.
+The first sandbox that starts from an encrypted snapshot decrypts it once, and later ones use that copy like forks.
 
 A GPU's memory can't be saved from outside.
 The Python SDK's runner has the NVIDIA driver move it into normal memory before the snapshot, and back when the sandbox continues.
@@ -300,12 +349,13 @@ When there's no room, it removes the one that has been unused for the longest.
 
 ## Where the code is
 
-| Crate               | What it holds                                                                                                                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-checkpoint` | Taking, checking, and restoring checkpoints; what the next one shares in `baseline`, the balloon in `reclaim`, opened copies in `opened`, the page server in `pages`, and copies from the holder in `transfer` |
-| `capsid-supervisor` | Pausing and resuming for a capture, and boot and function snapshots in `snapshot`                                                                                                                              |
-| `capsid-agent`      | The pause in the guest, and the steps after a restore, in `agent/checkpoint.rs`                                                                                                                                |
-| `capsid-host`       | The encrypted files in `secret`, and the userfaultfd calls in `userfault`                                                                                                                                      |
-| `capsid-cluster`    | Reads from the worker that holds a checkpoint, in `checkpoint_reads`                                                                                                                                           |
-| `capsid-store`      | The records of checkpoints and their keys, in `checkpoints`                                                                                                                                                    |
-| `capsid-relocation` | When a checkpoint is taken for a move, sleep, or a save                                                                                                                                                        |
+| Crate               | What it holds                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `capsid-checkpoint` | Taking, checking, and restoring checkpoints in `capture` and `restore`, with the part of each runtime in `firecracker` and `gvisor`; what the next one shares in `baseline`, opened copies in `opened`, and copies from the holder in `transfer` |
+| `capsid-supervisor` | Pausing and resuming for a capture, and boot and function snapshots in `snapshot`                                                                                                                                                                |
+| `capsid-runtime`    | Freezing the disks, and running `runsc checkpoint` and `runsc restore`, in the launcher of `gvisor`                                                                                                                                              |
+| `capsid-agent`      | The pause in the guest, and the steps after a restore, in `agent/checkpoint.rs`                                                                                                                                                                  |
+| `capsid-host`       | The encrypted files in `secret`, and the userfaultfd calls in `userfault`                                                                                                                                                                        |
+| `capsid-cluster`    | Reads from the worker that holds a checkpoint, in `checkpoint_reads`                                                                                                                                                                             |
+| `capsid-store`      | The records of checkpoints and their keys, in `checkpoints`                                                                                                                                                                                      |
+| `capsid-relocation` | When a checkpoint is taken for a move, sleep, or a save                                                                                                                                                                                          |

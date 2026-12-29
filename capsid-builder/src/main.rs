@@ -14,7 +14,10 @@ use capsid_core::{
     ErrorReport, files,
     units::{KIB, MIB, bytes_usize},
 };
-use capsid_guest::{boot, transport::Transport};
+use capsid_guest::{
+    boot,
+    transport::{Transport, Wait},
+};
 use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
     AttemptId, ContentDigest,
@@ -188,9 +191,9 @@ fn report(resolution: Resolution, outcome: Outcome) -> Result<()> {
 }
 
 fn decide(resolution: &Resolution) -> Result<Action> {
-    let listener = Transport::Vsock.listen(ports::BUILDER)?;
+    let mut listener = Transport::Vsock.listen(ports::BUILDER)?;
     let mut stream = listener
-        .accept_within(DECISION_TIMEOUT)?
+        .accept(Wait::Within(DECISION_TIMEOUT))?
         .ok_or_else(|| Error::timed_out("host did not connect for a builder decision"))?;
     stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;

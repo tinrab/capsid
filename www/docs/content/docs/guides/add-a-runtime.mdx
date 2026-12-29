@@ -50,6 +50,11 @@ journalctl -u capsid | grep gvisor
 To keep `runsc` somewhere else, name it with [`capsid install -- --runsc PATH`](/docs/guides/change-the-daemons-flags).
 The daemon then refuses to start if that program doesn't work.
 
+A sandbox that [sleeps](/docs/guides/let-idle-sandboxes-sleep) or moves with its memory needs the same release of gVisor afterwards.
+Put the same one on every worker of a cluster.
+After an update of `runsc`, restart the daemon.
+Sandboxes that slept during the update lose their memory, and boot from their files.
+
 ### Hosts without KVM
 
 Many rented VMs have no KVM, since their provider doesn't pass virtualization on to them.
@@ -64,8 +69,11 @@ sudo capsid run --rm docker.io/library/alpine:3.22 -- dmesg
 
 A [manifest](/docs/reference/manifest) has to ask for it with `runtime = "gvisor"`.
 
-[Some features need Firecracker](/docs/architecture/runtimes#what-works-in-which-runtime), such as checkpoints and sleep.
-`capsid build`, `capsid dev`, and `capsid browser` start Firecracker VMs too, so they need a host with KVM.
+`capsid build`, `capsid browser`, `capsid blender`, and `capsid dev` take gVisor there too, and so does the Python SDK for functions.
+Browsers, sleep, checkpoints, and forks need the daemon to run as root, as `capsid install` sets it up.
+`sudo capsid doctor` has a line `PASS gvisor_checkpoints` if your release of gVisor can save sandboxes.
+
+[Some features need Firecracker](/docs/architecture/runtimes#what-works-in-which-runtime), such as shared workspaces and `--standby always`.
 
 ## Docker
 

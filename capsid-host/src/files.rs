@@ -2,6 +2,7 @@ use std::{
     env,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Write},
+    ops::Range,
     os::unix::fs::{MetadataExt, OpenOptionsExt as _},
     path::{Path, PathBuf},
     str::FromStr,
@@ -133,29 +134,42 @@ pub fn clone_file(source: &File, target: &File) -> Result<()> {
         return Ok(());
     }
 
-    let size = source.metadata()?.len();
-    target.set_len(size)?;
+    target.set_len(source.metadata()?.len())?;
     let mut offset = 0;
-    while offset < size {
-        let start = match seek(source, SeekFrom::Data(offset)) {
-            Ok(start) => start,
-            Err(Errno::NXIO) => break,
-            Err(error) => return Err(error.into()),
-        };
-        let end = seek(source, SeekFrom::Hole(start))?.min(size);
-        let (mut input, mut output) = (start, start);
-        while input < end {
-            let length = to_usize(end - input, "copy length")?;
+    while let Some(data) = data_after(source, offset)? {
+        offset = data.end;
+        let (mut input, mut output) = (data.start, data.start);
+        while input < data.end {
+            let length = to_usize(data.end - input, "copy length")?;
             let copied =
                 copy_file_range(source, Some(&mut input), target, Some(&mut output), length)?;
             if copied == 0 {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
         }
-
-        offset = end;
     }
     Ok(())
+}
+
+// The next stretch of a file from `offset` on that was written to.
+fn data_after(file: &File, offset: u64) -> Result<Option<Range<u64>>> {
+    let start = match seek(file, SeekFrom::Data(offset)) {
+        Ok(start) => start,
+        Err(Errno::NXIO) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Some(start..seek(file, SeekFrom::Hole(start))?))
+}
+
+// The bytes of a file that were written to, without its holes and what is only
+// allocated for it.
+pub fn data_bytes(file: &File) -> Result<u64> {
+    let (mut bytes, mut offset) = (0_u64, 0);
+    while let Some(data) = data_after(file, offset)? {
+        bytes = bytes.saturating_add(data.end - data.start);
+        offset = data.end;
+    }
+    Ok(bytes)
 }
 
 // Has `target` share the blocks of `source`, if the filesystem can.
@@ -181,10 +195,11 @@ pub fn cloned_bytes(source: &Path, directory: &Path) -> Result<u64> {
     if share_extents(&source, &probe)? {
         return Ok(0);
     }
-    Ok(allocated(&source.metadata()?))
+    data_bytes(&source)
 }
 
-// The bytes a file takes on disk, without its holes.
+// The bytes a file takes on disk, with what is only allocated for it, but
+// without its holes.
 pub fn allocated(metadata: &Metadata) -> u64 {
     metadata.blocks().saturating_mul(BLOCK_BYTES)
 }

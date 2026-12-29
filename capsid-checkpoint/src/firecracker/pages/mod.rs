@@ -1,7 +1,6 @@
 use std::{
     collections::VecDeque,
-    io::{self, IoSliceMut, Read, Write as _},
-    mem::MaybeUninit,
+    io::{self, Read, Write as _},
     os::{
         fd::OwnedFd,
         unix::net::{UnixListener, UnixStream},
@@ -18,17 +17,17 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{
-    NOBODY, net,
+    net::{self, receive_descriptor},
     secret::{PIECE_BYTES, SealedFile, Value},
     userfault::{Event, Filled, Userfault},
 };
 use capsid_model::RuntimeMode;
-use capsid_runtime::firecracker::MEMORY_SOCKET;
+use capsid_runtime::{firecracker::MEMORY_SOCKET, guest_user};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
-    net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg, sockopt},
-    process::{self, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
+    net::sockopt,
+    process::{PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
 use serde::Deserialize;
 
@@ -68,10 +67,7 @@ pub struct PageServer {
 
 impl PageServer {
     pub fn start(pieces: Pieces, vm: &Path, mode: RuntimeMode) -> Result<Self> {
-        let vmm = match mode {
-            RuntimeMode::Jailed => NOBODY,
-            RuntimeMode::Confined => process::geteuid().as_raw(),
-        };
+        let vmm = guest_user(mode);
         let listener = net::bind_std_socket_for(&vm.join(MEMORY_SOCKET), vmm)?;
         let thread = thread::Builder::new()
             .name("page server".into())
@@ -146,23 +142,8 @@ fn exited(process: &OwnedFd) -> Result<bool> {
 // userfaultfd it created beside them.
 fn handshake(stream: &UnixStream) -> Result<(Vec<Region>, OwnedFd)> {
     let mut buffer = vec![0; MAX_HANDSHAKE_BYTES];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
-    let received = recvmsg(
-        stream,
-        &mut [IoSliceMut::new(&mut buffer)],
-        &mut control,
-        RecvFlags::CMSG_CLOEXEC,
-    )?;
-    let userfault = control
-        .drain()
-        .find_map(|message| match message {
-            RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
-            _ => None,
-        })
-        .ok_or_else(|| Error::invalid("the VMM sent no userfaultfd"))?;
-
-    let mut length = received.bytes;
+    let (mut length, userfault) = receive_descriptor(stream, &mut buffer)?;
+    let userfault = userfault.ok_or_else(|| Error::invalid("the VMM sent no userfaultfd"))?;
     loop {
         match serde_json::from_slice(&buffer[..length]) {
             Ok(regions) => return Ok((regions, userfault)),

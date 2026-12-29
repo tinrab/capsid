@@ -11,7 +11,7 @@ Capsid adds nothing to the image, so the same steps work for any Linux program w
 
 ## Before you start
 
-- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that runs Firecracker.
+- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
 - 25 GiB of free disk on the host to build the image, and 4 GiB of memory to run it.
 - For the link, a cluster with an [edge](/docs/reference/route) that people [sign in](/docs/guides/sign-in-with-your-identity-provider) to.
 

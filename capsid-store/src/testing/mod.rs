@@ -177,7 +177,7 @@ pub fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
 // A node report with the given capabilities and ample capacity.
 pub fn reporting(capabilities: &[Capability]) -> Report {
     Report {
-        restore: None,
+        restore: Vec::new(),
         peer_network: None,
         edge: None,
         edge_tls: None,

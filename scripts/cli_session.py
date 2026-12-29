@@ -114,6 +114,7 @@ class CliSession:
         default_egress="none",
         environment=None,
         worker=True,
+        kvm=True,
     ):
         self.environment = {
             **os.environ,
@@ -144,6 +145,7 @@ class CliSession:
         self.daemon_args = tuple(daemon_args)
         # Whether the daemon also runs a worker on this host.
         self.worker = worker
+        self.kvm = kvm
         self.cluster_open = False
         self.credentials = None
         self.daemon = None
@@ -326,6 +328,8 @@ class CliSession:
         if not self.worker:
             argv.append("--no-worker")
         argv.extend(map(str, self.daemon_args))
+        if not self.kvm:
+            argv = [*self.without_kvm(), *argv]
         with path.open("wb") as log:
             self.daemon = subprocess.Popen(
                 argv,
@@ -335,6 +339,16 @@ class CliSession:
                 env=self.environment,
             )
         return path
+
+    def without_kvm(self):
+        """What starts the daemon where /dev/kvm doesn't open, as on many rented
+        servers. A socket is there instead, since opening one fails for root too."""
+        hidden = self.root / "no-kvm.sock"
+        if not hidden.exists():
+            with socket.socket(socket.AF_UNIX) as closed:
+                closed.bind(str(hidden))
+        script = 'mount --bind "$0" /dev/kvm && exec "$@"'
+        return ["unshare", "--mount", "sh", "-c", script, str(hidden)]
 
     def start(self):
         path = self.launch()

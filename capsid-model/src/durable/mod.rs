@@ -371,9 +371,9 @@ impl ClassSpec {
 
         range::check("shards", self.shard_count(), 1..=MAX_SHARDS)?;
 
-        if self.idle == Idle::Checkpoint && self.runtime != Runtime::Firecracker {
+        if self.idle == Idle::Checkpoint && !self.runtime.saves() {
             return Err(Error::unsupported(format!(
-                "only the firecracker runtime keeps an idle sandbox's memory; with {}, use idle = \"stop\", which keeps its files",
+                "the {} runtime can't keep an idle sandbox's memory; use idle = \"stop\", which keeps its files",
                 self.runtime
             )));
         }

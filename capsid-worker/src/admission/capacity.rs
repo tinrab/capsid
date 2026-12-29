@@ -5,7 +5,8 @@ use capsid_disk::allocated_bytes;
 use capsid_error::{Error, Result};
 use capsid_host::MANIFEST;
 use capsid_model::{
-    Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
+    Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
+    StartupStage,
     checkpoint::{Manifest, RestoreSource},
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
@@ -15,7 +16,11 @@ use capsid_placement::reservation::{
 };
 
 use crate::{
-    Worker, admission::reserved_memory, budget::Share, grants::Grant, retention::admit_metadata,
+    Worker,
+    admission::reserved_memory,
+    budget::Share,
+    grants::{Claim, Grant},
+    retention::admit_metadata,
 };
 
 impl Worker {
@@ -78,13 +83,13 @@ impl Worker {
 
         let mut bursting = BTreeMap::new();
         for instance in self.reserving(instances, None)? {
-            let memory = reserved_memory(&instance.spec)?;
-            if memory.burst_mib > 0 {
-                bursting.insert(instance.attempt, memory);
+            let claim = Claim::of(&instance.spec)?;
+            if claim.needed.burst_mib > 0 {
+                bursting.insert(instance.attempt, claim);
             }
         }
-        self.budget.track_grants(&bursting, |attempt, memory| {
-            Grant::found(units, attempt, memory)
+        self.budget.track_grants(&bursting, |attempt, claim| {
+            Grant::found(units, attempt, claim)
         })
     }
 
@@ -226,22 +231,18 @@ impl Worker {
             Some(source) if self.budget.overcommits() => self.filled_mib(instance, source)?,
             _ => 0,
         };
-        self.budget.admit_attempt(
-            instance.attempt,
-            self.holding(reserved)?,
-            Reservations {
-                disk_bytes: mib(disk_mib),
-                ..reserved_memory(&instance.spec)?
-            },
-            filled,
-        )
+        let mut claim = Claim::of(&instance.spec)?;
+        claim.needed.disk_bytes = mib(disk_mib);
+        self.budget
+            .admit_attempt(instance.attempt, self.holding(reserved)?, claim, filled)
     }
 
-    // What the guest needs at once beyond the memory that it reserves. A fork
-    // shares its checkpoint's, so it takes memory only as it writes.
+    // What the guest needs at once beyond the memory that it reserves. The fork
+    // of a VM shares its checkpoint's, so it takes memory only as it writes.
     fn filled_mib(&self, instance: &Instance, restore: &RestoreSource) -> Result<u64> {
         let resources = &instance.spec.resources;
-        if restore.fork || resources.memory_reserve_mib.is_none() {
+        let shared = restore.fork && instance.spec.runtime == Runtime::Firecracker;
+        if shared || resources.memory_reserve_mib.is_none() {
             return Ok(0);
         }
 

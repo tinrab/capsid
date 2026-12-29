@@ -38,6 +38,8 @@ pub(crate) struct Demand<'a> {
 
     pub(crate) datasets: &'a [dataset::Mount],
 
+    pub(crate) containers: bool,
+
     pub(crate) vcpus: u8,
 
     pub(crate) gpus: bool,
@@ -48,6 +50,15 @@ pub(crate) struct Demand<'a> {
 }
 
 impl Runtime {
+    // Whether it can write down the memory of a sandbox and go on from that,
+    // which sleep, checkpoints, and forks take.
+    pub fn saves(self) -> bool {
+        match self {
+            Self::Firecracker | Self::Gvisor => true,
+            Self::Docker | Self::Host => false,
+        }
+    }
+
     pub(crate) fn check(self, demand: &Demand<'_>) -> Result<()> {
         let missing = match self {
             Self::Host => return validate_host(demand),
@@ -65,6 +76,11 @@ impl Runtime {
             Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
                 return Err(Error::unsupported(
                     "the docker runtime does not write new versions of datasets; the firecracker and gvisor runtimes do",
+                ));
+            }
+            Self::Docker if demand.containers => {
+                return Err(Error::unsupported(
+                    "the docker runtime does not run containers in a sandbox; the firecracker and gvisor runtimes do",
                 ));
             }
             Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),
@@ -103,6 +119,10 @@ fn validate_host(demand: &Demand<'_>) -> Result<()> {
 
     if !demand.datasets.is_empty() {
         return refused("does not mount datasets");
+    }
+
+    if demand.containers {
+        return refused("does not run containers in a sandbox");
     }
 
     if demand.gpus {

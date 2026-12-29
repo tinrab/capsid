@@ -127,6 +127,9 @@ pub struct ShareRequest {
 #[serde(deny_unknown_fields)]
 pub struct BuildImageRequest {
     pub request_id: RequestId,
+
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

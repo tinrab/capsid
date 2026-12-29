@@ -10,11 +10,10 @@ use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, StorageLimits};
 use capsid_model::{AttemptId, ProjectId, checkpoint::Manifest, project::queue_share};
-use capsid_runtime::firecracker::{RESTORE_MACHINE, RESTORE_MEMORY};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::opened;
+use crate::{layout::Layout, opened};
 
 // Space that a capture or a transfer is about to fill in its directories. The
 // lock on its file ends with the process, so a reader can tell a promise that
@@ -132,13 +131,12 @@ impl Ledger {
             usage.promised = 0;
             // A start from a boot snapshot links its memory, which has a budget
             // of its own.
-            let restored: &[_] = match config.restore {
-                Some(_) => &[RESTORE_MEMORY, RESTORE_MACHINE],
-                None => &[],
+            let restored = match config.restore {
+                Some(_) => Layout::of(root, &config)?.loaded,
+                None => Vec::new(),
             };
-            let vm = capsid_runtime::directory(root, &config.launch());
-            for name in restored {
-                if let Some(metadata) = fs::symlink_metadata(vm.join(name)).ignore_not_found()? {
+            for (_, path) in restored {
+                if let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? {
                     usage.stored = usage.stored.saturating_add(self.file(&metadata).stored);
                 }
             }

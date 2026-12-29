@@ -115,16 +115,10 @@ impl Agent {
             .as_mut()
             .ok_or_else(|| Error::not_found("guest has no checkpoint barrier"))?;
         barrier.bind(checkpoint, attempt)?;
+        let missed_ms = millis(barrier.missed(Duration::from_nanos(realtime_ns)));
         // gVisor takes the time and its randomness from the host.
-        let mut missed_ms = None;
         if platform::current() == Platform::Vm {
-            // The guest's clock stopped at the capture.
-            let captured =
-                Duration::try_from(time::clock_gettime(ClockId::Realtime)).unwrap_or_default();
             set_realtime(realtime_ns)?;
-            missed_ms = Some(millis(
-                Duration::from_nanos(realtime_ns).saturating_sub(captured),
-            ));
             fs::OpenOptions::new()
                 .write(true)
                 .open(URANDOM)?

@@ -75,7 +75,7 @@ storage_mib = 1024
 
 **Rules**
 
-- `idle = "checkpoint"` needs the `firecracker` runtime.
+- `idle = "checkpoint"` needs the `firecracker` runtime, or `gvisor` on a worker whose daemon runs as root.
 - `spread` and `max_per_worker` of `[placement]` are refused.
 - With `serial`, up to 128 more requests wait for a sandbox, or fewer if the profile's `durable_waiting` is lower.
   The next ones get a 503.

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use capsid_error::{Error, Result};
-use capsid_model::{InstanceId, Name, RequestId, Runtime};
+use capsid_model::{InstanceId, Name, RequestId};
 use capsid_protocol::fs::MAX_DATA_BYTES;
 use clap::Parser;
 use rmcp::{
@@ -35,16 +35,13 @@ pub(crate) struct Started {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     blender: Option<String>,
-
-    // Whether the sandbox can be forked and go back to a checkpoint.
-    checkpoints: bool,
 }
 
 #[tool_router(router = blender_tools, vis = "pub(crate)")]
 impl Tools {
     #[tool(
         title = "Start Blender",
-        description = "Start Blender without a window in a sandbox of its own, where it stays open for blender_exec. The first start on a server downloads Blender, which can take minutes. Returns its version, and `checkpoints`: whether sandbox_fork and the checkpoint_ tools work on it. It has a network only if the person who set up this server allowed one.",
+        description = "Start Blender without a window in a sandbox of its own, where it stays open for blender_exec. The first start on a server downloads Blender, which can take minutes. Returns its version. It has a network only if the person who set up this server allowed one.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -115,7 +112,6 @@ impl Call {
         Ok(Progress::Done(Started {
             name: blender.spec.name,
             blender: version,
-            checkpoints: blender.spec.runtime == Runtime::Firecracker,
         }))
     }
 

@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::{files, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Resources, Runtime,
+    EgressPolicy, Instance, Launch, Resources,
     dev::{LOCK, Lock, LockedImage, LockedNix, LockedPackage, Nix},
 };
 use capsid_nix::StorePath;
@@ -15,6 +15,7 @@ use crate::{
     image::steps::pulled,
     instance::{create, files::Files, shell},
     output::Output,
+    runtime,
 };
 
 // Nix 2.36.1 for x86_64-linux; the sandbox only evaluates names, so any
@@ -60,7 +61,8 @@ struct Locked {
 pub(crate) async fn lock(client: &Client, found: &Found, output: Output) -> Result<ExitCode> {
     let environment = &found.file.environment;
     output.progress(format_args!("lock: resolving {}", environment.image));
-    let manifest = pulled(client, &environment.image, Runtime::Firecracker, output).await?;
+    let runtime = found.runtime(client, false).await?;
+    let manifest = pulled(client, &environment.image, runtime, output).await?;
     let nix = if environment.packages.is_empty() {
         None
     } else {
@@ -133,7 +135,7 @@ async fn evaluate(
     let mut launch = Launch::new(NIX_IMAGE.to_owned());
     launch.egress = EgressPolicy::Public;
     launch.lifetime_ms = Some(millis(LOCK_TIMEOUT));
-    launch.runtime = Runtime::Firecracker;
+    launch.runtime = runtime::choose(client, None, false).await?;
     launch.resources = Resources {
         vcpus: EVALUATION_VCPUS,
         memory_mib: EVALUATION_MEMORY_MIB,

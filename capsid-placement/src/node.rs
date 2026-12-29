@@ -48,9 +48,10 @@ named_enum! {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
-    // What a checkpoint must have been captured with to restore here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restore: Option<Compatibility>,
+    // What a checkpoint must have been captured with to restore here, for each
+    // runtime that can.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore: Vec<Compatibility>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_network: Option<capsid_p2p::MemoryReservation>,
@@ -105,6 +106,14 @@ pub struct Report {
 impl Report {
     pub fn has(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    // What it has to have in common with a worker that restores a sandbox of
+    // `runtime` which it captured, if it can.
+    pub fn restores(&self, runtime: Runtime) -> Option<&Compatibility> {
+        self.restore
+            .iter()
+            .find(|own| own.programs.runtime() == runtime)
     }
 
     // Whether the worker can hold volumes for instances of `runtime`.

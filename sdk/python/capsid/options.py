@@ -94,7 +94,8 @@ class Options(NamedTuple):
     """What a sandbox has."""
 
     image: "Image"
-    runtime: str
+    # The usual one if `None`, which the deployment asks for.
+    runtime: str | None
     cpus: int = 1
     memory_mib: int = 512
     writable_mib: int = 2048
@@ -106,10 +107,6 @@ class Options(NamedTuple):
     secrets: Mapping[str, str] | None = None
     tags: Mapping[str, str] | None = None
     priority: int | None = None
-
-    @property
-    def source(self) -> "tuple[Image, str]":
-        return self.image, self.runtime
 
 
 class Running(NamedTuple):

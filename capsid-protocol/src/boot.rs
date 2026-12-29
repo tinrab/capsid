@@ -27,11 +27,11 @@ pub const RUN_DIRECTORY: &str = "/run/capsid";
 
 pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
 
-pub const BOOT_FILE: &str = "boot.json";
+// Where a sandbox that runs containers of its own keeps them: a file system
+// that is no overlay, since theirs are, on its private disk.
+pub const CONTAINERS_DIRECTORY: &str = "/var/lib/containers";
 
-// An agent that is being saved has no socket in the channel directory, and makes
-// one again once the host put this file there.
-pub const RELISTEN_FILE: &str = "relisten";
+pub const BOOT_FILE: &str = "boot.json";
 
 const MAX_CONFIG_BYTES: usize = bytes_usize(4 * KIB);
 
@@ -121,10 +121,13 @@ impl BootConfig {
     }
 }
 
+// Where the agent of a guest without vsock dials to take the host's connections
+// on `port`.
 pub fn guest_socket(channel: &Path, port: u32) -> PathBuf {
     channel.join(format!("g{port}"))
 }
 
+// Where the host takes the guest's connections on `port`.
 pub fn host_socket(channel: &Path, port: u32) -> PathBuf {
     channel.join(format!("h{port}"))
 }

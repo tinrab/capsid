@@ -18,7 +18,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    CheckpointId, DesiredState, InstanceId, NodeId, ObservedState,
+    CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime,
     checkpoint::CheckpointRoute,
     cluster::{Role, WorkerSession},
     volume::Volume,
@@ -272,14 +272,16 @@ impl Transfers {
             // the others.
             Kind::Restore => {
                 let missing = missing_checkpoints(root, journal)?;
-                let next = after(&missing, |(_, id)| Some(*id) == self.restored)
-                    .find(|(_, id)| waits(id))
-                    .copied();
+                let next =
+                    after(&missing, |(_, id)| Some(*id) == self.restored).find(|(_, id)| waits(id));
                 if let Some((instance, id)) = next {
+                    let id = *id;
                     self.restored = Some(id);
-                    let lazily = self.options.restores_lazily;
+                    // Only a VM starts before all of its memory has arrived.
+                    let lazily = self.options.restores_lazily
+                        && instance.spec.runtime == Runtime::Firecracker;
                     let fetch = async move { leader.fetch_checkpoint(id, lazily).await };
-                    Some(Transfer::new(Some(instance), fetch).of(id))
+                    Some(Transfer::new(Some(instance.id), fetch).of(id))
                 } else {
                     // A sandbox wakes sooner than another one's copy is needed.
                     let next = unfinished_copies(root)?.into_iter().find(waits);
@@ -544,7 +546,13 @@ fn unfinished_copies(root: &StateRoot) -> Result<Vec<CheckpointId>> {
 fn missing_checkpoints(
     root: &StateRoot,
     journal: &WorkerJournal,
-) -> Result<Vec<(InstanceId, CheckpointId)>> {
+) -> Result<Vec<(Instance, CheckpointId)>> {
+    // A fork waits for the checkpoint that this worker still captures for it.
+    let captured: HashSet<CheckpointId> = journal
+        .list_checkpoint_work()?
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
     Ok(journal
         .list_restore_sources()?
         .into_iter()
@@ -553,9 +561,10 @@ fn missing_checkpoints(
         .filter(|(instance, source)| {
             instance.desired == DesiredState::Running
                 && matches!(instance.observed, ObservedState::Pending { .. })
+                && !captured.contains(&source.checkpoint)
                 && !checkpoints::present(root, source.checkpoint)
         })
-        .map(|(instance, source)| (instance.id, source.checkpoint))
+        .map(|(instance, source)| (instance, source.checkpoint))
         .collect())
 }
 

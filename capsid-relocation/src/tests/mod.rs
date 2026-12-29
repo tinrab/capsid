@@ -309,7 +309,7 @@ impl World {
 
 fn report(node: NodeId) -> Report {
     Report {
-        restore: Some(workers::compatibility()),
+        restore: vec![workers::compatibility()],
         ..candidate(node).report
     }
 }

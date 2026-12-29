@@ -23,6 +23,7 @@ use crate::{
         PRE_STOP, RetainedCommand, derive,
     },
     checks::Check,
+    containers,
     credentials::{Issued, Renewal, Secrets},
     identity::{self, Identity},
     lifecycle::Init,
@@ -405,6 +406,10 @@ impl Agent {
     // The application's context, with its credentials and secrets, before
     // its init steps run.
     fn prepare(&self, launch: Launch) -> Result<MainProcess> {
+        if launch.settings.containers {
+            containers::prepare()?;
+        }
+
         let mut env = launch.env;
         if let Some(secrets) = &self.secrets {
             env.extend(secrets.environment());

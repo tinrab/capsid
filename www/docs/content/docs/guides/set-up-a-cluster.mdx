@@ -168,12 +168,12 @@ Sandboxes and published ports keep working meanwhile, but nobody can start, stop
 If the two releases store or send data in different **formats**, `cluster up` refuses the upgrade and changes nothing.
 Such a release needs another cluster.
 
-| What was there before | After the upgrade                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------- |
-| Running sandboxes     | Keep running, with the agent and Firecracker they started with                              |
-| Images                | Still boot, with the kernel they were prepared with; `capsid pull` prepares them again      |
-| Checkpoints           | Restore if both releases have the same Firecracker                                          |
-| Sleeping sandboxes    | Wake under the same condition; if they couldn't, the upgrade is refused until you wake them |
+| What was there before | After the upgrade                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------ |
+| Running sandboxes     | Keep running, with the agent and Firecracker they started with                                   |
+| Images                | Still boot, with the kernel they were prepared with; `capsid pull` prepares them again           |
+| Checkpoints           | Restore if both releases have the same Firecracker, or for gVisor sandboxes the same guest agent |
+| Sleeping sandboxes    | Wake under the same condition; if they couldn't, the upgrade is refused until you wake them      |
 
 `--plan` lists the sandboxes that couldn't wake.
 With `--yes`, the upgrade happens anyway, and they lose their memory.

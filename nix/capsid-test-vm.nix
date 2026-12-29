@@ -1,6 +1,6 @@
 # A disposable NixOS VM where Capsid's suites run as root: jailed Firecracker
-# (nested KVM), gVisor, Docker, and host networking changes, none of which touch
-# the development machine.
+# (nested KVM), gVisor with the host's `runsc`, Docker, and host networking
+# changes, none of which touch the development machine.
 #
 # The repository and a results directory are shared from the host at runtime
 # (`CAPSID_REPO`, `CAPSID_RESULTS`), and the host's Nix store is mounted read-only,
@@ -75,7 +75,6 @@
 
   environment.systemPackages = with pkgs; [
     firecracker
-    gvisor
     iproute2
     iptables
     nftables

@@ -13,7 +13,7 @@ It doesn't help if they are all busy at the same time.
 
 - You need root on a host that was set up with [`capsid install`](/docs/installation), and the flags that its daemon has.
   [Change the daemon's flags](/docs/guides/change-the-daemons-flags#see-the-flags-it-has) shows how to list them.
-- The sandboxes must be Firecracker VMs that can [sleep](/docs/guides/let-idle-sandboxes-sleep).
+- The sandboxes must be [able to sleep](/docs/reference/sleep-and-standby#what-can-sleep).
 - You need disk space for sandboxes that Capsid puts to sleep.
 
 ## See what your sandboxes use
@@ -28,7 +28,7 @@ Compare `MEMORY MIB`, the sizes of all sandboxes, with `MEMORY USED`.
 The **overcommit** is how many times the sizes of all sandboxes may add up to the host's memory.
 If your sandboxes use a third of their sizes at the busiest time, an overcommit of 2 leaves some room for a day with more work.
 
-Forks of one checkpoint share memory, and `MEMORY USED` divides what they share among them, so the sum is what they take together.
+Forks of one VM share memory, and `MEMORY USED` divides what they share among them, so the sum is what they take together.
 
 ## Allow the overcommit
 

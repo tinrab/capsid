@@ -11,7 +11,14 @@ use std::{
 
 use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
-use capsid_checkpoint::{Baseline, Gate, LeaseWatch, pages::PageServer, restore};
+use capsid_checkpoint::{
+    Baseline, Gate, LeaseWatch,
+    firecracker::{
+        LOAD_TIMEOUT,
+        pages::{PageServer, Pieces},
+    },
+    restore,
+};
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
@@ -29,7 +36,7 @@ use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::{network::PROXY_ADDRESS, reason};
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
-    BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig,
+    BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig, Switchboard,
     docker::Engine,
     firecracker::{self, VmmFiles},
     gpu,
@@ -81,7 +88,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         snapshot: None,
         setup: None,
         clone: None,
-        memory: None,
+        served: None,
         baseline: None,
     }
     .run();
@@ -295,8 +302,8 @@ pub(crate) struct Attempt<'a> {
 
     pub clone: Option<snapshot::Restore>,
 
-    // Where a restore's memory comes from, from its preparation to its load.
-    memory: Option<restore::Memory>,
+    // The memory of a restore that a page server will give to the VM.
+    served: Option<Pieces>,
 
     // The checkpoint that the attempt was last captured into or restored from.
     pub baseline: Option<Baseline>,
@@ -304,6 +311,8 @@ pub(crate) struct Attempt<'a> {
 
 struct Launched {
     process: Process,
+
+    switchboard: Option<Switchboard>,
 
     disk: Option<DiskClaims>,
 
@@ -357,7 +366,7 @@ impl Attempt<'_> {
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
         };
         let root = capsid_runtime::directory(self.state, &self.config.launch());
-        let (mut process, mut network) = match self.start(&root, &mut disk) {
+        let (mut process, mut network, switchboard) = match self.start(&root, &mut disk) {
             Ok(started) => started,
             Err(ending) => {
                 // The ports close before the attempt reports how it ended,
@@ -373,6 +382,7 @@ impl Attempt<'_> {
 
         let mut launched = Launched {
             process,
+            switchboard,
             disk,
             network,
             publications,
@@ -388,7 +398,7 @@ impl Attempt<'_> {
         &mut self,
         root: &Path,
         disk: &mut Option<DiskClaims>,
-    ) -> Result<(Process, Option<NetworkLease>), Ending> {
+    ) -> Result<(Process, Option<NetworkLease>, Option<Switchboard>), Ending> {
         fault::point(self.state, "supervisor_preparation", self.id())?;
         startup::record(self.directory, self.id(), startup::Boundary::Preparation)?;
         self.prepare(disk.as_mut())
@@ -427,10 +437,12 @@ impl Attempt<'_> {
         self.status.snapshot.runtime = ProcessState::Starting;
         self.status.write()?;
         fault::point(self.state, "supervisor_runtime_starting", self.id())?;
+        let switchboard = Switchboard::start(self.state, &self.config.launch())
+            .map_err(|error| Ending::LaunchFailed(error.into()))?;
         let process = self
             .start_runtime(root, disk.as_mut(), network.as_mut())
             .map_err(Ending::LaunchFailed)?;
-        Ok((process, network))
+        Ok((process, network, switchboard))
     }
 
     fn end(&mut self, disk: Option<&DiskClaims>, ending: Ending) -> Result<()> {
@@ -464,23 +476,17 @@ impl Attempt<'_> {
             RuntimeConfig::Gvisor(settings) => {
                 let private = self.state.instance(self.config.instance);
                 files::private_directory(&private)?;
-                let root = capsid_runtime::directory(self.state, &self.config.launch());
-                let digest = snapshot::gvisor::programs(settings)?;
-                let programs = Programs::gvisor(self.config, &digest);
+                self.prepare_restore()?;
                 // What an instance keeps between its attempts.
                 let kept = match Writable::of(self.state, self.config.instance, self.config.mode) {
                     Writable::Disk(path) | Writable::Directory(path) => path,
                 };
-                self.claim_snapshot(&programs, &root, &kept)?;
+                self.claim_snapshot(&Programs::gvisor(self.config, settings), &kept)?;
                 if let Some(disk) = disk {
                     self.ensure_private_disk(disk, &private, &private.private_disk())?;
                 }
 
-                gvisor::prepare(self.state, self.config, &self.config.launch())?;
-                if let Some(clone) = &self.clone {
-                    snapshot::gvisor::stand_in(self.state, self.config, &clone.sockets)?;
-                }
-                Ok(())
+                gvisor::prepare(self.state, self.config, &self.config.launch())
             }
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
@@ -509,21 +515,26 @@ impl Attempt<'_> {
         let root = firecracker::stage(state, &launch, &files)?;
         let private = state.instance(config.instance);
         files::private_directory(&private)?;
-        if config.restore.is_some() {
-            let (memory, baseline) = restore::prepare(state, config, &root)?;
-            self.memory = Some(memory);
-            self.baseline = baseline;
-        }
-
+        self.prepare_restore()?;
         let disk = private.private_disk();
         self.snapshot = snapshot::plan(config, &files)?;
-        self.claim_snapshot(&Programs::of(&files), &root, &disk)?;
+        self.claim_snapshot(&Programs::of(&files), &disk)?;
         self.ensure_private_disk(claims, &private, &disk)?;
         Ok(firecracker::configure(&launch, &files, &root, &disk)?)
     }
 
+    // Puts the checkpoint in place that the attempt starts from, if any.
+    fn prepare_restore(&mut self) -> Result<()> {
+        if self.config.restore.is_some() {
+            let prepared = restore::prepare(self.state, self.config)?;
+            self.served = prepared.served;
+            self.baseline = prepared.baseline;
+        }
+        Ok(())
+    }
+
     // Uses a snapshot for a new instance, if this worker has one.
-    fn claim_snapshot(&mut self, programs: &Programs<'_>, root: &Path, disk: &Path) -> Result<()> {
+    fn claim_snapshot(&mut self, programs: &Programs<'_>, disk: &Path) -> Result<()> {
         let (state, config) = (self.state, self.config);
         let environment = launch_environment(config)?;
         let environment = environment
@@ -536,7 +547,7 @@ impl Attempt<'_> {
                 break;
             }
 
-            match snapshot::claim(state, config, plan, root, disk) {
+            match snapshot::claim(state, config, plan, disk) {
                 Ok(clone) => self.clone = clone,
                 Err(error) => {
                     plan.capture = false;
@@ -707,7 +718,7 @@ impl Attempt<'_> {
         }
 
         let lease = LeaseWatch::start(&gate)?;
-        let result = self.run_guest(root, launched, environment, &gate);
+        let result = self.run_guest(launched, environment, &gate);
         let followed = lease.join();
         result.and(followed)
     }
@@ -715,7 +726,7 @@ impl Attempt<'_> {
     // Waits until the attempt may run for long enough to start, and answers
     // whether it is to start.
     fn wait_for_lease(&mut self, gate: &Gate, process: &mut Process) -> Result<bool> {
-        while !gate.allows(restore::LOAD_TIMEOUT)? {
+        while !gate.allows(LOAD_TIMEOUT)? {
             if self.stop_requested()? {
                 self.status
                     .observe(ObservedState::Stopped { outcome: None });
@@ -734,17 +745,17 @@ impl Attempt<'_> {
 
     fn run_guest(
         &mut self,
-        root: &Path,
         launched: &mut Launched,
         environment: Option<LaunchEnvironment>,
         gate: &Gate,
     ) -> Result<()> {
-        if let Some(memory) = self.memory.take() {
-            launched.pages = restore::load(self.config, root, memory, gate)?;
+        if let Some(source) = &self.config.restore {
+            let served = self.served.take();
+            launched.pages = restore::load(self.state, self.config, source, served, gate)?;
         }
 
         if let Some(clone) = &mut self.clone {
-            let resumed = snapshot::resume(self.state, self.config, root, clone, gate);
+            let resumed = snapshot::resume(self.state, self.config, clone, gate);
             clone.release();
             if let Err(error) = resumed {
                 // A snapshot that does not restore is not offered to the next attempt.
@@ -783,7 +794,6 @@ impl Attempt<'_> {
 
         Monitor::new(
             self,
-            root,
             &mut launched.process,
             &mut launched.publications,
             launched.network.as_mut(),
@@ -799,6 +809,7 @@ impl Attempt<'_> {
         }
 
         let exit = launched.process.wait()?;
+        drop(launched.switchboard);
         // A page server that failed killed the VMM, and says why.
         let pages_result = launched.pages.map_or(Ok(()), PageServer::join);
         let disk_result = self.release_disks(launched.disk.as_mut());

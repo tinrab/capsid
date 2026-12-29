@@ -39,7 +39,8 @@ capsid checkpoint fork ready --name idea --count 3
 ```
 
 This starts `idea-1`, `idea-2`, and `idea-3`, or none if one of them can't start.
-Forks share the memory they haven't changed, so three of them take much less than three times the memory.
+In `firecracker`, forks share the memory they haven't changed, so three of them take much less than three times the memory.
+In `gvisor`, each fork has its memory to itself.
 They start on the worker that keeps the checkpoint, unless you pass `--anywhere` or `--node`.
 
 A fork is an exact copy, secrets and random numbers included.
@@ -76,14 +77,16 @@ What a running sandbox did after its last save is lost, or happens a second time
 
 ## What it needs
 
-Only VMs can be checkpointed, so all of this needs the `firecracker` runtime.
-It doesn't work for a sandbox that runs with `--rm`, mounts a [workspace](/docs/concepts/storage#workspaces), or has a [database user](/docs/guides/give-each-sandbox-a-postgresql-user) from Capsid.
+The sandbox has to run in `firecracker`, or in `gvisor` on a host whose daemon runs as root.
+`--standby always` needs `firecracker`.
+None of this works for a sandbox that has a GPU, runs with `--rm`, mounts a [workspace](/docs/concepts/storage#workspaces), or has a [database user](/docs/guides/give-each-sandbox-a-postgresql-user) from Capsid.
 
-A checkpoint works only on hosts with the same CPU model, kernel, and Firecracker version.
+A checkpoint works only on hosts with the same CPU model.
+In `firecracker`, they also need the same kernel and Firecracker version, and in `gvisor` the same releases of gVisor and Capsid.
 Don't use it as a backup: after an upgrade, it may not start.
 
 A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a copy of each volume, all of them compressed.
-One that stops the sandbox leaves out the files that Linux has cached in memory.
+In `firecracker`, one that stops the sandbox leaves out the files that Linux has cached in memory.
 You can't remove a sandbox while it has checkpoints, except failed ones, which go with it.
 
 Connections to other machines break in a restore or a fork, so programs have to connect again.

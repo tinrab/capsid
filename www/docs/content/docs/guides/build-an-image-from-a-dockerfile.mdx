@@ -1,9 +1,9 @@
 ---
 title: Build an image from a Dockerfile
-description: Build a Dockerfile with BuildKit in a VM of your project, without Docker on your machine, and run or push the result.
+description: Build a Dockerfile with BuildKit in a sandbox of your project, without Docker on your machine, and run or push the result.
 ---
 
-`capsid build` runs a Dockerfile's steps with BuildKit in a Firecracker sandbox of your project, under its quota and its egress policies.
+`capsid build` runs a Dockerfile's steps with BuildKit in a sandbox of your project, under its quota and its egress policies.
 The result becomes an image of the project, and you don't need Docker on your machine.
 
 ## Before you start
@@ -42,6 +42,9 @@ Then Capsid imports the image under the name you gave with `-t`, and `capsid run
 
 `-f` names another Dockerfile in the folder, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
 The [command reference](/docs/reference/cli/images#capsid-build) lists every flag.
+
+Capsid prepares an image for the runtime that runs it, so the build picks one as `capsid run` does: Firecracker, or gVisor if no worker has KVM.
+For a sandbox that you start with `--runtime gvisor` elsewhere, build with that flag too.
 
 ## Push the image to a registry
 

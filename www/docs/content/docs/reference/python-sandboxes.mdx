@@ -47,6 +47,7 @@ The image has to have `/bin/sh`, which keeps the sandbox running in place of the
 | `standby_every`      | 300 (5 minutes) | 60 to 86,400 (1 minute to 1 day)      | Seconds between two saves with `standby="always"`                                                                                  |
 | `page_cache`         | `"auto"`        | `"auto"`, `"drop"`, `"keep"`          | Whether checkpoints [leave out](/docs/reference/sleep-and-standby#how-checkpoints-are-made) the files that the guest has cached    |
 | `track_changes`      | `False`         |                                       | Whether Firecracker keeps track of [changed memory](/docs/reference/sleep-and-standby#how-checkpoints-are-made), for shorter saves |
+| `containers`         | `False`         |                                       | Whether it can run [containers of its own](/docs/architecture/runtimes#containers-in-a-sandbox)                                    |
 | `network`            | none            |                                       | A private network to join                                                                                                          |
 | `provide`            | none            |                                       | Services that the sandbox provides there, as `SERVICE:PORT`                                                                        |
 | `allow`              | none            |                                       | Services that the sandbox calls there, as `SERVICE:PORT`                                                                           |
@@ -145,7 +146,7 @@ A failure raises its category's exception, such as `capsid.NotFound`.
 ## Checkpoints
 
 A `Checkpoint` has the memory, processes, and files of a sandbox at one moment.
-Only Firecracker sandboxes have [checkpoints](/docs/concepts/checkpoints).
+[What it needs](/docs/concepts/checkpoints#what-it-needs) says which sandboxes can have one.
 
 ```python
 with Sandbox.create("docker.io/library/python:3.13-slim") as box:
@@ -217,6 +218,7 @@ with capsid.Browser.start("https://example.com", profile="research") as browser:
 | `memory_reserve_mib`          | 1,024, or all of less | 128 to `memory_mib`                   | The memory it has [for sure](/docs/architecture/workers#promising-memory-more-than-once) |
 | `writable_mib`                | 4,096                 |                                       | Disk space for changed files, in MiB                                                     |
 | `image`                       | `"browser"`           |                                       | The image                                                                                |
+| `runtime`                     | see the meaning       | `"firecracker"`, `"gvisor"`           | `"firecracker"` by default, or `"gvisor"` if no online worker has KVM                    |
 | `cli`                         | `Cli.default()`       |                                       | [Which daemon and project](/docs/reference/python-sdk#connection) to use                 |
 
 A `Browser` has everything that a [`Sandbox`](#methods-of-a-sandbox) has, `fork` returns browsers, and `Browser.attach(name)` finds one that runs.

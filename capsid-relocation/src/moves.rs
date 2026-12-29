@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use capsid_cluster_registry::placement::{
     placement_candidates, require_worker, restore_candidates,
 };
@@ -6,7 +8,7 @@ use capsid_core::{ErrorReport, units::mib};
 use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
-    checkpoint::{self, Checkpoint},
+    checkpoint::{self, Checkpoint, Compatibility},
     relocation::{Relocation, Restored, State, VolumeMove},
     time::UnixMillis,
     volume::{self, Volume, backup::RestoreRequest},
@@ -15,8 +17,6 @@ use capsid_model::{
 use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
-
-pub(crate) const NOWHERE: &str = "no other online worker can restore this sandbox; its memory needs the CPU, the kernel, and the Firecracker it was running on";
 
 // The state a move takes after a step fails: before it has found a worker,
 // nothing happened to the sandbox, and later it goes back to where it was.
@@ -127,9 +127,44 @@ pub(crate) fn copy_candidates(
     let mut candidates = restore_candidates(context.root, context.store, checkpoint, manifest)?;
     candidates.retain(|candidate| candidate.node != checkpoint.holder);
     if candidates.is_empty() {
-        return Err(Error::conflict(NOWHERE));
+        return Err(nowhere(
+            context,
+            checkpoint.holder,
+            &manifest.compatibility,
+        )?);
     }
     Ok(candidates)
+}
+
+// Says what keeps each worker but `own` from taking the memory of a sandbox
+// that needs `compatibility`.
+fn nowhere(context: &Context<'_>, own: NodeId, compatibility: &Compatibility) -> Result<Error> {
+    let runtime = compatibility.programs.runtime();
+    let mut obstacles = BTreeMap::<&str, usize>::new();
+    for candidate in placement_candidates(context.root, context.store)? {
+        if candidate.node != own {
+            let obstacle = match candidate.report.restores(runtime) {
+                None => "no runtime that restores it",
+                Some(other) => compatibility
+                    .obstacle(other)
+                    .unwrap_or("too little room for its checkpoint"),
+            };
+            *obstacles.entry(obstacle).or_default() += 1;
+        }
+    }
+
+    if obstacles.is_empty() {
+        return Ok(Error::conflict("no other worker is online"));
+    }
+
+    let obstacles: Vec<String> = obstacles
+        .into_iter()
+        .map(|(obstacle, workers)| format!("{workers} with {obstacle}"))
+        .collect();
+    Ok(Error::conflict(format!(
+        "no other online worker can restore this sandbox: {}",
+        obstacles.join(", ")
+    )))
 }
 
 // The worker for a sandbox at rest to go on at.
@@ -191,13 +226,13 @@ fn leave_running(
     record: &mut Relocation,
     instance: &Instance,
 ) -> Result<()> {
-    let candidates = capturing_candidates(context, instance)?;
-    if candidates.is_empty() {
-        if instance.spec.mounts.is_empty() {
-            return Err(Error::conflict(NOWHERE));
+    let candidates = match capturing_candidates(context, instance) {
+        Err(error) if error.is_infrastructure() || instance.spec.mounts.is_empty() => {
+            return Err(error);
         }
-        return leave_cold(context, record, instance);
-    }
+        Err(_) => return leave_cold(context, record, instance),
+        Ok(candidates) => candidates,
+    };
 
     let node =
         context
@@ -231,17 +266,14 @@ fn leave_running(
 // Moves a running sandbox whose worker is short of memory, if another worker has
 // room for all that it uses.
 pub(crate) fn leave_for_room(context: &mut Context<'_>, instance: &Instance) -> Result<bool> {
-    let candidates = capturing_candidates(context, instance)?;
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-
-    let placed = context
-        .store
-        .place_relocation(instance, None, true, &candidates, context.wall);
+    let placed = capturing_candidates(context, instance).and_then(|candidates| {
+        Ok(context
+            .store
+            .place_relocation(instance, None, true, &candidates, context.wall)?)
+    });
     if let Err(error) = placed {
         return if error.is_infrastructure() {
-            Err(error.into())
+            Err(error)
         } else {
             Ok(false)
         };
@@ -316,19 +348,28 @@ pub(crate) fn capturing_candidates(
     instance: &Instance,
 ) -> Result<Vec<Candidate>> {
     let (root, store) = (context.root, &*context.store);
-    let own = require_worker(root, store, instance.worker, &[])?.restore;
+    let runtime = instance.spec.runtime;
+    let own = require_worker(root, store, instance.worker, &[])?;
+    let own = own.restores(runtime).ok_or_else(|| {
+        Error::conflict(format!(
+            "its worker can't save a sandbox of the {runtime} runtime"
+        ))
+    })?;
     let resources = &instance.spec.resources;
     let needed = mib(u64::from(resources.memory_mib) + u64::from(resources.writable_mib));
-    Ok(placement_candidates(root, store)?
+    let candidates: Vec<Candidate> = placement_candidates(root, store)?
         .into_iter()
         .filter(|candidate| {
             candidate.node != instance.worker
                 && candidate.report.has(Capability::Execution)
-                && own.is_some()
-                && candidate.report.restore == own
+                && candidate.report.restore.contains(own)
                 && candidate.report.capacity.checkpoint_free_bytes >= needed
         })
-        .collect())
+        .collect();
+    if candidates.is_empty() {
+        return Err(nowhere(context, instance.worker, own)?);
+    }
+    Ok(candidates)
 }
 
 fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {

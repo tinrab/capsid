@@ -222,8 +222,8 @@ pub(crate) struct Confinement {
     // `setgroups` in it, so the process keeps the agent's credentials.
     switch: bool,
 
-    // Under gVisor the agent holds `CAP_SYS_ADMIN` only to mount datasets;
-    // its processes run without it, as in a container.
+    // Under gVisor the agent holds `CAP_SYS_ADMIN` to mount datasets; its
+    // processes run without it, as in a container, unless they run containers.
     drop_admin: bool,
 
     directory: CString,
@@ -242,7 +242,7 @@ impl Confinement {
             namespace: namespace::application(),
             identity: context.identity.clone(),
             switch: !host,
-            drop_admin: platform::current() == Platform::Gvisor,
+            drop_admin: platform::current() == Platform::Gvisor && !context.settings.containers,
             directory: CString::new(context.settings.working_directory.as_str()).map_err(
                 |error| Error::invalid("working directory contains NUL").with_source(error),
             )?,

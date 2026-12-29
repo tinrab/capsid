@@ -17,13 +17,13 @@ Import an OCI layout archive under a name.
 capsid image import [OPTIONS] --name <NAME> <ARCHIVE>
 ```
 
-| Option                    | Default       | Values                                    | Meaning                                                              |
-| ------------------------- | ------------- | ----------------------------------------- | -------------------------------------------------------------------- |
-| `--name NAME`             | required      |                                           | The name to import the image under                                   |
-| `--reference REFERENCE`   | none          |                                           | The image to take from an archive with several                       |
-| `--runtime RUNTIME`       | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for                                 |
-| `--timeout TIMEOUT`       | none          |                                           | How long to wait, such as 10m                                        |
-| `--request-id REQUEST_ID` | none          |                                           | Give the request this ID, which a retry repeats to have it done once |
+| Option                    | Default  | Values                                    | Meaning                                                                                      |
+| ------------------------- | -------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `--name NAME`             | required |                                           | The name to import the image under                                                           |
+| `--reference REFERENCE`   | none     |                                           | The image to take from an archive with several                                               |
+| `--runtime RUNTIME`       |          | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM |
+| `--timeout TIMEOUT`       | none     |                                           | How long to wait, such as 10m                                                                |
+| `--request-id REQUEST_ID` | none     |                                           | Give the request this ID, which a retry repeats to have it done once                         |
 
 ### capsid image ls
 
@@ -77,11 +77,11 @@ Run each step of a file that no image holds yet, on the image of the step before
 capsid image build-steps [OPTIONS] --base <BASE> --steps <STEPS>
 ```
 
-| Option              | Default       | Values                                    | Meaning                                                                                         |
-| ------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `--base BASE`       | required      |                                           | The image the first step starts from: a name the project sees, or a registry reference to pull  |
-| `--steps STEPS`     | required      |                                           | A TOML file of \[\[steps\]\] tables; their inputs are paths and globs relative to its directory |
-| `--runtime RUNTIME` | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the images for                                                           |
+| Option              | Default  | Values                                    | Meaning                                                                                         |
+| ------------------- | -------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--base BASE`       | required |                                           | The image the first step starts from: a name the project sees, or a registry reference to pull  |
+| `--steps STEPS`     | required |                                           | A TOML file of \[\[steps\]\] tables; their inputs are paths and globs relative to its directory |
+| `--runtime RUNTIME` |          | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the images for; firecracker by default, or gvisor if no worker has KVM   |
 
 ### capsid image usage
 
@@ -113,11 +113,11 @@ Pull an image from a registry and prepare it for a runtime.
 capsid pull [OPTIONS] <IMAGE>
 ```
 
-| Option                    | Default       | Values                                    | Meaning                                                              |
-| ------------------------- | ------------- | ----------------------------------------- | -------------------------------------------------------------------- |
-| `--runtime RUNTIME`       | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for                                 |
-| `--timeout TIMEOUT`       | none          |                                           | How long to wait, such as 10m                                        |
-| `--request-id REQUEST_ID` | none          |                                           | Give the request this ID, which a retry repeats to have it done once |
+| Option                    | Values                                    | Meaning                                                                                      |
+| ------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `--runtime RUNTIME`       | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM |
+| `--timeout TIMEOUT`       |                                           | How long to wait, such as 10m                                                                |
+| `--request-id REQUEST_ID` |                                           | Give the request this ID, which a retry repeats to have it done once                         |
 
 ## capsid build
 
@@ -131,18 +131,19 @@ capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
 | ----------- | -------- | ------------------------------------------------------------------- |
 | `DIRECTORY` | required | The build context, a directory that goes to the sandbox as a bundle |
 
-| Option                          | Default      | Meaning                                                                      |
-| ------------------------------- | ------------ | ---------------------------------------------------------------------------- |
-| `-t`, `--tag NAME`              | required     | The name to import the built image under                                     |
-| `-f`, `--file DOCKERFILE`       | `Dockerfile` | The Dockerfile, relative to the context                                      |
-| `--target TARGET`               | none         | The Dockerfile stage to build                                                |
-| `--build-arg NAME=VALUE`        | none         | A build argument of the Dockerfile; repeat for several                       |
-| `--push PUSH`                   | none         | Also push the built image to this registry reference                         |
-| `--egress EGRESS`               |              | Where the build may connect, for base images and packages; `none` by default |
-| `--egress-policy EGRESS_POLICY` | none         | The egress policy of the build, by name or ID:REVISION                       |
-| `--cpus CPUS`                   | `2`          | The virtual CPUs of the build                                                |
-| `--memory-mib MEMORY_MIB`       | `4096`       | The memory of the build                                                      |
-| `--writable-mib WRITABLE_MIB`   | `20480`      | The sandbox's writable disk                                                  |
+| Option                          | Default      | Values                                    | Meaning                                                                                 |
+| ------------------------------- | ------------ | ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| `-t`, `--tag NAME`              | required     |                                           | The name to import the built image under                                                |
+| `-f`, `--file DOCKERFILE`       | `Dockerfile` |                                           | The Dockerfile, relative to the context                                                 |
+| `--target TARGET`               | none         |                                           | The Dockerfile stage to build                                                           |
+| `--build-arg NAME=VALUE`        | none         |                                           | A build argument of the Dockerfile; repeat for several                                  |
+| `--push PUSH`                   | none         |                                           | Also push the built image to this registry reference                                    |
+| `--egress EGRESS`               |              |                                           | Where the build may connect, for base images and packages; `none` by default            |
+| `--egress-policy EGRESS_POLICY` | none         |                                           | The egress policy of the build, by name or ID:REVISION                                  |
+| `--runtime RUNTIME`             |              | `firecracker`, `gvisor`, `docker`, `host` | The runtime to build in and for; firecracker by default, or gvisor if no worker has KVM |
+| `--cpus CPUS`                   | `2`          |                                           | The virtual CPUs of the build                                                           |
+| `--memory-mib MEMORY_MIB`       | `4096`       |                                           | The memory of the build                                                                 |
+| `--writable-mib WRITABLE_MIB`   | `20480`      |                                           | The sandbox's writable disk                                                             |
 
 **Rules**
 

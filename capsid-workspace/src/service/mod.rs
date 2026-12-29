@@ -19,8 +19,8 @@ use capsid_core::{
     units::MIB,
 };
 use capsid_guest::{
-    ACCEPT_INTERVAL, Acceptor, Error, Result,
-    transport::{Listener, Transport},
+    Acceptor, Error, Result,
+    transport::{Listener, Transport, Wait},
 };
 use capsid_protocol::{
     AttemptId, VERSION, WorkspaceGrantId, WorkspaceId,
@@ -55,6 +55,10 @@ const MAX_SFTP_BYTES: u64 = 4 * MIB;
 const METADATA_DIRECTORY: &str = ".capsid";
 
 const WORKSPACES_DIRECTORY: &str = "workspaces";
+
+// How long the service waits for a session before it looks after its children
+// and the control port.
+const SESSION_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(crate) struct Service {
     root: PathBuf,
@@ -282,7 +286,12 @@ impl Service {
         Ok(())
     }
 
-    fn serve(&mut self, signals: &SignalFd, control: &Listener, data: &Listener) -> Result<()> {
+    fn serve(
+        &mut self,
+        signals: &SignalFd,
+        control: &mut Listener,
+        data: &mut Listener,
+    ) -> Result<()> {
         let mut controls = Acceptor::new("storage control");
         let mut sessions = Acceptor::new("storage data");
         loop {
@@ -298,7 +307,7 @@ impl Service {
             }
 
             self.check_admission()?;
-            if let Some(stream) = sessions.admit(accept_host(data, ACCEPT_INTERVAL)) {
+            if let Some(stream) = sessions.admit(accept_host(data, SESSION_INTERVAL)) {
                 self.data_connection(stream);
             }
 
@@ -313,10 +322,10 @@ impl Service {
         mask.thread_block().map_err(io::Error::from)?;
         let signals = SignalFd::with_flags(&mask, SfdFlags::SFD_NONBLOCK | SfdFlags::SFD_CLOEXEC)
             .map_err(io::Error::from)?;
-        let control = Transport::Vsock.listen(WORKSPACE_CONTROL)?;
-        let data = Transport::Vsock.listen(WORKSPACE_DATA)?;
+        let mut control = Transport::Vsock.listen(WORKSPACE_CONTROL)?;
+        let mut data = Transport::Vsock.listen(WORKSPACE_DATA)?;
         fs::write("/ready", b"workspace-service\n")?;
-        let result = self.serve(&signals, &control, &data);
+        let result = self.serve(&signals, &mut control, &mut data);
         let cleanup = self.shutdown();
         result.and(cleanup)
     }
@@ -352,8 +361,8 @@ impl Drop for Service {
     }
 }
 
-fn accept_host(listener: &Listener, timeout: Duration) -> io::Result<Option<Handshake>> {
-    let Some(stream) = listener.accept_within(timeout)? else {
+fn accept_host(listener: &mut Listener, timeout: Duration) -> io::Result<Option<Handshake>> {
+    let Some(stream) = listener.accept(Wait::Within(timeout))? else {
         return Ok(None);
     };
     if !stream.is_host()? {

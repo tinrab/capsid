@@ -45,7 +45,7 @@ No tool takes these from the model, because a page or a file that the model read
 
 - `sandbox_run` starts a sandbox with 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
 - It uses Firecracker, or gVisor if no online worker has KVM.
-  Sandboxes under gVisor can't be checkpointed or forked.
+  In gVisor, checkpoints and forks need a worker whose daemon runs as root.
 - A command of `sandbox_exec` has no time limit unless `timeout_ms` sets one, so it can also be a server.
   At the limit it gets SIGTERM, and SIGKILL 10 seconds later, and the result says `timed_out`.
   While it runs, the sandbox stays awake.
@@ -116,7 +116,7 @@ The model passes the handle to `wait`, which returns the result of the first cal
 ## Browsers and screens
 
 - `browser_start` fails with `permission_denied` if the settings give sandboxes no network.
-- It needs a worker with KVM, and fails with `conflict` if there is none.
+- In gVisor, it needs a worker whose daemon runs as root.
 - It needs the image `browser` in the project, which [`capsid browser build`](/docs/reference/cli/browsers#capsid-browser-build) makes.
 - It returns `screen`, where a person can watch the browser and take over.
   That is a link if the project has a [route to its screens](/docs/reference/route#screens) for people, and a `capsid screen` command otherwise.
@@ -135,7 +135,7 @@ The model passes the handle to `wait`, which returns the result of the first cal
 ## Blender
 
 - `blender_start` takes a name, `cpus` (2 by default), and `memory_mib` (2,048 by default).
-  It returns the version of Blender, and `checkpoints`, which is `false` under gVisor.
+  It returns the version of Blender.
 - To open a `.blend` file, copy it in with `fs_upload` and call `bpy.ops.wm.open_mainfile` in the code.
 - `blender_exec` returns the same JSON as [`capsid blender exec`](/docs/reference/blender#a-blender-that-stays-open), and the pictures of the [views](/docs/reference/blender#views) that `look` names.
   Code that fails is a result with `error`, not a failed call.

@@ -21,7 +21,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{RequestArgs, TimeoutArgs},
     output::{Output, Table},
-    wait,
+    runtime, wait,
 };
 
 // The daemon itself ends a pull that is too slow for its size.
@@ -79,10 +79,9 @@ pub(crate) struct PullArgs {
 
     #[arg(
         long,
-        default_value = "firecracker",
-        help = "The runtime to prepare the image for"
+        help = "The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM"
     )]
-    runtime: Runtime,
+    runtime: Option<Runtime>,
 
     #[command(flatten)]
     timeout: TimeoutArgs,
@@ -103,10 +102,9 @@ pub(crate) struct ImportArgs {
 
     #[arg(
         long,
-        default_value = "firecracker",
-        help = "The runtime to prepare the image for"
+        help = "The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM"
     )]
-    runtime: Runtime,
+    runtime: Option<Runtime>,
 
     #[command(flatten)]
     timeout: TimeoutArgs,
@@ -202,25 +200,19 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Pull(args) => {
             let request_id = args.request.announce("pull", output);
             let timeout = args.timeout.or(PULL_TIMEOUT);
-            let pulled = fetch(
-                client,
-                &args.image,
-                args.runtime,
-                request_id,
-                timeout,
-                output,
-            )
-            .await?;
+            let runtime = runtime::choose(client, args.runtime, false).await?;
+            let pulled = fetch(client, &args.image, runtime, request_id, timeout, output).await?;
             output.line(&pulled, &args.image)?;
         }
         Command::Commit(args) => commit(client, args, output).await?,
         Command::Image(ImageCommand::Import(args)) => {
+            let runtime = runtime::choose(client, args.runtime, false).await?;
             let request = Import {
                 request_id: args.request.announce("image import", output),
                 archive: args.archive,
                 name: args.name,
                 reference: args.reference,
-                runtime: args.runtime,
+                runtime,
                 timeout: args.timeout.or(PREPARATION_TIMEOUT),
             };
             import(client, request, output).await?;

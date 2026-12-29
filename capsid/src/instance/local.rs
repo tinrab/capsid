@@ -30,6 +30,7 @@ use crate::{
         create::{self, RunArgs},
     },
     output::Output,
+    runtime,
 };
 
 // The project and profile a local daemon runs everything in; the `default`
@@ -53,13 +54,13 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-// Runs an image on this machine, in a Firecracker VM unless the run asks for
-// another runtime. A daemon of its own serves the run from a state directory
-// in the user's home, which keeps pulled and imported images between runs, and
-// stops when the run ends.
+// Runs an image on this machine. A daemon of its own serves the run from a
+// state directory in the user's home, which keeps pulled and imported images
+// between runs, and stops when the run ends.
 pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
-    let runtime = *args.runtime.get_or_insert(Runtime::Firecracker);
-    if !RUNTIMES.contains(&runtime) {
+    if let Some(runtime) = args.runtime
+        && !RUNTIMES.contains(&runtime)
+    {
         return Err(Error::invalid(format!(
             "--local runs firecracker, gvisor, or host, not {runtime}"
         )));
@@ -140,6 +141,8 @@ async fn serve(
     let admin = daemon.client();
     prepare_project(&admin).await?;
     let client = admin.in_project(Some(PROJECT.to_owned()));
+    let runtime = runtime::choose(&client, args.runtime, args.gpu.is_some()).await?;
+    args.runtime = Some(runtime);
     if let Some(layout) = args.layout.take() {
         let image = args.image.clone();
         let import = image::Import {
@@ -147,7 +150,7 @@ async fn serve(
             archive: layout,
             name: image,
             reference: None,
-            runtime: args.runtime.unwrap_or(Runtime::Firecracker),
+            runtime,
             timeout: PREPARATION_TIMEOUT,
         };
         image::import(&client, import, output).await?;

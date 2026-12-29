@@ -8,7 +8,7 @@ signed in too; a policy keeps a browser on one host, or behind a proxy, and
 another opens only an app on its private network; and a secret goes only into
 pages of its host. A recording shows what was on the screen. An agent drives a
 browser over MCP, by code and by its screen, once whoever connected it gave it a
-network.
+network. With `--runtime gvisor`, the daemon finds no KVM.
 """
 
 import http.client
@@ -18,6 +18,7 @@ import time
 import urllib.parse
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import browser_site
 from acceptance_arguments import BROWSER_IMAGE, suite_parser
@@ -35,6 +36,7 @@ from browser_site import (
     SHOP,
 )
 from cli_session import CliSession, seal_key
+from host_prerequisites import runtime
 from local_internet import DNS, PROXY, WEB, World
 from mcp_client import Mcp
 
@@ -114,9 +116,12 @@ class Screen:
         data, self.received = self.received[:length], self.received[length:]
         return data
 
+    def point(self, x, y, buttons):
+        self.socket.send(struct.pack("!BBHH", 5, buttons, round(x), round(y)))
+
     def click(self, x, y):
         for buttons in (0, 1, 0):
-            self.socket.send(struct.pack("!BBHH", 5, buttons, round(x), round(y)))
+            self.point(x, y, buttons)
 
     def type(self, text):
         for key in [*map(ord, text), RETURN_KEY]:
@@ -203,11 +208,11 @@ def screens(report, session, edge, browser):
     session.wait(
         lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
     )
+    state = session.inspect(browser.name)["observed"]["kind"]
     refused = refusal(Screen, edge, f"/{browser.name}")
     report.check(
         "without a pass nobody reaches a screen, and it sleeps on",
-        refused == 401
-        and session.inspect(browser.name)["observed"]["kind"] == "stopped",
+        refused == 401 and session.inspect(browser.name)["observed"]["kind"] == state,
     )
 
     link = session.command("open", "--print", page).strip()
@@ -283,7 +288,8 @@ def links(report, session, edge, api, browser, other):
 
     watched = Screen(edge, view)
     middle = [side // 2 for side in watched.size]
-    watched.click(*middle)
+    # The edge hangs up at once, so nothing may follow.
+    watched.point(*middle, buttons=1)
     ended = ending(watched.socket)
     untouched = browser.run(clicks).value
     used = Screen(edge, control)
@@ -610,9 +616,15 @@ def agent(report, session, edge):
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", image=BROWSER_IMAGE).parse_args()
+    parser = suite_parser(__doc__, "capsid", "assets", "runtime", image=BROWSER_IMAGE)
+    args = parser.parse_args()
     reenter_namespace()
-    with suite(args, image_sha256=digest(args.image)) as report:
+    with suite(
+        args,
+        requires=partial(runtime, args.runtime),
+        image_sha256=digest(args.image),
+        runtime=args.runtime,
+    ) as report:
         internet = World(DNS, WEB, PROXY)
         report.defer(internet.close)
         internet.serve(report.directory / "site.log", browser_site.__file__)
@@ -628,11 +640,12 @@ def main():
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
             default_egress=None,
+            kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.import_image(args.image, "browser")
+        session.import_image(args.image, "browser", runtime=args.runtime)
         session.command("secret", "put", "shop-password", input=SECRET)
         cli = capsid.Cli(binary=str(args.capsid), socket=session.socket_path)
 

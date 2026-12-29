@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, File},
-    io,
+    fs,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -10,11 +9,11 @@ use capsid_attempt::{
     SupervisorConfig,
     keys::{self as handed, Sealed},
 };
-use capsid_core::IgnoreNotFound;
+use capsid_core::{IgnoreNotFound, poll_until};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
-    secret::{SealedFile, SealingKey, random_bytes},
+    secret::{SealingKey, random_bytes},
     userfault,
 };
 use capsid_model::{
@@ -23,90 +22,59 @@ use capsid_model::{
 };
 use capsid_protocol::checkpoint::{Action, Phase};
 use capsid_runtime::{
-    Channel,
-    firecracker::{
-        self, API_SOCKET, CHECKPOINT_STAGE, MEMORY_SOCKET, MemorySource, PRIVATE_DISK,
-        RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, RESTORE_VOLUME, SNAPSHOT_MACHINE,
-        SNAPSHOT_MEMORY, VSOCK_SOCKET, volume_disk,
-    },
+    Channel, RuntimeConfig,
+    firecracker::{PRIVATE_DISK, RESTORE_PRIVATE, RESTORE_VOLUME, SNAPSHOT_MEMORY, volume_disk},
 };
 use capsid_transfer::{MANIFEST, modified};
 
 use crate::{
+    barrier,
     baseline::Baseline,
-    capture,
     conversion::to_u64,
+    firecracker::{
+        self,
+        pages::{PageServer, Pieces},
+    },
     gate::Gate,
-    keys,
+    gvisor, keys,
+    layout::Layout,
     manifest::{validate, verify_manifest, volume_count},
     opened,
-    pages::{PageServer, Pieces},
-    reclaim,
     transfer::{self, lazy},
 };
-
-pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
-
-const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // What the host mixes into a restored guest's random pool.
 const BIND_ENTROPY_BYTES: usize = 64;
 
+// Removes what a sandbox that ended was restored from, and what a capture of it
+// left.
 pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
-    let vm = capsid_runtime::directory(root, &config.launch());
-    let stage = vm.join(CHECKPOINT_STAGE);
-    // Restores link restore-memory and restore-machine to an opened copy, and
-    // starts from a boot snapshot link them to the snapshot.
-    let mut files = vec![
-        stage.join(SNAPSHOT_MEMORY),
-        stage.join(SNAPSHOT_MACHINE),
-        vm.join(RESTORE_MEMORY),
-        vm.join(RESTORE_MACHINE),
-        vm.join(MEMORY_SOCKET),
-    ];
-    if config.restore.is_some() {
-        files.extend([
-            vm.join(RESTORE_PRIVATE),
-            vm.join(RESTORE_VOLUME),
-            vm.join(PRIVATE_DISK),
-        ]);
-    }
-
-    for path in files {
-        fs::remove_file(path).ignore_not_found()?;
+    match &config.runtime {
+        RuntimeConfig::Firecracker(_) => {
+            firecracker::release_inputs(config, &Layout::of(root, config)?)?;
+        }
+        RuntimeConfig::Gvisor(_) => gvisor::release_inputs(&Layout::of(root, config)?)?,
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {}
     }
 
     fs::remove_dir_all(root.attempt(config.attempt).baseline()).ignore_not_found()?;
-    handed::discard(root, config.attempt)?;
-
-    if vm.try_exists()? {
-        if stage.try_exists()? {
-            capsid_host::sync_directory(&stage)?;
-        }
-
-        capsid_host::sync_directory(vm)?;
-    }
-    Ok(())
+    handed::discard(root, config.attempt)
 }
 
-// Where a restore's memory comes from.
-pub enum Memory {
-    // restore-memory, linked to the checkpoint's opened copy.
-    Linked,
-    // The sealed memory file, which a page server opens piece by piece, and
-    // for a copy that is still arriving, the worker's socket to ask for them.
-    Served(Pieces),
+// What a restore starts from.
+pub struct Prepared {
+    // The memory, if a page server gives it to the VM. Any other is whole where
+    // the runtime loads it from.
+    pub served: Option<Pieces>,
+
+    // Of the sandbox's next checkpoint.
+    pub baseline: Option<Baseline>,
 }
 
-// Puts what the restore needs into the VM root, and returns the baseline of the
-// sandbox's next checkpoint with where its memory comes from.
-pub fn prepare(
-    root: &StateRoot,
-    config: &SupervisorConfig,
-    vm: &Path,
-) -> Result<(Memory, Option<Baseline>)> {
+// Puts what the restore needs where the attempt's runtime looks for it.
+pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> {
     let restore = config
         .restore
         .as_ref()
@@ -159,38 +127,31 @@ pub fn prepare(
         }
     }
 
-    verify_manifest(
-        &manifest,
-        &directory,
-        root,
-        &config.runtime.firecracker()?.firecracker,
-    )?;
+    verify_manifest(&manifest, &directory, root, &config.runtime)?;
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    // Forks, and every restore once a copy exists, map one opened copy, so
-    // their VMs share the pages none of them wrote. Any other restore starts
-    // on a page server and writes no plaintext memory, unless the host has no
-    // userfaultfd; so does a restore whose copy is still arriving, which the
-    // worker makes only on a host with one.
-    let memory = if lazy {
-        let arrivals = UnixStream::connect(directory.join(lazy::PIECES_SOCKET))?;
-        served(&directory, &manifest, &key, vm, config.mode, Some(arrivals))?
-    } else if restore.fork
+    let layout = Layout::of(root, config)?;
+    let disk = layout.directory.join(RESTORE_PRIVATE);
+    // Forks, and every restore once a copy exists, link one opened copy, so
+    // their VMs share the pages none of them wrote. Any other VM starts on a
+    // page server and writes no plaintext memory, unless the host has no
+    // userfaultfd; so does one whose copy is still arriving, which the worker
+    // makes only on a host with one.
+    let vm = matches!(config.runtime, RuntimeConfig::Firecracker(_));
+    let links = restore.fork
         || copy.try_exists()?
-        || !userfault::available(config.mode == RuntimeMode::Jailed)
-    {
+        || vm && !userfault::available(config.mode == RuntimeMode::Jailed);
+    let served = if links && !lazy {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
-        opened::link(&copy, vm, &vm.join(RESTORE_PRIVATE), config.mode)?;
+        opened::link(&copy, &layout, &disk)?;
         restore_volumes(root, config, &manifest, |index| {
             Ok(copy.join(volume_disk(index)))
         })?;
-        Memory::Linked
+        None
     } else {
-        served(&directory, &manifest, &key, vm, config.mode, None)?
-    };
-    // Without an opened copy, each volume is opened from its sealed file,
-    // which a copy that is still arriving already holds whole.
-    if let Memory::Served(_) = &memory {
-        let opened = vm.join(RESTORE_VOLUME);
+        let left_out = vm.then_some(SNAPSHOT_MEMORY);
+        open(&directory, &manifest, &key, &layout, &disk, left_out)?;
+        // A copy that is still arriving already holds the volumes whole.
+        let opened = layout.directory.join(RESTORE_VOLUME);
         restore_volumes(root, config, &manifest, |index| {
             let name = volume_disk(index);
             fs::remove_file(&opened).ignore_not_found()?;
@@ -203,7 +164,15 @@ pub fn prepare(
             Ok(opened.clone())
         })?;
         fs::remove_file(&opened).ignore_not_found()?;
-    }
+        if vm {
+            let arrivals = lazy
+                .then(|| UnixStream::connect(directory.join(lazy::PIECES_SOCKET)))
+                .transpose()?;
+            Some(firecracker::pieces(&directory, &manifest, &key, arrivals)?)
+        } else {
+            None
+        }
+    };
 
     // The opened copy has no sealed files.
     let sealed = if lazy {
@@ -219,12 +188,9 @@ pub fn prepare(
     }
 
     drop(lock);
-    capsid_host::rename_durable(
-        &vm.join(RESTORE_PRIVATE),
-        &root.instance(config.instance).private_disk(),
-    )?;
+    capsid_host::rename_durable(&disk, &root.instance(config.instance).private_disk())?;
     handed::forget(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    Ok((memory, baseline))
+    Ok(Prepared { served, baseline })
 }
 
 // Whether the restore fills all volumes of the checkpoint or none. A fork has no
@@ -265,115 +231,69 @@ fn restore_volumes(
     Ok(())
 }
 
-// Opens the machine state and the disk from `sealed` into `vm`, and the
-// memory for a page server.
-fn served(
+// Opens the disk and what the runtime loads, but for the file `left_out`, from
+// `sealed`.
+fn open(
     sealed: &Path,
     manifest: &Manifest,
     key: &SealingKey,
-    vm: &Path,
-    mode: RuntimeMode,
-    arrivals: Option<UnixStream>,
-) -> Result<Memory> {
-    for (name, target) in [
-        (SNAPSHOT_MACHINE, RESTORE_MACHINE),
-        (PRIVATE_DISK, RESTORE_PRIVATE),
-    ] {
-        fs::remove_file(vm.join(target)).ignore_not_found()?;
-        let file = keys::open(
-            key,
-            keys::binding(manifest.id, name)?,
-            &sealed.join(name),
-            &vm.join(target),
-        )?;
-        if mode == RuntimeMode::Jailed {
+    layout: &Layout,
+    disk: &Path,
+    left_out: Option<&str>,
+) -> Result<()> {
+    layout.create()?;
+    let loaded = layout
+        .loaded
+        .iter()
+        .filter(|(name, _)| Some(*name) != left_out)
+        .map(|(name, target)| (*name, target.as_path()));
+    for (name, target) in loaded.chain([(PRIVATE_DISK, disk)]) {
+        fs::remove_file(target).ignore_not_found()?;
+        let binding = keys::binding(manifest.id, name)?;
+        let file = keys::open(key, binding, &sealed.join(name), target)?;
+        if layout.nobody {
             capsid_host::fchown_nobody(&file)?;
         }
 
-        // The disk stays the sandbox's, unlike the machine state.
+        // The disk stays the sandbox's, unlike what the runtime loads.
         if name == PRIVATE_DISK {
             file.sync_all()?;
         }
     }
-
-    let memory = SealedFile::open(
-        key,
-        keys::binding(manifest.id, SNAPSHOT_MEMORY)?,
-        File::open(sealed.join(SNAPSHOT_MEMORY))?,
-    )?;
-    Ok(Memory::Served(Pieces::new(memory, arrivals)))
+    Ok(())
 }
 
-// Loads the restore, on a page server if `memory` is served, which runs on
-// until the memory is whole.
+// Loads what `prepare`, or a claim of a snapshot, put in place for `restore`,
+// binds the guest to this attempt, and releases the tasks its barrier stopped.
+// A page server runs on until the memory is whole.
 pub fn load(
+    root: &StateRoot,
     config: &SupervisorConfig,
-    vm: &Path,
-    memory: Memory,
+    restore: &RestoreSource,
+    served: Option<Pieces>,
     gate: &Gate,
 ) -> Result<Option<PageServer>> {
-    let restore = config
-        .restore
-        .as_ref()
-        .ok_or_else(|| Error::internal("missing restore intent"))?;
-    let server = match memory {
-        Memory::Linked => None,
-        Memory::Served(pieces) => Some(PageServer::start(pieces, vm, config.mode)?),
-    };
-    resume(config, vm, restore, server.is_some(), gate)?;
-    Ok(server)
-}
-
-// Loads restore-machine, and restore-memory or the page server's memory, from
-// the VM root, rebinds the guest to this attempt, and releases the tasks its
-// barrier stopped.
-pub fn resume(
-    config: &SupervisorConfig,
-    vm: &Path,
-    restore: &RestoreSource,
-    served: bool,
-    gate: &Gate,
-) -> Result<()> {
-    let deadline = Instant::now() + LOAD_TIMEOUT;
-    let api = vm.join(API_SOCKET);
-    capsid_core::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
-        Ok::<_, io::Error>(firecracker::listens(&api)?.then_some(()))
-    })?
-    .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
-
-    let file = firecracker::guest_path;
-    let socket = file(MEMORY_SOCKET);
-    let memory = file(RESTORE_MEMORY);
-    let source = if served {
-        MemorySource::PageServer(&socket)
-    } else {
-        MemorySource::File(&memory)
-    };
-    firecracker::load_snapshot(
-        &api,
-        &file(RESTORE_MACHINE),
-        source,
-        &file(VSOCK_SOCKET),
-        config.spec.checkpoint.track_changes,
-    )?;
-    // The capture may have taken the guest's free memory.
-    reclaim::give_back(vm)?;
-    // All application tasks were stopped by guest PID 1 before capture. Resume
-    // the VCPUs to rebind that agent before releasing any application task.
-    gate.start()?;
-    rebind(config, &Channel::in_directory(vm), restore, deadline, gate)
+    match &config.runtime {
+        RuntimeConfig::Gvisor(_) => {
+            gvisor::load(root, config, restore, gate)?;
+            Ok(None)
+        }
+        _ => firecracker::load(root, config, restore, served, gate),
+    }
 }
 
 // Binds a restored guest to this attempt, and releases its tasks.
-pub fn rebind(
+pub(crate) fn rebind(
+    root: &StateRoot,
     config: &SupervisorConfig,
-    channel: &Channel,
     restore: &RestoreSource,
     deadline: Instant,
     gate: &Gate,
 ) -> Result<()> {
     let checkpoint = restore.checkpoint;
-    capture::await_guest(
+    let channel = Channel::of(root, &config.launch());
+    let mut last = None;
+    let bound = poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {
@@ -384,17 +304,25 @@ pub fn rebind(
                 fork: restore.fork,
                 entropy: random_bytes(BIND_ENTROPY_BYTES)?,
             };
-            capture::guest(config, channel, bind, gate)
+            let answer = barrier::guest(config, &channel, &bind, gate);
+            let bound = answer.as_ref().is_ok_and(|status| {
+                status.phase == Phase::Bound
+                    && status.checkpoint == checkpoint
+                    && status.source_attempt == restore.source_attempt
+            });
+            last = answer.err();
+            Ok::<_, Error>(bound.then_some(()))
         },
-        |status| {
-            status.phase == Phase::Bound
-                && status.checkpoint == checkpoint
-                && status.source_attempt == restore.source_attempt
-        },
-        Error::invalid("restored guest did not bind to the accepted new attempt"),
     )?;
+    if bound.is_none() {
+        let refusal = Error::invalid("restored guest did not bind to the accepted new attempt");
+        return Err(match last {
+            Some(error) => refusal.with_source(error),
+            None => refusal,
+        });
+    }
 
-    capture::end_barrier(config, channel, &Action::Resume { checkpoint }, gate)
+    barrier::end(root, config, &Action::Resume { checkpoint }, gate)
 }
 
 fn realtime_ns() -> Result<u64> {

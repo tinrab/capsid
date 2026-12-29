@@ -1,7 +1,9 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, IoSlice, IoSliceMut},
+    mem::MaybeUninit,
     os::{
-        fd::AsFd,
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::{
             fs::{FileTypeExt as _, MetadataExt as _, lchown},
             net,
@@ -14,6 +16,10 @@ use std::{
 use capsid_core::IgnoreNotFound;
 use rustix::{
     fs::{Mode, fchmod},
+    net::{
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+    },
     process,
 };
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -44,6 +50,42 @@ pub fn configure_socket(socket: &TcpStream) -> io::Result<()> {
     // Bound stalled writes as well as idle, silently disconnected peers.
     // TCP_USER_TIMEOUT also bounds failed keepalive probes on Linux.
     options.set_tcp_user_timeout(Some(USER_TIMEOUT))
+}
+
+// Sends a descriptor over a Unix socket, beside a byte that carries it.
+pub fn send_descriptor(socket: impl AsFd, descriptor: BorrowedFd<'_>) -> io::Result<()> {
+    let descriptors = [descriptor];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    control.push(SendAncillaryMessage::ScmRights(&descriptors));
+    sendmsg(
+        socket,
+        &[IoSlice::new(&[0])],
+        &mut control,
+        SendFlags::NOSIGNAL,
+    )?;
+    Ok(())
+}
+
+// Receives into `buffer`, and answers how much came and the descriptor beside
+// it.
+pub fn receive_descriptor(
+    socket: impl AsFd,
+    buffer: &mut [u8],
+) -> io::Result<(usize, Option<OwnedFd>)> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let received = recvmsg(
+        socket,
+        &mut [IoSliceMut::new(buffer)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    let descriptor = control.drain().find_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(mut descriptors) => descriptors.next(),
+        _ => None,
+    });
+    Ok((received.bytes, descriptor))
 }
 
 // Resolves once the peer of a connected socket shuts down its write half or

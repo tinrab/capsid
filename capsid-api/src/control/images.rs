@@ -5,7 +5,7 @@ use capsid_controller::{Context, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    PreparationId, RequestId, Runtime, TransferId,
+    PreparationId, RequestId, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
         AssetImage, BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec,
@@ -270,7 +270,7 @@ impl Request for BuildImage {
         context.images.asset_image(
             AssetImage::Build,
             context.store.project(),
-            Runtime::Firecracker,
+            self.request.runtime,
             self.request.request_id,
         )
     }

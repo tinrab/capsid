@@ -17,20 +17,20 @@ Create a volume, empty or from a backup.
 capsid volume create [OPTIONS] <NAME>
 ```
 
-| Option                              | Default       | Values                                    | Meaning                                                                                               |
-| ----------------------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `--node NODE`                       | none          |                                           | The worker to keep the volume on; Capsid picks one without it                                         |
-| `--size SIZE`                       | none          |                                           | The volume's size, such as 10GiB; a volume filled from a backup takes its size, owner, and filesystem |
-| `--from-backup FROM_BACKUP`         | none          |                                           | Fill the volume from this backup                                                                      |
-| `--backup-schedule BACKUP_SCHEDULE` | none          |                                           | A cron pattern to back the volume up by                                                               |
-| `--backup-keep BACKUP_KEEP`         | none          |                                           | How many of the schedule's backups to keep                                                            |
-| `--uid UID`                         | `0`           |                                           | The user that owns the volume's root directory                                                        |
-| `--gid GID`                         | `0`           |                                           | The group that owns the volume's root directory                                                       |
-| `--filesystem FILESYSTEM`           | `ext4`        | `ext4`, `ext4_quota`                      | How the volume is formatted                                                                           |
-| `--runtime RUNTIME`                 | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime of the instances that mount it                                                            |
-| `-d`, `--detach`                    | none          |                                           | Return without waiting for the result                                                                 |
-| `--timeout TIMEOUT`                 | none          |                                           | How long to wait, such as 10m                                                                         |
-| `--request-id REQUEST_ID`           | none          |                                           | Give the request this ID, which a retry repeats to have it done once                                  |
+| Option                              | Default | Values                                    | Meaning                                                                                               |
+| ----------------------------------- | ------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `--node NODE`                       | none    |                                           | The worker to keep the volume on; Capsid picks one without it                                         |
+| `--size SIZE`                       | none    |                                           | The volume's size, such as 10GiB; a volume filled from a backup takes its size, owner, and filesystem |
+| `--from-backup FROM_BACKUP`         | none    |                                           | Fill the volume from this backup                                                                      |
+| `--backup-schedule BACKUP_SCHEDULE` | none    |                                           | A cron pattern to back the volume up by                                                               |
+| `--backup-keep BACKUP_KEEP`         | none    |                                           | How many of the schedule's backups to keep                                                            |
+| `--uid UID`                         | `0`     |                                           | The user that owns the volume's root directory                                                        |
+| `--gid GID`                         | `0`     |                                           | The group that owns the volume's root directory                                                       |
+| `--filesystem FILESYSTEM`           | `ext4`  | `ext4`, `ext4_quota`                      | How the volume is formatted                                                                           |
+| `--runtime RUNTIME`                 |         | `firecracker`, `gvisor`, `docker`, `host` | The runtime of the instances that mount it; firecracker by default, or gvisor if no worker has KVM    |
+| `-d`, `--detach`                    | none    |                                           | Return without waiting for the result                                                                 |
+| `--timeout TIMEOUT`                 | none    |                                           | How long to wait, such as 10m                                                                         |
+| `--request-id REQUEST_ID`           | none    |                                           | Give the request this ID, which a retry repeats to have it done once                                  |
 
 **Rules**
 

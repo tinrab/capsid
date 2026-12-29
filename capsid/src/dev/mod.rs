@@ -24,6 +24,7 @@ use crate::{
     definition::read_text,
     dev::instance::{commands, prebuild},
     output::Output,
+    runtime,
     tree::{Selection, Source},
 };
 
@@ -110,7 +111,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Build(selected) => {
             let lock = found.lock()?;
             let instance = instance::enter(client, &found, selected.instance).await?;
-            let runtime = found.runtime(false);
+            let runtime = found.runtime(&instance, false).await?;
             let image = build::build(&instance, &found, &lock, runtime, output).await?;
             output.line(&image, &image)?;
             Ok(ExitCode::SUCCESS)
@@ -216,14 +217,9 @@ impl Found {
         Ok(format!("dev-out-{}", self.name()).parse()?)
     }
 
-    // The runtime of a run: the file's, or gVisor for a GPU, since Firecracker
-    // takes none.
-    pub(crate) fn runtime(&self, gpu: bool) -> Runtime {
-        match (self.file.environment.runtime, gpu) {
-            (Some(runtime), _) => runtime,
-            (None, true) => Runtime::Gvisor,
-            (None, false) => Runtime::Firecracker,
-        }
+    // The runtime of a run: the file's, or else the usual one.
+    pub(crate) async fn runtime(&self, client: &Client, gpu: bool) -> Result<Runtime> {
+        runtime::choose(client, self.file.environment.runtime, gpu).await
     }
 
     // What the runs and the box start from: the image with the environment's

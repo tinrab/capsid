@@ -2,12 +2,12 @@ use std::{collections::BTreeMap, fs, os::fd::OwnedFd, path::PathBuf, sync::Arc};
 
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::{NOBODY, ServiceTask, StateRoot, net};
+use capsid_host::{ServiceTask, StateRoot, net};
 use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::forwarding::GUEST_TIMEOUT;
 use capsid_relay::Streams;
+use capsid_runtime::guest_user;
 use capsid_worker::InstanceFeed;
-use rustix::process;
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
@@ -168,11 +168,7 @@ impl<G: AttemptGateway> Watch<G> {
             return None;
         };
         let path = channel.listener(G::PORT);
-        let uid = if self.mode == RuntimeMode::Jailed {
-            NOBODY
-        } else {
-            process::geteuid().as_raw()
-        };
+        let uid = guest_user(self.mode);
         let listener = match net::bind_socket_for(&path, uid) {
             Ok(listener) => listener,
             Err(error) => {

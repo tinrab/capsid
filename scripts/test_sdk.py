@@ -601,6 +601,8 @@ class Daemon:
                 self.refusals -= 1
                 return 503, {"failure": "busy", "reason": "no controller leads"}
         parts = path.split("/")
+        if path == "runtimes":
+            return 200, ["firecracker"]
         if parts[0] == "kinds":
             return self.custom_object(method, parts, body)
         if parts[0].startswith("events"):
@@ -1186,9 +1188,9 @@ class Sdk(unittest.TestCase):
         # The result of `remote` is gone once its caller has it.
         self.assertEqual(self.daemon.calls, {})
         commands = [command[:2] for command in self.commands()]
-        self.assertEqual(commands[1], ["image", "build-steps"])
+        self.assertEqual(commands[2], ["image", "build-steps"])
         self.assertEqual(
-            [command[0] for command in commands], ["bundle", "image", "api"]
+            [command[0] for command in commands], ["bundle", "api", "image"]
         )
 
     def test_a_remote_exception_is_raised_with_its_remote_traceback(self):

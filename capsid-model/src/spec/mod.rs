@@ -9,10 +9,11 @@ use capsid_core::{
 };
 use capsid_protocol::{
     ContentDigest, MAX_ARG_BYTES, Probe, ProcessSettings, Signal,
+    boot::CONTAINERS_DIRECTORY,
     identity::Delivery,
     image::ImageDefaults,
     lifecycle::{DEFAULT_STOP_GRACE_MS, InitStep, Sidecar},
-    secrets, validate_process_input,
+    path, secrets, validate_process_input,
 };
 use serde::{Deserialize, Serialize};
 
@@ -157,6 +158,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_grace_ms: Option<u64>,
 
+    // The application runs containers of its own.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub containers: bool,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<WorkspaceMountRequest>,
 
@@ -270,6 +275,7 @@ impl Launch {
             sidecars: Vec::new(),
             pre_stop: Vec::new(),
             stop_grace_ms: None,
+            containers: false,
             workspaces: Vec::new(),
             mounts: Vec::new(),
             bundles: Vec::new(),
@@ -326,6 +332,7 @@ impl Launch {
         process.sidecars.clone_from(&self.sidecars);
         process.pre_stop.clone_from(&self.pre_stop);
         process.stop_grace_ms = self.stop_grace_ms.unwrap_or(DEFAULT_STOP_GRACE_MS);
+        process.containers = self.containers;
         process
     }
 }
@@ -443,6 +450,7 @@ impl<N> Shared<'_, N> {
             volumes: !self.volumes.is_empty(),
             workspaces: !self.workspaces.is_empty(),
             datasets: self.datasets,
+            containers: self.process.containers,
             vcpus: self.resources.vcpus,
             gpus: self.resources.gpu.is_some(),
             shared_memory: self.resources.shm_mib.is_some(),
@@ -452,7 +460,7 @@ impl<N> Shared<'_, N> {
             && self.checkpoint != checkpoint::Settings::default()
         {
             return Err(Error::invalid(
-                "checkpoint settings are for a Firecracker sandbox",
+                "track_changes and page_cache are for the checkpoints of a Firecracker sandbox",
             ));
         }
 
@@ -501,6 +509,18 @@ impl<N> Shared<'_, N> {
         bundle::Mount::validate_all(self.bundles)?;
         bundle::validate_disjoint(self.bundles, taken.iter().copied())?;
         taken.extend(targets(self.bundles, |mount| &mount.target));
+        if self.process.containers
+            && taken
+                .iter()
+                .copied()
+                .chain(targets(self.datasets, |mount| &mount.target))
+                .any(|target| path::overlap(target, CONTAINERS_DIRECTORY))
+        {
+            return Err(Error::invalid(format!(
+                "{CONTAINERS_DIRECTORY} is where the sandbox keeps its containers; mount nothing there"
+            )));
+        }
+
         dataset::Mount::validate_all(self.datasets, taken)?;
         if self.datasets.iter().any(dataset::Mount::writes) && !self.restart.is_never() {
             return Err(Error::invalid(
@@ -647,6 +667,7 @@ impl Validate for RunSpec {
             auto_remove: self.auto_remove,
             workspaces: !launch.workspaces.is_empty(),
             credentials: !launch.secrets.credentials.is_empty(),
+            gpu: launch.resources.gpu.is_some(),
             pinned: launch.placement.node.is_some(),
         }
         .check(&launch.resources, self.sleep_after_ms, self.standby)?;
@@ -665,6 +686,8 @@ struct Sleeper {
     workspaces: bool,
 
     credentials: bool,
+
+    gpu: bool,
 
     pinned: bool,
 }
@@ -687,8 +710,14 @@ impl Sleeper {
             validate_sleep_after(after)?;
         }
 
-        let refused = if self.runtime != Runtime::Firecracker {
-            Some("only a Firecracker sandbox can sleep, have a standby, or reserve less memory")
+        let refused = if !self.runtime.saves() {
+            Some(
+                "only a sandbox in Firecracker or gVisor can sleep, have a standby, or reserve less memory",
+            )
+        } else if self.runtime != Runtime::Firecracker && standby == Standby::Always {
+            Some("only a sandbox in Firecracker can have a standby while it runs")
+        } else if self.gpu {
+            Some("a sandbox with a GPU can't sleep, have a standby, or reserve less memory")
         } else if self.auto_remove {
             Some(
                 "a sandbox removed when it stops can't sleep, have a standby, or reserve less memory",
@@ -961,6 +990,7 @@ impl Validate for InstanceSpec {
             auto_remove: self.auto_remove,
             workspaces: !self.workspaces.is_empty(),
             credentials: !self.secrets.credentials.is_empty(),
+            gpu: self.resources.gpu.is_some(),
             pinned: self.placement.node.is_some(),
         }
         .check(&self.resources, self.sleep_after_ms, self.standby)?;

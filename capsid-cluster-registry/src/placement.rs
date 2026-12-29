@@ -144,7 +144,7 @@ pub fn restore_candidates(
                 && (candidate.node == checkpoint.holder
                     || Some(candidate.node) == copying
                     || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())
-                && candidate.report.restore.as_ref() == Some(&manifest.compatibility)
+                && candidate.report.restore.contains(&manifest.compatibility)
         })
         .collect())
 }

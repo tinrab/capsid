@@ -418,6 +418,11 @@ pub struct ProcessSettings {
     #[serde(default = "default_stop_grace_ms")]
     pub stop_grace_ms: u64,
 
+    // The application runs containers of its own. The agent mounts the cgroups
+    // and the directory that they need, and leaves it the right to mount.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub containers: bool,
+
     // The application stops itself with SIGSTOP once it is set up. The host may
     // save the guest then, and lets it go on.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -440,6 +445,7 @@ impl Default for ProcessSettings {
             sidecars: Vec::new(),
             pre_stop: Vec::new(),
             stop_grace_ms: DEFAULT_STOP_GRACE_MS,
+            containers: false,
             snapshot: false,
         }
     }

@@ -4,6 +4,7 @@ description: Run an image in a Firecracker VM on your own machine with capsid ru
 ---
 
 `capsid run --local` runs an image on the machine where you type it, in a Firecracker VM of its own.
+On a machine without KVM, it uses gVisor instead.
 A CI runner, or an agent on your machine, can use it to run code it doesn't trust, without root.
 
 ## Before you start

@@ -73,11 +73,7 @@ pub(crate) struct Mounted {
 // Mounts what the layout names; a failure unmounts what it mounted.
 pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
     layout.validate()?;
-    let root = open(
-        platform::application_root(),
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?;
+    let root = application_root()?;
     let mut mounts = Mounts::default();
     if let Err(error) = mounts.add_all(&root, &layout) {
         mounts.undo();
@@ -257,6 +253,20 @@ fn drive(device: u8) -> Result<String> {
 
 fn visible(target: &str) -> PathBuf {
     platform::application_root().join(target.trim_start_matches('/'))
+}
+
+fn application_root() -> io::Result<OwnedFd> {
+    open(
+        platform::application_root(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+}
+
+// Shows the application a directory of the agent at `target`.
+pub(crate) fn bind(source: &Path, target: &str) -> Result<()> {
+    let target = directory(&application_root()?, target)?;
+    Ok(mount_bind(source, fd_path(&target))?)
 }
 
 // The directory at `target` below the application root, made if missing, with

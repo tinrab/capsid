@@ -2,8 +2,8 @@ use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 
 use capsid_protocol::{
     boot::{
-        CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network,
-        RUN_DIRECTORY, RUN_OPTIONS,
+        CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, CONTAINERS_DIRECTORY,
+        Network, RUN_DIRECTORY, RUN_OPTIONS,
     },
     volume::{hidden_lower, hidden_output},
 };
@@ -18,7 +18,7 @@ use crate::{
 
 pub(crate) const CONFIG_FILE: &str = "config.json";
 
-const OCI_VERSION: &str = "1.1.0";
+pub(crate) const OCI_VERSION: &str = "1.1.0";
 
 // `runsc` forwards the driver's calls for these uses only.
 const GPU_ENVIRONMENT: [&str; 1] = ["NVIDIA_DRIVER_CAPABILITIES=compute,utility"];
@@ -28,7 +28,8 @@ const DEVICE_MODE: u32 = 0o666;
 const OPEN_FILES: u64 = 1_048_576;
 
 // What Docker gives a container, without NET_RAW, and SYS_ADMIN, with which
-// the agent mounts writable datasets and drops before it starts a process.
+// the agent mounts writable datasets. It drops that before it starts a process,
+// unless the sandbox runs containers of its own.
 const CAPABILITIES: [&str; 14] = [
     "CAP_AUDIT_WRITE",
     "CAP_CHOWN",
@@ -69,11 +70,27 @@ pub(crate) fn config(sandbox: &Sandbox) -> Result<Value> {
         "root": {"path": sandbox.root(), "readonly": false},
         "hostname": sandbox.hostname,
         "mounts": mounts(sandbox),
+        "annotations": annotations(sandbox),
         "linux": {
             "namespaces": namespaces(sandbox.network),
             "devices": devices(sandbox)?,
         },
     }))
+}
+
+// `runsc` would serve the directory of the containers from the host, where
+// BuildKit misses files that a layer deletes. With these it keeps the directory
+// in its own tmpfs, and that in a file on the private disk.
+fn annotations(sandbox: &Sandbox) -> Value {
+    let Some(size) = sandbox.containers_mib else {
+        return json!({});
+    };
+    json!({
+        "dev.gvisor.spec.mount.containers.source": sandbox.containers(),
+        "dev.gvisor.spec.mount.containers.type": "tmpfs",
+        "dev.gvisor.spec.mount.containers.share": "container",
+        "dev.gvisor.spec.mount.containers.options": format!("rw,size={size}m"),
+    })
 }
 
 fn devices(sandbox: &Sandbox) -> Result<Vec<Value>> {
@@ -119,11 +136,15 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
                 .collect::<Vec<_>>(),
         }),
         bind(&sandbox.agent, CONTAINER_AGENT, true),
-        bind(&sandbox.channel, CONTAINER_CHANNEL, false),
+        bind(&sandbox.channel, CONTAINER_CHANNEL, true),
         bind(&sandbox.data(), CONTAINER_DATA, false),
         // What the sandbox changed, which `capsid commit` reads.
         bind(&sandbox.upper(), CONTAINER_UPPER, true),
     ];
+    if sandbox.containers_mib.is_some() {
+        mounts.push(bind(&sandbox.containers(), CONTAINERS_DIRECTORY, false));
+    }
+
     if let Some(gpus) = &sandbox.gpus {
         mounts.push(bind(&gpus.libraries, GUEST_LIBRARIES, true));
         // Older drivers have none.

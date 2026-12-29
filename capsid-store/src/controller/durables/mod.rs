@@ -6,7 +6,7 @@ use capsid_core::{ErrorReport as _, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, DurableClassId, DurableId, Instance, InstanceSpec, Name, NodeId, ObservedState,
-    OperationKind, ProjectId, RequestId, RunSpec, Runtime, Valid,
+    OperationKind, ProjectId, RequestId, RunSpec, Valid,
     checkpoint::{self, Checkpoint},
     durable::{
         self, Activity, Backing, ClassSpec, ClassState, Durable, DurableClass, Idle, Inspection,
@@ -1551,9 +1551,9 @@ fn admit_source(
     spec: &ClassSpec,
     source: &ClassSource,
 ) -> Result<()> {
-    if spec.idle == Idle::Checkpoint && source.sandbox.runtime != Runtime::Firecracker {
+    if spec.idle == Idle::Checkpoint && !source.sandbox.runtime.saves() {
         return Err(StoreError::invalid(
-            "idle checkpoints require the firecracker runtime",
+            "idle checkpoints require the firecracker or the gvisor runtime",
         ));
     }
 

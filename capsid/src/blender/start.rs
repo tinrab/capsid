@@ -186,10 +186,7 @@ pub(crate) async fn prepare(
     output: Output,
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
-    let runtime = match args.runtime {
-        Some(runtime) => runtime,
-        None => runtime::usual(client, args.gpu.is_some()).await?,
-    };
+    let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
     let egress = match &args.egress_policy {
         Some(policy) => egress::selection(client, policy).await?,
         None => args.egress.unwrap_or(EgressPolicy::None),
@@ -224,7 +221,8 @@ pub(crate) async fn prepare(
         ..Resources::default()
     };
 
-    let usual_sleep = (runtime == Runtime::Firecracker).then_some(USUAL_SLEEP_DELAY);
+    let sleeps = runtime.saves() && launch.resources.gpu.is_none();
+    let usual_sleep = sleeps.then_some(USUAL_SLEEP_DELAY);
     let run = RunSpec {
         sleep_after_ms: args.sleep_after.or(usual_sleep).map(millis),
         ..RunSpec::new(args.name, launch)

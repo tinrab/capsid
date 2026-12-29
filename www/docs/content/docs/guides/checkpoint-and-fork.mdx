@@ -3,16 +3,16 @@ title: Checkpoint and fork a sandbox
 description: Save a running Capsid sandbox with its memory and programs, continue it later, and start several copies from the same point.
 ---
 
-A checkpoint is a running VM, saved to disk with its memory, its programs, and its files.
+A checkpoint is a running sandbox, saved to disk with its memory, its programs, and its files.
 You can continue it later, or start copies that all begin at the same moment.
 That helps when an agent has set up a project, for example, and you want to try three ideas from there.
 
 ## Before you start
 
 You need a host with 40 GiB of free disk space in `/var/lib`.
-All checkpoints together may take a quarter of that filesystem, and Capsid reserves about twice a sandbox's memory and disks while it saves them.
+All checkpoints together may take a quarter of that filesystem, and Capsid reserves about twice a sandbox's memory and the data on its disks while it saves them.
 
-The sandbox has to run in Firecracker, which is the default.
+The sandbox has to run in Firecracker, which is the default, or in gVisor on a host whose daemon runs as root.
 
 ## Start a sandbox
 
@@ -114,7 +114,7 @@ What `writer-copy` writes stays in its own volume, which is also still there aft
 
 A volume also makes the checkpoint larger and the pause longer.
 If `/var/lib` is on Btrfs, or on XFS with reflinks, Capsid clones the volume at once.
-On ext4, it copies the whole volume while the sandbox is paused.
+On ext4, it copies what's in the volume while the sandbox is paused.
 
 ## Copy a sandbox on a private network
 
@@ -170,8 +170,9 @@ In both, `fork` has the option `gradually`.
 - Connections to other machines end in a copy and after a restore, and the program has to connect again.
 - Copies start with the same memory, so anything random that your program generated before is the same in each. Programs that use OpenSSL, such as those on Node, also draw the same random bytes afterwards, unless they [seed it again](/docs/architecture/checkpoints#random-numbers-in-copies).
 - A checkpoint contains secrets that were in memory. Its files are encrypted, and forks and restores wait while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is sealed.
-- A checkpoint works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
-- Sandboxes that were started with `--rm`, have shared workspaces or issued database credentials, or write a new dataset version can't be checkpointed.
+- A checkpoint works only on a [host that matches](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match), and not after some upgrades. To keep files for longer, use `capsid commit` or a volume.
+- Copies in gVisor don't share memory, so each takes as much as the original.
+- Sandboxes that have a GPU, were started with `--rm`, have shared workspaces or issued database credentials, or write a new dataset version can't be checkpointed.
 
 ## Clean up
 

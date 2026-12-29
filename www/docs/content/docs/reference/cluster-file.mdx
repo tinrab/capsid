@@ -124,7 +124,8 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 - Controllers are installed one at a time, and before the workers.
 - An upgrade stops all daemons before it starts one on the new release.
   Sandboxes keep running.
-- If the upgrade brings another version of Firecracker, it can't restore the memory of sandboxes that sleep.
+- If the upgrade brings another version of Firecracker, it can't restore the memory of VMs that sleep.
+  With another guest agent, it can't restore the memory of gVisor sandboxes that sleep.
   `cluster up` then changes nothing and names them; wake them, or use `--yes` and lose their memory.
 - A host that you take out of the file stays in the cluster.
   `cluster up` prints its node with the commands that remove it.

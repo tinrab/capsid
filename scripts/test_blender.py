@@ -103,7 +103,7 @@ def check_mcp(session, report):
     report.defer(mcp.process.kill)
     mcp.initialize()
     started = mcp.answer("blender_start", name="workshop")
-    assert started["checkpoints"] and started["blender"].startswith("5."), started
+    assert started["blender"].startswith("5."), started
     built, failed, pictures = mcp.settled(
         "blender_exec",
         {"sandbox": "workshop", "code": BARREL, "look": ["iso", "front"]},

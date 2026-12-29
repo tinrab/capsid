@@ -84,7 +84,8 @@ A restart makes a new attempt with a new supervisor, so every log line and exit 
 ## The agent starts your program
 
 The VM boots a Linux kernel, and the kernel starts the guest agent.
-The supervisor asks the agent for its status every 50 milliseconds over vsock, a channel between a VM and its host that needs no network.
+The supervisor asks the agent for its status over vsock, a channel between a VM and its host that needs no network.
+It asks every 50 milliseconds at first, and less often once nothing changes.
 
 When the agent answers that it's ready, the supervisor sends the launch: the command, the environment, and the user to run as.
 The agent then runs `echo hello`.

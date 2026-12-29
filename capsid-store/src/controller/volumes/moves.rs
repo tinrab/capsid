@@ -125,7 +125,7 @@ impl ControllerStore {
 
         if !movable(&tx, &old, None)? {
             return Err(StoreError::conflict(
-                "only a ready Firecracker volume on a worker that nothing references can move",
+                "only a ready volume on a worker that nothing references can move, and not one of Docker's",
             ));
         }
 

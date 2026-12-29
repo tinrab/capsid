@@ -10,22 +10,35 @@ asleep. Two that are both busy and don't fit beside each other take turns, with
 their memory whole.
 
 With `--cluster`, one of two such busy sandboxes moves to a second worker.
+
+`--runtime gvisor` hides /dev/kvm from the daemon, as on many rented servers, and
+takes root.
 """
 
 import subprocess
+from functools import partial
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession, details
 from cluster_fixture import Cluster
+from host_prerequisites import runtime
 
 MEMORY_MIB = 6144
 
-MEMORY = ("--memory", f"{MEMORY_MIB}MiB", "--memory-overcommit", 4)
+# Whatever the sandboxes may take beyond their reserves needs room for checkpoints,
+# and a quarter of a small disk is too little for the forks.
+MEMORY = (
+    *("--memory", f"{MEMORY_MIB}MiB", "--memory-overcommit", 4),
+    *("--checkpoint-storage", f"{4 * MEMORY_MIB}MiB"),
+)
 
 SIZE_MIB = 2048
 
 RESERVE_MIB = 512
+
+# So that the disks of all the forks fit in the test VM.
+WRITABLE_MIB = 512
 
 FULL_MIB = 1024
 
@@ -87,6 +100,7 @@ class Sandboxes:
     def start(self, name, size, *options):
         self.session.command(
             *("run", "-d", "--name", name, "--memory-mib", size, "-w", "/root"),
+            *("--writable-mib", WRITABLE_MIB),
             *(*options, self.image, "--", "sleep", "infinity"),
         )
         self.session.command("fs", "write", name, "/root/work.py", input=WORK)
@@ -131,11 +145,11 @@ class Sandboxes:
             description=description,
         )
 
-    def wait_taken(self, *names):
+    def wait_taken(self, *names, timeout=WAIT_TIMEOUT):
         for name in names:
             self.wait(
                 lambda name=name: self.has(name, "/root/taken"),
-                WAIT_TIMEOUT,
+                timeout,
                 f"the memory of {name}",
             )
 
@@ -286,7 +300,8 @@ def cluster(report, session, image):
         TURNS_TIMEOUT,
         "a move to the other worker",
     )
-    sandboxes.wait_taken(*LARGE)
+    # The memory of a gVisor sandbox arrives whole before it goes on.
+    sandboxes.wait_taken(*LARGE, timeout=TURNS_TIMEOUT)
     report["moves"] = session.json("moves")
     report.check(
         "one of two busy sandboxes moves to a worker with room",
@@ -295,8 +310,11 @@ def cluster(report, session, image):
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
-    with suite(args, image=args.image) as report:
+    args = suite_parser(
+        __doc__, "capsid", "assets", "image", "cluster", "runtime"
+    ).parse_args()
+    missing = partial(runtime, args.runtime)
+    with suite(args, requires=missing, image=args.image) as report:
         session = CliSession(
             args.capsid,
             report.state(),
@@ -304,11 +322,13 @@ def main():
             args.assets,
             daemon_args=() if args.cluster else MEMORY,
             worker=not args.cluster,
+            kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.command("pull", args.image, timeout=900)
+        # A cluster has no worker yet that says what it runs.
+        session.command("pull", "--runtime", args.runtime, args.image, timeout=900)
         if args.cluster:
             cluster(report, session, args.image)
         else:

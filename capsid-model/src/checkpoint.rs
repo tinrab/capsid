@@ -1,10 +1,12 @@
+use std::iter;
+
 use capsid_core::{is_default, named_enum};
 use capsid_protocol::{ContentDigest, checkpoint::Notice};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, NodeId, Operation, ProjectId, RequestId,
-    RuntimeMode, VolumeId, WorkloadId, access::Principal, volume,
+    Runtime, RuntimeMode, VolumeId, WorkloadId, access::Principal, volume,
 };
 
 named_enum! {
@@ -59,11 +61,90 @@ pub struct Artifact {
 pub struct Compatibility {
     pub architecture: String,
 
-    pub kernel: String,
-
     pub cpu_digest: ContentDigest,
 
-    pub firecracker: Artifact,
+    pub programs: Programs,
+}
+
+impl Compatibility {
+    // What a worker with `other` has that keeps it from restoring a checkpoint
+    // of one with `self`.
+    pub fn obstacle(&self, other: &Self) -> Option<&'static str> {
+        if self.architecture != other.architecture || self.cpu_digest != other.cpu_digest {
+            return Some("another CPU");
+        }
+
+        match (&self.programs, &other.programs) {
+            (
+                Programs::Firecracker { host_kernel, vmm },
+                Programs::Firecracker {
+                    host_kernel: other_kernel,
+                    vmm: other_vmm,
+                },
+            ) => (host_kernel != other_kernel)
+                .then_some("another kernel")
+                .or_else(|| (vmm != other_vmm).then_some("another Firecracker")),
+            (
+                Programs::Gvisor { runsc, agent },
+                Programs::Gvisor {
+                    runsc: other_runsc,
+                    agent: other_agent,
+                },
+            ) => (runsc != other_runsc)
+                .then_some("another release of gVisor")
+                .or_else(|| (agent != other_agent).then_some("another release of Capsid")),
+            _ => Some("another runtime"),
+        }
+    }
+}
+
+// What has to be the same where a checkpoint is restored as where it was
+// captured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "runtime", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "CheckpointPrograms"))]
+pub enum Programs {
+    Firecracker {
+        host_kernel: String,
+
+        vmm: Artifact,
+    },
+
+    // Its state holds nothing of the host's kernel.
+    Gvisor {
+        // Of `runsc` and the programs beside it.
+        runsc: ContentDigest,
+
+        agent: ContentDigest,
+    },
+}
+
+impl Programs {
+    pub fn runtime(&self) -> Runtime {
+        match self {
+            Self::Firecracker { .. } => Runtime::Firecracker,
+            Self::Gvisor { .. } => Runtime::Gvisor,
+        }
+    }
+}
+
+// What a sandbox's memory refers to outside the checkpoint, which a restore has
+// to find as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "runtime", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(rename = "CheckpointAttached"))]
+pub enum Attached {
+    Firecracker {
+        kernel: Artifact,
+
+        runtime_disk: Artifact,
+
+        application: Artifact,
+    },
+
+    Gvisor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,11 +167,7 @@ pub struct Manifest {
 
     pub compatibility: Compatibility,
 
-    pub kernel: Artifact,
-
-    pub runtime: Artifact,
-
-    pub application: Artifact,
+    pub attached: Attached,
 
     // The checkpoint's files, once they are sealed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,7 +198,9 @@ pub struct SealedFiles {
     // How much of its memory the guest used, which a wake fills again.
     pub used_memory_bytes: u64,
 
-    pub machine_state: Artifact,
+    // What the runtime needs besides the memory: the machine of a VM, or the
+    // state of gVisor's kernel.
+    pub state: Vec<Artifact>,
 
     pub private_disk: Artifact,
 
@@ -135,11 +214,20 @@ impl Manifest {
     // What a copy of the checkpoint takes, once its files are sealed.
     pub fn size_bytes(&self) -> u64 {
         self.sealed.as_ref().map_or(0, |sealed| {
-            [&sealed.memory, &sealed.machine_state, &sealed.private_disk]
-                .into_iter()
-                .chain(&sealed.volumes)
+            sealed
+                .files()
                 .fold(0, |total, file| total.saturating_add(file.size_bytes))
         })
+    }
+}
+
+impl SealedFiles {
+    // The memory, the state, the private disk, then each volume.
+    pub fn files(&self) -> impl Iterator<Item = &Artifact> {
+        iter::once(&self.memory)
+            .chain(&self.state)
+            .chain(iter::once(&self.private_disk))
+            .chain(&self.volumes)
     }
 }
 

@@ -190,6 +190,17 @@ ROOT = [
         )
     ),
     ("gvisor", "root", "test_gvisor.py", []),
+    ("build-gvisor", "root", "test_build.py", GVISOR),
+    ("browser-gvisor", "root", "test_browser.py", GVISOR),
+    ("sandboxes-gvisor", "root", "test_sandboxes.py", GVISOR),
+    ("sandboxes-gvisor-cluster", "root", "test_sandboxes.py", [*GVISOR, "--cluster"]),
+    ("sleep-gvisor", "root", "test_sleep.py", GVISOR),
+    ("sleep-gvisor-cluster", "root", "test_sleep.py", [*GVISOR, "--cluster"]),
+    ("overcommit-gvisor", "root", "test_overcommit.py", GVISOR),
+    ("overcommit-gvisor-cluster", "root", "test_overcommit.py", [*GVISOR, "--cluster"]),
+    ("function-snapshots-gvisor", "root", "test_function_snapshots.py", GVISOR),
+    ("functions-gvisor", "root", "test_functions.py", GVISOR),
+    ("dev-gvisor", "root", "test_dev.py", GVISOR),
     (
         "guest-protocol",
         "root",

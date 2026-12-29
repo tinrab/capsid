@@ -19,7 +19,7 @@ use capsid_model::{
     NodeId,
     cluster::Role,
     cluster_file::{ClusterFile, Host, HostRole, MAX_FILE_BYTES},
-    release::{FIRECRACKER, Release},
+    release::Release,
 };
 use clap::Args;
 use futures_util::future::{join_all, try_join_all};
@@ -76,7 +76,7 @@ pub(crate) struct UpArgs {
     #[arg(
         long,
         requires = "upgrade",
-        help = "Upgrade although sandboxes sleep whose memory the new Firecracker can't restore"
+        help = "Upgrade although sandboxes sleep whose memory the new release can't restore"
     )]
     yes: bool,
 
@@ -151,7 +151,7 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
 
     if !stranded.sandboxes.is_empty() && !args.yes {
         return Err(Error::precondition_failed(format!(
-            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with `capsid exec`, or pass --yes to lose their memory",
+            "nothing was changed: the new release can't wake the sandboxes that sleep now: {}; wake them with `capsid exec`, or pass --yes to lose their memory",
             stranded.sandboxes.join(", ")
         )));
     }
@@ -218,11 +218,11 @@ fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
     output.show(&report, |out| {
         plan::table(report.hosts).write(out)?;
         for name in &report.stranded.sandboxes {
-            writeln!(out, "sandbox {name} sleeps in memory that the new Firecracker can't restore")?;
+            writeln!(out, "sandbox {name} sleeps in memory that the new release can't restore")?;
         }
 
         for checkpoint in &report.stranded.checkpoints {
-            writeln!(out, "checkpoint {checkpoint} can't be restored by the new Firecracker")?;
+            writeln!(out, "checkpoint {checkpoint} can't be restored by the new release")?;
         }
 
         for node in &report.unlisted {
@@ -424,21 +424,18 @@ impl Hosts {
         Ok(())
     }
 
-    // What the cluster would lose to another Firecracker.
+    // What the cluster would lose to another Firecracker or guest agent.
     async fn stranded(&self, release: &Release, output: Output) -> Result<Stranded> {
         // An upgrade that was cut off stopped them, after it asked.
         if !self.answers() {
             output.progress(
-                "a controller is stopped, so the cluster can't say which sandboxes sleep in memory that the new Firecracker can't restore",
+                "a controller is stopped, so the cluster can't say which sandboxes sleep in memory that the new release can't restore",
             );
             return Ok(Stranded::default());
         }
 
-        let Some(firecracker) = release.files.get(FIRECRACKER) else {
-            return Ok(Stranded::default());
-        };
         let leader = self.controllers()?.leader().await?;
-        cluster::stranded(&leader, &firecracker.digest).await
+        cluster::stranded(&leader, release).await
     }
 
     // Moves the hosts of another release to this one. Two releases never run

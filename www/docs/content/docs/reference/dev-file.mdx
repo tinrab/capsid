@@ -68,7 +68,8 @@ These fields apply to every run and to the box of an instance.
 - The name of a variable has letters, digits, and `_`, and can't start with a digit.
 - A name in `secrets` resolves to a secret of the instance's project, or else to one that the nearest project above [shares](/docs/guides/pass-secrets#share-with-projects-below).
   Steps don't get these variables.
-- Without `runtime`, a run or a box is a Firecracker VM, or a gVisor sandbox with `--gpu`, because Firecracker can't use GPUs.
+- Without `runtime`, a run or a box uses `firecracker`.
+  With `--gpu`, or if no online worker has KVM, it uses `gvisor`.
 - With `runtime = "host"`, runs and boxes fail, because the host runtime mounts no datasets or volumes.
 - `capsid dev up` fails with a `writable_mib` above 1,048,576 (1 TiB), the largest size of a volume.
 
@@ -146,6 +147,7 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 **Rules**
 
 - A file has at most 16 services, and none can be named `box`.
+- Without `runtime`, a service runs in Firecracker, or in gVisor if no online worker has KVM.
 - The box and the other services reach a service as `NAME:PORT`, on the ports in its `exposed_ports`.
 - `sleep_after_ms = 0` keeps the service awake whatever `[dev]` sets.
 - An instance gets its network with its first service with ports, or its first `import`.
@@ -200,8 +202,8 @@ Commit it, so that everyone gets the same image and packages.
 - If a registry moves the image's tag, nothing changes until you lock again, because Capsid pulls the image by its digest.
 - If `image` is the name of an image in the project, and that name has another manifest since the lock, these commands refuse the lock.
 - The file has at most 4 MiB.
-- `capsid dev lock` evaluates the packages in a Firecracker sandbox with 2 vCPUs and 4 GiB, whatever `runtime` is.
-  The project's profile has to allow it.
+- `capsid dev lock` evaluates the packages in a sandbox with 2 vCPUs and 4 GiB, whatever `runtime` is.
+  It uses `firecracker`, or `gvisor` if no online worker has KVM, and the project's profile has to allow it.
 
 ## Snapshots
 

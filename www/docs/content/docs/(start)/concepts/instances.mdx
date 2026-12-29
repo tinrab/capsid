@@ -18,12 +18,12 @@ A stopped instance keeps its files, and `capsid start` starts it again with them
 
 The **runtime** decides how the program is isolated from the host.
 
-| Runtime       | What it is                                                                 | Use it for                         |
-| ------------- | -------------------------------------------------------------------------- | ---------------------------------- |
-| `firecracker` | A small VM with its own kernel. The default                                | Everything that doesn't need a GPU |
-| `gvisor`      | A container whose system calls go to gVisor's kernel instead of the host's | Untrusted code that needs a GPU    |
-| `docker`      | A container on the host's kernel                                           | Images you trust                   |
-| `host`        | A process on the host, with no isolation from it                           | Your own tools on your own machine |
+| Runtime       | What it is                                                                 | Use it for                                                |
+| ------------- | -------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `firecracker` | A small VM with its own kernel. The default                                | Everything that doesn't need a GPU                        |
+| `gvisor`      | A container whose system calls go to gVisor's kernel instead of the host's | Untrusted code that needs a GPU, or on a host without KVM |
+| `docker`      | A container on the host's kernel                                           | Images you trust                                          |
+| `host`        | A process on the host, with no isolation from it                           | Your own tools on your own machine                        |
 
 Pick one with `--runtime`.
 Without it, `capsid run` takes `firecracker`, or `gvisor` for a GPU or if no online worker has KVM.
@@ -75,13 +75,14 @@ When the check fails, Capsid stops the program, and the restart policy applies.
 
 ## Sleeping
 
-A Firecracker sandbox can **sleep** when nobody uses it:
+A sandbox can **sleep** when nobody uses it:
 
 ```sh
 capsid run -d --name agent --sleep-after 10m docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-After 10 idle minutes, Capsid saves the sandbox's memory in a [checkpoint](/docs/concepts/checkpoints) and stops its VM, which frees the memory on the host.
+After 10 idle minutes, Capsid saves the sandbox's memory in a [checkpoint](/docs/concepts/checkpoints) and stops it, which frees the memory on the host.
+This works with `firecracker`, and with `gvisor` on a host whose daemon runs as root.
 A sandbox is idle when no `capsid exec` command runs in it and no connection into it is open.
 The work of its main program doesn't count, so a program that computes without either [has to hold the sandbox awake](/docs/reference/sleep-and-standby#what-counts-as-idle).
 

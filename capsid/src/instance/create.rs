@@ -86,7 +86,7 @@ pub(crate) struct RunArgs {
     #[arg(
         long,
         conflicts_with_all = ["node", "detach"],
-        help = "Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, confined unless this is root, or with --runtime host as an unisolated process of this user"
+        help = "Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, or in gVisor if the machine has no KVM, or with --runtime host as an unisolated process of this user"
     )]
     pub(crate) local: bool,
 
@@ -422,6 +422,12 @@ pub(crate) struct RunArgs {
     )]
     writable_mib: u32,
 
+    #[arg(
+        long,
+        help = "Let the instance run containers of its own, with BuildKit or Podman, which keep them under /var/lib/containers"
+    )]
+    containers: bool,
+
     #[arg(long, default_value_t = 1, help = "The instance's virtual CPUs")]
     cpus: u8,
 
@@ -430,7 +436,7 @@ pub(crate) struct RunArgs {
         value_name = "KINDS[:COUNT]",
         help = "A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds"
     )]
-    gpu: Option<gpu::Request>,
+    pub(crate) gpu: Option<gpu::Request>,
 
     #[arg(
         long,
@@ -449,7 +455,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        help = "`firecracker` by default, or `gvisor` with --gpu or if no worker has KVM; --local also takes `gvisor` and `host`"
+        help = "`firecracker` by default, or `gvisor` with --gpu or if no worker has KVM; --local also takes `host`"
     )]
     pub(crate) runtime: Option<Runtime>,
 
@@ -540,10 +546,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
             timeout_ms: None,
         })
         .collect();
-    let runtime = match args.runtime {
-        Some(runtime) => runtime,
-        None => runtime::usual(client, args.gpu.is_some()).await?,
-    };
+    let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
     let launch = Launch {
         image: args.image,
         pull_policy: Some(args.pull_policy),
@@ -566,6 +569,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         sidecars: Vec::new(),
         pre_stop: args.pre_stop.map_or_default(shell::command),
         stop_grace_ms: args.stop_grace.map(millis),
+        containers: args.containers,
         workspaces: args.workspaces,
         mounts: args.mounts,
         bundles: args.bundles,

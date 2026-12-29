@@ -131,7 +131,7 @@ The result is imported like the result of a commit.
 It's a program of the CLI that uses the same requests as `capsid run`, `capsid exec`, `capsid cp`, and `capsid image import`.
 
 1. The CLI imports the context folder as a bundle.
-2. It starts a Firecracker sandbox of the build image, with the bundle at `/context`.
+2. It starts a sandbox of the build image that may run [containers of its own](/docs/architecture/runtimes#containers-in-a-sandbox), with the bundle at `/context`.
 3. It runs the build in the sandbox through exec, so BuildKit's output reaches your terminal as it's written.
 4. BuildKit writes the result as an OCI archive, and the CLI copies it out and imports it.
 5. The CLI stops the sandbox, which removes itself.
@@ -141,8 +141,8 @@ The first build in a project imports it under the name `capsid-buildkit`.
 A build after an upgrade of the guest assets points the name at the new image.
 You can't give an image of your own the name `capsid-buildkit` or `capsid-isolate`.
 
-Each step of the Dockerfile runs in a runc container inside the VM.
-The VM's root is an overlay, which can't hold another one, so BuildKit keeps its layers on the writable disk below it.
+Each step of the Dockerfile runs in a runc container inside the sandbox.
+BuildKit keeps its layers in `/var/lib/containers`.
 
 ## Limits
 

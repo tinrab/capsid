@@ -1,14 +1,15 @@
+mod barrier;
 mod baseline;
 mod capture;
-mod changes;
 mod conversion;
+pub mod firecracker;
 mod gate;
+pub mod gvisor;
 pub mod keys;
+mod layout;
 pub mod ledger;
 mod manifest;
 pub mod opened;
-pub mod pages;
-mod reclaim;
 pub mod restore;
 pub mod transfer;
 
@@ -16,11 +17,9 @@ pub mod transfer;
 mod fixtures;
 
 pub use baseline::Baseline;
-pub use capture::{
-    Staged, await_guest, cancel_capture, confirm_quiesced, discard, guest, pause_and_snapshot,
-    release, reserve, stage,
-};
+pub use capture::{Source, Staged, discard, discard_stage, reserve, settle_volumes, stage};
 pub use gate::{Gate, LeaseWatch};
+pub use layout::Layout;
 pub use manifest::{
     CaptureDone, CaptureFailure, CaptureIntent, compatibility, files, verify_manifest,
 };

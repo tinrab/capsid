@@ -9,7 +9,7 @@ use capsid_database::{
 };
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, NodeId, ObservedState,
-    OperationKind, OperationState, ProjectId, RequestId, Runtime,
+    OperationKind, OperationState, ProjectId, RequestId,
     access::Principal,
     checkpoint::{
         Checkpoint, CheckpointRoute, Copied, CreateRequest, Export, Fill, PageCache, Purpose,
@@ -300,10 +300,10 @@ fn check_running(instance: &Instance) -> Result<()> {
     Ok(())
 }
 
-// A standalone Firecracker sandbox in any state: no owner or shared
-// workspaces.
+// A standalone sandbox in any state whose memory can be saved: no owner or
+// shared workspaces.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
-    check_firecracker(instance)?;
+    check_saves(instance)?;
     if workloads::get_owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
@@ -316,12 +316,19 @@ pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instanc
     check_capturable(connection, instance)
 }
 
-fn check_firecracker(instance: &Instance) -> Result<()> {
-    if instance.spec.runtime != Runtime::Firecracker {
+fn check_saves(instance: &Instance) -> Result<()> {
+    let spec = &instance.spec;
+    if !spec.runtime.saves() {
         return Err(StoreError::conflict(format!(
-            "checkpoints and moves take a Firecracker sandbox; the {} runtime cannot save a process's memory",
-            instance.spec.runtime
+            "the {} runtime can't save a sandbox's memory, which checkpoints and moves take; firecracker and gvisor can",
+            spec.runtime
         )));
+    }
+
+    if spec.resources.gpu.is_some() {
+        return Err(StoreError::conflict(
+            "a checkpoint can't hold what a sandbox has on its GPU",
+        ));
     }
     Ok(())
 }
@@ -703,7 +710,7 @@ fn replica_of(
 }
 
 fn check_replica(connection: &Connection, instance: &Instance) -> Result<()> {
-    check_firecracker(instance)?;
+    check_saves(instance)?;
     check_capturable(connection, instance)?;
     check_running(instance)
 }

@@ -89,7 +89,7 @@ def docker(socket):
     return None if result.returncode == 0 else result.stderr.strip()
 
 
-def runtime(name, docker_socket):
+def runtime(name, docker_socket=None):
     """What a suite that runs its sandboxes under runtime `name` is missing."""
     if name == "docker":
         return docker(docker_socket)
