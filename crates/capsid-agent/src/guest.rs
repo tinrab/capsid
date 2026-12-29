@@ -95,10 +95,8 @@ fn serve<S: Local>(
     let mut acceptor = Acceptor::new("guest API");
     for local in incoming {
         let answered = local.and_then(|local| {
-            connections
-                .enter_within(MAX_CONNECTIONS)
-                .map(|entered| spawn_answer(local, entered, transport.clone(), answerers.clone()))
-                .transpose()
+            let entered = connections.enter_within(MAX_CONNECTIONS);
+            spawn_answer(local, entered, transport.clone(), answerers.clone()).map(Some)
         });
         acceptor.admit(answered);
     }

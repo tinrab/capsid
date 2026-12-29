@@ -95,8 +95,8 @@ Root in a guest can replace the agent or imitate it, so the host doesn't rely on
 - Every message has a size limit and a deadline.
 - `capsid cp` can't write outside the directory you copy to, whatever paths the guest sends.
   It opens files so that neither `..` nor a symlink leaves that directory.
-- One guest can hold 16 connections to the guest API at once, and a [script host](/docs/architecture/scripts#connections-to-the-guest-api) 256.
-  A worker takes 4,096 in total.
+- One guest can hold 256 connections to the guest API at once, and a worker 4,096 in total.
+  Further ones wait for their turn.
 - A guest can lie about itself, for example by saying that it's ready when it isn't.
   It can't change another instance, or its own CPU, memory, or network rules, because the host enforces those.
 

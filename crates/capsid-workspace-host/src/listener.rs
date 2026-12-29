@@ -45,11 +45,11 @@ pub trait AttemptGateway: Send + Sync + 'static {
     // Attempts served at once.
     const MAX_ATTEMPTS: usize;
 
+    // Connections that one attempt holds at once.
+    const CONNECTIONS: usize;
+
     // Whether an instance that was told to stop is served until it ends.
     const SERVES_STOPPING: bool;
-
-    // Connections an instance's attempt holds at once.
-    fn connections(&self, instance: &Instance) -> usize;
 
     // Whether a connecting peer is the attempt's VMM; each gateway decides
     // which runtimes it serves and how strictly it matches the process.
@@ -197,12 +197,11 @@ async fn accept<G: AttemptGateway>(
     host: Arc<Semaphore>,
     stop: CancellationToken,
 ) {
-    let connections = gateway.connections(&attempt.instance);
-    let streams = Streams::new(connections);
+    let streams = Streams::new(G::CONNECTIONS);
     net::serve_with_permits(
         listener,
         // Each stream may come back on another connection.
-        Arc::new(Semaphore::new(2 * connections)),
+        Arc::new(Semaphore::new(2 * G::CONNECTIONS)),
         stop,
         G::NAME,
         move |stream| {
@@ -250,7 +249,10 @@ async fn connection<G: AttemptGateway>(
     let Some(stream) = streams.admit(open, wire.into())? else {
         return Ok(());
     };
-    let _permit = net::admit(&host, "host connection")?;
+    let _permit = host
+        .acquire_owned()
+        .await
+        .map_err(|error| Error::internal("the gateway has closed").with_source(error))?;
     stream.set_nonblocking(true)?;
     gateway.serve(attempt, UnixStream::from_std(stream)?).await
 }

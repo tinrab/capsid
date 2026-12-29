@@ -328,8 +328,8 @@ These routes need no grant.
 
 ## Limits
 
-| What                                                   | Limit                                  |
-| ------------------------------------------------------ | -------------------------------------- |
-| Connections of one sandbox to the guest API            | 16 at a time, with one request on each |
-| The body of a request, unless a section says otherwise | 64 KiB                                 |
-| A result                                               | 1 MiB                                  |
+| What                                                   | Limit                                                        |
+| ------------------------------------------------------ | ------------------------------------------------------------ |
+| Connections of one sandbox to the guest API            | 256 at a time, with one request on each, and the others wait |
+| The body of a request, unless a section says otherwise | 64 KiB                                                       |
+| A result                                               | 1 MiB                                                        |

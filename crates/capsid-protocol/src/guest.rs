@@ -21,8 +21,8 @@ pub const SNAPSHOT_INDEX_HEADER: &str = "x-capsid-snapshot-index";
 
 pub const SNAPSHOT_DIGEST_HEADER: &str = "x-capsid-snapshot-digest";
 
-// The connections to the guest API that the agent serves at once, as many as
-// the gateway takes from a script host.
+// The connections to the guest API that the agent serves at once; the others
+// wait for their turn.
 pub const MAX_CONNECTIONS: usize = 256;
 
 // Says that a client which closes its side of the connection left, rather than
