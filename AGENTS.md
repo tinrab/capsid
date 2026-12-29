@@ -279,7 +279,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   `release.py` packs a release, and fills in `install.sh.in`, the script that people install it with; `try_release.sh` installs, uses, and removes one on a machine that is thrown away.
 - `nix/`: the test VM, the kernel's configuration, and in `third-party.nix` the programs in a release that others wrote, with the libraries linked into them, from which their licenses and sources are collected.
 - `about.toml` and `about.hbs`: the licenses that crates in a release may have, and the page that `cargo about` writes of them.
-- `releases/`: the notes of each published release.
 - `sdk/python`: the Python SDK, the `capsidpy` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
@@ -309,21 +308,60 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ## Releasing
 
 Publish only when the user asks for it, and never change what is published: a broken release gets a new version.
+A release has three parts: the SDKs, the files that servers install, and the crates.
+The user may want only some of them, but they share one version and the tag `vVERSION`.
 
-`.github/workflows/release.yml` releases the SDKs, `capsidpy` on PyPI and the packages of `@capsidjs` on npm:
+### Version and tag
 
-1. Set the next version in `sdk/python/pyproject.toml` and in each `package.json` of `sdk/typescript`, and merge `develop` into `main`.
-2. Tag the merge on `main` and push the tag, which starts the workflow: `git tag vVERSION`, then `git push origin vVERSION`.
-   It builds the packages, installs them, and imports them.
-   If that fails, nothing is published: delete the tag, merge a fix, and tag again.
-3. Approve the run on its page within seven days, while GitHub keeps the files, and it publishes what it built.
+1. On `develop`, replace the old version in the root `Cargo.toml` and in every crate's, in `sdk/python/pyproject.toml`, and in each `package.json` of `sdk/typescript`, then run `cargo update --workspace` for `Cargo.lock`.
+   `git grep -F OLD_VERSION` then finds nothing.
+2. Write the notes of the release in `wip/release-VERSION.md`, with what changed and the install line for this version.
+   Only GitHub keeps them.
+3. Commit it as `Release VERSION`, merge `develop` into `main` with `git merge --no-ff`, and push both.
+4. Tag the merge with `git tag -m "Capsid VERSION" vVERSION main`, and push the tag, which starts the workflow for the SDKs.
+
+### The SDKs
+
+`.github/workflows/release.yml` builds, installs, and imports `capsidpy` and the packages of `@capsidjs`, then waits for an approval to publish them on PyPI and npm.
+
+1. Follow the run until its build job has passed.
+   If the build fails, nothing is published: delete the tag, merge a fix, and tag again.
+2. Give the user the link to the run, which they approve themselves within seven days, while GitHub keeps the files.
    The repository's environment `release` names who may approve, and the workflow refuses to run without a required reviewer there.
    Both registries trust `release.yml` in that environment, so there are no tokens; if publishing fails halfway, run the failed job again.
-4. Deploy the documentation with `pnpm deploy:production` if its pages changed.
+3. Install the new version from both registries in an empty directory.
+   npm can take a few minutes to list it after the run has passed.
 
-No workflow publishes the Rust side.
-`just publish --publish` publishes the crates.
-`just release --sources` builds the files that servers install, whose notes are in `releases/VERSION.md`; try them with `scripts/try_release.sh` on a machine that is thrown away.
+### The files that servers install
+
+No workflow builds these.
+
+1. With the tagged commit checked out and nothing uncommitted, run `nix develop --command just release --sources`, which writes `dist/VERSION/`.
+   Files in `dist/` that are older than the tag have other code, so build them again.
+2. Run `scripts/try_release.sh` on them in two fresh Ubuntu VMs, one with KVM and one with only gVisor, and never on the development machine.
+   `scripts/ubuntu_hosts.py` boots such VMs.
+3. Upload them as a draft, which only maintainers see, and compare the digests from `gh release view vVERSION --json assets` with `SHA256SUMS`:
+
+    ```sh
+    gh release create vVERSION dist/VERSION/* --draft --verify-tag \
+      --title "Capsid VERSION" --notes-file wip/release-VERSION.md
+    ```
+
+4. Once the user agrees to publish the draft, run `gh release edit vVERSION --draft=false --latest`.
+   Never mark it as a pre-release, alpha or not: `https://capsid.rabzelj.com/install.sh` leads to GitHub's latest release, and a pre-release can't be that.
+5. Check the public link with `curl -fsSL https://capsid.rabzelj.com/install.sh | cmp - dist/VERSION/install.sh`.
+
+### The crates
+
+`just publish` lists the crates whose version crates.io doesn't have, `just publish --dry-run` builds them as crates.io would, and `just publish --publish` publishes them with the login of `cargo login`.
+
+### The documentation
+
+Its pages describe the newest release.
+If they changed, deploy them with `pnpm deploy:production` after the release is public.
+Cloudflare can serve the old pages for a few minutes.
+
+### What a release may contain
 
 A program that joins the guest images needs an entry in `nix/third-party.nix`, with every library that is linked into it, and a crate with another license needs a decision about `about.toml`.
 An action in a workflow is named by its commit, with its version in a comment.
