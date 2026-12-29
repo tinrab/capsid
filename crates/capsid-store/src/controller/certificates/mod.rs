@@ -468,9 +468,18 @@ impl ControllerStore {
         let root = keyring.root()?;
         let authority = self.authority_epoch();
         let acme = edges.iter().any(|edge| edge.acme);
+        // An edge that takes certificates from the leader needs one for each
+        // host that its own directory doesn't cover, whatever the others have.
+        let lacks = |host: &str| {
+            if acme {
+                edges.iter().any(|edge| edge.acme && !edge.covers(host))
+            } else {
+                !edges.iter().any(|edge| edge.covers(host))
+            }
+        };
         let wanted: Vec<String> = served_hosts(&self.connection)?
             .into_iter()
-            .filter(|host| orderable(host) && !edges.iter().any(|edge| edge.covers(host)))
+            .filter(|host| orderable(host) && lacks(host))
             .collect();
 
         let tx = self.connection.write()?;

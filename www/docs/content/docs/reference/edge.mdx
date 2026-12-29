@@ -79,7 +79,7 @@ capsid certificate acme put \
 - `--eab-key-id` and `--eab-hmac-key` need each other.
 - The CA checks a name with TLS-ALPN-01: it connects to port 443 of the name.
   The name's DNS has to point at an edge that listens there.
-- The leader orders nothing for names under `localhost`, for IP addresses, and for names that an edge's `--edge-certificates` covers.
+- The leader orders nothing for names under `localhost`, for IP addresses, and for names that every edge with `--edge-acme` has in its own `--edge-certificates`.
 - It never orders wildcard certificates, since they need a DNS challenge.
 - One certificate serves every route of a host, and stays with the host when the host passes to another project.
 - Putting an account with another directory replaces every certificate with one from the new CA.
