@@ -70,9 +70,10 @@ Most architecture pages end with the crates that they're about.
 
 ## Build and test
 
-The tools come from Nix, through `flake.nix`.
-With direnv, they're loaded when you enter the directory.
-Rust itself, Node, and pnpm come from your machine.
+You need [rustup](https://rustup.rs/) and [Nix](https://nixos.org/download/) with flakes.
+`rust-toolchain.toml` names the version of Rust, and `flake.nix` has the other tools.
+With direnv, they're loaded when you enter the directory, and otherwise by `nix develop`.
+The documentation site and the TypeScript SDK also need Node and pnpm from your machine.
 
 ```sh
 just build     # the binaries
@@ -99,6 +100,21 @@ just vm run test-all /results/all --root
 ```
 
 `just --list` shows the other recipes.
+
+## Build a release
+
+```sh
+git clone https://github.com/tinrab/capsid
+cd capsid
+nix develop
+just release
+```
+
+This writes the [files of a release](/docs/installation#download-a-release) to `dist/VERSION/`.
+With `--sources`, it also writes the archive with the sources, which takes a checkout without changes.
+
+`scripts/release.py` packs the files, and stops if a crate has a license that `about.toml` doesn't allow, or if `nix/third-party.nix` has no licenses for a program in the guest images.
+The workflow in `.github/workflows/release.yml` builds the published releases with the same command, installs them on a fresh machine, and publishes them.
 
 ## Rules for changes
 

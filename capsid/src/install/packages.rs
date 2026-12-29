@@ -34,7 +34,7 @@ pub(crate) const KVM: &str = "/dev/kvm";
 // What runs sandboxes on a host without KVM.
 pub(crate) const RUNSC: &str = "runsc";
 
-pub(crate) const NO_ISOLATION: &str = "has neither a working /dev/kvm nor gVisor; turn on virtualization, or nested virtualization for a VM, or put gVisor's runsc in /usr/local/bin";
+pub(crate) const NO_ISOLATION: &str = "has neither a working /dev/kvm nor gVisor; turn on virtualization, or nested virtualization for a VM, or install gVisor as https://capsid.rabzelj.com/docs/guides/add-a-runtime#hosts-without-kvm describes";
 
 const IP_FORWARD: &str = "/proc/sys/net/ipv4/ip_forward";
 

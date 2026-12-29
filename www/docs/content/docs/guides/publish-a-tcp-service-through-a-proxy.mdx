@@ -46,22 +46,21 @@ The address `127.0.0.1` keeps the port on the leader's host closed to others.
 
 ## Enroll the proxy
 
-On the leader, write an enrollment file for the proxy, and copy it with the release to the proxy's host:
+On the leader, write an enrollment file for the proxy, and copy it to the proxy's host with the archive of the `capsid` command, a file of each [release](/docs/installation#download-a-release):
 
 ```sh
 sudo capsid cluster token --role proxy --output /root/proxy.json
-sudo scp /root/proxy.json capsid-VERSION-x86_64-linux.tar.zst root@10.0.0.30:/root/
+sudo scp /root/proxy.json capsid-command-VERSION-x86_64-linux.tar.gz root@10.0.0.30:/root/
 ```
 
 The file works once, and only for 15 minutes.
 
-On the proxy's host, unpack the release and copy its `capsid` command.
-`capsid install` isn't for proxies:
+On the proxy's host, unpack the command and join the cluster:
 
 ```sh
 sudo -i
-tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst
-install capsid-VERSION/bin/capsid /usr/local/bin/capsid
+tar -xzf capsid-command-VERSION-x86_64-linux.tar.gz
+install capsid-command-VERSION/bin/capsid /usr/local/bin/capsid
 capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
 ```
 

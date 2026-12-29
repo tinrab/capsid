@@ -15,7 +15,7 @@ Somebody who breaks out of a confined VM is your user, and that user owns the da
 
 - An x86-64 Linux host with KVM, systemd, and cgroup v2, and 17 GiB of free disk space in your home directory.
 - Root once, to prepare the host.
-- A release archive, from [Get a release](/docs/installation#get-a-release).
+- The archive `capsid-VERSION-x86_64-linux.tar.gz` of a [release](/docs/installation#download-a-release).
 
 ## Prepare the host
 
@@ -63,7 +63,7 @@ sudo reboot
 
 ```sh
 mkdir -p ~/capsid
-tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst -C ~/capsid --strip-components=1
+tar -xzf capsid-VERSION-x86_64-linux.tar.gz -C ~/capsid --strip-components=1
 export PATH="$HOME/capsid/bin:$PATH"
 ```
 

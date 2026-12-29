@@ -7,6 +7,7 @@ use std::{
     error::Error,
     fs,
     io::Read,
+    ops::Range,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -69,6 +70,16 @@ pub const STORAGE_CHECK: &str = "storage";
 
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
+
+const GVISOR_REMEDY: &str = "Put a working runsc of release-20261130.0 or later on PATH, or name it with --runsc, as https://capsid.rabzelj.com/docs/guides/add-a-runtime#gvisor describes; without root it also needs unprivileged user namespaces.";
+
+// In these releases of gVisor, bugs that were published in December 2026 let an
+// image become root on the host.
+const UNSAFE_GVISOR: Range<&str> = "release-20261019.0".."release-20261130.0";
+
+// What a `runsc` says that was built without the name of its release, such as
+// that of nixpkgs.
+const UNNAMED_GVISOR: &str = "VERSION_MISSING";
 
 const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
 
@@ -378,9 +389,9 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
     report.checks.push(Check::from_result(
         "gvisor",
         probed
-            .map(|version| format!("{version}; {}", runsc.display()))
-            .map_err(failed("gVisor")),
-        "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
+            .map_err(failed("gVisor"))
+            .and_then(|version| gvisor_release(&version, &runsc)),
+        GVISOR_REMEDY,
     ));
     if works
         && mode == RuntimeMode::Jailed
@@ -399,6 +410,23 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
         "Set vm.max_map_count to 1048576, for example in /etc/sysctl.d; gVisor maps the memory of a large model in many pieces.",
     ));
     works
+}
+
+fn gvisor_release(version: &str, runsc: &Path) -> Result<String, ProbeError> {
+    let runsc = runsc.display();
+    if UNSAFE_GVISOR.contains(&version) {
+        return Err(ProbeError::Unmet(format!(
+            "{runsc} is {version}, in which an image can become root on the host"
+        )));
+    }
+
+    if version == UNNAMED_GVISOR {
+        let Range { start, end } = UNSAFE_GVISOR;
+        return Ok(format!(
+            "{runsc} doesn't say its release; from {start} until {end}, an image can become root on the host"
+        ));
+    }
+    Ok(format!("{version}; {runsc}"))
 }
 
 fn try_saving(runsc: &Path, assets: &Path) -> Result<String, ProbeError> {

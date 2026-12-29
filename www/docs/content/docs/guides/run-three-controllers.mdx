@@ -13,7 +13,7 @@ You do each step by hand.
 ## Before you start
 
 - You need a cluster whose first controller is [open to other hosts](/docs/guides/add-workers#open-the-first-host-to-others), here at `10.0.0.10:7000`.
-- You need two more hosts that meet the [requirements](/docs/installation#requirements), here `10.0.0.12` and `10.0.0.13`, with the same release unpacked on them.
+- You need two more hosts that meet the [requirements](/docs/installation#requirements), here `10.0.0.12` and `10.0.0.13`, with [the same release unpacked](/docs/installation#download-a-release) on them.
   A worker can't become a controller unless you remove Capsid from it first.
 - The controllers must reach each other on port 7000, and you must reach them on port 7443.
 - Their clocks must agree to within a second or so, which NTP does on most systems.
