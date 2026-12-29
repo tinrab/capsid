@@ -18,7 +18,7 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeId, VolumeMount,
+    Egress, EgressPolicy, Name, PublishedPort, Resources, Runtime, Validate, VolumeId, VolumeMount,
     VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bucket, bundle, ca, checkpoint,
     cluster::Labels,
     dataset,
@@ -198,7 +198,7 @@ pub struct Launch {
     pub private_network: Option<Attachment<NetworkTarget>>,
 
     #[serde(default)]
-    pub egress: EgressPolicy,
+    pub egress: Egress,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<ledger::Binding>,
@@ -286,7 +286,7 @@ impl Launch {
             functions: BTreeSet::new(),
             durables: BTreeSet::new(),
             private_network: None,
-            egress: EgressPolicy::default(),
+            egress: Egress::default(),
             ledgers: Vec::new(),
             buckets: Vec::new(),
             kms: Default::default(),
@@ -350,6 +350,7 @@ impl Validate for Launch {
 
         VolumeMountRequest::validate_all(&self.mounts)?;
         WorkspaceMountRequest::validate_all(&self.workspaces)?;
+        self.egress.validate()?;
         Shared {
             argv: &self.argv,
             environment: &self.environment,
@@ -365,7 +366,7 @@ impl Validate for Launch {
             exposed_ports: &self.exposed_ports,
             durables: &self.durables,
             private_network: self.private_network.as_ref(),
-            egress: self.egress,
+            public_egress: self.egress == Egress::Public,
             ledgers: &self.ledgers,
             buckets: &self.buckets,
             kms: &self.kms,
@@ -419,7 +420,7 @@ struct Shared<'a, N> {
 
     private_network: Option<&'a Attachment<N>>,
 
-    egress: EgressPolicy,
+    public_egress: bool,
 
     ledgers: &'a [ledger::Binding],
 
@@ -445,7 +446,7 @@ struct Shared<'a, N> {
 impl<N> Shared<'_, N> {
     fn check(&self) -> Result<()> {
         self.runtime.check(&Demand {
-            egress: self.egress,
+            public_egress: self.public_egress,
             private_network: self.private_network.is_some(),
             volumes: !self.volumes.is_empty(),
             workspaces: !self.workspaces.is_empty(),
@@ -639,7 +640,7 @@ impl RunSpec {
             functions: launch.functions.clone(),
             durables: launch.durables.clone(),
             private_network: launch.private_attachment()?,
-            egress: launch.egress,
+            egress: launch.egress.policy()?,
             ledgers: launch.ledgers.clone(),
             buckets: launch.buckets.clone(),
             kms: launch.kms.clone(),
@@ -1012,7 +1013,7 @@ impl Validate for InstanceSpec {
             exposed_ports: &self.exposed_ports,
             durables: &self.durables,
             private_network: self.private_network.as_ref(),
-            egress: self.egress,
+            public_egress: self.egress == EgressPolicy::Public,
             ledgers: &self.ledgers,
             buckets: &self.buckets,
             kms: &self.kms,

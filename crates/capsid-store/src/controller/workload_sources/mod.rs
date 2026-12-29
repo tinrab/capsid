@@ -150,7 +150,7 @@ impl ControllerStore {
         let revision = workloads::find_revision(&tx, expected.revision)?;
         let workload = workloads::find(&tx, revision.workload)?;
         if let AcquisitionState::Ready { resolved, .. } = &state
-            && resolved.egress != revision.spec.launch.egress
+            && revision.spec.launch.egress != resolved.egress.into()
         {
             return Err(StoreError::conflict(
                 "resolved egress differs from its workload revision",

@@ -7,19 +7,114 @@ use capsid_egress::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressGrantId, EgressPolicy, EgressSelector, IdempotentRequest, Name, PolicyReference,
-    RequestId, Validate, api::route,
+    Egress, EgressGrantId, EgressPolicy, EgressSelector, IdempotentRequest, Name, PolicyReference,
+    RequestId, Validate,
+    api::route,
+    egress::{Allowed, AllowedHost},
 };
 use capsid_protocol::read_bounded;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{RequestArgs, TargetArgs, parse},
     definition::MAX_DEFINITION_BYTES,
-    output::{Output, Table},
+    output::{Output, Table, or_dash},
 };
 
 const BROKERED: &str = "brokered:";
+
+// Where what a command starts may connect. A command that isn't cut off by
+// default says so in its own help of `--egress`.
+#[derive(Clone, Default, Args)]
+pub(crate) struct EgressArgs {
+    #[arg(
+        long,
+        help = "Where it may connect: `none`, which is the default, or `public`"
+    )]
+    egress: Option<EgressPolicy>,
+
+    #[arg(
+        long,
+        conflicts_with = "egress",
+        help = "The egress policy it follows, by name or ID:REVISION"
+    )]
+    egress_policy: Option<String>,
+
+    #[arg(
+        long = "allow-host",
+        value_name = "HOST[:PORT]",
+        conflicts_with_all = ["egress", "egress_policy"],
+        help = "A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several"
+    )]
+    allowed_hosts: Vec<AllowedHost>,
+
+    #[arg(
+        long = "broker",
+        value_name = "NAME=SECRET@HOST[:PORT][:HEADER]",
+        conflicts_with = "egress_policy",
+        help = "An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with --allow-host or `--egress public`"
+    )]
+    brokers: Vec<String>,
+}
+
+impl EgressArgs {
+    pub(crate) fn is_given(&self) -> bool {
+        self.egress.is_some()
+            || self.egress_policy.is_some()
+            || !self.allowed_hosts.is_empty()
+            || !self.brokers.is_empty()
+    }
+
+    pub(crate) fn has_network(&self) -> bool {
+        self.is_given() && (self.egress != Some(EgressPolicy::None) || !self.brokers.is_empty())
+    }
+
+    pub(crate) fn or_public(self) -> Self {
+        if self.is_given() {
+            return self;
+        }
+
+        Self {
+            egress: Some(EgressPolicy::Public),
+            ..self
+        }
+    }
+
+    // What the flags say, if there are any.
+    pub(crate) async fn choice(self, client: &Client) -> Result<Option<Egress>> {
+        if let Some(policy) = &self.egress_policy {
+            return Ok(Some(selection(client, policy).await?.into()));
+        }
+
+        if let Some(policy) = self.egress
+            && self.brokers.is_empty()
+        {
+            return Ok(Some(policy.into()));
+        }
+
+        if self.egress.is_some_and(|policy| policy.policy().is_some()) {
+            return Err(Error::invalid(
+                "--broker goes with `--egress public`, or without --egress",
+            ));
+        }
+
+        let brokers = parse::pairs(
+            "--broker",
+            "NAME=SECRET@HOST[:PORT][:HEADER]",
+            self.brokers,
+            |broker| Ok(broker.parse()?),
+        )?;
+        let allowed = Allowed {
+            public: self.egress == Some(EgressPolicy::Public),
+            hosts: self.allowed_hosts.into_iter().collect(),
+            brokers: brokers
+                .into_iter()
+                .map(|(name, broker)| Ok((Name::create(name)?, broker)))
+                .collect::<Result<_>>()?,
+        };
+        Ok((!allowed.is_empty()).then_some(Egress::Allow(allowed)))
+    }
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -95,7 +190,7 @@ pub(crate) enum Command {
 
 // A policy selector is a name or `ID:REVISION`, optionally prefixed with
 // `brokered:` to route the instance's traffic through the broker.
-pub(crate) async fn selection(client: &Client, selector: &str) -> Result<EgressPolicy> {
+async fn selection(client: &Client, selector: &str) -> Result<EgressPolicy> {
     let (brokered, selector) = match selector.strip_prefix(BROKERED) {
         Some(selector) => (true, selector),
         None => (false, selector),
@@ -161,7 +256,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 definition,
             };
             let entry: Entry = client.post(&route::egress_name(&name), &request).await?;
-            output.line(&entry, format_args!("{}\t{}", entry.name, entry.reference))?;
+            output.line(&entry, format_args!("{name}\t{}", entry.reference))?;
         }
         Command::Ls => {
             let entries: Vec<Entry> = client.list(route::EGRESS).await?;
@@ -171,7 +266,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     Definition::Policy(_) => "policy",
                     Definition::Broker(_) => "broker",
                 };
-                table.row(format_args!("{}\t{kind}\t{}", entry.name, entry.reference));
+                table.row(format_args!(
+                    "{}\t{kind}\t{}",
+                    or_dash(entry.name.as_ref()),
+                    entry.reference
+                ));
             }
 
             output.table(&entries, table)?;
@@ -186,7 +285,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 reference,
             };
             let entry: Entry = client.post(route::EGRESS_REMOVE, &request).await?;
-            output.line(&entry, &entry.name)?;
+            output.line(&entry, or_dash(entry.name.as_ref()))?;
         }
     }
     Ok(ExitCode::SUCCESS)

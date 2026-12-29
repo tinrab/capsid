@@ -99,7 +99,7 @@ fn covered(
     candidates: &[Candidate],
 ) -> Result<BTreeSet<NodeId>> {
     let rules = &template.launch.placement;
-    let demand = Demand::from(&template.launch);
+    let demand = Demand::try_from(&template.launch)?;
     let tolerate = policy::tolerations(connection, workload.project)?.under(&rules.tolerate);
     let mut covered = BTreeSet::new();
     for candidate in policy::placement(connection, workload.project, candidates, None)? {

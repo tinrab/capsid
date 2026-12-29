@@ -64,78 +64,32 @@ The versions of browser-use differ a lot, so the example names the one that it w
 
 ## Keep the key outside
 
-Store the key as a secret, which prints a reference:
+Store the key as a secret:
 
 ```sh
-printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put browser-agent-key --json | jq -c .reference
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put browser-agent-key
 ```
 
-```txt
-{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
+`agent.toml`, which describes the job, says what its sandbox can reach:
+
+```toml
+[egress.allow]
+public = true
+brokers = { model = "browser-agent-key@api.anthropic.com:x-api-key" }
 ```
 
-A [broker route](/docs/reference/egress#broker-route) adds the key to requests that the sandbox sends to the model.
-Put your secret's ID in place of `SECRET_ID`:
+The browser can open every public site.
+The agent sends its requests to the model without a key, and Capsid adds the key to them outside the sandbox.
 
-```json title="model.json"
-{
-  "kind": "broker",
-  "spec": {
-    "upstream": { "host": "api.anthropic.com", "port": 443 },
-    "methods": ["POST"],
-    "paths": ["/v1/messages"],
-    "secret": { "id": "SECRET_ID", "revision": 1 },
-    "credential_header": "x-api-key",
-    "credential_prefix": "",
-    "request_headers": ["anthropic-version", "anthropic-beta"],
-    "limits": {
-      "concurrent": 4,
-      "requests": 200,
-      "bytes": 1073741824,
-      "lifetime_ms": 3600000,
-      "idle_ms": 300000
-    }
-  }
-}
-```
-
-`requests` is how often one task may call the model, which limits what it can cost you.
-
-```sh
-capsid egress put browser-agent-model --file model.json --json | jq -c .reference
-```
-
-The policy of the sandbox has that route, and lets the browser open every site.
-Put the ID that the last command printed in place of `ROUTE_ID`:
-
-```json title="policy.json"
-{
-  "kind": "policy",
-  "spec": {
-    "permissions": "any",
-    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } },
-    "limits": {
-      "concurrent": 64,
-      "requests": 100000,
-      "bytes": 10737418240,
-      "lifetime_ms": 3600000,
-      "idle_ms": 300000
-    }
-  }
-}
-```
-
-```sh
-capsid egress put browser-agent --file policy.json
-```
-
-If the task needs only a few sites, [list their hosts](/docs/reference/egress#policy) in place of `"any"`.
+If the task needs only a few sites, list them in place of `public`, such as `hosts = ["news.ycombinator.com"]`.
 A page can try to give the agent orders of its own, and with a list the agent can send what it read only to these hosts.
+
+A task can call the model as often as it wants.
+To limit what it can cost you, [write a policy with limits](/docs/guides/restrict-outbound-traffic#set-limits), and deploy the job with `--egress-policy`.
 
 ## Give the agent a task
 
-`agent.toml` describes the job.
-Its first argument is the task, and the second one is a JSON Schema with the fields of the answer:
+In `agent.toml`, the first argument is the task, and the second one is a JSON Schema with the fields of the answer:
 
 ```toml
 argv = [
@@ -161,7 +115,7 @@ readiness = { kind = "file", path = "/run/browser/driver.sock" }
 Run it:
 
 ```sh
-capsid deploy agent.toml --egress-policy browser-agent --timeout 30m
+capsid deploy agent.toml --timeout 30m
 ```
 
 The command returns when the agent is done.
@@ -225,8 +179,11 @@ argv = [
 ]
 user = "browser"
 environment = { HOME = "/home/browser", ANONYMIZED_TELEMETRY = "false", BROWSER_USE_UPDATE_CHECK = "false" }
-egress = { restricted = { id = "POLICY_ID", revision = 1 } }
 screen = true
+
+[egress.allow]
+public = true
+brokers = { model = "browser-agent-key@api.anthropic.com:x-api-key" }
 
 [[sidecars]]
 name = "browser"
@@ -243,14 +200,12 @@ writable_mib = 4096
 timeout_ms = 1800000
 ```
 
-`capsid job-group submit` has no `--egress-policy`, so the manifest names the policy by its ID.
-Fill in both, and submit a job for each country:
+Fill in the country, and submit a job for each:
 
 ```sh
 capsid job-group create countries --concurrency 2
-policy=$(capsid egress inspect browser-agent --json | jq -r .reference.id)
 for country in france japan kenya; do
-  sed "s/COUNTRY/$country/; s/POLICY_ID/$policy/" country.toml > "country-$country.toml"
+  sed "s/COUNTRY/$country/" country.toml > "country-$country.toml"
   capsid job-group submit countries "country-$country.toml"
 done
 capsid job-group wait countries --timeout 1h
@@ -287,24 +242,16 @@ For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/
 
 ## Send the browser through a proxy
 
-Add `via` to `policy.json`, as in [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy), and store the changed policy:
-
-```sh
-capsid egress put browser-agent --file policy.json \
-  --expect "$(capsid egress inspect browser-agent --json | jq -r '.reference | "\(.id):\(.revision)"')"
-```
-
-In `country.toml`, set `revision` to the number after the ID in the command's output.
-The browser then uses the proxy, and the requests to the model don't.
+A proxy needs an egress policy in a file.
+Write one as in [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy), and add a [broker route](/docs/guides/restrict-outbound-traffic#set-limits) for the model to its `brokers`, under the name `model`.
+Then deploy the job with `--egress-policy` and the policy's name.
+The browser uses the proxy, and the requests to the model don't.
 
 ## Clean up
 
 ```sh
 capsid workload rm front-page
 capsid job-group rm countries
-for name in browser-agent browser-agent-model; do
-  capsid egress rm "$(capsid egress inspect $name --json | jq -r '.reference | "\(.id):\(.revision)"')"
-done
 capsid secret rm browser-agent-key
 cd ../../.. && rm -rf capsid-source
 ```
@@ -316,4 +263,4 @@ The image `browser-agent` stays until `capsid image prune --all`, which removes 
 - [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): one browser that stays, for an agent outside
 - [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): an agent of your own, which your users watch
 - [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, and passwords that the agent can't read
-- [Egress policy](/docs/reference/egress): every field and limit
+- [Egress](/docs/reference/egress): every field and limit

@@ -81,7 +81,7 @@ impl ControllerStore {
         if !after.system {
             let demand = match &resolved {
                 Some(resolved) => Demand::from(&**resolved),
-                None => Demand::from(&current.spec.launch),
+                None => Demand::try_from(&current.spec.launch)?,
             };
             let candidates = policy::placement(&tx, project, candidates, None)?;
             let preview = Preview {

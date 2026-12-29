@@ -8,8 +8,8 @@ use capsid_protocol::{ContentDigest, Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
-    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
+    AttemptId, Egress, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId, PoolId,
+    ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
     access::Principal,
     ca,
     cluster::Labels,
@@ -124,7 +124,7 @@ pub struct Spec {
     pub resources: Resources,
 
     #[serde(default)]
-    pub egress: EgressPolicy,
+    pub egress: Egress,
 
     #[serde(default)]
     pub argv: Vec<String>,
@@ -198,7 +198,7 @@ impl Spec {
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
                 readiness: self.readiness.clone(),
-                egress: self.egress,
+                egress: self.egress.clone(),
                 runtime: self.runtime,
                 resources: self.resources.clone(),
                 placement: self.placement.clone(),

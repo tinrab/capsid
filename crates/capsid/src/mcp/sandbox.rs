@@ -186,10 +186,7 @@ impl Call {
         let mut line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {
             Error::invalid("the sandbox's settings are invalid").with_source(error)
         })?;
-        line.run.egress = self.settings.egress;
-        line.run
-            .egress_policy
-            .clone_from(&self.settings.egress_policy);
+        line.run.egress.clone_from(&self.settings.egress);
         let request = create::prepare(&self.client, line.run, QUIET).await?;
         self.submit(&request).await?;
         self.settle(Handle::Run(request_id), deadline).await

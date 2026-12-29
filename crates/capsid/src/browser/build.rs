@@ -2,11 +2,11 @@ use std::process::ExitCode;
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::{EgressPolicy, Runtime};
+use capsid_model::Runtime;
 use clap::Args;
 use tokio::fs;
 
-use crate::{build, output::Output};
+use crate::{build, egress::EgressArgs, output::Output};
 
 pub(crate) const NAME: &str = "browser";
 
@@ -21,6 +21,9 @@ const FILES: [(&str, &str); 7] = [
 ];
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the build may connect: `public` by default; it needs Docker Hub, deb.debian.org, and registry.npmjs.org"
+)))]
 pub(crate) struct BuildArgs {
     #[arg(
         short = 't',
@@ -30,11 +33,8 @@ pub(crate) struct BuildArgs {
     )]
     name: String,
 
-    #[arg(
-        long,
-        help = "The egress policy of the build, by name or ID:REVISION, instead of public egress; it needs Docker Hub, deb.debian.org, and registry.npmjs.org"
-    )]
-    egress_policy: Option<String>,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -49,14 +49,7 @@ pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Res
         fs::write(context.path().join(name), content).await?;
     }
 
-    let egress = args.egress_policy.is_none().then_some(EgressPolicy::Public);
     let directory = context.path().to_owned();
-    let args = build::BuildArgs::new(
-        directory,
-        args.name,
-        egress,
-        args.egress_policy,
-        args.runtime,
-    );
+    let args = build::BuildArgs::new(directory, args.name, args.egress.or_public(), args.runtime);
     build::run(args, client, output).await
 }

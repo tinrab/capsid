@@ -9,43 +9,15 @@ Then you start another that calls Anthropic's API with a key that it can't read.
 
 ## Before you start
 
-You need `jq`.
-The second part also needs a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`.
+The second part needs a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`.
 
 ## Allow two hosts
 
-An **egress policy** lists the hosts that a sandbox may reach:
-
-```json title="pypi.json"
-{
-  "kind": "policy",
-  "spec": {
-    "permissions": [
-      { "destination": { "host": "pypi.org", "port": 443 }, "operation": "connect" },
-      { "destination": { "host": "files.pythonhosted.org", "port": 443 }, "operation": "connect" }
-    ],
-    "limits": {
-      "concurrent": 8,
-      "requests": 1000,
-      "bytes": 1073741824,
-      "lifetime_ms": 3600000,
-      "idle_ms": 120000
-    }
-  }
-}
-```
-
-- `host` is a name on the internet, and `*.example.com` covers every name below `example.com`.
-  IP addresses, and names that lead to a private address, don't work.
-- `operation` is `connect` for HTTPS and `http` for plain HTTP.
-- `limits` apply to the whole sandbox until it restarts: here 1,000 connections and 1 GiB in total.
-  Each connection closes after 2 minutes without data (`idle_ms`), and after an hour (`lifetime_ms`) at the latest.
-
-Store the policy, and start a sandbox with it:
+`pip` needs two hosts, so start a sandbox that can reach these:
 
 ```sh
-capsid egress put pypi --file pypi.json
-capsid run -d --name installer --egress-policy pypi \
+capsid run -d --name installer \
+  --allow-host pypi.org --allow-host files.pythonhosted.org \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
@@ -72,86 +44,31 @@ Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox, and the proxy at that
 Most programs use these variables.
 A program that ignores them can't connect at all.
 
-To see what's left of the limits:
-
-```sh
-capsid egress status installer --json | jq .remaining
-```
+A host is allowed at port 443, unless you name another port, as in `--allow-host example.com:8443`.
+`--allow-host '*.example.com'` covers every name below `example.com`.
+IP addresses, and names that lead to a private address, don't work.
 
 ## Keep API keys out of the sandbox
 
 Any code in a sandbox can read a key that you put there.
-With a **broker route**, the key stays outside: the sandbox sends its requests to a local address, and Capsid adds the key and passes them to the API.
+With `--broker`, the key stays outside: the sandbox sends its requests to a local address, and Capsid adds the key and passes them to the API.
 
-Store the key as a secret.
-The command prints the reference that the route needs:
-
-```sh
-printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put anthropic-key --json | jq -c .reference
-```
-
-```txt
-{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
-```
-
-Write the route, with your secret's ID in place of `SECRET_ID`:
-
-```json title="anthropic.json"
-{
-  "kind": "broker",
-  "spec": {
-    "upstream": { "host": "api.anthropic.com", "port": 443 },
-    "methods": ["POST"],
-    "paths": ["/v1/messages"],
-    "secret": { "id": "SECRET_ID", "revision": 1 },
-    "credential_header": "x-api-key",
-    "credential_prefix": "",
-    "request_headers": ["anthropic-version"],
-    "limits": {
-      "concurrent": 8,
-      "requests": 1000,
-      "bytes": 268435456,
-      "lifetime_ms": 3600000,
-      "idle_ms": 120000
-    }
-  }
-}
-```
-
-Store it, which prints a reference in the same form:
+Store the key as a secret, and start a sandbox that can use it for Anthropic's API:
 
 ```sh
-capsid egress put anthropic --file anthropic.json --json | jq -c .reference
-```
-
-Put the route into a policy, with its ID in place of `ROUTE_ID`.
-The sandbox will use the name `model`:
-
-```json title="asker.json"
-{
-  "kind": "policy",
-  "spec": {
-    "permissions": [],
-    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } },
-    "limits": {
-      "concurrent": 8,
-      "requests": 1000,
-      "bytes": 268435456,
-      "lifetime_ms": 3600000,
-      "idle_ms": 120000
-    }
-  }
-}
-```
-
-```sh
-capsid egress put asker --file asker.json
-capsid run -d --name asker --egress-policy asker \
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put anthropic-key
+capsid run -d --name asker \
+  --broker model=anthropic-key@api.anthropic.com:x-api-key \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
+- `model` is the name that the sandbox uses for the API.
+- `anthropic-key` is the secret, and `api.anthropic.com` the host that gets it.
+- `x-api-key` is the header in which Anthropic takes keys.
+  Without it, Capsid sends `authorization: Bearer KEY`, as most other APIs want it.
+
 This program asks the model a question.
-It finds the route at `CAPSID_BROKER_URL`, followed by the route's name, and sends no key:
+It finds the API at `CAPSID_BROKER_URL`, followed by the name `model`, and sends no key:
 
 ```python title="ask.py"
 import json
@@ -178,28 +95,89 @@ capsid exec -i asker -- python3 - < ask.py
 ```
 
 The answer to the question appears.
-Only `POST /v1/messages` gets through, and every other method or path gets a 403.
-Code in the sandbox can use up your limits, but it can't read the key.
+The sandbox reaches nothing but this API.
+Code in it can use the API as much as the key allows, but it can't read the key.
 
 An SDK works the same way: set its base URL to `$CAPSID_BROKER_URL/model`, and its key to any text.
 
-If the sandbox should also reach the internet, start it with `--egress-policy brokered:asker`.
+To let the sandbox reach more, add `--allow-host` for single hosts, or `--egress public` for the whole internet.
+
+The sandbox uses the value that the secret had when you started it.
+After you replace the key, start the sandbox again.
+
+## Set limits
+
+The sandbox can call every path of the API, up to a million times.
+To allow less, describe the API as a **broker route**, with the ID that `capsid secret inspect anthropic-key` shows in place of `SECRET_ID`:
+
+```json title="anthropic.json"
+{
+  "kind": "broker",
+  "spec": {
+    "upstream": { "host": "api.anthropic.com", "port": 443 },
+    "methods": ["POST"],
+    "paths": ["/v1/messages"],
+    "secret": { "id": "SECRET_ID", "revision": 1 },
+    "credential_header": "x-api-key",
+    "limits": { "requests": 100 }
+  }
+}
+```
+
+Store it, which prints its ID after the name:
+
+```sh
+capsid egress put anthropic --file anthropic.json
+```
+
+An **egress policy** has the hosts and the broker routes of a sandbox.
+Put the ID from the last command in place of `ROUTE_ID`:
+
+```json title="asker.json"
+{
+  "kind": "policy",
+  "spec": {
+    "permissions": [{ "destination": { "host": "pypi.org", "port": 443 }, "operation": "connect" }],
+    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } }
+  }
+}
+```
+
+`operation` is `connect` for HTTPS and `http` for plain HTTP.
+
+Store it, and start the sandbox again with it:
+
+```sh
+capsid egress put asker --file asker.json
+capsid stop asker && capsid rm asker
+capsid run -d --name asker --egress-policy asker \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+`ask.py` still works.
+Only `POST /v1/messages` gets through, every other method or path gets a 403, and the 101st request a 429.
+A restart of the sandbox starts the count again.
+
+To see what the sandbox has left:
+
+```sh
+capsid egress status asker
+```
 
 ## Clean up
 
-`capsid egress rm` takes the ID and revision of an entry, so that you don't remove one that somebody else has changed:
+`capsid egress ls` shows the ID and revision of the policy and the route, which `capsid egress rm` takes so that you don't remove one that somebody else has changed:
 
 ```sh
 capsid stop installer && capsid rm installer
 capsid stop asker && capsid rm asker
-for name in pypi asker anthropic; do
-  capsid egress rm "$(capsid egress inspect $name --json | jq -r '.reference | "\(.id):\(.revision)"')"
-done
+capsid egress rm POLICY_ID:1
+capsid egress rm ROUTE_ID:1
 capsid secret rm anthropic-key
 ```
 
 ## Next
 
-- [Egress policy](/docs/reference/egress): every field and limit
+- [Egress](/docs/reference/egress): every field and limit
 - [The egress gateway](/docs/architecture/egress-gateway): how the limits are enforced
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a program that needs the value itself

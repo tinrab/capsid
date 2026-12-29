@@ -5,7 +5,7 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, PublishedPort, Validate, dataset,
+    PublishedPort, Validate, dataset,
     error::{Error, Result},
     gpu,
 };
@@ -28,7 +28,7 @@ capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
 pub(crate) struct Demand<'a> {
-    pub(crate) egress: EgressPolicy,
+    pub(crate) public_egress: bool,
 
     pub(crate) private_network: bool,
 
@@ -99,7 +99,7 @@ impl Runtime {
 // and runs as the daemon's user, so it takes only what needs no isolation.
 fn validate_host(demand: &Demand<'_>) -> Result<()> {
     let refused = |reason: &str| Err(Error::unsupported(format!("the host runtime {reason}")));
-    if demand.egress != EgressPolicy::Public {
+    if !demand.public_egress {
         return refused(
             "shares the host's network and cannot enforce an egress policy; use public egress",
         );

@@ -89,7 +89,6 @@ class Lab:
                 *("--seal-file", seal_key(CAPSID, report.root / "seal.key")),
                 *daemon_args,
             ],
-            default_egress=None,
             environment={"SSL_CERT_FILE": str(upstream.authority)},
             worker=not enrolled,
         )

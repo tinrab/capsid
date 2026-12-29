@@ -1340,6 +1340,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
+ "percent-encoding",
  "rustls",
  "serde",
  "serde_json",

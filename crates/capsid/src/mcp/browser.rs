@@ -132,7 +132,7 @@ impl Tools {
 
 impl Call {
     async fn start_browser(self, input: input::Browser) -> Result<Vec<ContentBlock>> {
-        if !self.settings.has_network() {
+        if !self.settings.egress.has_network() {
             return Err(Error::denied(
                 "a browser needs a network, and this server gives sandboxes none; the person who \
                  set it up can allow it with `capsid mcp --egress public`, or with \
@@ -146,10 +146,7 @@ impl Call {
             StartLine::try_parse_from(start_line(input, request_id)).map_err(|error| {
                 Error::invalid("the browser's settings are invalid").with_source(error)
             })?;
-        line.start.egress = self.settings.egress;
-        line.start
-            .egress_policy
-            .clone_from(&self.settings.egress_policy);
+        line.start.egress.clone_from(&self.settings.egress);
         line.start.secrets.clone_from(&self.settings.secrets);
         line.start.record = self.settings.record;
         let request = start::prepare(&self.client, line.start, QUIET).await?;

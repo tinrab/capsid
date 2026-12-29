@@ -3,7 +3,8 @@ title: The egress gateway
 description: How Capsid enforces an allowlist of hosts, and how it adds an API key to a request without letting the key into the guest.
 ---
 
-An [egress policy](/docs/guides/restrict-outbound-traffic) says which hosts an instance may reach.
+An [egress policy](/docs/reference/egress#policy) says which hosts an instance may reach.
+For `--allow-host` and `--broker`, the leader makes one without a name, whose ID comes from its content.
 Capsid enforces it with a proxy outside the guest that asks the controller about every connection.
 Firewall rules alone can't do this, because they see addresses and not names, and one address can serve thousands of sites.
 

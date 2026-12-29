@@ -4,7 +4,7 @@ and the sandbox share, and the names that the cluster has for them."""
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 if TYPE_CHECKING:
@@ -56,7 +56,9 @@ class SandboxOptions(TypedDict, total=False):
     memory_mib: int
     writable_mib: int
     runtime: str | None
-    egress: str
+    egress: str | None
+    allow_hosts: Iterable[str]
+    brokers: Mapping[str, str] | None
     env: Mapping[str, str] | None
 
 
@@ -99,7 +101,9 @@ class Options(NamedTuple):
     cpus: int = 1
     memory_mib: int = 512
     writable_mib: int = 2048
-    egress: str = "none"
+    egress: str | None = None
+    allow_hosts: Iterable[str] = ()
+    brokers: Mapping[str, str] | None = None
     env: Mapping[str, str] | None = None
     gpu: str | None = None
     shm_mib: int | None = None
@@ -136,6 +140,17 @@ def _known(declares: str, given: Mapping[str, Any], options: Any) -> None:
     for name in given:
         if name not in options.__optional_keys__:
             raise TypeError(f"{declares}() takes no option {name!r}")
+
+
+def _egress(options):
+    """What a sandbox may reach, in the form that the API has."""
+    hosts, brokers = list(options.allow_hosts), dict(options.brokers or {})
+    if not hosts and not brokers:
+        return options.egress or "none"
+    if hosts and options.egress is not None:
+        raise ValueError("take either egress or allow_hosts")
+    public = options.egress == "public"
+    return {"allow": {"public": public, "hosts": hosts, "brokers": brokers}}
 
 
 def _gpu(text):

@@ -1,5 +1,9 @@
+mod allowed;
+pub mod host;
+
 use std::{fmt, num::NonZeroU64, str::FromStr};
 
+pub use allowed::{Allowed, AllowedHost, BrokeredHost, CredentialHeader, MAX_BROKERS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -167,6 +171,57 @@ impl FromStr for EgressPolicy {
                     _ => Err(Error::invalid(EXPECTED)),
                 }
             }
+        }
+    }
+}
+
+// What a launch may reach. For what it allows itself, the leader puts a policy
+// of the project in its place when it accepts the launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Egress {
+    #[default]
+    None,
+
+    Public,
+
+    Restricted(PolicyReference),
+
+    Brokered(PolicyReference),
+
+    Allow(Allowed),
+}
+
+impl From<EgressPolicy> for Egress {
+    fn from(policy: EgressPolicy) -> Self {
+        match policy {
+            EgressPolicy::None => Self::None,
+            EgressPolicy::Public => Self::Public,
+            EgressPolicy::Restricted(reference) => Self::Restricted(reference),
+            EgressPolicy::Brokered(reference) => Self::Brokered(reference),
+        }
+    }
+}
+
+impl Egress {
+    // The policy, once the leader resolved what the launch allows itself.
+    pub fn policy(&self) -> Result<EgressPolicy> {
+        match self {
+            Self::None => Ok(EgressPolicy::None),
+            Self::Public => Ok(EgressPolicy::Public),
+            Self::Restricted(reference) => Ok(EgressPolicy::Restricted(*reference)),
+            Self::Brokered(reference) => Ok(EgressPolicy::Brokered(*reference)),
+            Self::Allow(_) => Err(Error::internal(
+                "the hosts and brokers of a launch were not resolved to a policy",
+            )),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Allow(allowed) => allowed.validate(),
+            _ => Ok(()),
         }
     }
 }

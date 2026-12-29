@@ -1,6 +1,6 @@
 use capsid_host::secret::Value;
 use capsid_model::api::valid_credential;
-use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{HeaderMap, HeaderValue};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -8,6 +8,15 @@ use crate::{
     error::{Error, Result},
     grants::MAX_CREDENTIAL_BYTES,
 };
+
+// What a route returns of an answer, whatever else it lists.
+const RETURNED: [&str; 5] = [
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "cache-control",
+    "retry-after",
+];
 
 pub(crate) fn inject(
     headers: &mut HeaderMap,
@@ -19,47 +28,23 @@ pub(crate) fn inject(
         return Err(Error::denied("invalid broker credential"));
     }
 
-    let mut joined = Zeroizing::new(Vec::with_capacity(
-        route.credential_prefix.len() + bytes.len(),
-    ));
-    joined.extend_from_slice(route.credential_prefix.as_bytes());
+    let prefix = route.prefix().as_bytes();
+    let mut joined = Zeroizing::new(Vec::with_capacity(prefix.len() + bytes.len()));
+    joined.extend_from_slice(prefix);
     joined.extend_from_slice(bytes);
     let mut value = HeaderValue::from_bytes(&joined)
         .map_err(|error| Error::internal("invalid broker credential header").with_source(error))?;
     value.set_sensitive(true);
-    let name = HeaderName::from_bytes(route.credential_header.as_bytes())
-        .map_err(|error| Error::internal("invalid broker credential mapping").with_source(error))?;
-    headers.insert(name, value);
+    headers.insert(route.credential_header.as_str(), value);
     Ok(())
 }
 
+// Never returns reflected credentials, account cookies, routing fields, or
+// authentication challenges from the API to the guest.
 pub(crate) fn response_headers(headers: &HeaderMap, route: &BrokerRoute) -> HeaderMap {
-    // Never return reflected credentials, account cookies, routing fields, or
-    // authentication challenges from the credential consumer to the guest.
-    // A route's own list was validated against those when it was published.
-    let mut selected = HeaderMap::new();
-    let extra = route
-        .response_headers
+    headers
         .iter()
-        .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok());
-    for name in [
-        header::CONTENT_TYPE,
-        header::CONTENT_LENGTH,
-        header::CONTENT_ENCODING,
-        header::CACHE_CONTROL,
-        header::RETRY_AFTER,
-    ]
-    .into_iter()
-    .chain(extra)
-    {
-        // A route may list one of the fixed names, which is there already.
-        if selected.contains_key(&name) {
-            continue;
-        }
-
-        for value in headers.get_all(&name) {
-            selected.append(name.clone(), value.clone());
-        }
-    }
-    selected
+        .filter(|(name, _)| RETURNED.contains(&name.as_str()) || route.returns(name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }

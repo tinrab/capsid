@@ -100,7 +100,13 @@ To give the sandboxes a network, allow it in `args`:
 "args": ["mcp", "--egress", "public"]
 ```
 
-To allow only some hosts, write an [egress policy](/docs/guides/restrict-outbound-traffic), store it in the agent's project with `capsid --project coding-agent egress put`, and name it with `--egress-policy` instead.
+To allow only some hosts, list them instead:
+
+```json title=".mcp.json"
+"args": ["mcp", "--allow-host", "pypi.org", "--allow-host", "files.pythonhosted.org"]
+```
+
+`--broker` lets the sandboxes [use an API without having its key](/docs/guides/restrict-outbound-traffic#keep-api-keys-out-of-the-sandbox).
 
 With a network, the agent can start browsers.
 Build their image in the project first, which takes about 5 minutes:
@@ -113,7 +119,7 @@ Then ask for something on the web, such as "Find the newest story about database
 If a site needs you to sign in, the agent tells you where the browser's screen is and waits while you sign in there.
 
 A page can hold instructions that are written for a model, and the model may follow them.
-So keep secrets and data that the agent doesn't need out of its project, and use a policy if it needs only a few sites.
+So keep secrets and data that the agent doesn't need out of its project, and list the hosts if it needs only a few sites.
 
 ## Connect over HTTP
 
@@ -140,7 +146,7 @@ Without that part, the tools act in the token's own project, or in the default p
 | ChatGPT     | A connector with the URL and OAuth. ChatGPT registers itself at `/oauth/register`                               |
 | Cursor      | `{"mcpServers": {"capsid": {"url": "https://capsid.example.com/v1/mcp/coding-agent"}}}` in `mcp.json`           |
 
-To give the sandboxes a network, add `?egress=public` or `?egress-policy=NAME` to the URL.
+To give the sandboxes a network, add `?egress=public` or `?allow-host=pypi.org` to the URL.
 
 When the client first connects, it sends you to sign in, and a page asks whether you allow it.
 It then acts as you, with your roles in that project, until the session ends or you revoke it with `capsid session revoke`.

@@ -699,10 +699,24 @@ export type DisruptionBudget = {
   max_unavailable: number;
 };
 
+export type Egress = ("none" | "public") | {
+  restricted: PolicyReference;
+} | {
+  brokered: PolicyReference;
+} | {
+  allow: EgressAllowed;
+};
+
 export type EgressAllowance = {
   bytes: number;
   concurrent: number;
   requests: number;
+};
+
+export type EgressAllowed = {
+  brokers?: Record<string, string>;
+  hosts?: string[];
+  public?: boolean;
 };
 
 export type EgressId = string;
@@ -975,7 +989,7 @@ export type FunctionSpec = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];
@@ -1164,7 +1178,7 @@ export type Holder = {
 export type HolderState = "running" | "stopped" | "unknown";
 
 export type HostSettings = {
-  egress?: EgressPolicy;
+  egress?: Egress;
   max_replicas?: number;
   memory_mib?: number;
   replicas?: number;
@@ -1713,6 +1727,7 @@ export type Principal = {
 } | {
   instance: InstanceId;
   kind: "guest";
+  name: string;
   workload?: WorkloadId | null;
 } | {
   id: ScriptId;
@@ -2298,7 +2313,7 @@ export type RunSpec = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];
@@ -2646,7 +2661,7 @@ export type Template = {
   containers?: boolean;
   datasets?: DatasetMount[];
   durables?: string[];
-  egress?: EgressPolicy;
+  egress?: Egress;
   entrypoint?: string | null;
   environment?: Record<string, string>;
   events?: EventKind[];

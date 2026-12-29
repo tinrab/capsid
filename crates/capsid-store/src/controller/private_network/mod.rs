@@ -667,7 +667,7 @@ impl ControllerStore {
                 wakeable.push(Wakeable {
                     wakes: Wakes::Workload(workload.id),
                     sleeping: self.sleeping_ordinals(&workload)?,
-                    egress: launch.egress,
+                    egress: launch.egress.policy()?,
                     attachment,
                 });
             }
@@ -814,9 +814,7 @@ impl ControllerStore {
         records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
     }
 
-    // Puts the ID of the project's network that a launch names in place of the
-    // name, so that what is stored holds the ID.
-    pub fn resolve_private_network(&self, launch: &mut Launch) -> Result<()> {
+    pub(crate) fn resolve_private_network(&self, launch: &mut Launch) -> Result<()> {
         if let Some(attachment) = &mut launch.private_network
             && let NetworkTarget::Name(name) = &attachment.network
         {

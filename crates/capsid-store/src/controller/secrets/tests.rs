@@ -419,9 +419,12 @@ const RECORDS: [(&str, &[&str], &str); 7] = [
     (
         "egress policies",
         &[
-            "INSERT INTO egress_catalog (id, project, name, revision) VALUES ('e', ?1, 'broker', 2)",
-            "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 1, '{}')",
-            "INSERT INTO egress_revisions (id, revision, record) VALUES ('e', 2, ?2)",
+            "INSERT INTO egress_catalog (id, project, name, revision)
+            VALUES ('0194e0f2-0000-7000-8000-000000000001', ?1, 'broker', 2)",
+            "INSERT INTO egress_revisions (id, revision, record)
+            SELECT id, 1, '{}' FROM egress_catalog",
+            "INSERT INTO egress_revisions (id, revision, record)
+            SELECT id, revision, ?2 FROM egress_catalog",
         ],
         "UPDATE egress_catalog SET name = NULL",
     ),

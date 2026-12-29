@@ -338,8 +338,11 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
 fn test_no_grant_reaches_a_sandbox_that_a_guest_started() -> Result {
     let mut store = store()?;
     let parent = parent(&mut store)?;
-    let definition =
-        ChildDefinition::create(Parent::Instance(&parent), children::child("worker")?)?;
+    let definition = ChildDefinition::create(
+        &store,
+        Parent::Instance(&parent),
+        children::child("worker")?,
+    )?;
     let child = store.spawn_child(Parent::Instance(&parent), RequestId::new(), definition, NOW)?;
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     let refused = store

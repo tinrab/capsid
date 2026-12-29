@@ -5,7 +5,9 @@ use capsid_egress::{
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::{StateRoot, secret::Keyring};
-use capsid_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
+use capsid_model::{
+    EgressPolicy, InstanceSpec, RequestId, Valid, egress::CredentialHeader, time::UnixMillis,
+};
 use capsid_store::testing::{
     egress::{Fixture, fixture},
     keyring, new_instance, node, spec,
@@ -38,8 +40,8 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
             methods: vec!["POST".into()],
             paths: vec!["/v1/messages".into()],
             secret: secret.reference,
-            credential_header: "x-api-key".into(),
-            credential_prefix: String::new(),
+            credential_header: CredentialHeader::ApiKey,
+            credential_prefix: None,
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             limits: Limits {

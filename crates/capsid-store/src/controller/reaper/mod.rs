@@ -362,8 +362,8 @@ impl ControllerStore {
     }
 }
 
-// The removed network policies and broker routes that no launch and no policy
-// resolves any more.
+// The network policies and broker routes without a name that no launch and no
+// named policy resolves any more.
 fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<String>> {
     let removed: Vec<(EgressId, ProjectId)> =
         records::rows(connection, LIST_EXPIRED_EGRESS, [horizon], |row| {

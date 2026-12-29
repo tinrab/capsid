@@ -13,6 +13,7 @@ import {
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
+  Egress,
   Entry,
   ExecOutput,
   ExitOutcome,
@@ -174,7 +175,11 @@ export interface CreateOptions {
   writableMib?: number;
   // `firecracker` by default, or `gvisor` with a GPU or if no worker has KVM.
   runtime?: RunSpec['runtime'];
-  egress?: RunSpec['egress'];
+  // `none` by default, `public`, or `{ allow: { hosts, brokers } }`, where a
+  // host is `HOST[:PORT]`, and a broker, by the name that programs in the
+  // sandbox use, `SECRET@HOST[:PORT][:HEADER]`. `public: true` in place of
+  // `hosts` allows all of them.
+  egress?: Egress;
   // The private network it joins, by name or ID.
   network?: string;
   // The services of the network that it calls, each as `SERVICE:PORT`.

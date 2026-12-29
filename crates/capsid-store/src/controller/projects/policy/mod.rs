@@ -28,7 +28,7 @@ pub(crate) struct Shape<'a> {
 
     ports: &'a [PublishedPort],
 
-    egress: &'a EgressPolicy,
+    egress: EgressPolicy,
 
     priority: Priority,
 
@@ -46,7 +46,7 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
             runtime: spec.runtime,
             resources: &spec.resources,
             ports: &spec.published_ports,
-            egress: &spec.egress,
+            egress: spec.egress,
             priority: spec.priority,
             tolerate: Some(&spec.placement.tolerate),
             standby: spec.standby,
@@ -55,27 +55,31 @@ impl<'a> From<&'a InstanceSpec> for Shape<'a> {
     }
 }
 
-impl<'a> From<&'a Launch> for Shape<'a> {
-    fn from(launch: &'a Launch) -> Self {
-        Self {
+impl<'a> TryFrom<&'a Launch> for Shape<'a> {
+    type Error = StoreError;
+
+    fn try_from(launch: &'a Launch) -> Result<Self> {
+        Ok(Self {
             runtime: launch.runtime,
             resources: &launch.resources,
             ports: &launch.published_ports,
-            egress: &launch.egress,
+            egress: launch.egress.policy()?,
             priority: launch.priority,
             tolerate: Some(&launch.placement.tolerate),
             standby: Standby::None,
             image_mib: 0,
-        }
+        })
     }
 }
 
-impl<'a> From<&'a Template> for Shape<'a> {
-    fn from(template: &'a Template) -> Self {
-        Self {
+impl<'a> TryFrom<&'a Template> for Shape<'a> {
+    type Error = StoreError;
+
+    fn try_from(template: &'a Template) -> Result<Self> {
+        Ok(Self {
             standby: template.standby(),
-            ..Self::from(&template.launch)
-        }
+            ..Self::try_from(&template.launch)?
+        })
     }
 }
 
@@ -121,7 +125,7 @@ pub(crate) fn check<'a>(
     let shape = shape.into();
     allows(&terms, &shape)?;
     if terms.policy().egress != EgressMode::Public
-        && egress::reaches_any_host(connection, *shape.egress)?
+        && egress::reaches_any_host(connection, shape.egress)?
     {
         return Err(refuse(
             &terms,
@@ -246,7 +250,7 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
         ));
     }
 
-    if !policy.egress.allows(shape.egress) {
+    if !policy.egress.allows(&shape.egress) {
         let (kind, mode) = match shape.egress {
             EgressPolicy::Public | EgressPolicy::Brokered(_) => ("public", "public"),
             _ => ("policy", "policies"),

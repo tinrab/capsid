@@ -1,25 +1,30 @@
 mod permission;
+mod route;
 mod via;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, range, string_newtype, units::HOUR_MS};
-use capsid_host::net::hop;
-use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
+use capsid_core::{
+    Failure, range,
+    units::{HOUR_MS, MINUTE_MS},
+};
+use capsid_model::{
+    NAME, PolicyReference, RequestId, Validate,
+    egress::{
+        AllowedHost, MAX_BROKERS,
+        host::{self, Hostname},
+    },
+};
 use hyper::{Uri, header::HeaderValue};
-pub use permission::{DestinationPattern, HostPattern, Operation, Permission, Permissions};
+pub use permission::{DestinationPattern, Operation, Permission, Permissions};
+pub use route::BrokerRoute;
 use serde::{Deserialize, Serialize};
 pub use via::{Login, Via};
 
 use crate::error::{Error, Result};
-
-const MAX_HOSTNAME_BYTES: usize = 253;
-
-const MAX_LABEL_BYTES: usize = 63;
 
 const MAX_CONCURRENT: u16 = 64;
 
@@ -29,62 +34,9 @@ const MAX_BYTES: u64 = 1 << 40;
 
 const MAX_LIFETIME_MS: u64 = HOUR_MS;
 
-const MAX_BROKERS: usize = 8;
+const DEFAULT_IDLE_MS: u64 = 5 * MINUTE_MS;
 
 const MAX_PERMISSIONS: usize = 128;
-
-const MAX_PASS_THROUGH_HEADERS: usize = 16;
-
-const MAX_HEADER_NAME_BYTES: usize = 64;
-
-const MAX_CREDENTIAL_PREFIX_BYTES: usize = 64;
-
-const MAX_METHODS: usize = 8;
-
-const MAX_PATHS: usize = 64;
-
-const MAX_PATH_BYTES: usize = 2048;
-
-string_newtype! {
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct Hostname(String);
-    error = Error;
-}
-
-impl Hostname {
-    pub fn create(value: impl Into<String>) -> Result<Self> {
-        let mut value = value.into();
-        if value.len() > MAX_HOSTNAME_BYTES || !value.is_ascii() || !value.contains('.') {
-            return Err(Error::invalid("expected an exact ASCII DNS hostname"));
-        }
-
-        for label in value.split('.') {
-            if label.is_empty()
-                || label.len() > MAX_LABEL_BYTES
-                || !label.as_bytes()[0].is_ascii_alphanumeric()
-                || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-                || !label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            {
-                return Err(Error::invalid("invalid DNS hostname label"));
-            }
-        }
-
-        // Numeric final labels admit noncanonical IPv4 spellings in URL parsers.
-        if value
-            .rsplit('.')
-            .next()
-            .is_none_or(|label| !label.as_bytes()[0].is_ascii_alphabetic())
-            || value.parse::<IpAddr>().is_ok()
-        {
-            return Err(Error::invalid("IP destinations are not hostname policies"));
-        }
-
-        value.make_ascii_lowercase();
-        Ok(Self(value))
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,15 +49,7 @@ pub struct Destination {
 impl Destination {
     pub fn authority(value: &str, default: Option<NonZeroU16>) -> Result<Self> {
         let (host, port) = match value.split_once(':') {
-            Some((host, port)) => {
-                let parsed = port.parse::<NonZeroU16>().map_err(|error| {
-                    Error::invalid("invalid destination port").with_source(error)
-                })?;
-                if parsed.to_string() != port {
-                    return Err(Error::invalid("destination port must be canonical decimal"));
-                }
-                (host, parsed)
-            }
+            Some((host, port)) => (host, host::port(port)?),
             None => (
                 value,
                 default.ok_or_else(|| Error::invalid("explicit port required"))?,
@@ -194,7 +138,9 @@ impl Validate for Definition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
-    pub name: String,
+    // `None` for what the leader made for launches that name their hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 
     pub reference: PolicyReference,
 
@@ -202,7 +148,7 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub concurrent: u16,
 
@@ -215,13 +161,25 @@ pub struct Limits {
     pub idle_ms: u64,
 }
 
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            concurrent: MAX_CONCURRENT,
+            requests: MAX_REQUESTS,
+            bytes: MAX_BYTES,
+            lifetime_ms: MAX_LIFETIME_MS,
+            idle_ms: DEFAULT_IDLE_MS,
+        }
+    }
+}
+
 impl Limits {
     pub fn validate(&self) -> Result<()> {
         range::check("concurrent", self.concurrent, 1..=MAX_CONCURRENT)?;
         range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
         range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
         range::check("lifetime_ms", self.lifetime_ms, 1..=MAX_LIFETIME_MS)?;
-        range::check("idle_ms", self.idle_ms, 1..=self.lifetime_ms)?;
+        range::check("idle_ms", self.idle_ms, 1..=MAX_LIFETIME_MS)?;
         Ok(())
     }
 }
@@ -237,10 +195,36 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub brokers: BTreeMap<String, PolicyReference>,
 
+    #[serde(default)]
     pub limits: Limits,
 }
 
 impl Policy {
+    // Only these hosts, over HTTPS and plain HTTP, and these broker routes.
+    pub fn of<'a>(
+        hosts: impl IntoIterator<Item = &'a AllowedHost>,
+        brokers: BTreeMap<String, PolicyReference>,
+    ) -> Self {
+        let permissions = hosts
+            .into_iter()
+            .flat_map(|allowed| {
+                Operation::ALL.iter().map(|operation| Permission {
+                    destination: DestinationPattern {
+                        host: allowed.host.clone(),
+                        port: allowed.port,
+                    },
+                    operation: *operation,
+                })
+            })
+            .collect();
+        Self {
+            permissions: Permissions::Only(permissions),
+            via: None,
+            brokers,
+            limits: Limits::default(),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         if self.brokers.len() > MAX_BROKERS {
@@ -281,138 +265,6 @@ impl Policy {
 
     pub fn login(&self) -> Option<&Login> {
         self.via.as_ref()?.login.as_ref()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BrokerRoute {
-    pub upstream: Destination,
-
-    pub methods: Vec<String>,
-
-    pub paths: Vec<String>,
-
-    pub secret: SecretReference,
-
-    pub credential_header: String,
-
-    pub credential_prefix: String,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub request_headers: Vec<String>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub response_headers: Vec<String>,
-
-    pub limits: Limits,
-}
-
-const RESERVED_HEADERS: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "x-api-key",
-    "cookie",
-    "set-cookie",
-    "www-authenticate",
-    "proxy-authenticate",
-    "host",
-    "forwarded",
-    "via",
-    "location",
-    "x-original-url",
-    "x-rewrite-url",
-    "trailer",
-    "content-length",
-];
-
-fn validate_headers(names: &[String], credential: &str) -> Result<()> {
-    if names.len() > MAX_PASS_THROUGH_HEADERS {
-        return Err(Error::invalid("too many broker pass-through headers"));
-    }
-
-    if has_duplicates(names) {
-        return Err(Error::invalid("duplicate broker pass-through header"));
-    }
-
-    for name in names {
-        if name.is_empty()
-            || name.len() > MAX_HEADER_NAME_BYTES
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            || name == credential
-            || RESERVED_HEADERS.contains(&name.as_str())
-            || hop::is_hop_by_hop(name)
-            || ["proxy-", "x-forwarded-", "sec-"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        {
-            return Err(Error::invalid(
-                "broker pass-through headers must be lowercase names that carry no credentials or routing",
-            ));
-        }
-    }
-    Ok(())
-}
-
-impl BrokerRoute {
-    pub fn validate(&self) -> Result<()> {
-        self.limits.validate()?;
-        if !self.secret.is_valid() {
-            return Err(Error::invalid("invalid broker secret reference"));
-        }
-
-        if !matches!(
-            self.credential_header.as_str(),
-            "authorization" | "x-api-key"
-        ) || self.credential_prefix.len() > MAX_CREDENTIAL_PREFIX_BYTES
-            || !self
-                .credential_prefix
-                .bytes()
-                .all(|b| (32..=126).contains(&b))
-        {
-            return Err(Error::invalid("invalid broker credential mapping"));
-        }
-
-        validate_headers(&self.request_headers, &self.credential_header)?;
-        validate_headers(&self.response_headers, &self.credential_header)?;
-        if self.methods.is_empty()
-            || self.methods.len() > MAX_METHODS
-            || self.paths.is_empty()
-            || self.paths.len() > MAX_PATHS
-        {
-            return Err(Error::invalid("invalid broker method/path count"));
-        }
-
-        for method in &self.methods {
-            if !matches!(
-                method.as_str(),
-                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
-            ) {
-                return Err(Error::invalid("unsupported broker method"));
-            }
-        }
-
-        for path in &self.paths {
-            if !path.starts_with('/')
-                || path.starts_with("//")
-                || path.len() > MAX_PATH_BYTES
-                || !path
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b))
-                || path.split('/').any(|part| matches!(part, "." | ".."))
-            {
-                return Err(Error::invalid(
-                    "broker paths must be exact unambiguous origin paths",
-                ));
-            }
-        }
-
-        if has_duplicates(&self.methods) || has_duplicates(&self.paths) {
-            return Err(Error::invalid("duplicate broker method or path"));
-        }
-        Ok(())
     }
 }
 

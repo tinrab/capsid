@@ -9,7 +9,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
+    Egress, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
     api::{RunRequest, route},
     bundle::Mount,
     gpu,
@@ -24,7 +24,7 @@ use crate::{
         exec::{self, Code},
     },
     cli::{RequestArgs, parse},
-    egress,
+    egress::EgressArgs,
     instance::create,
     output::Output,
     runtime,
@@ -51,6 +51,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(120);
 const USUAL_SLEEP_DELAY: Duration = Duration::from_mins(10);
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where it may connect: `none`, which is the default and puts Blender into its offline mode, or `public`"
+)))]
 pub(crate) struct StartArgs {
     #[arg(help = "A name for the sandbox")]
     name: Name,
@@ -86,18 +89,8 @@ pub(crate) struct StartArgs {
     )]
     runtime: Option<Runtime>,
 
-    #[arg(
-        long,
-        help = "What the sandbox may reach; `none` by default, and Blender then runs in offline mode"
-    )]
-    pub(crate) egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "The egress policy of the sandbox, by name or ID:REVISION"
-    )]
-    pub(crate) egress_policy: Option<String>,
+    #[command(flatten)]
+    pub(crate) egress: EgressArgs,
 
     #[arg(
         long,
@@ -187,10 +180,7 @@ pub(crate) async fn prepare(
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
     let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
-    let egress = match &args.egress_policy {
-        Some(policy) => egress::selection(client, policy).await?,
-        None => args.egress.unwrap_or(EgressPolicy::None),
-    };
+    let egress = args.egress.choice(client).await?.unwrap_or_default();
     let program = args.program.unwrap_or_else(|| {
         let usual = if args.image == IMAGE {
             PROGRAM
@@ -203,7 +193,7 @@ pub(crate) async fn prepare(
     let mut launch = Launch::new(args.image);
     launch.entrypoint = Some("/bin/sh".to_owned());
     launch.argv = vec![START.to_owned(), program];
-    if egress == EgressPolicy::None {
+    if egress == Egress::None {
         launch.argv.push(OFFLINE.to_owned());
     }
 

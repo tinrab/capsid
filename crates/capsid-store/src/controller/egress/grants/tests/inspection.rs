@@ -5,7 +5,7 @@ use capsid_egress::{
     grants::Issue,
 };
 use capsid_host::StateRoot;
-use capsid_model::{EgressPolicy, InstanceSpec, Valid, time::UnixMillis};
+use capsid_model::{EgressPolicy, InstanceSpec, Valid, egress::CredentialHeader, time::UnixMillis};
 
 use crate::{
     controller::egress::grants::tests::{Definition, Limits, RequestId, Scope},
@@ -42,8 +42,8 @@ fn test_grant_inspection_does_not_expose_secrets() -> Result {
             methods: vec!["POST".into()],
             paths: vec!["/v1/messages".into()],
             secret: secret.reference,
-            credential_header: "authorization".into(),
-            credential_prefix: "Bearer ".into(),
+            credential_header: CredentialHeader::Authorization,
+            credential_prefix: None,
             request_headers: Vec::new(),
             response_headers: Vec::new(),
             limits: Limits {

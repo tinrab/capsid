@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Conflict, Internal, InvalidInput, NotFound } from './errors.ts';
 import type { Forward } from './forward.ts';
-import type { RunSpec, Runtime } from './generated/api.ts';
+import type { Egress, RunSpec, Runtime } from './generated/api.ts';
 import { segment } from './route.ts';
 import { usualRuntime } from './runtime.ts';
 import { attachment, type ForkOptions, launch, Sandbox, until } from './sandbox.ts';
@@ -52,8 +52,8 @@ export interface BrowserOptions {
   profile?: string;
   // What `fill` types, by the names it takes.
   secrets?: Record<string, BrowserSecret>;
-  // `public` by default.
-  egress?: RunSpec['egress'];
+  // As in `CreateOptions`, but `public` by default.
+  egress?: Egress;
   // The private network it joins, by name or ID.
   network?: string;
   // The services of the network that it opens, each as `SERVICE:PORT`.

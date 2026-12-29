@@ -86,7 +86,7 @@ pub use capsid_protocol::{
     Selector, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     name::{DURABLE_KEY, IMAGE_ALIAS, NAME, SECRET_NAME, SELECTOR},
 };
-pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
+pub use egress::{Egress, EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,

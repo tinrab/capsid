@@ -680,7 +680,6 @@ def main():
                 *("--edge", f"127.0.0.1:{edge}", "--api-listen", api),
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
-            default_egress=None,
             kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)

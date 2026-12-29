@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, Name, ObservedState, ProjectId,
-    RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, bundle, event,
+    ChildBudget, DesiredState, Egress, EgressPolicy, Instance, InstanceId, Name, ObservedState,
+    ProjectId, RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, bundle, event,
     ledger::{self, Access},
     placement::Rules,
     script::{self, ScriptState},
@@ -15,6 +15,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
+        egress::allowed,
         workloads::{self, Owner, deploy, find_revision, get_owner},
     },
     receipts::{self, RequestKind},
@@ -168,8 +169,15 @@ pub struct ChildDefinition {
 }
 
 impl ChildDefinition {
-    pub fn create(parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
+    pub fn create(store: &ControllerStore, parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
+        // A child may only take its parent's own policy, so there is nothing
+        // to make here.
+        if let Egress::Allow(allowed) = &spec.template.launch.egress {
+            let policy = allowed::policy(&store.connection, parent.project(), allowed)?;
+            spec.template.launch.egress = policy.into();
+        }
+
         check_definition(parent, &spec)?;
         // A sandbox's children follow it: onto its runtime, no higher than
         // its priority, and onto workers that carry its labels. A script's
@@ -312,7 +320,10 @@ fn check_definition(parent: Parent<'_>, spec: &Spec) -> Result<()> {
         ));
     }
 
-    if !parent.egress().permits_child(&spec.template.launch.egress) {
+    if !parent
+        .egress()
+        .permits_child(&spec.template.launch.egress.policy()?)
+    {
         return Err(StoreError::denied(
             "a child cannot reach further than its parent",
         ));

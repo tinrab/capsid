@@ -2,13 +2,14 @@ use std::{env, num::NonZeroU8, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::{EgressPolicy, Launch, Resources, Runtime, gpu};
+use capsid_model::{Launch, Resources, Runtime, gpu};
 use clap::Args;
 
 use crate::{
     batch::{Batch, BatchArgs},
     blender::{IMAGE, OFFLINE, WORKING_DIRECTORY},
     dataset,
+    egress::EgressArgs,
     image::steps::pulled,
     output::Output,
     runtime,
@@ -24,6 +25,9 @@ const OUTPUTS: &str = "blender-out";
 const KEPT_UPLOADS: usize = 50;
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the runs may connect: `none`, which is the default and puts Blender into its offline mode, or `public`"
+)))]
 pub(crate) struct RunArgs {
     #[arg(
         long,
@@ -60,12 +64,8 @@ pub(crate) struct RunArgs {
     )]
     runtime: Option<Runtime>,
 
-    #[arg(
-        long,
-        default_value = "none",
-        help = "What the runs may reach; without a network, Blender runs in offline mode"
-    )]
-    egress: EgressPolicy,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -125,7 +125,7 @@ pub(crate) async fn run(client: &Client, args: RunArgs, output: Output) -> Resul
 // A script that fails would otherwise leave Blender's exit status at 0.
 fn arguments(args: &RunArgs) -> Vec<String> {
     let mut argv = vec!["-b".to_owned()];
-    if args.egress == EgressPolicy::None {
+    if !args.egress.has_network() {
         argv.push(OFFLINE.to_owned());
     }
 
@@ -140,7 +140,12 @@ async fn launch(client: &Client, args: &RunArgs, output: Output) -> Result<Launc
     let mut launch = Launch::new(args.image.clone());
     launch.working_directory = Some(WORKING_DIRECTORY.to_owned());
     launch.runtime = runtime;
-    launch.egress = args.egress;
+    launch.egress = args
+        .egress
+        .clone()
+        .choice(client)
+        .await?
+        .unwrap_or_default();
     launch.resources = Resources {
         vcpus: args.cpus.get(),
         memory_mib: args.memory_mib,

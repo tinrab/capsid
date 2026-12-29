@@ -1,5 +1,5 @@
 import { Internal, NotFound } from '../errors.ts';
-import type { ChildInspection, ChildLogs, CommandStatus } from '../generated/api.ts';
+import type { ChildInspection, ChildLogs, CommandStatus, Egress } from '../generated/api.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
 import type { Request, Transport } from '../transport.ts';
@@ -19,7 +19,8 @@ export interface ChildDefinition {
   replicas?: number;
   env?: Record<string, string>;
   resources?: Record<string, number>;
-  egress?: string;
+  // What of this sandbox's own egress it has, `none` by default.
+  egress?: Egress;
   // This sandbox's ledgers by binding name, with `read` or `append`.
   ledgers?: Record<string, 'read' | 'append'>;
   restart?: string;

@@ -13,7 +13,7 @@ fn test_run_specs_reject_unknown_fields_and_need_an_image() -> Result {
         spec.launch.resources.memory_mib,
         Resources::default().memory_mib
     );
-    assert_eq!(spec.launch.egress, EgressPolicy::None);
+    assert_eq!(spec.launch.egress, Egress::None);
     assert!(spec.validate().is_ok());
     assert_eq!(
         serde_json::from_value::<RunSpec>(serde_json::to_value(&spec)?)?,

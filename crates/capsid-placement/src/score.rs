@@ -96,10 +96,10 @@ pub struct Demand {
 // A spec and a launch name what they ask for alike, but only a spec's image is
 // resolved.
 macro_rules! demand {
-    ($from:expr, $image:expr, $image_mib:expr) => {
+    ($from:expr, $egress:expr, $image:expr, $image_mib:expr) => {
         Demand {
             resources: $from.resources.clone(),
-            egress: $from.egress,
+            egress: $egress,
             private_network: $from.private_network.is_some(),
             runtime: $from.runtime,
             workspaces: !$from.workspaces.is_empty(),
@@ -120,13 +120,15 @@ macro_rules! demand {
 
 impl From<&InstanceSpec> for Demand {
     fn from(spec: &InstanceSpec) -> Self {
-        demand!(spec, Some(spec.image.clone()), spec.image_mib)
+        demand!(spec, spec.egress, Some(spec.image.clone()), spec.image_mib)
     }
 }
 
-impl From<&Launch> for Demand {
-    fn from(launch: &Launch) -> Self {
-        demand!(launch, None, 0)
+impl TryFrom<&Launch> for Demand {
+    type Error = capsid_model::Error;
+
+    fn try_from(launch: &Launch) -> capsid_model::Result<Self> {
+        Ok(demand!(launch, launch.egress.policy()?, None, 0))
     }
 }
 

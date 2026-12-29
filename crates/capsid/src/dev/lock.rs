@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::{files, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Resources,
+    Egress, Instance, Launch, Resources,
     dev::{LOCK, Lock, LockedImage, LockedNix, LockedPackage, Nix},
 };
 use capsid_nix::StorePath;
@@ -133,7 +133,7 @@ async fn evaluate(
         nix.nixpkgs
     ));
     let mut launch = Launch::new(NIX_IMAGE.to_owned());
-    launch.egress = EgressPolicy::Public;
+    launch.egress = Egress::Public;
     launch.lifetime_ms = Some(millis(LOCK_TIMEOUT));
     launch.runtime = runtime::choose(client, None, false).await?;
     launch.resources = Resources {

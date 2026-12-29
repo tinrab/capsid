@@ -4,7 +4,7 @@ use capsid_client::Client;
 use capsid_core::{millis, units::MIB_PER_GIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
+    Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
     api::route,
     bundle::Mount,
     image::{BUILD_IMAGE, BuildImageRequest, Preparation},
@@ -13,7 +13,7 @@ use clap::Args;
 
 use crate::{
     cli::parse,
-    egress,
+    egress::EgressArgs,
     image::{self, PREPARATION_TIMEOUT},
     instance::{create, exec, files::Files},
     output::Output,
@@ -69,18 +69,8 @@ pub(crate) struct BuildArgs {
     #[arg(long, help = "Also push the built image to this registry reference")]
     push: Option<RegistryReference>,
 
-    #[arg(
-        long,
-        help = "Where the build may connect, for base images and packages; `none` by default"
-    )]
-    egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "The egress policy of the build, by name or ID:REVISION"
-    )]
-    egress_policy: Option<String>,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -103,8 +93,7 @@ impl BuildArgs {
     pub(crate) fn new(
         directory: PathBuf,
         name: String,
-        egress: Option<EgressPolicy>,
-        egress_policy: Option<String>,
+        egress: EgressArgs,
         runtime: Option<Runtime>,
     ) -> Self {
         Self {
@@ -115,7 +104,6 @@ impl BuildArgs {
             build_args: Vec::new(),
             push: None,
             egress,
-            egress_policy,
             runtime,
             cpus: DEFAULT_CPUS,
             memory_mib: DEFAULT_MEMORY_MIB,
@@ -129,10 +117,8 @@ impl BuildArgs {
 // out and imported. The sandbox goes whether the build passed or not.
 pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let build_args = parse::variables("--build-arg", mem::take(&mut args.build_args))?;
-    let egress = match &args.egress_policy {
-        Some(selector) => egress::selection(client, selector).await?,
-        None => args.egress.unwrap_or_default(),
-    };
+    let egress = mem::take(&mut args.egress);
+    let egress = egress.choice(client).await?.unwrap_or_default();
     let runtime = runtime::choose(client, args.runtime, false).await?;
     let context = client.import_bundle(&args.directory).await?;
     output.progress(format_args!("build context bundle {}", context.id));

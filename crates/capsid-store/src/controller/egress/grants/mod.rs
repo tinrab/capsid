@@ -241,7 +241,7 @@ fn target_limits(
     let Target::Broker { method, path, .. } = target else {
         return Err(StoreError::conflict("invalid broker target"));
     };
-    if !route.methods.contains(method) || !route.paths.contains(path) {
+    if !route.allows(method, path) {
         return Err(StoreError::denied("broker method or path denied"));
     }
     Ok(Some(route.limits))

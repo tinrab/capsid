@@ -1,7 +1,10 @@
-# A planner and three answerers calling Anthropic's API through a broker.
-# Publish the broker and policy first with ./anthropic.sh, then:
+# A planner and three answerers calling Anthropic's API through a broker, which
+# adds the key outside the sandboxes.
 #
-#   capsid deploy agents.toml --egress-policy brokered:agents
+#   capsid build . -t ledger-examples --egress public
+#   capsid secret put anthropic-key < api-key.txt
+#   capsid ledger create tasks; capsid ledger create answers
+#   capsid deploy agents.toml
 name = "planner"
 kind = "job"
 image = "ledger-examples"
@@ -18,6 +21,10 @@ argv = [
 environment = { MODEL = "claude-haiku-5-5" }
 ledgers = [{ name = "tasks", access = "append" }, { name = "answers", access = "append" }]
 children = { max = 1, vcpus = 3, memory_mib = 768, images = ["ledger-examples"] }
+
+[egress.allow]
+public = true
+brokers = { model = "anthropic-key@api.anthropic.com:x-api-key" }
 
 [resources]
 vcpus = 1

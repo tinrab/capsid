@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::{EgressPolicy, Launch, gpu};
+use capsid_model::{Egress, Launch, gpu};
 
 use crate::{
     batch::{Batch, BatchArgs},
@@ -11,11 +11,15 @@ use crate::{
         instance::{self, InstanceArgs},
         tags,
     },
+    egress::EgressArgs,
     instance::local,
     output::Output,
 };
 
 #[derive(clap::Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the runs may connect: `public`, which is the default, or `none`; the profile still bounds it"
+)))]
 pub(crate) struct RunArgs {
     #[command(flatten)]
     selected: InstanceArgs,
@@ -43,12 +47,8 @@ pub(crate) struct RunArgs {
     )]
     guest_assets: Option<PathBuf>,
 
-    #[arg(
-        long,
-        default_value = "public",
-        help = "What the runs may reach; the profile still bounds it"
-    )]
-    egress: EgressPolicy,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(trailing_var_arg = true, required_unless_present = "attach")]
     command: Vec<String>,
@@ -95,7 +95,12 @@ async fn launch(client: &Client, found: &Found, args: &RunArgs, output: Output) 
     let runtime = found.runtime(client, args.gpu.is_some()).await?;
     let image = build::build(client, found, &lock, runtime, output).await?;
     let mut launch = found.launch(image, &lock, runtime, args.gpu.clone());
-    launch.egress = args.egress;
+    launch.egress = args
+        .egress
+        .clone()
+        .choice(client)
+        .await?
+        .unwrap_or(Egress::Public);
     launch.tags = tags(found, None)?;
     Ok(launch)
 }

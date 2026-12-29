@@ -11,8 +11,8 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId,
-    Runtime, SecretBindings, Selector, Validate,
+    AttemptId, ChildBudget, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
+    SecretBindings, Selector, Validate,
     api::route,
     durable::parse_target,
     event,
@@ -35,7 +35,8 @@ use tokio::time::sleep;
 use crate::{
     cli::{RequestArgs, TargetArgs, WaitArgs},
     definition::read_toml,
-    egress, http, image,
+    egress::EgressArgs,
+    http, image,
     instance::logs::Log,
     output::{self, Output, Table, or_dash},
     wait,
@@ -144,6 +145,9 @@ pub(crate) enum Command {
 }
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where scripts' `fetch` may go: `none` or `public`"
+)))]
 pub(crate) struct HostArgs {
     #[arg(long, help = "The replicas it keeps; 1 by default")]
     replicas: Option<u16>,
@@ -160,15 +164,8 @@ pub(crate) struct HostArgs {
     #[arg(long, help = "The memory of each replica, which its isolates share")]
     memory_mib: Option<u32>,
 
-    #[arg(long, help = "Where scripts' `fetch` may go: none or public")]
-    egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "An egress policy of the project that scripts' `fetch` follows"
-    )]
-    egress_policy: Option<String>,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -185,8 +182,7 @@ impl HostArgs {
             || self.max_replicas.is_some()
             || self.cpus.is_some()
             || self.memory_mib.is_some()
-            || self.egress.is_some()
-            || self.egress_policy.is_some()
+            || self.egress.is_given()
             || self.runtime.is_some()
     }
 
@@ -212,12 +208,8 @@ impl HostArgs {
             settings.memory_mib = memory_mib;
         }
 
-        if let Some(egress) = self.egress {
+        if let Some(egress) = self.egress.choice(client).await? {
             settings.egress = egress;
-        }
-
-        if let Some(selector) = self.egress_policy {
-            settings.egress = egress::selection(client, &selector).await?;
         }
 
         if let Some(runtime) = self.runtime {
@@ -708,7 +700,8 @@ fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
     )?;
     writeln!(out, "cpus: {}", settings.vcpus)?;
     writeln!(out, "memory_mib: {}", settings.memory_mib)?;
-    writeln!(out, "egress: {}", settings.egress)?;
+    let egress = settings.egress.policy().map_err(io::Error::other)?;
+    writeln!(out, "egress: {egress}")?;
     writeln!(out, "runtime: {}", settings.runtime)?;
     match status.workload {
         Some(workload) => writeln!(

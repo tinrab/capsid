@@ -406,7 +406,7 @@ def spawn(
     replicas: int = 1,
     env: Mapping[str, str] | None = None,
     resources: Mapping[str, Any] | None = None,
-    egress: str = "none",
+    egress: str | Mapping[str, Any] = "none",
     ledgers: Mapping[str, str] | None = None,
     restart: str | None = None,
     children: Mapping[str, Any] | None = None,
@@ -419,6 +419,9 @@ def spawn(
     """Start a child workload within this sandbox's children budget.
 
     The child starts from `image`, one of the images the budget names.
+
+    `egress` is `"none"`, `"public"` if this sandbox has that, or `{"allow":
+    {"hosts": [...], "brokers": {...}}}` with exactly this sandbox's.
 
     `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
     child never gets more than its parent. Retrying with the same `request_id`

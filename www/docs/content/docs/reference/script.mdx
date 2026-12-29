@@ -155,20 +155,20 @@ Every replica of this **script host** runs all of the project's scripts, from an
 
 `capsid script host` shows its settings and replicas, and [its options](/docs/reference/cli/scripts-and-routes#capsid-script-host) change them:
 
-| Option            | Default       | Range                   | Meaning                                                           |
-| ----------------- | ------------- | ----------------------- | ----------------------------------------------------------------- |
-| `--replicas`      | 1             | 1 to 256                | The replicas that always run                                      |
-| `--max-replicas`  | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                      |
-| `--cpus`          | 1             | 1 to 64                 | The vCPUs of each replica                                         |
-| `--memory-mib`    | 512           | 256 to 65,536           | The memory of each replica, which its isolates share              |
-| `--egress`        | `none`        | `none`, `public`        | Where `fetch` can connect to                                      |
-| `--egress-policy` | none          | a policy of the project | The [egress policy](/docs/reference/egress) that `fetch` is under |
-| `--runtime`       | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                       |
+| Option                     | Default       | Range                   | Meaning                                                                            |
+| -------------------------- | ------------- | ----------------------- | ---------------------------------------------------------------------------------- |
+| `--replicas`               | 1             | 1 to 256                | The replicas that always run                                                       |
+| `--max-replicas`           | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                                       |
+| `--cpus`                   | 1             | 1 to 64                 | The vCPUs of each replica                                                          |
+| `--memory-mib`             | 512           | 256 to 65,536           | The memory of each replica, which its isolates share                               |
+| `--egress`                 | `none`        | `none`, `public`        | Where `fetch` can connect to                                                       |
+| `--egress-policy`          | none          | a policy of the project | The [egress policy](/docs/reference/egress#policy) that `fetch` is under           |
+| `--allow-host`, `--broker` | none          |                         | The [hosts and APIs](/docs/reference/egress#hosts-and-keys) that `fetch` can reach |
+| `--runtime`                | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                                        |
 
 **Rules**
 
-- `--egress` and `--egress-policy` exclude each other.
-  Either one applies to every script of the project.
+- What `fetch` can reach is the same for every script of the project.
 - With `--max-replicas`, Capsid adds replicas above 64 concurrent edge requests on each, or above 70% CPU.
 - A replica that is being replaced gets 60 seconds to finish its streamed answers.
 - The host is a workload named `script-host`.

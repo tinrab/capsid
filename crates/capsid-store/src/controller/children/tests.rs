@@ -25,7 +25,7 @@ fn spawn(
     request: RequestId,
     spec: Spec,
 ) -> capsid_database::Result<Child> {
-    let child = ChildDefinition::create(Parent::Instance(parent), spec)?;
+    let child = ChildDefinition::create(store, Parent::Instance(parent), spec)?;
     store.spawn_child(Parent::Instance(parent), request, child, UnixMillis::now())
 }
 
@@ -76,7 +76,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     image.template.launch.image = "other:1".into();
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), image)));
     let mut wider = child("wider")?;
-    wider.template.launch.egress = EgressPolicy::Public;
+    wider.template.launch.egress = Egress::Public;
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
     writer.template.launch.ledgers = vec![Binding {
@@ -236,7 +236,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
         spec: &spec,
     };
 
-    let definition = ChildDefinition::create(on(&first), child("a")?)?;
+    let definition = ChildDefinition::create(&store, on(&first), child("a")?)?;
     let made = store.spawn_child(on(&first), RequestId::new(), definition, UnixMillis::now())?;
     assert_eq!(
         made.workload.name,
@@ -246,7 +246,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
     assert_eq!(store.find_child(on(&second), "a")?.id, made.workload.id);
     assert_eq!(store.list_children(Parent::Instance(&first))?.len(), 0);
 
-    let definition = ChildDefinition::create(on(&second), child("b")?)?;
+    let definition = ChildDefinition::create(&store, on(&second), child("b")?)?;
     assert!(matches!(
         store.spawn_child(on(&second), RequestId::new(), definition, UnixMillis::now()),
         Err(ref error) if error.category() == Category::QuotaExceeded
@@ -254,12 +254,12 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
     let mut writer = child("writer")?;
     writer.template.launch.buckets = vec!["files".parse()?];
     assert!(matches!(
-        ChildDefinition::create(on(&first), writer),
+        ChildDefinition::create(&store, on(&first), writer),
         Err(ref error) if error.category() == Category::PermissionDenied
     ));
     let mut caller = child("caller")?;
     caller.template.launch.functions = [valid_name("embed")].into();
-    assert!(ChildDefinition::create(on(&first), caller).is_err());
+    assert!(ChildDefinition::create(&store, on(&first), caller).is_err());
 
     // The hosts stopping leaves the script's sandboxes; removing the script
     // ends them.
