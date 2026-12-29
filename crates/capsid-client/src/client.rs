@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{Category, OCTET_STREAM, io_category, len_u64, range, sync::lock};
+use capsid_core::{
+    Category, OCTET_STREAM, io_category, len_u64, range, retry::Backoff, sync::lock,
+};
 use capsid_host::{
     net::{
         self,
@@ -52,7 +54,14 @@ use crate::{
 // How long the last connection to a session may take to let go of it.
 const DETACH_TIMEOUT: Duration = Duration::from_secs(5);
 
+// How long an attach waits for a session to be free. The command runs and
+// keeps its output meanwhile, so a caller that gave up at once and tried
+// again would run it twice.
+const SESSION_TIMEOUT: Duration = Duration::from_mins(1);
+
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
+
+const MAX_ATTACH_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -315,7 +324,7 @@ impl Client {
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
         let deadline = match kind {
-            Upgrade::Exec => CONTROL_TIMEOUT,
+            Upgrade::Exec => SESSION_TIMEOUT + CONTROL_TIMEOUT,
             Upgrade::Tcp { .. } => WAKE_TIMEOUT,
         };
         with_deadline(
@@ -323,15 +332,15 @@ impl Client {
             "attachment handshake (the command was not rerun)",
             async {
                 let started = Instant::now();
+                let mut backoff = Backoff::new(ATTACH_RETRY_DELAY, MAX_ATTACH_RETRY_DELAY);
                 loop {
                     match self.attach_once(path, kind).await {
                         // Only attachment is retried, never creation.
                         Err(error)
                             if matches!(kind, Upgrade::Exec)
-                                && error.category() == Category::Conflict
-                                && started.elapsed() < DETACH_TIMEOUT =>
+                                && started.elapsed() < attach_patience(&error) =>
                         {
-                            time::sleep(ATTACH_RETRY_DELAY).await;
+                            time::sleep(backoff.next()).await;
                         }
                         result => return result,
                     }
@@ -751,6 +760,15 @@ impl Client {
         self.send_buffered(&Call::new(Method::POST, path), bytes)
             .await?
             .json()
+    }
+}
+
+// How long an attach that failed with `error` is tried again.
+fn attach_patience(error: &Error) -> Duration {
+    match error.category() {
+        Category::Conflict => DETACH_TIMEOUT,
+        Category::Busy | Category::QuotaExceeded => SESSION_TIMEOUT,
+        _ => Duration::ZERO,
     }
 }
 

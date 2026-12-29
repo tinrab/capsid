@@ -45,7 +45,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::{
-    blobs::BlobsRequest,
+    blobs::{BlobsRequest, CheckRequest, LostRequest},
     controllers::{self, artifacts, keyring},
     dispatch::{Caller, DirectCall, ImageRequest, WorkerCall, WorkerReport, WorkerRequest},
     edge::{
@@ -223,6 +223,8 @@ async fn respond(
         Route::Upload => json(&transfers::upload(received).await?),
         Route::DatasetUpload => json(&transfers::upload_dataset(received).await?),
         Route::Blobs => worker_call::<BlobsRequest>(received).await,
+        Route::BlobChecks => worker_call::<CheckRequest>(received).await,
+        Route::LostBlobs => worker_call::<LostRequest>(received).await,
         Route::ProjectApi => json(&project_api::forward(received).await?),
         Route::GuestApi => project_api::stream(received).await,
         Route::DirectAttachment => direct(received).await,

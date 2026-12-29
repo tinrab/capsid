@@ -43,23 +43,23 @@ use crate::{output::Output, session, version::VERSION};
 pub(crate) use self::settings::Settings;
 
 const INSTRUCTIONS: &str = "\
-Capsid runs each sandbox in its own microVM. Start one with sandbox_run, running a command \
-that stays up such as [\"sleep\", \"infinity\"], then work in it with sandbox_exec and the \
-fs_* tools, which read and change one file at a time; fs_download and fs_upload return a \
-command for your own shell instead, for files that are too big or no text. A call waits up \
-to 30 seconds for what it starts. Longer work goes on by itself, and the answer has \
-\"running\": true and a handle: pass it to wait until the result is there, or to cancel. \
-A failed call returns {\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and \
-invalid_input are worth reading before a retry. To try something risky, checkpoint_create \
-first and checkpoint_restore after, or sandbox_fork to get copies to try things in parallel. \
-Remove what you started with sandbox_remove and checkpoint_remove when you are done.
+Capsid runs each sandbox in its own microVM. Start one with sandbox_run, then work in it with \
+sandbox_exec and the fs_* tools, which read and change one file at a time; fs_download and \
+fs_upload return a command for your own shell instead, for files that are too big or no text. \
+An idle sandbox sleeps, and the next call wakes it as it was. A call waits up to 30 seconds \
+for what it starts. Longer work goes on by itself, and the answer has \"running\": true and a \
+handle: pass it to wait until the result is there, or to cancel. A failed call returns \
+{\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and invalid_input are worth \
+reading before a retry. To try something risky, checkpoint_create first and \
+checkpoint_restore after, or sandbox_fork to get copies to try things in parallel. Remove \
+what you started with sandbox_remove and checkpoint_remove when you are done.
 
 For the web, browser_start starts a browser in a sandbox of its own. Work in a loop: look, \
 act, and look again. browser_run with `return page.locator('body').ariaSnapshot()` says what \
 is on the page and what each thing is called, in less than its HTML or a picture; then act \
 on it by role and name, as in `await page.getByRole('button', {name: 'Search'}).click()`. \
 Use screen_shot and screen_act for what Playwright can't reach, such as a canvas, and for \
-any other sandbox with a screen. An idle browser sleeps, and the next call wakes it. \
+any other sandbox with a screen. \
 Before a step you can't take back, checkpoint_create or sandbox_fork the browser: a copy has \
 its tabs and sign-ins too. Where a page asks for a sign-in, a code, or a CAPTCHA, ask the \
 person to do it on the screen: first tell them where it is, which browser_start returned as \

@@ -95,6 +95,10 @@ A sandbox is busy while any of these is true:
 - a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, an open screen, SSH port forwarding, a published port, a route, or a [private service](/docs/guides/connect-services);
 - a program in it holds it awake.
 
+An open connection counts while it's silent too.
+Capsid closes one that was silent for an hour, or for the `--idle-timeout` of a route or the `idle_timeout_ms` of a published port.
+So a client that keeps connections open for reuse, such as a pool of database connections, keeps the sandbox awake for as long.
+
 `sleep_after_ms` counts from the end of the last of these, or from the start or the wake of the sandbox if that came later.
 Its worker checks every 2 seconds.
 

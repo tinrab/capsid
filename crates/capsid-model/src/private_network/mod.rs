@@ -22,6 +22,7 @@ use crate::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
     ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
     error::{Error, Result},
+    project::path_names,
 };
 
 pub use self::{
@@ -106,13 +107,22 @@ impl ServicePort {
     }
 }
 
-// Who may call a backend, by name in the network's project: the replicas of a
-// workload, or one instance.
+// Who may call a backend: the replicas of a workload, or one instance.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Caller {
+pub enum Replica {
     Workload(Name),
 
     Instance(Name),
+}
+
+// A caller as rules name it: `workload/NAME` or `instance/NAME` in the
+// network's project, or either behind the path of a project below that imports
+// the service, such as `acme/shop/workload/web`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Caller {
+    pub project: Option<String>,
+
+    pub replica: Replica,
 }
 
 capsid_core::text_serde!(Caller);
@@ -121,21 +131,36 @@ impl FromStr for Caller {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value.split_once('/') {
-            Some(("workload", name)) => Ok(Self::Workload(name.parse()?)),
-            Some(("instance", name)) => Ok(Self::Instance(name.parse()?)),
-            _ => Err(Error::invalid(
-                "a private caller is workload/NAME or instance/NAME",
-            )),
+        let mut parts = value.rsplitn(3, '/');
+        let replica = match (parts.next(), parts.next()) {
+            (Some(name), Some("workload")) => Replica::Workload(name.parse()?),
+            (Some(name), Some("instance")) => Replica::Instance(name.parse()?),
+            _ => {
+                return Err(Error::invalid(
+                    "a private caller is workload/NAME or instance/NAME, with its project's path in front if that is another",
+                ));
+            }
+        };
+        let project = parts.next();
+        if let Some(path) = project {
+            path_names(path)?;
         }
+        Ok(Self {
+            project: project.map(str::to_owned),
+            replica,
+        })
     }
 }
 
 impl fmt::Display for Caller {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Workload(name) => write!(formatter, "workload/{name}"),
-            Self::Instance(name) => write!(formatter, "instance/{name}"),
+        if let Some(project) = &self.project {
+            write!(formatter, "{project}/")?;
+        }
+
+        match &self.replica {
+            Replica::Workload(name) => write!(formatter, "workload/{name}"),
+            Replica::Instance(name) => write!(formatter, "instance/{name}"),
         }
     }
 }
@@ -256,6 +281,12 @@ impl<N> Validate for Attachment<N> {
         if !self.callers.is_empty() && self.provide.is_empty() {
             return Err(Error::invalid(
                 "private callers apply only to an attachment that provides a service",
+            ));
+        }
+
+        if self.callers.iter().any(|caller| caller.project.is_some()) {
+            return Err(Error::invalid(
+                "private callers are of the network's own project; whoever imports a shared service may call it, and only its HTTP rules tell importers apart",
             ));
         }
 

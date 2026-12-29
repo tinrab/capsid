@@ -24,7 +24,7 @@ capsid browser connect shopper
 | [`ask`](/docs/reference/cli/browsers#capsid-browser)     | [Asks a person](#questions) on the screen, and waits until they click **Done**                  |
 
 A browser is an instance like any other.
-It has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes.
+It has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public internet unless you choose something else, and [sleeps](/docs/reference/sleep-and-standby) after 10 idle minutes, or as `--sleep-after` says.
 
 It runs in a VM, or [in gVisor if no worker has KVM](/docs/architecture/runtimes).
 In gVisor, it needs a worker whose daemon runs as root, since its programs run as several users.
@@ -111,13 +111,13 @@ The code has these names:
 
 The command prints one JSON object:
 
-| Field   | Meaning                                                |
-| ------- | ------------------------------------------------------ |
-| `value` | What the code returned, as JSON, or `null`             |
-| `log`   | A list with one text for each call of `console`        |
-| `error` | Why the code failed. The field is missing if it didn't |
-| `url`   | The address of the tab in front after the code ran     |
-| `title` | The title of that tab                                  |
+| Field   | Meaning                                                                                        |
+| ------- | ---------------------------------------------------------------------------------------------- |
+| `value` | What the code returned, as JSON, or `null`                                                     |
+| `log`   | A list with one text for each call of `console` and each [dialog](#dialogs) that was dismissed |
+| `error` | Why the code failed. The field is missing if it didn't                                         |
+| `url`   | The address of the tab in front after the code ran                                             |
+| `title` | The title of that tab                                                                          |
 
 It exits with 1 if the code failed.
 
@@ -131,6 +131,16 @@ It exits with 1 if the code failed.
 - A download in any tab goes to `/home/browser/Downloads` under its own name, and a second `report.csv` becomes `report (1).csv`.
   Code can also wait for it with `page.waitForEvent('download')`.
 - Code runs as the user `browser`, so it can read the profile and can't read the files of the secrets.
+
+## Dialogs
+
+A page that calls `alert`, `confirm`, or `prompt` does nothing more until someone answers.
+
+- While no code runs, the dialog stays open for the person at the screen.
+- While code runs, the dialog is dismissed, as Playwright does, and `log` has its text.
+  `confirm` then returns `false` and `prompt` returns `null`.
+- Code that listens for dialogs answers them itself, for example with `page.once('dialog', (dialog) => dialog.accept())` before the click that opens one.
+- A dialog that is still open when the next `run` or `fill` starts is dismissed first.
 
 ## Questions
 

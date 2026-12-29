@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, Instance, InstanceId, Name, Operation, OperationId, RequestId,
+    AttemptId, Instance, InstanceId, Name, Operation, OperationId, RequestId, Validate as _,
     api::{RunRequest, route},
     fork::{Fork, ForkRequest},
     run::RunResponse,
@@ -23,8 +23,10 @@ use crate::{
         self, Change,
         command::{self, Command},
         create::{self, RunArgs},
+        shell,
     },
     mcp::{Call, QUIET, Tools, handle::Handle, input, request_id},
+    sleep,
     wait::Progress,
 };
 
@@ -44,6 +46,9 @@ pub(crate) struct Started {
     id: InstanceId,
 
     attempt: AttemptId,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sleep_after_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -55,7 +60,7 @@ pub(crate) struct Forks {
 impl Tools {
     #[tool(
         title = "Start a sandbox",
-        description = "Start a sandbox from an image. Returns its name, ID, and attempt once it runs. Use this before any other sandbox_ or fs_ tool. It has a network only if the person who set up this server allowed one.",
+        description = "Start a sandbox from an image. Returns its name, ID, and attempt once it runs. With `sleep_after_ms` in the answer, it sleeps after that long without a call or a connection, and the next call wakes it with its memory and files. Use this before any other sandbox_ or fs_ tool. It has a network only if the person who set up this server allowed one.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -183,14 +188,27 @@ impl Call {
     async fn run_sandbox(self, input: input::Run) -> Result<Vec<ContentBlock>> {
         let deadline = self.starts_until(input.wait_ms)?;
         let request_id = request_id(input.request_id.as_deref())?;
-        let mut line = RunLine::try_parse_from(run_line(input, request_id)).map_err(|error| {
+        let has_program = !input.command.is_empty() || input.entrypoint.is_some();
+        if input.image_command && has_program {
+            return Err(Error::invalid(
+                "image_command goes without command and entrypoint",
+            ));
+        }
+
+        let idles = !input.image_command && !has_program;
+        let line = run_line(input, self.settings.image.as_deref(), request_id)?;
+        let mut line = RunLine::try_parse_from(line).map_err(|error| {
             Error::invalid("the sandbox's settings are invalid").with_source(error)
         })?;
-        line.run.egress = self.settings.egress;
-        line.run
-            .egress_policy
-            .clone_from(&self.settings.egress_policy);
-        let request = create::prepare(&self.client, line.run, QUIET).await?;
+        line.run.egress.clone_from(&self.settings.egress);
+        let mut request = create::prepare(&self.client, line.run, QUIET).await?;
+        let run = &mut request.run;
+        if idles {
+            shell::idle(&mut run.launch);
+        }
+
+        run.sleep_after_ms = sleep::after_ms(self.settings.sleep_after, &run.launch);
+        run.validate()?;
         self.submit(&request).await?;
         self.settle(Handle::Run(request_id), deadline).await
     }
@@ -206,6 +224,7 @@ impl Call {
             name: instance.spec.name,
             id: instance.id,
             attempt: instance.attempt,
+            sleep_after_ms: instance.spec.sleep_after_ms,
         }))
     }
 
@@ -345,7 +364,17 @@ pub(crate) fn fork_names(
         .collect()
 }
 
-fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
+fn run_line(
+    input: input::Run,
+    usual_image: Option<&str>,
+    request_id: RequestId,
+) -> Result<Vec<String>> {
+    let image = input
+        .image
+        .or_else(|| usual_image.map(str::to_owned))
+        .ok_or_else(|| {
+            Error::invalid("name an image, since the person who set up this server chose none")
+        })?;
     let mut line = vec!["--detach".to_owned(), format!("--request-id={request_id}")];
     let options = [
         ("--name", input.name),
@@ -368,7 +397,7 @@ fn run_line(input: input::Run, request_id: RequestId) -> Vec<String> {
     }
 
     line.extend(input.env.iter().map(|pair| format!("--env={pair}")));
-    line.extend([input.image, "--".to_owned()]);
+    line.extend([image, "--".to_owned()]);
     line.extend(input.command);
-    line
+    Ok(line)
 }

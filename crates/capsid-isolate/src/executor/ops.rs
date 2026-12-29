@@ -223,10 +223,8 @@ fn log(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Ret
     let level = text(scope, args.get(0));
     let message = text(scope, args.get(1));
     let invocation = current(scope);
-    if let Some(state) = state(scope)
-        && let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id))
-    {
-        invocation.log(level, message);
+    if let Some(state) = state(scope) {
+        state.log(invocation, level, message);
     }
 }
 
@@ -298,7 +296,7 @@ pub(crate) fn pending<'s>(
     Some((
         promise,
         Reporter {
-            version: state.version.clone(),
+            build: state.build.clone(),
             promise: id,
             invocation,
             wakes: state.wakes.clone(),
@@ -308,7 +306,7 @@ pub(crate) fn pending<'s>(
 
 // What a spawned op needs to settle its promise.
 pub(crate) struct Reporter {
-    version: ContentDigest,
+    build: ContentDigest,
 
     promise: u32,
 
@@ -320,7 +318,7 @@ pub(crate) struct Reporter {
 impl Reporter {
     pub(crate) fn complete(self, result: Result<Settled, FetchError>) {
         let _ = self.wakes.send(Wake::Settled(Completion {
-            version: self.version,
+            build: self.build,
             promise: self.promise,
             invocation: self.invocation,
             result,

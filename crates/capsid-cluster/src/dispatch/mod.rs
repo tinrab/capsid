@@ -16,6 +16,7 @@ use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, InstanceId, NodeId, Validate, VolumeId,
+    bucket::HeldBlob,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
     durable::{Activity, KeyAlarm, Settled, ShardReport},
@@ -37,7 +38,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chunks::{ArtifactSource, UploadTarget};
 
 use crate::{
-    blobs::BlobsRequest,
+    blobs::{BlobsRequest, CheckRequest, LostRequest},
     edge::{
         Share,
         api::EdgeApiRequest,
@@ -594,6 +595,28 @@ impl WorkerCall for BlobsRequest {
         worker.execute(self.session, |store, _| {
             store.blobs_copied(node, &self.copied)?;
             Ok(store.blobs_kept(node, &self.asked)?)
+        })
+    }
+}
+
+impl WorkerCall for CheckRequest {
+    type Reply = Vec<HeldBlob>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<HeldBlob>> {
+        let node = self.session.node;
+        worker.execute(self.session, |store, _| {
+            Ok(store.blobs_to_check(node, self.share, self.after.as_ref())?)
+        })
+    }
+}
+
+impl WorkerCall for LostRequest {
+    type Reply = Vec<bool>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<bool>> {
+        let node = self.session.node;
+        worker.execute(self.session, |store, _| {
+            Ok(store.blobs_lost(node, &self.lost)?)
         })
     }
 }

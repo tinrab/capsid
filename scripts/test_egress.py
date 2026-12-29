@@ -99,7 +99,6 @@ class Lab:
                     else ()
                 ),
             ),
-            default_egress=None,
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)

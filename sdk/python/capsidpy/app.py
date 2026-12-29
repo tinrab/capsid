@@ -55,6 +55,7 @@ from capsidpy.options import (
     ServiceOptions,
     Serving,
     _deployed_name,
+    _egress,
     _gpu,
     _known,
 )
@@ -115,7 +116,8 @@ class App:
         """Declare a remote function.
 
         Its sandboxes have 1 of `cpus`, 512 for `memory_mib`, 2048 for
-        `writable_mib`, and no `egress`, unless you say otherwise. `image`
+        `writable_mib`, and no `egress`, unless you say otherwise.
+        `allow_hosts` and `brokers` are those of `Sandbox.create`. `image`
         replaces the app's image. `secrets` maps environment names to
         secrets of the project, by name (`NAME`, or `NAME@REVISION` to keep one
         revision). `datasets` maps directories of the sandbox to datasets.
@@ -525,7 +527,7 @@ class App:
             "bundles": [{"bundle": self._code, "target": CODE}],
             "functions": sorted(callable_names),
             "durables": durables,
-            "egress": options.egress,
+            "egress": _egress(options),
             "runtime": source[1],
             "resources": {
                 "vcpus": options.cpus,

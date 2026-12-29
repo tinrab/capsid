@@ -150,19 +150,20 @@ To manage keys, you need the role `admin`.
 
 Requests arrive as HTTP/1.1, whichever version the client uses, with these headers:
 
-| Header              | Value                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `host`              | The route's host                                                                         |
-| `x-forwarded-for`   | The client's address                                                                     |
-| `x-forwarded-host`  | The route's host                                                                         |
-| `x-forwarded-proto` | `https` or `http`                                                                        |
-| `capsid-caller`     | `key=NAME`, `instance=NAME`, `person=NAME`, or `token=NAME`, and missing for anyone else |
+| Header              | Value                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `host`              | The route's host                                                                                  |
+| `x-forwarded-for`   | The client's address                                                                              |
+| `x-real-ip`         | The client's address                                                                              |
+| `x-forwarded-host`  | The route's host                                                                                  |
+| `x-forwarded-proto` | `https` or `http`                                                                                 |
+| `capsid-caller`     | `key/NAME`, `instance/NAME`, `person/PROVIDER/NAME`, or `token/NAME`, and missing for anyone else |
 
 **Rules**
 
 - The edge removes the key, token, or pass that let the request in.
 - It removes any other header that starts with `capsid-` or `x-capsid-`, and `Forwarded` and `Expect`.
-  It replaces the client's own `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`.
+  It replaces the client's own `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`.
 - WebSockets, other upgrades, and server-sent events work.
   An upgrade to HTTP/2 or TLS gets a 400, since the edge couldn't check the requests inside it.
 - When a client leaves, the edge closes its connection to the replica, so a model can stop writing.

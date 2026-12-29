@@ -3350,6 +3350,53 @@
         }
       ]
     },
+    "Egress": {
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "public"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "restricted": {
+              "$ref": "#/$defs/PolicyReference"
+            }
+          },
+          "required": [
+            "restricted"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "brokered": {
+              "$ref": "#/$defs/PolicyReference"
+            }
+          },
+          "required": [
+            "brokered"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "allow": {
+              "$ref": "#/$defs/EgressAllowed"
+            }
+          },
+          "required": [
+            "allow"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EgressAllowance": {
       "additionalProperties": false,
       "properties": {
@@ -3375,6 +3422,28 @@
         "requests",
         "bytes"
       ],
+      "type": "object"
+    },
+    "EgressAllowed": {
+      "additionalProperties": false,
+      "properties": {
+        "brokers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "public": {
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "EgressId": {
@@ -4755,7 +4824,7 @@
           "uniqueItems": true
         },
         "egress": {
-          "$ref": "#/$defs/EgressPolicy",
+          "$ref": "#/$defs/Egress",
           "default": "none"
         },
         "entrypoint": {
@@ -5738,7 +5807,7 @@
       "additionalProperties": false,
       "properties": {
         "egress": {
-          "$ref": "#/$defs/EgressPolicy",
+          "$ref": "#/$defs/Egress",
           "default": "none"
         },
         "max_replicas": {
@@ -8338,6 +8407,9 @@
               "const": "guest",
               "type": "string"
             },
+            "name": {
+              "type": "string"
+            },
             "workload": {
               "anyOf": [
                 {
@@ -8351,7 +8423,8 @@
           },
           "required": [
             "kind",
-            "instance"
+            "instance",
+            "name"
           ],
           "type": "object"
         },
@@ -11190,7 +11263,7 @@
           "uniqueItems": true
         },
         "egress": {
-          "$ref": "#/$defs/EgressPolicy",
+          "$ref": "#/$defs/Egress",
           "default": "none"
         },
         "entrypoint": {
@@ -12894,7 +12967,7 @@
           "uniqueItems": true
         },
         "egress": {
-          "$ref": "#/$defs/EgressPolicy",
+          "$ref": "#/$defs/Egress",
           "default": "none"
         },
         "entrypoint": {

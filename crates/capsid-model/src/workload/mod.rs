@@ -787,12 +787,8 @@ impl Workload {
         ])
     }
 
-    pub fn managed_publications(&self) -> bool {
-        self.job.is_none()
-    }
-
-    // The replica that a job runs in. Others are on workers that went away, and
-    // wait there to be removed.
+    // The replica that a job runs in. Others are on workers that the job left,
+    // and wait there to be removed.
     pub fn job_replica(&self) -> Option<&Replica> {
         self.job?;
         self.replicas

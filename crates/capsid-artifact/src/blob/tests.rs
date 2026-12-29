@@ -43,6 +43,24 @@ fn test_pieces_under_a_digest_resume_and_check_the_content() -> Result {
 }
 
 #[test]
+fn test_a_check_moves_a_damaged_copy_out_of_the_way() -> Result {
+    let (_directory, _root, blobs) = blobs()?;
+    let upload = UploadId::new();
+    blobs.append(upload, 0, b"content", 100)?;
+    let (digest, bytes) = blobs.finish(upload)?;
+    assert!(blobs.check(&digest)?);
+
+    let path = blobs.path(&digest);
+    fs::remove_file(&path)?;
+    fs::write(&path, b"cantent")?;
+    assert!(!blobs.check(&digest)?);
+    assert_eq!(blobs.held(&digest, bytes)?, 0);
+    assert_eq!(fs::read(blobs.damaged(&digest))?, b"cantent");
+    assert!(!blobs.check(&digest)?);
+    Ok(())
+}
+
+#[test]
 fn test_the_sweep_drops_only_stale_blobs_the_leader_named() -> Result {
     let (_directory, root, blobs) = blobs()?;
     let mut held = Vec::new();

@@ -2,7 +2,8 @@
 // a worker's guest gateway or a controller's API, sends each step to a
 // holder over a connection between members; a holder copies a blob it is
 // to hold from another one. Each worker copies what the leader's routes ask
-// of it, and sweeps the blobs the leader no longer names for it.
+// of it, sweeps the blobs the leader no longer names for it, and over a month
+// compares its copies with their digests.
 
 use std::{
     collections::BTreeSet,
@@ -15,9 +16,9 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::{CHUNK_BYTES, Call, Route, WorkerProtocol};
 use capsid_core::{
     ErrorReport as _,
-    diagnostic::{Level, Repeated},
+    diagnostic::{self, Level, Repeated},
     throttle::Every,
-    units::MIB,
+    units::{HOUR_MS, MIB},
 };
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::{
@@ -28,8 +29,9 @@ use capsid_identity::{Info, Voucher};
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
     NodeId, ProjectId,
-    bucket::{BlobCopy, HeldBlob, Piece},
+    bucket::{BlobCopy, CHECK_HOURS, HeldBlob, Piece},
     cluster::{Role, WorkerSession},
+    time::UnixMillis,
 };
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
@@ -57,6 +59,9 @@ const COPY_INTERVAL: Duration = Duration::from_secs(2);
 
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
+// How often a worker looks whether another hour's share of its copies is due.
+const CHECK_INTERVAL: Duration = Duration::from_mins(1);
+
 // The most blobs one call asks the leader about.
 const MAX_ASKED: usize = 1_000;
 
@@ -79,6 +84,45 @@ impl Call for BlobsRequest {
 
     fn route(&self) -> Route {
         Route::Blobs
+    }
+}
+
+// Asks which copies a worker should have, of the share that it checks in one
+// hour, a page after `after`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckRequest {
+    pub session: WorkerSession,
+
+    pub share: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<HeldBlob>,
+}
+
+impl Call for CheckRequest {
+    type Reply = Vec<HeldBlob>;
+
+    fn route(&self) -> Route {
+        Route::BlobChecks
+    }
+}
+
+// The copies that a worker found missing or damaged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LostRequest {
+    pub session: WorkerSession,
+
+    pub lost: Vec<HeldBlob>,
+}
+
+impl Call for LostRequest {
+    // Whether another worker holds each blob.
+    type Reply = Vec<bool>;
+
+    fn route(&self) -> Route {
+        Route::LostBlobs
     }
 }
 
@@ -343,8 +387,8 @@ where
     .await
 }
 
-// Makes the copies that this worker's routes ask for and sweeps the blobs
-// that the leader no longer names for it.
+// Makes the copies that this worker's routes ask for, sweeps the blobs that
+// the leader no longer names for it, and checks the others.
 pub(crate) struct Keeper {
     holders: BlobHolders,
 
@@ -370,13 +414,105 @@ impl Keeper {
         ServiceTask::spawn("blobs of buckets", move |stop| async move {
             tokio::select! {
                 () = stop.cancelled() => {}
-                () = self.run() => {}
+                ((), ()) = async { tokio::join!(self.keep(), self.check()) } => {}
             }
             Ok(())
         })
     }
 
-    async fn run(self) {
+    // Reads each of this worker's copies once in `CHECK_HOURS`, an hour's share
+    // at a time. Hours that went by without a check are made up for, except
+    // those before the worker started.
+    async fn check(&self) {
+        let mut checked: Option<u64> = None;
+        let mut failures = Repeated::at(Level::Warning);
+        loop {
+            let hour = UnixMillis::now().as_ms() / HOUR_MS;
+            let first = checked.map_or(hour, |last| {
+                (last + 1).max((hour + 1).saturating_sub(CHECK_HOURS.into()))
+            });
+            let mut failure = None;
+            for hour in first..=hour {
+                match self.check_share(hour).await {
+                    Ok(true) => checked = Some(hour),
+                    Ok(false) => break,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+
+            failures.update(
+                "checks of bucket objects",
+                failure.map(|error| error.report().to_string()),
+            );
+            time::sleep(CHECK_INTERVAL).await;
+        }
+    }
+
+    // `false` while the worker has no session with the leader.
+    async fn check_share(&self, hour: u64) -> Result<bool> {
+        let share = u32::try_from(hour % u64::from(CHECK_HOURS))?;
+        let mut after = None;
+        loop {
+            let Some(session) = *self.session.borrow() else {
+                return Ok(false);
+            };
+            let page = self
+                .link
+                .call(&CheckRequest {
+                    session,
+                    share,
+                    after,
+                })
+                .await?;
+            let mut lost = Vec::new();
+            for blob in &page {
+                let digest = blob.digest.clone();
+                let intact = blocking(&self.holders.root, blob.project, move |blobs| {
+                    blobs.check(&digest)
+                })
+                .await?;
+                if !intact {
+                    lost.push(blob.clone());
+                }
+            }
+
+            if !lost.is_empty() {
+                self.report_lost(session, lost).await?;
+            }
+
+            after = page.last().cloned();
+            if after.is_none() {
+                return Ok(true);
+            }
+        }
+    }
+
+    // What is left of a damaged copy stays only if no other worker has one.
+    async fn report_lost(&self, session: WorkerSession, lost: Vec<HeldBlob>) -> Result<()> {
+        let request = LostRequest { session, lost };
+        let elsewhere = self.link.call(&request).await?;
+        for (HeldBlob { project, digest }, elsewhere) in request.lost.into_iter().zip(elsewhere) {
+            if elsewhere {
+                diagnostic::warning!(
+                    "the copy of blob {digest} of project {project} was missing or damaged; it is copied again from another worker"
+                );
+                blocking(&self.holders.root, project, move |blobs| {
+                    blobs.discard_damaged(&digest)
+                })
+                .await?;
+            } else {
+                diagnostic::error!(
+                    "no worker has an intact copy of blob {digest} of project {project} any more"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn keep(&self) {
         let mut swept = Every::new(SWEEP_INTERVAL);
         let mut failures = Repeated::at(Level::Warning);
         loop {

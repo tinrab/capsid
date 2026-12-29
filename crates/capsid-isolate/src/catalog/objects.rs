@@ -23,8 +23,8 @@ use crate::{
     catalog::Catalog,
     executor::{Job, Shard},
     invocation::{
-        Address, AlarmRun, Answer, Call, Failure, HttpRequest, HttpResponse, ObjectEvent,
-        ObjectName, SocketEvent, failure,
+        Address, Answer, Call, Failure, HttpRequest, HttpResponse, ObjectEvent, ObjectName,
+        SocketEvent, failure,
     },
     sockets::{CLOSE_RESTART, Described},
 };
@@ -167,10 +167,7 @@ impl Catalog {
         let Ok(Some(owned)) = owned(&served, key) else {
             return Ran::Done;
         };
-        let event = ObjectEvent::Alarm(AlarmRun {
-            retry: due.retry,
-            last: due.last(),
-        });
+        let event = ObjectEvent::Alarm { retry: due.retry };
         let answer = self
             .object(
                 &served,

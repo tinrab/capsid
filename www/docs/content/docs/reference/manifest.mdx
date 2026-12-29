@@ -248,12 +248,12 @@ readiness = { kind = "file", path = "/tmp/shipping" }
 
 ## Network
 
-| Field             | Default  | Range                                                                  | Meaning                                                                                       |
-| ----------------- | -------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `egress`          | `"none"` | `none`, `public`, or an [egress policy](/docs/reference/egress#values) | What the sandbox can reach outside                                                            |
-| `published_ports` | none     | up to 16 of `[ADDRESS:]HOST_PORT:GUEST_PORT`                           | Guest ports to open on the host                                                               |
-| `exposed_ports`   | none     | 1 to 65,535 each                                                       | Guest ports that [routes](/docs/reference/route) can lead to                                  |
-| `screen`          | `false`  | `true`, `false`                                                        | Whether a [route to screens](/docs/reference/route#screens) shows the VNC server on port 5900 |
+| Field             | Default  | Range                                                                                                                           | Meaning                                                                                       |
+| ----------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `egress`          | `"none"` | `none`, `public`, [hosts and APIs](/docs/reference/egress#hosts-and-keys), or an [egress policy](/docs/reference/egress#policy) | What the sandbox can reach outside                                                            |
+| `published_ports` | none     | up to 16 of `[ADDRESS:]HOST_PORT:GUEST_PORT`                                                                                    | Guest ports to open on the host                                                               |
+| `exposed_ports`   | none     | 1 to 65,535 each                                                                                                                | Guest ports that [routes](/docs/reference/route) can lead to                                  |
+| `screen`          | `false`  | `true`, `false`                                                                                                                 | Whether a [route to screens](/docs/reference/route#screens) shows the VNC server on port 5900 |
 
 **Rules**
 
@@ -275,7 +275,8 @@ readiness = { kind = "file", path = "/tmp/shipping" }
 **Rules**
 
 - A service is a DNS label, and each list has no value twice.
-- `callers` needs `provide`.
+- `callers` needs `provide`, and names callers of the workload's own project.
+  Those of an HTTP rule can also be of a [project below](/docs/reference/private-network#share-with-projects-below).
 - A caller has to list the service in its own `allow` too.
 
 Each `[[private_network.http]]` entry allows some HTTP requests on a port you provide:
@@ -298,12 +299,12 @@ Each `[[private_network.http]]` entry allows some HTTP requests on a port you pr
 
 These limits apply to the connections to all published ports of a workload.
 
-| Field                   | Default             | Range                        | Meaning                                                          |
-| ----------------------- | ------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| `max_connections`       | 1,024               | 1 to 1,024                   | Open connections, all replicas together                          |
-| `idle_timeout_ms`       | 300,000 (5 minutes) | 1,000 to 300,000 (5 minutes) | How long a connection may be silent before it's closed           |
-| `max_waiting`           | 32                  | 1 to 1,024                   | How many connections can wait for a replica that starts for them |
-| `activation_timeout_ms` | 60,000 (1 minute)   | 1 to 3,600,000 (1 hour)      | How long they wait                                               |
+| Field                   | Default             | Range                       | Meaning                                                          |
+| ----------------------- | ------------------- | --------------------------- | ---------------------------------------------------------------- |
+| `max_connections`       | 1,024               | 1 to 1,024                  | Open connections, all replicas together                          |
+| `idle_timeout_ms`       | 300,000 (5 minutes) | 1,000 to 3,600,000 (1 hour) | How long a connection may be silent before it's closed           |
+| `max_waiting`           | 32                  | 1 to 1,024                  | How many connections can wait for a replica that starts for them |
+| `activation_timeout_ms` | 60,000 (1 minute)   | 1 to 3,600,000 (1 hour)     | How long they wait                                               |
 
 **Rules**
 
@@ -658,8 +659,10 @@ A deploy with another table, or without one, sets the number back to the file's 
 - A cron expression can have a field for seconds before the other five.
 - Deploying a job with a `schedule` also runs it once immediately.
 - Retries and scheduled runs start the same instance again, with the files it has.
-- If the job's worker is lost, `on_failure` starts the next attempt on another worker with an empty disk, so the program can run twice at once.
-  Without attempts left, or with a volume or a workspace that the job writes, the run is `unknown` until the worker returns or you run `capsid workload retry --allow-unknown`.
+  If its worker is lost or being drained, they start a new one on another worker, with an empty disk.
+- If the worker is lost during an attempt, `on_failure` starts the next one elsewhere, so the program can run twice at once.
+  Without attempts left, the run is `unknown` until the worker returns, the next scheduled run starts, or you run `capsid workload retry --allow-unknown`.
+- A job with a volume, a workspace that it writes, or `placement.node` stays with its worker.
 - An attempt that Capsid refused to start isn't retried if the category is `permission_denied`, `invalid_input`, `conflict`, `not_found`, or `quota_exceeded`.
 
 If the controller was stopped for several scheduled times, it starts one run for all of them.

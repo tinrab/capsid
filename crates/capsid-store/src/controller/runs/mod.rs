@@ -27,7 +27,11 @@ use crate::{
         job_groups, ledgers,
         placement::{self, Incoming, Placed, Refused},
         pools, private_network,
-        projects::{self, policy, quota},
+        projects::{
+            self,
+            policy::{self, Shape},
+            quota,
+        },
         volumes::{
             ClaimedVolume, Fork, create_fork_volumes, resolve_mounts, validate_placed_mounts,
         },
@@ -321,7 +325,7 @@ impl ControllerStore {
             return Ok(old);
         }
 
-        egress::validate_selection(&tx, project, run.launch.egress)?;
+        egress::validate_selection(&tx, project, run.launch.egress.policy()?)?;
         if let Some(accepted) = owned {
             if run != accepted.run || source != accepted.source {
                 return Err(StoreError::conflict(
@@ -329,7 +333,7 @@ impl ControllerStore {
                 ));
             }
         } else {
-            policy::check(&tx, self.home, project, &run.launch)?;
+            policy::check(&tx, self.home, project, Shape::try_from(&run.launch)?)?;
             bundles::check(&tx, project, &run.launch.bundles)?;
             quota::admit(&tx, self.home, project, &quota::replicas(&run.launch, 1))?;
         }
@@ -735,7 +739,7 @@ impl Admission {
         spec: &InstanceSpec,
         input: Option<&NamedCreation>,
     ) -> Result<()> {
-        if input.is_some_and(|input| input.run.launch.egress != spec.egress) {
+        if input.is_some_and(|input| input.run.launch.egress != spec.egress.into()) {
             return Err(StoreError::conflict(
                 "resolved egress differs from its creation input",
             ));
@@ -899,7 +903,7 @@ fn admit_creation(
     workspaces::declarations::validate(connection, project, &spec.workspaces, &spec.mounts)?;
     let intent = get_intent(connection, request)?;
     if intent.as_ref().is_some_and(|intent| {
-        intent.run.launch.egress != spec.egress
+        intent.run.launch.egress != spec.egress.into()
             || intent.mounts != spec.mounts
             || intent.workspaces != spec.workspaces
             || intent.run.launch.placement != spec.placement

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Name, Validate,
     error::{Error, Result},
-    private_network::{Caller, ServicePort},
+    private_network::{Caller, Replica, ServicePort},
 };
 
 // The longest path a caller may send.
@@ -61,6 +61,11 @@ pub struct HttpRule {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
+    // The path of the caller's project from the backend's down, if it is
+    // another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+
     pub instance: Name,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,15 +74,20 @@ pub struct Identity {
 
 impl Identity {
     pub fn is(&self, caller: &Caller) -> bool {
-        match caller {
-            Caller::Workload(name) => self.workload.as_ref() == Some(name),
-            Caller::Instance(name) => *name == self.instance,
-        }
+        self.project == caller.project
+            && match &caller.replica {
+                Replica::Workload(name) => self.workload.as_ref() == Some(name),
+                Replica::Instance(name) => *name == self.instance,
+            }
     }
 }
 
 impl fmt::Display for Identity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(project) = &self.project {
+            write!(formatter, "{project}/")?;
+        }
+
         match &self.workload {
             Some(workload) => write!(formatter, "workload/{workload}"),
             None => write!(formatter, "instance/{}", self.instance),

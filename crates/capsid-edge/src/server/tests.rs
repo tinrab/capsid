@@ -513,7 +513,7 @@ async fn test_a_route_lets_in_only_keys_of_its_project() -> Result {
     let answer = world.get("web.example", "/a?b=c", &good).await?;
     assert_eq!(status(&answer), "200", "{answer}");
     assert!(answer.contains("GET /a?b=c\n"), "{answer}");
-    assert!(answer.contains("capsid-caller: key=app\n"), "{answer}");
+    assert!(answer.contains("capsid-caller: key/app\n"), "{answer}");
     assert!(!answer.contains("authorization"), "{answer}");
 
     for (host, headers) in [
@@ -556,7 +556,7 @@ async fn test_a_key_has_only_its_routes() -> Result {
 async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     let world = World::create(1, Limits::default()).await?;
     let own = bearer("the-services-own");
-    let forged = "Capsid-Caller: key=admin\r\ncapsid_caller: key=admin\r\nx-forwarded-for: 1.1.1.1\r\nforwarded: for=1.1.1.1\r\n";
+    let forged = "Capsid-Caller: key=admin\r\ncapsid_caller: key=admin\r\nx-forwarded-for: 1.1.1.1\r\nx-real-ip: 1.1.1.1\r\nforwarded: for=1.1.1.1\r\n";
     let answer = world
         .get("open.example", "/", &format!("{own}{forged}"))
         .await?;
@@ -565,6 +565,7 @@ async fn test_a_public_route_keeps_the_services_own_credentials() -> Result {
     assert!(!answer.contains("admin"), "{answer}");
     assert!(!answer.contains("1.1.1.1"), "{answer}");
     assert!(answer.contains("x-forwarded-for: 127.0.0.1\n"), "{answer}");
+    assert!(answer.contains("x-real-ip: 127.0.0.1\n"), "{answer}");
     Ok(())
 }
 
@@ -640,7 +641,7 @@ async fn test_a_pass_opens_the_routes_for_people_of_its_host() -> Result {
     let answer = world.get("web.example", "/a", &cookie).await?;
     assert_eq!(status(&answer), "200", "{answer}");
     assert!(
-        answer.contains("capsid-caller: person=ana@acme.example\n"),
+        answer.contains("capsid-caller: person/okta/ana@acme.example\n"),
         "{answer}"
     );
     assert!(
@@ -900,7 +901,7 @@ async fn test_a_sandbox_calls_with_its_identity_made_for_the_host() -> Result {
         world.get("web.example", "/", &headers).await
     };
     let seen = call(token(world.project, "https://web.example")?).await?;
-    assert!(seen.contains("capsid-caller: instance=worker"), "{seen}");
+    assert!(seen.contains("capsid-caller: instance/worker"), "{seen}");
     assert!(!seen.contains("authorization"), "{seen}");
     for (project, audience) in [
         (world.project, "https://open.example"),

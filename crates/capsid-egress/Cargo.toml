@@ -26,6 +26,7 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 ipnet.workspace = true
+percent-encoding.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true

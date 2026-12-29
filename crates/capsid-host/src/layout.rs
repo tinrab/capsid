@@ -278,6 +278,8 @@ directory! {
         blobs = "blobs";
         // Blobs on their way in, named by their upload.
         uploads = "uploads";
+        // Copies that no longer match their digest, named by it.
+        damaged = "damaged";
     }
 
     DatasetsDir {

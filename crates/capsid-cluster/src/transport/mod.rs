@@ -5,7 +5,7 @@ mod routes;
 mod service;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock,
@@ -18,7 +18,7 @@ use capsid_authority::{Authority, Leadership};
 use capsid_cluster_protocol::Route;
 use capsid_cluster_registry::Registry;
 use capsid_controller::{ExecutionHandle, Request};
-use capsid_core::sync::lock;
+use capsid_core::{Places, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_identity::{Identity, PeerDigest};
@@ -129,7 +129,7 @@ struct Connection {
     uploads: Arc<Mutex<HashSet<Subject>>>,
 
     // Open connections of each certificate.
-    clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+    clients: Places<PeerDigest>,
 
     // Set on a connection that only gets this answer.
     refusal: Option<&'static str>,

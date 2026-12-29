@@ -7,8 +7,9 @@ use capsid_egress::access::{
 };
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressId, EgressPolicy, InstanceSpec, NamedCreation, PolicyReference, PreparationId, RunSpec,
-    SecretId, SecretReference,
+    Egress, EgressId, EgressPolicy, InstanceSpec, Launch, NamedCreation, PolicyReference,
+    PreparationId, RunSpec, SecretId, SecretReference,
+    egress::CredentialHeader,
     run::RunSource,
     time::UnixMillis,
     workload::{AcquisitionState, Spec},
@@ -129,8 +130,8 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
             id: SecretId::new(),
             revision: NonZeroU64::MIN,
         },
-        credential_header: "authorization".into(),
-        credential_prefix: "Bearer ".into(),
+        credential_header: CredentialHeader::Authorization,
+        credential_prefix: None,
         request_headers: Vec::new(),
         response_headers: Vec::new(),
         limits: policy.limits,
@@ -228,7 +229,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
             .run
             .launch
             .egress,
-        selection
+        selection.into()
     );
     assert_eq!(
         store
@@ -236,7 +237,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
             .spec
             .launch
             .egress,
-        selection
+        selection.into()
     );
     let reapplied = store.deploy_workload(
         RequestId::new(),
@@ -269,7 +270,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     };
     store.observe_revision_source(&acquisition, state)?;
     let mut next = declaration;
-    next.template.launch.egress = EgressPolicy::Restricted(second.reference);
+    next.template.launch.egress = Egress::Restricted(second.reference);
     let updated =
         store.deploy_workload(RequestId::new(), Valid::create(next)?, UnixMillis::now())?;
     assert_ne!(updated.revision, workload.revision);
@@ -286,7 +287,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
             .spec
             .launch
             .egress,
-        selection
+        selection.into()
     );
     Ok(())
 }
@@ -353,5 +354,52 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             .is_err()
     );
     assert!(store.get_named_egress("invalid")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn test_a_launch_uses_the_secrets_of_its_brokers_until_it_ends() -> Result {
+    let (mut store, key, project) = testing::keyed_project()?;
+    let mut launch = Launch::new("fixture".to_owned());
+    launch.egress = serde_json::from_value(serde_json::json!({"allow": {
+        "hosts": ["pypi.org"], "brokers": {"model": "provider@api.example.com"}
+    }}))?;
+    // The secret of another project is as good as none.
+    let put = |store: &mut ControllerStore| {
+        store.put_secret(
+            RequestId::new(),
+            &key,
+            "provider",
+            None,
+            b"value",
+            UnixMillis::now(),
+        )
+    };
+    let other = testing::project(&mut store, "other")?;
+    store.set_scope(Scope::Project(other));
+    put(&mut store)?;
+    store.set_scope(Scope::Project(project));
+    assert!(store.resolve_launch(&mut launch.clone()).is_err());
+    put(&mut store)?;
+
+    let [mut first, mut equal, mut later] = [launch.clone(), launch.clone(), launch];
+    store.resolve_launch(&mut first)?;
+    store.resolve_launch(&mut equal)?;
+    assert_eq!(first.egress, equal.egress);
+    assert_eq!(store.page_egress(None)?.records, []);
+
+    store.remove_secret("provider")?;
+    put(&mut store)?;
+    store.resolve_launch(&mut later)?;
+    assert_ne!(first.egress, later.egress);
+    store.begin_run(
+        RequestId::new(),
+        RunSpec::new("agent".parse()?, later),
+        RunSource::Preparation {
+            preparation: PreparationId::new(),
+        },
+        UnixMillis::now(),
+    )?;
+    assert!(store.remove_secret("provider").is_err());
     Ok(())
 }

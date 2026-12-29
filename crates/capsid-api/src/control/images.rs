@@ -196,7 +196,6 @@ impl Request for GetPreparation {
     type Reply = Preparation;
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
-        // The caller sees a preparation only through a name its project sees.
         if let Some(project) = context.store.scope().project()
             && !context
                 .images

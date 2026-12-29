@@ -11,8 +11,8 @@ use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    AttemptId, ChildBudget, EgressPolicy, Instance, InstanceId, Name, RegistryReference, RequestId,
-    Runtime, SecretBindings, Selector, Validate,
+    AttemptId, ChildBudget, Instance, InstanceId, Name, RegistryReference, RequestId, Runtime,
+    SecretBindings, Selector, Validate,
     api::route,
     durable::parse_target,
     event,
@@ -20,7 +20,7 @@ use capsid_model::{
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
         MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, PullRequest, PushRequest,
-        RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState,
+        RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState, is_typescript,
     },
 };
 use capsid_protocol::{ContentDigest, LOG_RETENTION_BYTES};
@@ -35,13 +35,17 @@ use tokio::time::sleep;
 use crate::{
     cli::{RequestArgs, TargetArgs, WaitArgs},
     definition::read_toml,
-    egress, http, image,
+    egress::EgressArgs,
+    http, image,
     instance::logs::Log,
     output::{self, Output, Table, or_dash},
     wait,
 };
 
 const DEFINITION: &str = "script.toml";
+
+// The most files that a deploy names among those it leaves out.
+const MAX_LISTED_FILES: usize = 10;
 
 const LOG_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -141,6 +145,9 @@ pub(crate) enum Command {
 }
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where scripts' `fetch` may go: `none` or `public`"
+)))]
 pub(crate) struct HostArgs {
     #[arg(long, help = "The replicas it keeps; 1 by default")]
     replicas: Option<u16>,
@@ -157,15 +164,8 @@ pub(crate) struct HostArgs {
     #[arg(long, help = "The memory of each replica, which its isolates share")]
     memory_mib: Option<u32>,
 
-    #[arg(long, help = "Where scripts' `fetch` may go: none or public")]
-    egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "An egress policy of the project that scripts' `fetch` follows"
-    )]
-    egress_policy: Option<String>,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -182,8 +182,7 @@ impl HostArgs {
             || self.max_replicas.is_some()
             || self.cpus.is_some()
             || self.memory_mib.is_some()
-            || self.egress.is_some()
-            || self.egress_policy.is_some()
+            || self.egress.is_given()
             || self.runtime.is_some()
     }
 
@@ -209,12 +208,8 @@ impl HostArgs {
             settings.memory_mib = memory_mib;
         }
 
-        if let Some(egress) = self.egress {
+        if let Some(egress) = self.egress.choice(client).await? {
             settings.egress = egress;
-        }
-
-        if let Some(selector) = self.egress_policy {
-            settings.egress = egress::selection(client, &selector).await?;
         }
 
         if let Some(runtime) = self.runtime {
@@ -422,7 +417,7 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
     let path = Path::new(&args.source);
     let mut version: Version = if path.try_exists()? {
         client
-            .post(route::SCRIPTS, &read(path, request_id)?)
+            .post(route::SCRIPTS, &read(path, request_id, output)?)
             .await?
     } else {
         let reference: RegistryReference = args.source.parse().map_err(|error| {
@@ -505,7 +500,7 @@ fn describe(out: &mut impl Write, value: &Inspection) -> io::Result<()> {
 }
 
 // Reads script.toml and the module files it names into a deploy request.
-fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
+fn read(path: &Path, request_id: RequestId, output: Output) -> Result<DeployRequest> {
     let file = if path.is_dir() {
         path.join(DEFINITION)
     } else {
@@ -517,13 +512,18 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let mut definition: Definition = read_toml(&file)?;
     let modules = definition.modules.take();
     let spec = definition.spec()?;
-    let names = match modules {
-        Some(names) => names,
-        None => discover(&directory)?,
+    let names = if let Some(names) = modules {
+        names
+    } else {
+        unnamed_modules(&directory, &spec.main, output)?
     };
     let mut modules = Vec::with_capacity(names.len());
     let mut total = 0usize;
     for name in names {
+        if is_typescript(&name) {
+            return Err(typescript(&name, &compiled(&name)));
+        }
+
         let kind = ModuleKind::of(&name)
             .ok_or_else(|| Error::invalid(format!("module {name} has no known extension")))?;
         let source = fs::read_to_string(directory.join(&name)).map_err(|error| {
@@ -546,9 +546,62 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     })
 }
 
-// Every module file under `directory`, named by its relative path.
-fn discover(directory: &Path) -> Result<Vec<String>> {
+// The JavaScript file that the TypeScript file `name` is compiled to.
+fn compiled(name: &str) -> String {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    format!("{stem}.js")
+}
+
+fn compiles_to(name: &str, module: &str) -> bool {
+    is_typescript(name) && compiled(name) == module
+}
+
+fn typescript(source: &str, module: &str) -> Error {
+    Error::invalid(format!(
+        "{source} is TypeScript, which a script host doesn't run; make JavaScript of it with \
+         `npx esbuild {source} --bundle --format=esm --outfile={module}`, and deploy that"
+    ))
+}
+
+// The modules of a script that doesn't name them, with a note about the files
+// that aren't any.
+fn unnamed_modules(directory: &Path, main: &str, output: Output) -> Result<Vec<String>> {
+    let Discovered {
+        modules,
+        mut left_out,
+    } = discover(directory)?;
+    if !modules.iter().any(|name| name == main)
+        && let Some(source) = left_out.iter().find(|name| compiles_to(name, main))
+    {
+        return Err(typescript(source, main));
+    }
+
+    if !left_out.is_empty() {
+        let more = left_out.len().saturating_sub(MAX_LISTED_FILES);
+        left_out.truncate(MAX_LISTED_FILES);
+        output.progress(format_args!(
+            "left out, since they aren't modules: {}{}",
+            left_out.join(", "),
+            if more > 0 {
+                format!(", and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    Ok(modules)
+}
+
+// The files under a script's directory, by their relative paths.
+struct Discovered {
+    modules: Vec<String>,
+
+    left_out: Vec<String>,
+}
+
+fn discover(directory: &Path) -> Result<Discovered> {
     let mut found = Vec::new();
+    let mut left_out = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
         for entry in fs::read_dir(directory.join(&relative))? {
@@ -565,11 +618,13 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 pending.push(path);
-            } else if kind.is_file()
-                && ModuleKind::of(name).is_some()
-                && let Some(text) = path.to_str()
-            {
-                found.push(text.to_owned());
+            } else if let Some(text) = path.to_str().filter(|text| *text != DEFINITION) {
+                let list = if kind.is_file() && ModuleKind::of(name).is_some() {
+                    &mut found
+                } else {
+                    &mut left_out
+                };
+                list.push(text.to_owned());
             }
         }
         if found.len() > MAX_MODULES {
@@ -580,7 +635,11 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
     }
 
     found.sort();
-    Ok(found)
+    left_out.sort();
+    Ok(Discovered {
+        modules: found,
+        left_out,
+    })
 }
 
 // Waits until a script host has loaded the version, or `timeout` passes.
@@ -646,7 +705,8 @@ fn describe_host(out: &mut impl Write, status: &HostStatus) -> io::Result<()> {
     )?;
     writeln!(out, "cpus: {}", settings.vcpus)?;
     writeln!(out, "memory_mib: {}", settings.memory_mib)?;
-    writeln!(out, "egress: {}", settings.egress)?;
+    let egress = settings.egress.policy().map_err(io::Error::other)?;
+    writeln!(out, "egress: {egress}")?;
     writeln!(out, "runtime: {}", settings.runtime)?;
     match status.workload {
         Some(workload) => writeln!(
@@ -779,7 +839,7 @@ mod tests {
                 continue;
             }
 
-            let deploy = read(&directory, RequestId::new())?;
+            let deploy = read(&directory, RequestId::new(), Output { json: true })?;
             canonical_modules(&deploy.spec, deploy.modules)?;
             checked += 1;
         }

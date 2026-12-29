@@ -2,7 +2,7 @@
 
 browser-use drives the Chromium beside it. A JSON Schema of an object says which
 fields the answer has; without one it is text. The model is called through the
-sandbox's `model` broker route, so its key never comes in here.
+sandbox's broker `model`, so its key never comes in here.
 
     python agent.py TASK [SCHEMA]
 """

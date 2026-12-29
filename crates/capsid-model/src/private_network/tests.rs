@@ -61,10 +61,12 @@ fn test_callers_name_a_workload_or_an_instance_of_a_providing_attachment() -> Re
     assert!(attachment.validate().is_err());
     attachment.callers = vec!["instance/tools".parse()?];
     let tools = Identity {
+        project: None,
         instance: "tools".parse()?,
         workload: None,
     };
     let web = Identity {
+        project: None,
         instance: "web-1".parse()?,
         workload: Some(valid_name("web")),
     };

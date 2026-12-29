@@ -75,6 +75,7 @@ A call goes through if all of these hold:
 4. The caller's [egress](#egress-of-the-two-sides) is at least that of the instance.
 
 Each connection goes to one of the instances that meet all this.
+It closes once nothing was sent on it for an hour.
 If none is running but the service can wake or start one, the call waits for it for up to a minute.
 
 ### Egress of the two sides
@@ -124,7 +125,7 @@ Everyone who may call `kv` can use `/v1/`, and only the workload `ops` can use `
 - A request that no rule allows gets 403.
 - A request to an instance that doesn't answer gets 502.
 - The instance finds the caller in the `capsid-caller` header, as `workload/NAME` or `instance/NAME`.
-  Capsid replaces a header of that name that the caller sent.
+  Capsid removes every header that starts with `capsid-` or `x-capsid-` from what the caller sent.
 
 On the command line, a rule is `SERVICE:PORT [METHOD,…] PATH [CALLER,…]`, such as `--http-rule 'kv:8080 GET,PUT /v1/*'`.
 `headers` and `upgrade` need a manifest.
@@ -153,6 +154,9 @@ The import has the ports, the ordinal names, and the holder name of its source, 
   They can't provide it.
 - The `callers` of an instance apply only to its own network.
   For callers from other networks, only the [egress](#egress-of-the-two-sides) of both sides and the HTTP rules count.
+- A caller from a project below has the path of its project in front of its name, in the `callers` of HTTP rules and in `capsid-caller`.
+  A workload `web` of the project `team/ana` is `team/ana/workload/web` to a service of `team`, so it can't pass as `team`'s own `workload/web`.
+  Paths start at the service's project.
 - An imported service can't be shared again.
 - `--with none` stops the sharing.
   The import stays, and leads nowhere until you share the service again.
@@ -214,3 +218,4 @@ The built-in role `member` has both.
 | Callers that an instance lists                                   | 16    |
 | HTTP rules of an instance                                        | 32    |
 | Ports that an instance provides, publishes, or exposes, together | 16    |
+| Private connections that a sandbox has open at a time            | 128   |

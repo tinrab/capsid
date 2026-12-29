@@ -11,6 +11,7 @@ use crate::{
     path::{self, is_absolute},
 };
 
+// The copies that one sandbox carries at once.
 pub const MAX_ACTIVE: usize = 2;
 
 pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);

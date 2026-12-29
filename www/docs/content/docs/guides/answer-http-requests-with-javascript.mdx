@@ -153,7 +153,7 @@ API_TOKEN = "greetings-token"
 ```
 
 After the next deploy, the handlers find it in `env.API_TOKEN`.
-A new value of the secret reaches a replica of the script host when it loads the version again, such as after a restart.
+When you store a new value under the same name, new requests get it within seconds.
 
 ## Keep files in a bucket
 

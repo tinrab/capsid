@@ -84,15 +84,7 @@ Someone with a role only in `factory/line` can't see or remove the hook, but can
 capsid --project factory/line events --kind admission
 ```
 
-<Callout type="warn">
-
-This hook checks the name of an image.
-Someone with `image.write` in the project can import an image of their own under a name that starts with `registry.example.com/`.
-If the rule has to hold against them, give them a role without `image.write`, and pull the images for them.
-
-</Callout>
-
-Images that you build in the project, such as those of Python functions with packages, have other names, so this script refuses them too.
+Images that someone imports or builds in the project, such as those of Python functions with packages, have names without a `/`, so this script refuses them too.
 
 ## Change what starts with a second hook
 

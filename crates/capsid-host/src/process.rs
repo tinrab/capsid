@@ -31,9 +31,9 @@ const START_TOKEN: [u8; 1] = *b"G";
 // milliseconds, so their exit is checked often.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-// A service under systemd starts with 1024, and each connection it passes on
-// takes two.
-const SERVICE_DESCRIPTORS: u64 = 16_384;
+// A service under systemd starts with 1024 and may have this many. Each
+// connection that it passes on takes two.
+const SERVICE_DESCRIPTORS: u64 = 524_288;
 
 const OWN_NAMESPACES: &str = "/proc/self/ns";
 

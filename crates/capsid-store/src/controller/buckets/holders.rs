@@ -1,29 +1,31 @@
 // Where the blobs of buckets are: on up to `HOLDERS` workers each. The leader
 // picks a write's holders from the workers it last saw live, and records them
-// once a majority of them hold the blob. A blob whose live holders fall short
-// gets a new one, which copies it from the others; a holder that is gone is
-// forgotten once enough live ones hold the blob; and the rows of a blob that
-// no object names go, so its holders delete their copies.
+// once a majority of them hold the blob. A blob whose holders fall short gets a
+// new one, which copies it from the others; a holder that is gone or draining
+// doesn't count, and is forgotten once enough others hold the blob; and the
+// rows of a blob that no object names go, so its holders delete their copies.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::len_u64;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     NodeId, ProjectId,
-    bucket::{BLOB_GONE_MS, BlobCopy, HOLDERS, HeldBlob, NO_HOLDERS},
+    bucket::{BLOB_GONE_MS, BlobCopy, CHECK_HOURS, HOLDERS, HeldBlob, NO_HOLDERS},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::controller::{ControllerStore, WorkerContact};
+use crate::controller::{ControllerStore, WorkerContact, drain};
 
-const LIST_WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
+const LIST_WORKERS: &str = "SELECT node, takes FROM blob_workers ORDER BY node";
+
+const LIST_TAKERS: &str = "SELECT node FROM blob_workers WHERE takes = 1 ORDER BY node";
 
 const DELETE_WORKERS: &str = "DELETE FROM blob_workers";
 
-const INSERT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
+const INSERT_WORKER: &str = "INSERT INTO blob_workers (node, takes) VALUES (?1, ?2)";
 
 const LIST_HOLDERS: &str = "
     SELECT node FROM blob_holders
@@ -44,9 +46,14 @@ const PUT_WANTED: &str = "
 const MARK_HELD: &str =
     "UPDATE blob_holders SET held = 1 WHERE project = ?1 AND digest = ?2 AND node = ?3";
 
+// The copies that `?1` is to make of blobs that can be read now.
 const LIST_WANTED_COPIES: &str = "
-    SELECT project, digest, bytes FROM blob_holders
-    WHERE node = ?1 AND held = 0
+    SELECT project, digest, bytes FROM blob_holders wanted
+    WHERE node = ?1 AND held = 0 AND EXISTS (
+        SELECT 1 FROM blob_holders source
+        JOIN blob_workers w ON w.node = source.node
+        WHERE source.project = wanted.project AND source.digest = wanted.digest
+            AND source.held = 1)
     ORDER BY project, digest
     LIMIT ?2";
 
@@ -59,14 +66,31 @@ const DELETE_UNNAMED: &str = "
         SELECT 1 FROM bucket_objects o
         WHERE o.project = blob_holders.project AND o.digest = blob_holders.digest)";
 
-// Blobs with fewer than `?2` rows on the live workers `?1`, a JSON list.
+const DELETE_HOLDER: &str =
+    "DELETE FROM blob_holders WHERE project = ?1 AND digest = ?2 AND node = ?3";
+
+// What `?1` should hold with a digest from `?2` to `?3`, after the blob `?4` of
+// the project `?5`.
+const PAGE_HELD: &str = "
+    SELECT project, digest FROM blob_holders
+    WHERE node = ?1 AND held = 1 AND digest BETWEEN ?2 AND ?3
+        AND (digest, project) > (?4, ?5)
+    ORDER BY digest, project
+    LIMIT ?6";
+
+const HELD_ON: &str = "
+    SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM blob_holders WHERE node = ?1 AND held = 1";
+
+// Blobs that can be read now, with fewer than `?2` rows on the workers `?1`, a
+// JSON list.
 const LIST_SHORT_BLOBS: &str = "
     SELECT project, digest, MAX(bytes) FROM blob_holders
     GROUP BY project, digest
     HAVING SUM(node IN (SELECT value FROM json_each(?1))) < ?2
+        AND SUM(held = 1 AND node IN (SELECT node FROM blob_workers)) > 0
     LIMIT ?3";
 
-// Blobs that `?2` live workers hold, with rows on workers that aren't live.
+// Blobs that `?2` of the workers `?1` hold, with rows on others.
 const LIST_SETTLED_BLOBS: &str = "
     SELECT project, digest FROM blob_holders
     GROUP BY project, digest
@@ -74,7 +98,7 @@ const LIST_SETTLED_BLOBS: &str = "
         AND SUM(node NOT IN (SELECT value FROM json_each(?1))) > 0
     LIMIT ?3";
 
-const DELETE_GONE_HOLDERS: &str = "
+const DELETE_OTHER_HOLDERS: &str = "
     DELETE FROM blob_holders
     WHERE project = ?1 AND digest = ?2 AND node NOT IN (SELECT value FROM json_each(?3))";
 
@@ -82,8 +106,45 @@ const DELETE_GONE_HOLDERS: &str = "
 // repairs or settles.
 const BATCH: u32 = 64;
 
-fn workers(connection: &Connection) -> Result<Vec<NodeId>> {
-    records::values(connection, LIST_WORKERS, [])
+// The most copies that one answer names for a worker to check.
+const PAGE_CHECKED: u32 = 1_000;
+
+// The first and the last digest that a worker checks in the hour `share` of
+// `CHECK_HOURS`: an equal part of what their first two bytes can be.
+fn digests_of(share: u32) -> (ContentDigest, ContentDigest) {
+    let start = |share: u32| share * (u32::from(u16::MAX) + 1) / CHECK_HOURS;
+    let digest = |first: u32, rest: u8| {
+        let mut bytes = [rest; _];
+        bytes[..2].copy_from_slice(&first.to_be_bytes()[2..]);
+        ContentDigest::from_bytes(bytes)
+    };
+    (
+        digest(start(share), 0),
+        digest(start(share + 1) - 1, u8::MAX),
+    )
+}
+
+// The workers whose copies can be read, and whether each takes new blobs.
+fn workers(connection: &Connection) -> Result<BTreeMap<NodeId, bool>> {
+    Ok(records::rows(connection, LIST_WORKERS, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?
+    .into_iter()
+    .collect())
+}
+
+fn takers(connection: &Connection) -> Result<Vec<NodeId>> {
+    records::values(connection, LIST_TAKERS, [])
+}
+
+// How many blobs are on `node`, with their bytes, and whether another worker
+// could take them.
+pub(crate) fn left_on(connection: &Connection, node: NodeId) -> Result<(u64, u64, bool)> {
+    let (blobs, bytes) = records::one_row(connection, HELD_ON, [node], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    let movable = takers(connection)?.iter().any(|taker| *taker != node);
+    Ok((blobs, bytes, movable))
 }
 
 // The order in which workers take a new blob: by a hash of each with `seed`,
@@ -138,26 +199,26 @@ impl ControllerStore {
         writer: Option<NodeId>,
         most: usize,
     ) -> Result<Vec<NodeId>> {
-        let live = workers(&self.connection)?;
-        if live.is_empty() {
+        let takers = takers(&self.connection)?;
+        if takers.is_empty() {
             return Err(StoreError::busy(NO_HOLDERS));
         }
 
         let mut holders = Vec::new();
         let seed = if let Some(digest) = digest {
             for node in held_by(&self.connection, project, digest)? {
-                if live.contains(&node) {
+                if takers.contains(&node) {
                     holders.push(node);
                 }
             }
             format!("{project}/{digest}")
         } else {
-            if let Some(writer) = writer.filter(|writer| live.contains(writer)) {
+            if let Some(writer) = writer.filter(|writer| takers.contains(writer)) {
                 holders.push(writer);
             }
             Uuid::new_v4().to_string()
         };
-        for node in ranked(&seed, &live) {
+        for node in ranked(&seed, &takers) {
             if holders.len() >= most {
                 break;
             }
@@ -173,7 +234,7 @@ impl ControllerStore {
     pub fn blob_sources(&self, project: ProjectId, digest: &ContentDigest) -> Result<Vec<NodeId>> {
         let live = workers(&self.connection)?;
         let mut held = held_by(&self.connection, project, digest)?;
-        held.sort_by_key(|node| !live.contains(node));
+        held.sort_by_key(|node| !live.contains_key(node));
         Ok(held)
     }
 
@@ -188,7 +249,7 @@ impl ControllerStore {
         wanted
             .into_iter()
             .map(|(project, digest, bytes)| {
-                let sources = held_by(&self.connection, project, &digest)?;
+                let sources = self.blob_sources(project, &digest)?;
                 Ok(BlobCopy {
                     project,
                     digest,
@@ -228,6 +289,45 @@ impl ControllerStore {
             .collect()
     }
 
+    // What `node` should hold of the share of blobs that it checks in the hour
+    // `share` of `CHECK_HOURS`, a page after `after`.
+    pub fn blobs_to_check(
+        &self,
+        node: NodeId,
+        share: u32,
+        after: Option<&HeldBlob>,
+    ) -> Result<Vec<HeldBlob>> {
+        let (first, last) = digests_of(share % CHECK_HOURS);
+        let (digest, project) = after.map_or_else(Default::default, |blob| {
+            (blob.digest.to_string(), blob.project.to_string())
+        });
+        records::rows(
+            &self.connection,
+            PAGE_HELD,
+            params![node, first, last, digest, project, PAGE_CHECKED],
+            |row| {
+                Ok(HeldBlob {
+                    project: row.get(0)?,
+                    digest: row.get(1)?,
+                })
+            },
+        )
+    }
+
+    // Forgets copies that `node` found missing or damaged, and answers for
+    // each whether another worker holds the blob, which the next pass copies.
+    pub fn blobs_lost(&mut self, node: NodeId, lost: &[HeldBlob]) -> Result<Vec<bool>> {
+        let tx = self.connection.write()?;
+        let mut others = Vec::new();
+        for blob in lost {
+            records::execute(&tx, DELETE_HOLDER, params![blob.project, blob.digest, node])?;
+            others.push(!held_by(&tx, blob.project, &blob.digest)?.is_empty());
+        }
+
+        tx.commit()?;
+        Ok(others)
+    }
+
     // Follows the workers: those that take new blobs, the blobs that need
     // another holder, the holders that are gone, and the blobs no object
     // names any more.
@@ -235,51 +335,52 @@ impl ControllerStore {
         // A worker that others can't reach holds blobs only on a host where
         // no worker can be reached, such as a single one.
         let reachable = contacts.iter().any(|contact| contact.ingress);
-        let candidates: Vec<NodeId> = contacts
-            .iter()
-            .filter(|contact| contact.online && (contact.ingress || !reachable))
-            .map(|contact| contact.node)
-            .collect();
-        let live: Vec<NodeId> = contacts
-            .iter()
-            .filter(|contact| contact.silent_ms < BLOB_GONE_MS && (contact.ingress || !reachable))
-            .map(|contact| contact.node)
-            .collect();
-        let target = len_u64(HOLDERS.min(live.len()));
-        let live_json = json(&live)?;
-
         let tx = self.connection.write()?;
-        if workers(&tx)? != candidates {
+        let mut live = BTreeMap::new();
+        // The holders that count, which a drain doesn't empty.
+        let mut lasting = Vec::new();
+        for contact in contacts {
+            if contact.silent_ms >= BLOB_GONE_MS || reachable && !contact.ingress {
+                continue;
+            }
+
+            let lasts = drain::draining(&tx, contact.node)?.is_none();
+            if lasts {
+                lasting.push(contact.node);
+            }
+
+            live.insert(contact.node, lasts && contact.online);
+        }
+
+        let target = len_u64(HOLDERS.min(lasting.len()));
+        let lasting_json = json(&lasting)?;
+        if workers(&tx)? != live {
             records::execute(&tx, DELETE_WORKERS, [])?;
-            for node in &candidates {
-                records::execute(&tx, INSERT_WORKER, [node])?;
+            for (node, takes) in &live {
+                records::execute(&tx, INSERT_WORKER, params![node, takes])?;
             }
         }
 
         records::execute(&tx, DELETE_UNNAMED, [])?;
-        // With no worker live, nothing is copied and no holder forgotten.
-        if live.is_empty() {
+        // With no such worker, nothing is copied and no holder forgotten.
+        if lasting.is_empty() {
             return tx.commit();
         }
 
         let short: Vec<(ProjectId, ContentDigest, u64)> = records::rows(
             &tx,
             LIST_SHORT_BLOBS,
-            params![live_json, target, BATCH],
+            params![lasting_json, target, BATCH],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let takers = takers(&tx)?;
         for (project, digest, bytes) in short {
             let rows: BTreeSet<NodeId> =
                 records::values(&tx, LIST_ASSIGNED_HOLDERS, params![project, digest])?
                     .into_iter()
                     .collect();
-            let sources = held_by(&tx, project, &digest)?;
-            if !sources.iter().any(|node| live.contains(node)) {
-                continue;
-            }
-
-            let mut placed = rows.iter().filter(|node| live.contains(node)).count();
-            for node in ranked(&format!("{project}/{digest}"), &candidates) {
+            let mut placed = rows.iter().filter(|node| lasting.contains(node)).count();
+            for node in ranked(&format!("{project}/{digest}"), &takers) {
                 if placed >= HOLDERS {
                     break;
                 }
@@ -294,14 +395,14 @@ impl ControllerStore {
         let settled: Vec<(ProjectId, ContentDigest)> = records::rows(
             &tx,
             LIST_SETTLED_BLOBS,
-            params![live_json, target, BATCH],
+            params![lasting_json, target, BATCH],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         for (project, digest) in settled {
             records::execute(
                 &tx,
-                DELETE_GONE_HOLDERS,
-                params![project, digest, live_json],
+                DELETE_OTHER_HOLDERS,
+                params![project, digest, lasting_json],
             )?;
         }
 

@@ -77,7 +77,7 @@ impl Step<'_> {
             next.state = State::Pending;
             if context
                 .store
-                .replace_lost_job(self.run, &next, loss.clone(), context.wall)?
+                .move_job(self.run, &next, self.instance, context.wall)?
             {
                 return Ok(());
             }
@@ -473,7 +473,9 @@ fn retry(
         return Ok(());
     }
 
-    if !instance.observed.ended() {
+    // A worker that is away stops nothing, and the retry doesn't wait for it.
+    let away = context.store.worker_unavailable(instance.worker)?.is_some();
+    if !away && !instance.observed.ended() {
         context
             .store
             .stop_job(run, instance.id, plan.stop, context.wall)?;
@@ -482,6 +484,15 @@ fn retry(
             plan,
             Blocked::new("previous execution is being stopped", None),
         );
+    }
+
+    let mut moved = run.clone();
+    moved.state = State::Pending;
+    if context
+        .store
+        .move_job(run, &moved, instance, context.wall)?
+    {
+        return Ok(());
     }
 
     if let Some(reason) = retry_blocker(context, step, workload)? {

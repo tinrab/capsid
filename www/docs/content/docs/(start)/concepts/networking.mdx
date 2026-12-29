@@ -15,16 +15,19 @@ This nginx answers on port 8080 of the host, and can't connect to anything itsel
 
 ## Out
 
-| Option                 | The sandbox can reach                                         |
-| ---------------------- | ------------------------------------------------------------- |
-| `--egress none`        | Nothing. This is the default                                  |
-| `--egress public`      | The public internet, but not your private network or the host |
-| `--egress-policy NAME` | Only the hosts in the policy                                  |
+| Option                      | The sandbox can reach                                         |
+| --------------------------- | ------------------------------------------------------------- |
+| `--egress none`             | Nothing. This is the default                                  |
+| `--egress public`           | The public internet, but not your private network or the host |
+| `--allow-host HOST`         | Only the hosts that you list this way                         |
+| `--broker NAME=SECRET@HOST` | Only this API, with a key that never enters the sandbox       |
+| `--egress-policy NAME`      | Only the hosts and APIs in a policy                           |
 
 `capsid run --local` is the exception: it runs an image on your own machine, and gives it `public`.
 
-An **egress policy** is a list of host names that you store under a name.
-It can also have **broker routes**, which add an API key to requests on the way out, so the key never enters the sandbox.
+You can repeat `--allow-host` and `--broker`, and use both together.
+With `--broker`, Capsid adds an API key to requests on the way out.
+An **egress policy** stores such a list under a name, with limits if you want them.
 See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
 
 A project's [profile](/docs/concepts/profiles) can allow only policies, or nothing at all.
@@ -92,6 +95,6 @@ Your program has to connect again.
 ## Next
 
 - [Connect services on a private network](/docs/guides/connect-services) sets one up with rules.
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) writes an egress policy.
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) allows single hosts, and an API without its key.
 - The [egress reference](/docs/reference/egress) and the [private network reference](/docs/reference/private-network) list every field and limit.
 - [Networking](/docs/architecture/networking) explains how packets travel.

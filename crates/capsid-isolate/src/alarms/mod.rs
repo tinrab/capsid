@@ -8,24 +8,16 @@
 // it never holds an alarm later than the stored one, as workerd keeps its
 // scheduler (`src/workerd/io/actor-sqlite.h`).
 //
-// Delivery is at least once. A handler that fails runs again after 2, 4,
-// 8, 16, 32, and 64 seconds, as workerd retries; the stored alarm is cleared
-// only by the turn after a run that succeeded, or after the last retry.
+// Delivery is at least once. A handler that fails runs again until it
+// succeeds, after waits that double; only the turn after a run that succeeded
+// clears the stored alarm.
 
 use std::{collections::HashMap, time::Duration};
 
 use capsid_core::retry::Backoff;
+use capsid_durable_sqlite::alarm_backoff;
 use capsid_model::time::UnixMillis;
 use capsid_protocol::DurableClassId;
-
-// Retries after a first run that failed.
-const MAX_RETRIES: u32 = 6;
-
-// The wait before the first retry, doubled for each one after it up to the
-// longest.
-const RETRY_DELAY: Duration = Duration::from_secs(2);
-
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(64);
 
 // How long an alarm that could not be delivered at all, such as to an
 // object whose storage would not open, waits before it is tried again; it
@@ -80,13 +72,6 @@ pub(crate) struct Due {
     pub(crate) retry: u32,
 }
 
-impl Due {
-    // The last try: when it fails, the executor clears the stored alarm.
-    pub(crate) fn last(&self) -> bool {
-        self.retry >= MAX_RETRIES
-    }
-}
-
 #[derive(Debug)]
 struct Entry {
     // When it is due, or when its next retry is.
@@ -134,7 +119,7 @@ impl AlarmSchedule {
                 at,
                 set: at,
                 retry: 0,
-                backoff: Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY),
+                backoff: alarm_backoff(),
                 revision: self.revision,
                 running,
             },
@@ -176,7 +161,7 @@ impl AlarmSchedule {
 
     // Takes what a run came to at `now`. An alarm that storage changed
     // while it ran keeps the new time; one that failed waits for its next
-    // retry, or goes after the last, since the executor then cleared it.
+    // retry.
     pub(crate) fn ran(&mut self, target: &ObjectKey, ran: Ran, now: UnixMillis) {
         let Some(entry) = self.entries.get_mut(target) else {
             return;
@@ -190,9 +175,6 @@ impl AlarmSchedule {
 
         match ran {
             Ran::Done => {
-                self.entries.remove(target);
-            }
-            Ran::Failed if entry.retry >= MAX_RETRIES => {
                 self.entries.remove(target);
             }
             Ran::Failed => {

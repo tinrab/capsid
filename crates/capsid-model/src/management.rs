@@ -8,7 +8,8 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_JOBS: usize = copy::MAX_ACTIVE;
+// Each boots a VM on the worker.
+pub const MAX_JOBS: usize = 2;
 
 pub const MEMORY_MIB: u32 = 256;
 

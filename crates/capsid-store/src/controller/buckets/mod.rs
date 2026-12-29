@@ -1,4 +1,4 @@
-mod holders;
+pub(crate) mod holders;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,6 +70,27 @@ const COUNT_OBJECTS: &str = "SELECT COUNT(*) FROM bucket_objects WHERE project =
 const BUCKET_TOTALS: &str =
     "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM bucket_objects WHERE bucket = ?1";
 
+// An object whose blob no live worker holds.
+macro_rules! unreadable {
+    () => {
+        "NOT EXISTS (
+            SELECT 1 FROM blob_holders h JOIN blob_workers w ON w.node = h.node
+            WHERE h.project = bucket_objects.project AND h.digest = bucket_objects.digest
+                AND h.held = 1)"
+    };
+}
+
+const BUCKET_UNREADABLE: &str = concat!(
+    "SELECT COUNT(*) FROM bucket_objects WHERE bucket = ?1 AND ",
+    unreadable!()
+);
+
+const LIST_UNREADABLE: &str = concat!(
+    "SELECT project, COUNT(*) FROM bucket_objects WHERE ",
+    unreadable!(),
+    " GROUP BY project"
+);
+
 const PROJECT_HAS_BLOB: &str =
     "SELECT EXISTS(SELECT 1 FROM bucket_objects WHERE project = ?1 AND digest = ?2)";
 
@@ -124,6 +145,13 @@ pub(crate) fn get_object(
     key: &str,
 ) -> Result<Option<Object>> {
     records::get(connection, OBJECT_BY_KEY, params![bucket, key])
+}
+
+// How many objects of each project have bytes that no live worker holds.
+pub(crate) fn unreadable(connection: &Connection) -> Result<Vec<(ProjectId, u64)>> {
+    records::rows(connection, LIST_UNREADABLE, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
 }
 
 fn missing(bucket: &Bucket, key: &str) -> StoreError {
@@ -378,6 +406,7 @@ impl ControllerStore {
         })?;
         Ok(Inspection {
             owner: self.get_owner(Owned::Bucket(bucket.id))?,
+            unreadable: records::count(&tx, BUCKET_UNREADABLE, [bucket.id])?,
             bucket,
             objects,
             bytes,

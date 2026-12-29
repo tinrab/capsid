@@ -37,7 +37,7 @@ impl Reports {
         let commits = store.commits();
         let revision = store.find_workload_revision(round.workload.revision)?;
         let mut missing = Vec::new();
-        if publishes(round.workload, &revision) {
+        if publishes(&revision) {
             let id = round.workload.id;
             let admission = publishers::read_load(round.root, &commits, id, round.wall, round.now)?;
             // Before it follows the current policy, it may turn requests away

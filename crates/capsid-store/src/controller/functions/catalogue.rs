@@ -206,7 +206,7 @@ impl ControllerStore {
         terms_for(&tx, project, self.home)?.check_function(spec)?;
         bundles::check(&tx, project, &spec.launch.bundles)?;
         datasets::pin(&tx, project, &mut sandbox.datasets)?;
-        egress::validate_selection(&tx, project, spec.launch.egress)?;
+        egress::validate_selection(&tx, project, spec.launch.egress.policy()?)?;
         let lease = request.lease_ms.map(|length_ms| Lease {
             length_ms,
             expires_at: now.after(length_ms),

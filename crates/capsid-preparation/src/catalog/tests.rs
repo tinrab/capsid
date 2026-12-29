@@ -1,19 +1,19 @@
 use std::{fs, path::PathBuf};
 
-use capsid_core::{files, testing::Result};
+use capsid_core::{Category, files, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    RequestId,
+    PullPolicy, RequestId,
     image::{BUILD_IMAGE, PreparedRecord},
     script::HOST_IMAGE,
 };
-use capsid_protocol::image::ImageDefaults;
+use capsid_protocol::image::{FailureCategory, ImageDefaults};
 use capsid_runtime::testing;
 use capsid_store::testing::store;
 use tempfile::TempDir;
 
 use super::*;
-use crate::testing::guest_assets;
+use crate::{acquisition, testing::guest_assets};
 
 // A catalog root with its artifact directory, and the guest asset bundle.
 fn catalog_root(temporary: &TempDir) -> Result<(StateRoot, PathBuf)> {
@@ -270,6 +270,82 @@ fn test_image_names_follow_the_lead() -> Result {
     first.lookup(&own, "late", None)?;
     first.reconcile_names(&mut store)?;
     assert_eq!(store.list_named_images()?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn test_a_name_moves_to_the_latest_image_once_that_is_ready() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
+    let mut images = open(&root, &assets)?;
+    let own = Lineage::top(ProjectId::DEFAULT);
+    let first = finish_import(&root, &mut images, "app", b"first")?;
+    let start = |images: &mut Controller, content: &[u8]| {
+        let archive = ContentDigest::of(content);
+        fs::write(root.artifact(&archive), content)?;
+        images.import(
+            ProjectId::DEFAULT,
+            ImportRequest {
+                request_id: RequestId::new(),
+                archive,
+                name: "app".to_owned(),
+                reference: None,
+                manifest: None,
+                runtime: Runtime::Firecracker,
+            },
+        )
+    };
+
+    let mut failed = start(&mut images, b"failed")?;
+    images.catalog.move_names()?;
+    assert_eq!(images.lookup(&own, "app", None)?.preparation.id, first);
+    failed.state = State::Failed {
+        reason: "no space".to_owned(),
+        category: FailureCategory::ResourceLimit,
+    };
+    images.save(&failed)?;
+    images.catalog.move_names()?;
+    assert_eq!(images.lookup(&own, "app", None)?.preparation.id, first);
+
+    // Of two at a time, the one that started last gets the name.
+    let slow = start(&mut images, b"slow")?;
+    let last = start(&mut images, b"last")?;
+    let winner = last.id;
+    for (mut job, content) in [(last, b"last"), (slow, b"slow")] {
+        job.state = ready(content);
+        images.save(&job)?;
+        images.catalog.move_names()?;
+        assert_eq!(images.lookup(&own, "app", None)?.preparation.id, winner);
+    }
+
+    // What runs on the first image can still be committed and started again.
+    let earlier = ContentDigest::of(b"first");
+    assert_eq!(images.source(&own, &earlier)?.id, first);
+    assert!(images.grants(&own, &earlier)?);
+    assert!(!images.grants(&Lineage::top(ProjectId::new()), &earlier)?);
+    Ok(())
+}
+
+#[test]
+fn test_a_local_name_is_never_looked_up_at_a_registry() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let (root, assets) = catalog_root(&temporary)?;
+    let mut images = open(&root, &assets)?;
+    let own = Lineage::top(ProjectId::DEFAULT);
+    finish_import(&root, &mut images, "node", b"node")?;
+    let start = |lineage: &Lineage, image: &str| {
+        acquisition::select(
+            &images,
+            lineage,
+            image,
+            Runtime::Gvisor,
+            PullPolicy::Missing,
+            RequestId::new(),
+        )
+    };
+    assert!(matches!(start(&own, "node"), Err(error) if error.category() == Category::Conflict));
+    assert!(start(&own, "docker.io/library/node").is_ok());
+    assert!(start(&Lineage::top(ProjectId::new()), "node").is_ok());
     Ok(())
 }
 

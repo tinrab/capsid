@@ -308,7 +308,7 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     let revision = store.find_workload_revision(web.revision)?;
     let source = store.request_revision_source(revision.id)?;
     let mut resolved = testing::small_spec(revision.spec.run(revision.id).name);
-    resolved.egress = revision.spec.launch.egress;
+    resolved.egress = revision.spec.launch.egress.policy()?;
     let manifest = ContentDigest::read(b"pinned manifest".as_slice())?;
     store.observe_revision_source(
         &source,

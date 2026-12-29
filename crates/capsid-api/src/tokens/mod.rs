@@ -231,6 +231,7 @@ pub(crate) fn authenticate_workload(
     let identity = Identity {
         principal: Principal::Guest {
             instance,
+            name: found.spec.name.to_string(),
             workload: Some(workload),
         },
         subject: Some(Subject::Workload { id: workload }),

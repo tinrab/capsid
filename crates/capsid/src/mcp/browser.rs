@@ -77,7 +77,7 @@ impl Tools {
 
     #[tool(
         title = "Run code in a browser",
-        description = "Run Playwright code in a browser. Look first with `return page.locator('body').ariaSnapshot()`, act by role and name, then look again; several steps that need no look fit in one call. Returns the code's `value`, what it logged, `error` if it threw, and the page's URL and title, all in at most 48 KiB. Tabs, pages, and `state` stay between calls. To cancel code ends its process, which empties `state`.",
+        description = "Run Playwright code in a browser. Look first with `return page.locator('body').ariaSnapshot()`, act by role and name, then look again; several steps that need no look fit in one call. A dialog of the page is dismissed and logged, unless the code answers it with `page.once('dialog', (dialog) => dialog.accept())`. Returns the code's `value`, what it logged, `error` if it threw, and the page's URL and title, all in at most 48 KiB. Tabs, pages, and `state` stay between calls. To cancel code ends its process, which empties `state`.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -132,7 +132,7 @@ impl Tools {
 
 impl Call {
     async fn start_browser(self, input: input::Browser) -> Result<Vec<ContentBlock>> {
-        if !self.settings.has_network() {
+        if !self.settings.egress.has_network() {
             return Err(Error::denied(
                 "a browser needs a network, and this server gives sandboxes none; the person who \
                  set it up can allow it with `capsid mcp --egress public`, or with \
@@ -146,12 +146,10 @@ impl Call {
             StartLine::try_parse_from(start_line(input, request_id)).map_err(|error| {
                 Error::invalid("the browser's settings are invalid").with_source(error)
             })?;
-        line.start.egress = self.settings.egress;
-        line.start
-            .egress_policy
-            .clone_from(&self.settings.egress_policy);
+        line.start.egress.clone_from(&self.settings.egress);
         line.start.secrets.clone_from(&self.settings.secrets);
         line.start.record = self.settings.record;
+        line.start.sleep_after = self.settings.sleep_after;
         let request = start::prepare(&self.client, line.start, QUIET).await?;
         self.submit(&request).await?;
         self.settle(Handle::Browser(request_id), deadline).await

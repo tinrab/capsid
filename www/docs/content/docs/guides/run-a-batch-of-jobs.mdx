@@ -97,7 +97,7 @@ If a worker is lost, its jobs start again on another one after about 40 seconds,
 The lost worker may still be running them, so a job with `retry = "on_failure"` can run twice at the same time.
 
 A job without retries waits until the worker is back.
-If you know that it won't return, run the job again with `capsid workload retry --allow-unknown`.
+If you know that it won't return, run the job again with `capsid workload retry --allow-unknown`, which starts it on another worker.
 
 ## Do the same in Python
 

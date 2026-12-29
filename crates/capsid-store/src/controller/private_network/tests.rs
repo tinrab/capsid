@@ -339,7 +339,11 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
                 attached(
                     source.id,
                     "database",
-                    serde_json::json!({"provide":["db:5432"],"callers":["workload/web"]}),
+                    serde_json::json!({
+                        "provide": ["db:5432"],
+                        "callers": ["workload/web"],
+                        "http": [{"service": "db:5432", "path": "/", "callers": ["instance/caller"]}],
+                    }),
                 )?,
             )
             .on(backend_node),
@@ -440,6 +444,12 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
         .ok_or("missing the backend's route")?
         .clone();
     assert_eq!(serve.callers.len(), 1);
+    // A rule that names a caller of its own project doesn't mean one of the
+    // same name in a project below.
+    let importer = &serve.identities[&caller.id];
+    assert_eq!(importer.to_string(), "team/app/instance/caller");
+    assert!(!importer.is(&serve.http[0].callers[0]));
+    assert!(importer.is(&"team/app/instance/caller".parse()?));
 
     store.set_scope(Scope::Project(team));
     assert!(store.remove_private_network("team").is_err());

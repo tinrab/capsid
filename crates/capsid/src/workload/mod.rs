@@ -23,7 +23,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{ConfirmArgs, MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs, parse},
     definition::read_definition,
-    egress,
+    egress::EgressArgs,
     instance::{self, exec},
     output::{Output, Table},
 };
@@ -43,14 +43,14 @@ pub(crate) enum Command {
 }
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the workload may connect, instead of what the manifest says: `none` or `public`"
+)))]
 pub(crate) struct DeployArgs {
     file: PathBuf,
 
-    #[arg(
-        long,
-        help = "The egress policy to use instead of the manifest's, by name or ID:REVISION"
-    )]
-    egress_policy: Option<String>,
+    #[command(flatten)]
+    egress: EgressArgs,
 
     #[command(flatten)]
     wait: WaitArgs,
@@ -237,8 +237,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
     let mut spec: Spec = read_definition(&args.file)?;
-    if let Some(selector) = args.egress_policy {
-        spec.template.launch.egress = egress::selection(client, &selector).await?;
+    if let Some(egress) = args.egress.choice(client).await? {
+        spec.template.launch.egress = egress;
     }
 
     if args.plan {

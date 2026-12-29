@@ -2,12 +2,12 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, FileTimes},
     io::{self, ErrorKind, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64};
+use capsid_core::{IgnoreNotFound, diagnostic, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{BucketsDir, Entries, StateRoot};
 use capsid_model::{
@@ -21,6 +21,9 @@ use crate::pieces::{Incoming, Pieces, ensure_room, read_piece};
 // A blob or an upload that nothing names goes once it is this old: a write
 // that reused it, or an upload still going on, touched it within the day.
 pub const SWEEP_GRACE: Duration = Duration::from_hours(24);
+
+// How long a damaged copy stays for whoever wants to save what is left of it.
+const DAMAGED_GRACE: Duration = Duration::from_hours(30 * 24);
 
 // The blobs of one project on a worker, and those on their way in.
 pub struct Blobs {
@@ -169,13 +172,14 @@ impl Blobs {
     }
 
     // Marks a blob as used now, so that the sweep keeps it for another day.
-    // `false` when the blob is not here, or the sweep took it meanwhile.
+    // `false` when the blob is not here, or the sweep or a check took it
+    // meanwhile.
     pub fn touch(&self, digest: &ContentDigest) -> Result<bool> {
         let Some(file) = File::open(self.path(digest)).ignore_not_found()? else {
             return Ok(false);
         };
         file.lock()?;
-        if file.metadata()?.nlink() == 0 {
+        if !self.holds(digest) {
             return Ok(false);
         }
 
@@ -188,6 +192,40 @@ impl Blobs {
     pub fn read(&self, digest: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
         let file = File::open(self.path(digest)).map_err(|error| absent(digest, error))?;
         read_piece(file, offset, limit)
+    }
+
+    fn damaged(&self, digest: &ContentDigest) -> PathBuf {
+        self.directory.damaged().join(digest.hex())
+    }
+
+    // Whether a blob is here with the content that its digest names. One that
+    // has changed, or that the disk can't read, moves out of the way of a new
+    // copy, and the path of what is left of it is in the log.
+    pub fn check(&self, digest: &ContentDigest) -> Result<bool> {
+        let path = self.path(digest);
+        let Some(file) = File::open(&path).ignore_not_found()? else {
+            return Ok(false);
+        };
+        if ContentDigest::read(&file).is_ok_and(|found| found == *digest) {
+            return Ok(true);
+        }
+
+        let damaged = self.damaged(digest);
+        files::private_directory(&self.directory.damaged())?;
+        file.lock()?;
+        capsid_host::rename_durable(&path, &damaged)?;
+        file.set_times(FileTimes::new().set_modified(SystemTime::now()))?;
+        diagnostic::error!(
+            "a copy of an object is damaged; what is left of it is at {}",
+            damaged.display()
+        );
+        Ok(false)
+    }
+
+    // Deletes what a check left of a damaged copy.
+    pub fn discard_damaged(&self, digest: &ContentDigest) -> Result<()> {
+        fs::remove_file(self.damaged(digest)).ignore_not_found()?;
+        Ok(())
     }
 
     fn uploads(&self) -> Result<usize> {
@@ -242,8 +280,9 @@ pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<HeldBlob>> {
 }
 
 // Removes the blobs in `dropped`, the pieces of copies, and uploads that were
-// given up, once each is older than `grace`. A blob is checked and removed
-// under its lock, which a write that reuses it takes to touch it.
+// given up, once each is older than `grace`, and damaged copies after theirs.
+// A blob is checked and removed under its lock, which a write that reuses it
+// takes to touch it.
 pub fn sweep(root: &StateRoot, dropped: &BTreeSet<HeldBlob>, grace: Duration) -> Result<()> {
     let before = SystemTime::now() - grace;
     for project in projects(root)? {
@@ -264,6 +303,12 @@ pub fn sweep(root: &StateRoot, dropped: &BTreeSet<HeldBlob>, grace: Duration) ->
                 if file.metadata()?.modified()? < before {
                     fs::remove_file(&path).ignore_not_found()?;
                 }
+            }
+        }
+
+        for path in capsid_host::sorted_entries(&blobs.directory.damaged())? {
+            if capsid_host::older_than(&path, DAMAGED_GRACE)? {
+                fs::remove_file(&path).ignore_not_found()?;
             }
         }
     }

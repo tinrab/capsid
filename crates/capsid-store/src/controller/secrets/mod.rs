@@ -8,7 +8,7 @@ use capsid_host::secret::{
 };
 use capsid_model::{
     AuthorityEpoch, Instance, ProjectId, RequestId, SECRET_NAME, SecretBindings, SecretId,
-    SecretReference, WorkloadId,
+    SecretName, SecretReference, WorkloadId,
     api::{Dependents, SecretInspection, SecretMetadata},
     project::Limit,
     time::UnixMillis,
@@ -186,6 +186,27 @@ fn inherited(
     Ok(None)
 }
 
+fn find_inherited(
+    connection: &Connection,
+    project: ProjectId,
+    name: &SecretName,
+) -> Result<SecretMetadata> {
+    inherited(connection, project, name.as_str())?.ok_or_else(|| {
+        StoreError::conflict(format!(
+            "secret {name} does not exist in the project or one above that shares it"
+        ))
+    })
+}
+
+// The newest revision of a secret that launches of the project may use.
+pub(crate) fn current(
+    connection: &Connection,
+    project: ProjectId,
+    name: &SecretName,
+) -> Result<SecretReference> {
+    Ok(find_inherited(connection, project, name)?.reference)
+}
+
 // The projects below the secret's own whose bindings by its name take it.
 fn heirs(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<ProjectId>> {
     if !secret.shared {
@@ -268,12 +289,7 @@ fn bound(
     project: ProjectId,
     binding: &SecretBinding,
 ) -> Result<(ProjectId, SecretReference)> {
-    let current = inherited(connection, project, binding.secret.as_str())?.ok_or_else(|| {
-        StoreError::conflict(format!(
-            "secret {} does not exist in the project or one above that shares it",
-            binding.secret
-        ))
-    })?;
+    let current = find_inherited(connection, project, &binding.secret)?;
     let reference = match binding.revision {
         Some(revision) => {
             let id = current.reference.id;
@@ -289,6 +305,26 @@ fn bound(
         None => current.reference,
     };
     Ok((current.project, reference))
+}
+
+// The revisions that the bindings of a project take now, without those of
+// secrets that it no longer sees.
+pub(crate) fn revisions(
+    connection: &Connection,
+    project: ProjectId,
+    bindings: &SecretBindings,
+) -> Result<Vec<SecretReference>> {
+    let mut taken = Vec::new();
+    for binding in bindings.values() {
+        if let Some(current) = inherited(connection, project, binding.secret.as_str())? {
+            let SecretReference { id, revision } = current.reference;
+            taken.push(SecretReference {
+                id,
+                revision: binding.revision.unwrap_or(revision),
+            });
+        }
+    }
+    Ok(taken)
 }
 
 fn bound_by(secret: &SecretMetadata) -> Bound {

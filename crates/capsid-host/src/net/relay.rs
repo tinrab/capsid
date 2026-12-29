@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::silence::RELAY_IDLE_TIMEOUT;
 use tokio::{
     io::{
         self, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf,
@@ -14,9 +15,6 @@ use tokio::{
 };
 
 use crate::{Result, timed_out, with_deadline};
-
-// Every hop closes a connection that is silent for this long.
-pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
 pub const SESSION_TTL: Duration = Duration::from_hours(24);
 
@@ -38,7 +36,7 @@ impl Default for Activity {
 
 impl Activity {
     pub fn new() -> Self {
-        Self::within(IDLE_TIMEOUT)
+        Self::within(RELAY_IDLE_TIMEOUT)
     }
 
     pub fn within(idle: Duration) -> Self {

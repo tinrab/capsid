@@ -36,6 +36,7 @@ fn policy() -> Result<Policy> {
     Ok(Policy {
         rules: vec![HttpRule::parse_flag("api:8080 GET /v1/*")?],
         caller: Identity {
+            project: None,
             instance: "web-0".parse()?,
             workload: Some(valid_name("web")),
         },

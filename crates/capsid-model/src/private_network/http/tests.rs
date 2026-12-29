@@ -79,10 +79,12 @@ fn admits(rule: &HttpRule, method: &str, path: &str, caller: &Identity) -> bool 
 #[test]
 fn test_rules_match_paths_methods_callers_and_headers() -> testing::Result {
     let web = Identity {
+        project: None,
         instance: "web-0".parse()?,
         workload: Some(valid_name("web")),
     };
     let job = Identity {
+        project: None,
         instance: "job".parse()?,
         workload: None,
     };

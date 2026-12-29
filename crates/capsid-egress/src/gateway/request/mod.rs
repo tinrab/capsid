@@ -5,7 +5,7 @@ use capsid_host::net::hop;
 use capsid_model::NAME;
 use hyper::{
     Method, Uri,
-    header::{self, HeaderMap, HeaderName, HeaderValue},
+    header::{self, HeaderMap, HeaderValue},
 };
 
 use crate::{
@@ -31,6 +31,9 @@ const PROXY_ONLY: [&str; 7] = [
     "x-forwarded-host",
     "x-forwarded-proto",
 ];
+
+// What a broker route sends of a request, whatever else it lists.
+const SENT: [&str; 3] = ["accept", "content-type", "content-length"];
 
 pub(crate) struct Prepared {
     pub(crate) target: Target,
@@ -205,42 +208,22 @@ fn broker_route<'a, 'u>(
         .get(alias)
         .ok_or_else(|| Error::denied("broker route denied"))?;
     let path = format!("/{path}");
-    if !route
-        .methods
-        .iter()
-        .any(|allowed| allowed == method.as_str())
-        || !route.paths.contains(&path)
-    {
+    if !route.allows(method.as_str(), &path) {
         return Err(Error::denied("broker method or path denied"));
     }
     Ok((alias, route, path))
 }
 
-// A deliberately small request capability. Unknown caller fields cannot
-// override authentication, routing, account selection, or upstream identity.
+// A caller can't override authentication, the route's method and path, or the
+// host that a request reaches.
 fn broker_headers(headers: &HeaderMap, route: &BrokerRoute) -> Result<HeaderMap> {
     let mut filtered = headers.clone();
     strip_hop(&mut filtered)?;
-    let mut allowed = HeaderMap::new();
-    for name in [header::ACCEPT, header::CONTENT_TYPE, header::CONTENT_LENGTH] {
-        for value in filtered.get_all(&name) {
-            allowed.append(name.clone(), value.clone());
-        }
-    }
-
-    for name in &route.request_headers {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|error| ambiguous().with_source(error))?;
-        // A route may list one of the fixed names, which is there already.
-        if allowed.contains_key(&name) {
-            continue;
-        }
-
-        for value in filtered.get_all(&name) {
-            allowed.append(name.clone(), value.clone());
-        }
-    }
-
+    let mut allowed: HeaderMap = filtered
+        .iter()
+        .filter(|(name, _)| SENT.contains(&name.as_str()) || route.sends(name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
     allowed.insert(header::HOST, route.upstream.host_header()?);
     allowed.insert(header::CONNECTION, HeaderValue::from_static("close"));
     Ok(allowed)

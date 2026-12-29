@@ -1,41 +1,15 @@
 use std::{fmt, num::NonZeroU16};
 
-use capsid_core::{named_enum, string_newtype};
+use capsid_core::named_enum;
+use capsid_model::egress::host::HostPattern;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor, value::SeqAccessDeserializer},
 };
 
-use crate::{
-    access::{Destination, Hostname},
-    error::{Error, Result},
-};
+use crate::access::Destination;
 
 const ANY: &str = "any";
-
-string_newtype! {
-    // A host name, or `*.` and a name for every host below it.
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    pub struct HostPattern(String);
-    error = Error;
-}
-
-impl HostPattern {
-    pub fn create(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
-        Ok(Self(match value.strip_prefix("*.") {
-            Some(parent) => format!("*.{}", Hostname::create(parent)?),
-            None => Hostname::create(value)?.into(),
-        }))
-    }
-
-    fn covers(&self, host: &Hostname) -> bool {
-        match self.0.strip_prefix('*') {
-            Some(suffix) => host.as_str().ends_with(suffix),
-            None => self.0 == host.as_str(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +22,7 @@ pub struct DestinationPattern {
 impl From<Destination> for DestinationPattern {
     fn from(destination: Destination) -> Self {
         Self {
-            host: HostPattern(destination.host.into()),
+            host: destination.host.into(),
             port: destination.port,
         }
     }

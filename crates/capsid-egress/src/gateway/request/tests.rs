@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use capsid_model::SecretId;
 use capsid_protocol::network::PROXY_ADDRESS;
+use hyper::header::HeaderName;
 
 use super::*;
 

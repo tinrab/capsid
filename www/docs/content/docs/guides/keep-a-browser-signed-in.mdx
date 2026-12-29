@@ -94,7 +94,7 @@ If that matters, sign in on the screen yourself, and limit the hosts that the br
 
 By default, a browser reaches the whole public internet.
 Most sites load files from several hosts, and a page can look broken if the browser can't reach one of them.
-While `buyer` has no policy, print the hosts that a page asks for:
+Print the hosts that a page asks for:
 
 ```sh
 capsid browser run buyer --code '
@@ -105,36 +105,14 @@ capsid browser run buyer --code '
 '
 ```
 
-Write a policy with the hosts that the site needs:
-
-```json title="shop.json"
-{
-  "kind": "policy",
-  "spec": {
-    "permissions": [
-      { "destination": { "host": "shop.example.com", "port": 443 }, "operation": "connect" },
-      { "destination": { "host": "*.shop.example.com", "port": 443 }, "operation": "connect" }
-    ],
-    "limits": {
-      "concurrent": 32,
-      "requests": 100000,
-      "bytes": 10737418240,
-      "lifetime_ms": 3600000,
-      "idle_ms": 60000
-    }
-  }
-}
-```
-
-Store it, and start the browser again with it:
+Start the browser again with only the hosts that the site needs:
 
 ```sh
-capsid egress put shop --file shop.json
 capsid stop buyer && capsid rm buyer
 capsid browser start buyer https://shop.example.com \
   --profile shopping \
   --secret PASSWORD=shop-password@shop.example.com \
-  --egress-policy shop
+  --allow-host shop.example.com --allow-host '*.shop.example.com'
 ```
 
 ## Clean up
@@ -142,9 +120,7 @@ capsid browser start buyer https://shop.example.com \
 ```sh
 capsid stop buyer && capsid rm buyer
 capsid volume rm shopping --yes
-capsid egress rm "$(capsid egress inspect shop --json | jq -r '.reference | "\(.id):\(.revision)"')"
 capsid secret rm shop-password
-rm shop.json
 ```
 
 If you stored `shop-code`, remove it with `capsid secret rm shop-code`.

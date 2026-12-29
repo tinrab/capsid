@@ -111,7 +111,6 @@ class CliSession:
         guest_assets=ASSETS,
         image_storage_mib=None,
         daemon_args=(),
-        default_egress="none",
         environment=None,
         worker=True,
         kvm=True,
@@ -126,10 +125,6 @@ class CliSession:
         # one has no Firecracker runtime.
         if guest_assets is not None:
             self.environment["CAPSID_GUEST_ASSETS"] = str(guest_assets)
-        if default_egress is None:
-            self.environment.pop("CAPSID_EGRESS", None)
-        else:
-            self.environment["CAPSID_EGRESS"] = default_egress
         # Keep a rebuild in another terminal from changing executables halfway
         # through a run or invalidating the report's binary checksum.
         directory = root / "test-bin"

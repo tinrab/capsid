@@ -15,9 +15,9 @@ use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     header::{self, HeaderValue},
 };
-use percent_encoding::{CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
-use crate::{body::ResponseBody, callers::Caller, refusal::Refusal, upstream::Upstream};
+use crate::{body::ResponseBody, refusal::Refusal, upstream::Upstream};
 
 const SECURE_COOKIE: &str = "__Host-capsid";
 
@@ -90,24 +90,12 @@ pub(crate) fn caller(
     route: &TableRoute,
     pass: &str,
     now: UnixMillis,
-) -> Option<Caller> {
+) -> Option<Principal> {
     let claims = verify_pass(pass, &table.identity, now).ok()?;
     let opens = claims.project == route.project
         && claims.aud == route.host
         && !table.withdrawn.contains(&claims.jti);
-    opens.then(|| Caller {
-        header: named(&claims.principal),
-        principal: claims.principal,
-    })
-}
-
-fn named(principal: &Principal) -> String {
-    let (kind, name) = match principal {
-        Principal::Person { name, .. } => ("person", name.clone()),
-        Principal::Token { name, .. } => ("token", name.clone()),
-        principal => ("person", principal.to_string()),
-    };
-    format!("{kind}={}", utf8_percent_encode(&name, CONTROLS))
+    opens.then_some(claims.principal)
 }
 
 // A browser sends the pass with a request that a page of another host makes,

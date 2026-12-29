@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     body::Body,
-    executor::{Breach, Invocation, LoadError, LogLine},
+    executor::{Breach, Invocation, LoadError, Log, LogLine},
     meters::Meters,
     sockets::Described,
 };
@@ -26,6 +26,9 @@ pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
 const DURABLE_ALARM: &str = "durable-alarm";
 
 const DURABLE_SOCKET: &str = "durable-socket";
+
+// Not an event: what a script logged while none of its invocations ran.
+const OUTSIDE: &str = "outside";
 
 // Nobody waits for the answer of a running request any more.
 const LEFT: &str = "left";
@@ -67,7 +70,10 @@ pub(crate) enum Event {
 pub(crate) enum ObjectEvent {
     Fetch(HttpRequest),
 
-    Alarm(AlarmRun),
+    // A run of its alarm, with how many failed before.
+    Alarm {
+        retry: u32,
+    },
 
     // An event of socket `id`; a closed socket's last event names it as it
     // was, since the host no longer holds it.
@@ -86,20 +92,11 @@ impl ObjectEvent {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Fetch(_) => DURABLE_FETCH,
-            Self::Alarm(_) => DURABLE_ALARM,
+            Self::Alarm { .. } => DURABLE_ALARM,
             Self::Socket { .. } => DURABLE_SOCKET,
             Self::Delete => "durable-delete",
         }
     }
-}
-
-// A run of an object's alarm: how many runs failed before, and whether it
-// is the last try.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AlarmRun {
-    pub(crate) retry: u32,
-
-    pub(crate) last: bool,
 }
 
 pub(crate) enum SocketEvent {
@@ -620,9 +617,28 @@ impl<'a> Record<'a> {
             cpu_ms: millis(invocation.cpu),
             wall_ms: millis(invocation.started.elapsed()),
             subrequests: invocation.subrequests,
-            logs: &invocation.logs,
-            truncated: invocation.truncated,
+            logs: &invocation.log.lines,
+            truncated: invocation.log.truncated,
             error: invocation.error.as_deref(),
+        }
+    }
+
+    // What a version logged while none of its invocations ran.
+    pub(crate) fn outside(script: &'a str, version: &'a ContentDigest, log: &'a Log) -> Self {
+        Self {
+            finished_at: UnixMillis::now(),
+            script,
+            version,
+            event: OUTSIDE,
+            durable: None,
+            outcome: Outcome::Ok,
+            status: None,
+            cpu_ms: 0,
+            wall_ms: 0,
+            subrequests: 0,
+            logs: &log.lines,
+            truncated: log.truncated,
+            error: None,
         }
     }
 

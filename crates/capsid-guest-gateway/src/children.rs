@@ -72,7 +72,7 @@ pub fn execute(
                     return Err(Error::denied("only the script of a kind names an owner"));
                 }
             };
-            let child = ChildDefinition::create(parent, (**spec).clone())?;
+            let child = ChildDefinition::create(store, parent, (**spec).clone())?;
             let child = store.spawn_child(parent, *request, child, now)?;
             if let Some((script, object)) = owner {
                 store.own(script, object, Owned::Workload(child.workload.id))?;

@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS image_names (
     name TEXT NOT NULL,
     runtime TEXT NOT NULL,
     preparation TEXT NOT NULL REFERENCES preparations(id),
+    -- The latest import under the name, which takes it once it is ready.
+    next TEXT REFERENCES preparations(id),
     share TEXT NOT NULL DEFAULT 'private',
     -- Whether the cluster's store has had it.
     published INTEGER NOT NULL DEFAULT 0,

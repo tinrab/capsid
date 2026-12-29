@@ -2,7 +2,7 @@ use std::{error::Error as StdError, future::Future, pin::Pin};
 
 use axum::{
     body::{Body as AxumBody, Bytes},
-    http::{HeaderMap, HeaderName, HeaderValue, Request, Response},
+    http::{HeaderMap, HeaderValue, Request, Response},
 };
 use capsid_client::Attachment;
 use capsid_core::units::MIB;
@@ -10,8 +10,8 @@ use capsid_error::{Error, Result};
 use capsid_host::net::{self, body, hop};
 use capsid_model::{
     DurableClassId, NodeId,
-    durable::{CLASS_HEADER, HEADER_PREFIX, KEY_HEADER, METHOD_HEADER, ObjectCall, SandboxCall},
-    private_network::Endpoint,
+    durable::{CLASS_HEADER, KEY_HEADER, METHOD_HEADER, ObjectCall, SandboxCall},
+    private_network::{CALLER_HEADER, Endpoint},
 };
 use hyper::body::{Body, Incoming};
 
@@ -35,37 +35,35 @@ pub trait Owners: Send + Sync + 'static {
 }
 
 // Who sends a request to an object, which decides the headers it may set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sender {
-    // A client outside the cluster, through an edge route: it reaches the
+#[derive(Debug, Clone, Copy)]
+pub enum Sender<'a> {
+    // A client outside the cluster, whom the edge named: it reaches the
     // object's `fetch` only.
     Edge,
 
-    // A script host or the API, which may call the object's methods.
-    Cluster,
+    // Another worker, which named the script or the sandbox there that calls.
+    Worker,
+
+    // A script, a sandbox, or whoever uses the API, by the name that
+    // `capsid-caller` gives the object. It may call the object's methods.
+    Caller(&'a str),
 }
 
-// Addresses a request to the object `key` of `class`: removes the durable
-// headers that the sender may not set, and sets the class and the key.
+// Addresses a request to the object `key` of `class`: removes the headers that
+// the sender may not set, and sets the class, the key, and the caller.
 pub fn address(
     headers: &mut HeaderMap,
     class: DurableClassId,
     key: &str,
-    sender: Sender,
+    sender: Sender<'_>,
 ) -> Result<()> {
     hop::strip(headers)?;
-    let named: Vec<HeaderName> = headers
-        .keys()
-        .filter(|name| {
-            // Some servers read `x_capsid_durable_key` as `x-capsid-durable-key`.
-            let name = name.as_str().replace('_', "-");
-            name.starts_with(HEADER_PREFIX) && (sender == Sender::Edge || name != METHOD_HEADER)
-        })
-        .cloned()
-        .collect();
-    for name in named {
-        headers.remove(name);
-    }
+    let kept: &[&str] = match sender {
+        Sender::Edge => &[CALLER_HEADER],
+        Sender::Worker => &[CALLER_HEADER, METHOD_HEADER],
+        Sender::Caller(_) => &[METHOD_HEADER],
+    };
+    hop::strip_reserved(headers, kept);
 
     let value = |text: &str| {
         HeaderValue::from_str(text)
@@ -73,6 +71,9 @@ pub fn address(
     };
     headers.insert(CLASS_HEADER, value(&class.to_string())?);
     headers.insert(KEY_HEADER, value(key)?);
+    if let Sender::Caller(name) = sender {
+        headers.insert(CALLER_HEADER, value(name)?);
+    }
     Ok(())
 }
 
@@ -102,6 +103,7 @@ pub fn received(response: Response<Incoming>) -> Result<Response<AxumBody>> {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderName;
     use capsid_core::testing::Result;
 
     use super::*;
@@ -113,6 +115,8 @@ mod tests {
             (KEY_HEADER, "other-key"),
             ("x_capsid_durable_key", "sneaky"),
             (METHOD_HEADER, "post"),
+            (CALLER_HEADER, "key/admin"),
+            ("capsid_caller", "key/admin"),
             ("connection", "close"),
             ("x-room", "lobby"),
         ] {
@@ -143,15 +147,26 @@ mod tests {
         assert!(edge.get("connection").is_none());
         assert_eq!(edge.get("x-room"), Some(&HeaderValue::from_static("lobby")));
 
-        let mut cluster = headers();
-        address(&mut cluster, class, "room-1", Sender::Cluster)?;
+        let mut called = headers();
+        address(&mut called, class, "room-1", Sender::Caller("script/front"))?;
         assert_eq!(
-            cluster.get(METHOD_HEADER),
+            called.get(METHOD_HEADER),
             Some(&HeaderValue::from_static("post"))
         );
         assert_eq!(
-            cluster.get(KEY_HEADER),
+            called.get(KEY_HEADER),
             Some(&HeaderValue::from_static("room-1"))
+        );
+        assert_eq!(
+            called.get(CALLER_HEADER),
+            Some(&HeaderValue::from_static("script/front"))
+        );
+        assert!(called.get("capsid_caller").is_none());
+
+        address(&mut called, class, "room-1", Sender::Worker)?;
+        assert_eq!(
+            called.get(CALLER_HEADER),
+            Some(&HeaderValue::from_static("script/front"))
         );
         Ok(())
     }

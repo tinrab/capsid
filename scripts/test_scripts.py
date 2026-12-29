@@ -384,7 +384,9 @@ def counter(report, session, script, deploy, known, fetch, root):
 
     def reconciled():
         found = member.json(*below, "object", "inspect", "counter", "one")
-        return found if found.get("status", {}).get("ready") else None
+        # The host writes the status first, and the finalizer after it.
+        done = found.get("status", {}).get("ready") and found.get("finalizers")
+        return found if done else None
 
     found = session.wait(reconciled, timeout=300, interval=1)
     report.check(
@@ -756,14 +758,17 @@ def main():
             )
 
         def known(name, project=None):
+            """Wait until the project's script host runs the script."""
+
             def served():
-                reply = fetch(name, project=project, expected=None).stdout
+                reply = fetch(name, project=project, expected=None)
                 return (
-                    f"script {name} not found" not in reply
-                    and "no version" not in reply
+                    "isn't serving yet" not in reply.stderr
+                    and f"script {name} not found" not in reply.stdout
+                    and "no version" not in reply.stdout
                 )
 
-            session.wait(served, timeout=10)
+            session.wait(served, timeout=60)
 
         def routed(route, path="/"):
             """The status and body of a request through the edge."""
@@ -790,12 +795,38 @@ def main():
             "workload" not in before and before["settings"]["replicas"] == 1,
         )
         early = script(
-            "early", "export default { fetch() { return new Response('early'); } };"
+            "early",
+            """console.log("loading");
+            export default {
+                fetch() {
+                    Promise.reject(new Error("nobody waits"));
+                    return new Response("early");
+                },
+            };""",
         )
         loaded = json.loads(deploy(early).stdout)
         report.check(
             "the first script brings up the project's script host, which loads it",
             loaded["state"] == "ready" and "workload" in host(),
+        )
+        known("early")
+        expected = {
+            ("outside", "loading"),
+            ("fetch", "unhandled rejection: Error: nobody waits"),
+        }
+
+        def logged():
+            """Whether the log, which the host writes a moment later, has it."""
+            lines = {
+                (record["event"], line["message"].splitlines()[0])
+                for record in records("early")
+                for line in record.get("logs", [])
+            }
+            return expected <= lines
+
+        session.wait(logged, 30, description="the log of what the script said")
+        report.check(
+            "a script's log has what it says as it loads, and what it left unhandled"
         )
 
         host(None, "--replicas", 2)
@@ -803,7 +834,7 @@ def main():
         report.check("capsid script host raises the host's replicas", len(hosts) == 2)
         api_key = session.json("key", "create", "scripts-app")["secret"]
 
-        session.json("secret", "put", "script-token", input="secret-value")
+        token = session.json("secret", "put", "script-token", input="secret-value")
         settings = patched(
             EXAMPLE.joinpath("script.toml").read_text(),
             {"[vars]": '[secrets]\nTOKEN = "script-token"\n\n[vars]'},
@@ -857,6 +888,16 @@ def main():
             json.loads(named.stdout)["message"] == "Hello, you!",
         )
         report.check("a secret reaches env", fetch("hello", "/token").stdout == "true")
+        for value, matches in (("another-value", "false"), ("secret-value", "true")):
+            current = "{id}:{revision}".format(**token["reference"])
+            token = session.json(
+                *("secret", "put", "script-token", "--expect", current), input=value
+            )
+            session.wait(
+                lambda matches=matches: fetch("hello", "/token").stdout == matches,
+                timeout=30,
+            )
+        report.check("a new value of a secret reaches env")
         exposed = [
             session.command("script", "logs", "hello"),
             json.dumps(session.json("script", "inspect", "hello")),

@@ -483,12 +483,12 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Creation>
     require_no_restart(&spec.secrets)?;
     store.check_bindings(&spec.secrets)?;
     // A token names an image by digest only when its project sees a name for
-    // it; the digest alone grants nothing.
+    // it or imported it; the digest alone grants nothing.
     if store.requires_references() {
         let image = &spec.image;
         if !context
             .images
-            .names_image(&store.lineage(store.project())?, image)?
+            .grants(&store.lineage(store.project())?, image)?
         {
             return Err(Error::not_found(format!("image {image} not found")));
         }

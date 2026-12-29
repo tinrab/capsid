@@ -16,7 +16,7 @@ use capsid_core::{
 };
 use capsid_protocol::DurableClassId;
 use serde::Serialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::{conversion::to_u32, invocation::ObjectName};
 
@@ -85,15 +85,16 @@ pub(crate) struct Waiting {
     pub(crate) room: OwnedSemaphorePermit,
 }
 
-// Why the host closed a socket, which its writer sends last.
-pub(crate) type Closing = Arc<Mutex<Option<(u16, String)>>>;
+// The code and reason with which the host closed a socket, which its writer
+// sends last.
+pub(crate) type Closing = Option<(u16, String)>;
 
 // The client's side of an accepted socket, which the connection takes once
 // the upgrade finishes.
 pub(crate) struct Attached {
     pub(crate) outgoing: mpsc::Receiver<Waiting>,
 
-    pub(crate) closing: Closing,
+    pub(crate) closing: watch::Receiver<Closing>,
 }
 
 // What an object gives a socket it accepts.
@@ -140,7 +141,10 @@ struct Entry {
 
     attachment: Option<String>,
 
-    sender: mpsc::Sender<Waiting>,
+    // Until the host closed the socket because its client reads too slowly.
+    // The object doesn't see it from then on, and learns that it closed once
+    // the connection has ended.
+    sender: Option<mpsc::Sender<Waiting>>,
 
     // The bytes the socket may still queue.
     room: Arc<Semaphore>,
@@ -148,7 +152,7 @@ struct Entry {
     // Until the connection takes it.
     receiver: Option<mpsc::Receiver<Waiting>>,
 
-    closing: Closing,
+    closing: watch::Sender<Closing>,
 
     accepted: Instant,
 }
@@ -162,12 +166,29 @@ impl Entry {
         }
     }
 
+    fn is_open(&self) -> bool {
+        self.sender.is_some()
+    }
+
+    // Has the writer send `code` and `reason` last, unless it was given others
+    // before.
+    fn close(&self, code: u16, reason: &str) {
+        self.closing.send_if_modified(|closing| {
+            let first = closing.is_none();
+            closing.get_or_insert_with(|| (code, reason.to_owned()));
+            first
+        });
+    }
+
     // Queues a message; false when the socket holds too many already.
     fn queue(&self, outgoing: Outgoing) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
         to_u32(outgoing.length(), "message length")
             .ok()
             .and_then(|length| Arc::clone(&self.room).try_acquire_many_owned(length).ok())
-            .is_some_and(|room| self.sender.try_send(Waiting { outgoing, room }).is_ok())
+            .is_some_and(|room| sender.try_send(Waiting { outgoing, room }).is_ok())
     }
 }
 
@@ -190,7 +211,7 @@ impl Inner {
             }
         }
 
-        lock(&entry.closing).get_or_insert_with(|| (code, reason.to_owned()));
+        entry.close(code, reason);
         Some(entry)
     }
 }
@@ -238,10 +259,10 @@ impl Sockets {
                 shard,
                 tags,
                 attachment,
-                sender,
+                sender: Some(sender),
                 room: Arc::new(Semaphore::new(MAX_QUEUED_BYTES)),
                 receiver: Some(receiver),
-                closing: Closing::default(),
+                closing: watch::Sender::default(),
                 accepted: Instant::now(),
             },
         );
@@ -261,7 +282,7 @@ impl Sockets {
         let outgoing = entry.receiver.take()?;
         Some(Attached {
             outgoing,
-            closing: Arc::clone(&entry.closing),
+            closing: entry.closing.subscribe(),
         })
     }
 
@@ -269,6 +290,7 @@ impl Sockets {
         lock(&self.inner)
             .entries
             .get(&id)
+            .filter(|entry| entry.is_open())
             .map(|entry| entry.describe(id))
     }
 
@@ -281,6 +303,7 @@ impl Sockets {
         };
         ids.iter()
             .filter_map(|id| inner.entries.get(id).map(|entry| (*id, entry)))
+            .filter(|(_, entry)| entry.is_open())
             .filter(|(_, entry)| tag.is_none_or(|tag| entry.tags.iter().any(|held| held == tag)))
             .map(|(id, entry)| entry.describe(id))
             .collect()
@@ -314,7 +337,7 @@ impl Sockets {
         let entry = inner
             .entries
             .get_mut(&id)
-            .filter(|entry| entry.name == *name)
+            .filter(|entry| entry.is_open() && entry.name == *name)
             .ok_or(SocketError::Unknown(id))?;
         entry.attachment = attachment;
         Ok(())
@@ -325,7 +348,7 @@ impl Sockets {
         lock(&self.inner)
             .entries
             .get(&id)
-            .is_some_and(|entry| entry.name == *name)
+            .is_some_and(|entry| entry.is_open() && entry.name == *name)
     }
 
     // Sends a message the object's output gate released. A message to a
@@ -340,15 +363,15 @@ impl Sockets {
             return;
         }
 
-        let Some(entry) = inner.entries.get(&id) else {
+        let Some(entry) = inner.entries.get_mut(&id) else {
             return;
         };
-        if !entry.queue(outgoing) {
-            inner.remove(
-                id,
+        if entry.is_open() && !entry.queue(outgoing) {
+            entry.close(
                 CLOSE_POLICY,
                 "the client did not read the durable's messages",
             );
+            entry.sender = None;
         }
     }
 

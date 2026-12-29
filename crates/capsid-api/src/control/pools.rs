@@ -25,11 +25,13 @@ impl Request for Deploy {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        if let Some(record) = context.store.replay_deploy_pool(&self.request)? {
+        let mut request = self.request;
+        context.store.resolve_egress(&mut request.spec.egress)?;
+        if let Some(record) = context.store.replay_deploy_pool(&request)? {
             return Ok(context.store.inspect_pool(record.id)?);
         }
 
-        let request = Valid::create(self.request)?;
+        let request = Valid::create(request)?;
         let (manifest, sandbox) = context.resolve_prepared(&request.spec.run())?;
         worker::validate_image(context.root, &sandbox)?;
         let record = context

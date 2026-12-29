@@ -1,8 +1,10 @@
+use std::slice;
+
 use capsid_core::testing::Result;
 use capsid_model::{Instance, OperationKind, Valid, job::group, time::UnixMillis, workload::Spec};
 
 use crate::{
-    controller::jobs::*,
+    controller::{failure, jobs::*},
     testing::{self, candidate, new_instance, node, valid_name},
 };
 
@@ -196,6 +198,60 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
         store.find_job_run("batch", unknown.id)?.state,
         unknown.state
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_retry_leaves_a_worker_that_is_gone_unless_the_job_is_bound_to_it() -> Result {
+    for bound in [false, true] {
+        let mut store = testing::store()?;
+        let (_, workload, mut instance) = setup(&mut store)?;
+        if bound {
+            instance = store.find_instance(instance.id)?;
+            instance.spec.placement.node = Some(instance.worker);
+            instances::update_instance(&store.connection, &instance, UnixMillis::now())?;
+        }
+
+        let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
+        let mut unknown = run.clone();
+        unknown.state = State::Unknown {
+            attempt: instance.attempt,
+            reason: "worker unavailable".into(),
+            started_at: UnixMillis::from_ms(1000),
+        };
+        store.observe_job(&run, &unknown, UnixMillis::now())?;
+        let away = failure::WorkerPresence {
+            node: instance.worker,
+            online: false,
+            reported: true,
+        };
+        for millis in [1_000, 31_000] {
+            store.observe_worker_availability(1, millis, slice::from_ref(&away))?;
+        }
+
+        let retried = store.retry_job(
+            "batch",
+            &RetryRequest {
+                request_id: RequestId::new(),
+                allow_unknown: true,
+            },
+            UnixMillis::from_ms(31_000),
+        );
+        if bound {
+            assert!(retried.is_err());
+            continue;
+        }
+
+        let retried = retried?;
+        let next = store.find_job_run("batch", retried.job.ok_or("missing retry")?)?;
+        assert_eq!(next.state, State::Pending);
+        let replica = retried.job_replica().ok_or("missing replica")?;
+        assert_eq!(replica.state, WorkloadState::Pending);
+        assert!(matches!(
+            retried.replicas[0].state,
+            WorkloadState::Retiring { .. }
+        ));
+    }
     Ok(())
 }
 

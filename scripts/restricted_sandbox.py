@@ -191,7 +191,32 @@ def run(lab, *, brokered=False, stalled=False):
         "removing the sandbox removes its helpers, firewall table, and interface",
         table not in tables() and interface not in links(),
     )
+    if not brokered:
+        check_flags(lab, image)
     lab.finish(token)
+
+
+def check_flags(lab, image):
+    """The same egress from flags alone."""
+    session, upstream = lab.session, lab.upstream
+    before = upstream.requests()
+    output = session.command(
+        *("run", "--rm", "--runtime", lab.runtime, "--entrypoint", "/bin/busybox"),
+        *("--memory-mib", 128, "--writable-mib", 64),
+        *("--allow-host", "page.fixture.test:80"),
+        *("--broker", "api=mock-api@page.fixture.test"),
+        *(image, "--", "sh", "-ec"),
+        "/bin/busybox wget -q -Y on -O - http://page.fixture.test/; "
+        '/bin/busybox wget -q -Y off -O - "$CAPSID_BROKER_URL/api/v1/stream"; '
+        "! /bin/busybox wget -q -Y on -O - http://wrong.fixture.test/ 2>/dev/null",
+    )
+    expected = "allowed-page\ndata: first\n\ndata: second\n\n"
+    lab.report.check(
+        "with `--allow-host` and `--broker` a sandbox reaches one host and one API",
+        output == expected and upstream.requests() == before + 1,
+    )
+    names = [entry["name"] for entry in session.json("egress", "ls")]
+    lab.report.check("the policies of flags aren't listed", None not in names)
 
 
 def open_stream(lab, grant):

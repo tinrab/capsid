@@ -56,7 +56,7 @@ pub(crate) enum Command {
     Build(instance::InstanceArgs),
 
     #[command(about = "Run a command on a snapshot of the working tree, once or once per input")]
-    Run(run::RunArgs),
+    Run(Box<run::RunArgs>),
 
     #[command(
         about = "Start an instance of the environment: a child project with the file's services and a box with /work"
@@ -116,7 +116,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.line(&image, &image)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Run(args) => run::run(client, &found, args, output).await,
+        Command::Run(args) => run::run(client, &found, *args, output).await,
         Command::Up(args) => instance::up(client, &found, args, output).await,
         Command::Fork(args) => prebuild::fork(client, &found, args, output).await,
         Command::Prebuild(args) => prebuild::prebuild(client, &found, args, output).await,

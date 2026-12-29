@@ -76,7 +76,7 @@ impl Request for Submit {
         let request_id = request.request_id;
         context
             .store
-            .resolve_private_network(&mut request.spec.template.launch)?;
+            .resolve_launch(&mut request.spec.template.launch)?;
         let spec = Valid::create(request.spec)?;
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) = context

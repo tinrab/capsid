@@ -85,10 +85,8 @@ impl Call {
             StartLine::try_parse_from(start_line(input, request_id)).map_err(|error| {
                 Error::invalid("the sandbox's settings are invalid").with_source(error)
             })?;
-        line.start.egress = self.settings.egress;
-        line.start
-            .egress_policy
-            .clone_from(&self.settings.egress_policy);
+        line.start.egress.clone_from(&self.settings.egress);
+        line.start.sleep_after = self.settings.sleep_after;
         let request = start::prepare(&self.client, line.start, QUIET).await?;
         self.submit(&request).await?;
         self.settle(Handle::Blender(request_id), deadline).await

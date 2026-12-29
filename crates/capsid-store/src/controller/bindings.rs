@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -133,6 +133,9 @@ macro_rules! launches {
     };
 }
 
+// How many names of one kind an answer has; the statements have it as well.
+const MAX_NAMES: usize = 10;
+
 const SECRET_NAME: &str = "SELECT name FROM managed_secrets WHERE id = ?1";
 
 const EGRESS_NAME: &str = "SELECT name FROM egress_catalog WHERE id = ?1";
@@ -185,17 +188,25 @@ const SECRET_USERS: &[(&str, &str)] = &[
     ),
 ];
 
-// Policies name broker routes. A removed policy keeps its revisions while
-// something still resolves them, and so its routes too.
+// Policies name broker routes.
 const EGRESS_USERS: &[(&str, &str)] = &[(
     "egress policies",
     users!(
-        "COALESCE(o.name, o.id)",
+        "o.name",
         "o.project",
         "egress_revisions r JOIN egress_catalog o ON o.id = r.id",
-        "TRUE"
+        "o.name IS NOT NULL"
     ),
 )];
+
+// Policies and broker routes that were removed, or that the leader made for a
+// launch. They count only through what still uses them.
+const LIST_UNNAMED_EGRESS: &str = binding!(
+    "o.id",
+    "o.project",
+    "egress_revisions r JOIN egress_catalog o ON o.id = r.id",
+    "o.name IS NULL"
+);
 
 // The live services whose current revision binds something.
 const LIST_BINDING_SERVICES: &str = binding!(
@@ -338,18 +349,39 @@ pub(crate) fn dependents(
     project: ProjectId,
     bound: Bound,
 ) -> Result<Vec<Dependents>> {
+    let mut users = BTreeMap::new();
+    collect(connection, project, bound, &mut users)?;
+    Ok(users
+        .into_iter()
+        .map(|(kind, names)| Dependents {
+            kind: kind.to_owned(),
+            names: names.into_iter().take(MAX_NAMES).collect(),
+        })
+        .collect())
+}
+
+fn collect(
+    connection: &Connection,
+    project: ProjectId,
+    bound: Bound,
+    users: &mut BTreeMap<&'static str, BTreeSet<String>>,
+) -> Result<()> {
     let name = bound.name(connection)?;
-    let mut dependents = Vec::new();
     for (kind, sql) in bound.sources() {
-        let names = bound.query(connection, project, sql, name.as_deref())?;
+        let names: Vec<String> = bound.query(connection, project, sql, name.as_deref())?;
         if !names.is_empty() {
-            dependents.push(Dependents {
-                kind: kind.to_owned(),
-                names,
-            });
+            users.entry(kind).or_default().extend(names);
         }
     }
-    Ok(dependents)
+
+    if let Bound::Secret(_) | Bound::Egress(_) = bound {
+        let unnamed: Vec<EgressId> =
+            bound.query(connection, project, LIST_UNNAMED_EGRESS, name.as_deref())?;
+        for id in unnamed {
+            collect(connection, project, Bound::Egress(id), users)?;
+        }
+    }
+    Ok(())
 }
 
 fn described_each(dependents: &[Dependents]) -> Vec<String> {

@@ -73,7 +73,7 @@ impl Request for Deploy {
 fn deploy(context: &mut Context<'_>, mut request: DeployRequest) -> Result<Inspection> {
     context
         .store
-        .resolve_private_network(&mut request.spec.template.launch)?;
+        .resolve_launch(&mut request.spec.template.launch)?;
     let spec = Valid::create(request.spec)?;
     if let Some(workload) = context
         .store
@@ -132,9 +132,7 @@ impl Request for Plan {
 
     fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
         let mut spec = self.request.spec;
-        context
-            .store
-            .resolve_private_network(&mut spec.template.launch)?;
+        context.store.resolve_launch(&mut spec.template.launch)?;
         let spec = Valid::create(spec)?;
         admit(&mut context, &spec)?;
         let candidates = match placement_candidates(context.root, context.store) {

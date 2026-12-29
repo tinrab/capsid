@@ -10,6 +10,7 @@ use capsid_model::{
     VolumeMount, WorkloadId,
     cluster::Labels,
     event::Detail,
+    failure::Retirement,
     placement::{Class, Kind, Refusal, Rules},
     restart::{Origin, Phase},
     time::UnixMillis,
@@ -217,10 +218,19 @@ pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
     Ok(refusal(admission)?.is_none())
 }
 
-// Whether a node gives up what it runs: it drains, or went away.
+// Why a node gives up what it runs, if it does: it went away, or drains.
+pub(crate) fn departure(connection: &Connection, node: NodeId) -> Result<Option<Retirement>> {
+    if let Some(loss) = failure::unavailable(connection, node)? {
+        return Ok(Some(loss));
+    }
+    Ok(drain::draining(connection, node)?.map(|drain| Retirement {
+        node,
+        incident: drain.request_id,
+    }))
+}
+
 pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
-    Ok(drain::draining(connection, node)?.is_some()
-        || failure::unavailable(connection, node)?.is_some())
+    Ok(departure(connection, node)?.is_some())
 }
 
 // A new instance that needs a worker.

@@ -168,7 +168,7 @@ The script host closes it with code 1012 when it loses the shard or stops, and t
 
 An edge serves TLS with certificates from its `--edge-certificates` directory, and with `--edge-acme`, with those that the leader gets from the cluster's [ACME CA](/docs/reference/edge#certificates).
 
-The leader orders one certificate for each host that a route has, except for names that an edge's directory covers.
+The leader orders one certificate for each host that a route has, except for names that every edge with `--edge-acme` has in its own directory.
 Because only the leader orders, there's one account, at most one order for each name, and no files shared between edges.
 A handshake for a name that no route has never makes the leader order anything.
 

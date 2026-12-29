@@ -71,6 +71,7 @@ fn test_guests_that_write_the_same_files_each_make_a_version() -> Result {
     for number in 1..=2 {
         store.set_actor(Some(Principal::Guest {
             instance: InstanceId::new(),
+            name: "worker".to_owned(),
             workload: None,
         }));
         let files = manifest(&[("a", 1)]);

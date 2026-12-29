@@ -212,8 +212,7 @@ fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<boo
     }
 
     let definition = find_revision(connection, workload.revision)?;
-    Ok(definition.spec.launch.has_exclusive_storage()
-        || !workload.managed_publications() && !definition.spec.launch.published_ports.is_empty())
+    Ok(definition.spec.launch.has_exclusive_storage())
 }
 
 struct MigrationTarget {

@@ -9,7 +9,7 @@ use std::{
 
 use capsid_cluster_protocol::{BindRequest, TokenRequest};
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, Places, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
@@ -60,7 +60,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let connection = Connection {
         lead: Arc::new(lead),
         uploads: Arc::default(),
-        clients: Arc::default(),
+        clients: Places::default(),
         refusal: None,
         root: Arc::new(directory),
         authority,

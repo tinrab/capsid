@@ -126,6 +126,27 @@ fn test_the_account_needs_an_unsealed_keyring() -> Result {
 }
 
 #[test]
+fn test_an_acme_edge_gets_what_only_another_edge_has() -> Result {
+    let (mut store, keyring, project) = store()?;
+    route(&mut store, project, "shop", Some("shop.example.com"))?;
+    let covered = |acme| EdgeTls {
+        acme,
+        covered: BTreeSet::from(["*.example.com".to_owned()]),
+    };
+    let mut due = |edges: Vec<EdgeTls>| -> Result<Vec<Due>> {
+        Ok(store
+            .plan_acme(&keyring, &edges, NOW)?
+            .ok_or("no plan")?
+            .due)
+    };
+    assert_eq!(due(vec![covered(true)])?, []);
+    let mut edges = acme_edge();
+    edges.push(covered(false));
+    assert_eq!(due(edges)?, [order("shop.example.com")]);
+    Ok(())
+}
+
+#[test]
 fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
     let (mut store, keyring, project) = store()?;
     route(&mut store, project, "shop", Some("shop.example.com"))?;

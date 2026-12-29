@@ -63,12 +63,8 @@ impl Publishers {
         }
 
         for workload in workloads {
-            if !workload.managed_publications() {
-                continue;
-            }
-
             let revision = context.store.find_workload_revision(workload.revision)?;
-            if !publishes(&workload, &revision) {
+            if !publishes(&revision) {
                 continue;
             }
 
@@ -180,10 +176,9 @@ impl Publishers {
     }
 }
 
-// Whether the workload has a publisher: it manages its publications and the
-// revision declares ports.
-pub fn publishes(workload: &Workload, revision: &Revision) -> bool {
-    workload.managed_publications() && !revision.spec.launch.published_ports.is_empty()
+// Whether the workload of the revision has a publisher.
+pub fn publishes(revision: &Revision) -> bool {
+    !revision.spec.launch.published_ports.is_empty()
 }
 
 fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<PublicationTarget>> {

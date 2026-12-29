@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore,
+        buckets::holders,
         dispatch::departures,
         failure::{self, LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
         functions, jobs, ledgers, pools, relocations,
@@ -209,10 +210,20 @@ impl ControllerStore {
             .into_iter()
             .filter(|instance| instance.observed != ObservedState::Removed)
         {
+            let owner = workloads::get_owner(&self.connection, instance.id)?;
             // A system replica runs until its worker stops, as it is meant to
             // run on every worker.
-            if workloads::get_owner(&self.connection, instance.id)?
-                .is_some_and(|workload| workload.system)
+            if owner.as_ref().is_some_and(|workload| workload.system) {
+                continue;
+            }
+
+            // The next run of a job that is done goes to another worker.
+            if let Some(job) = owner.and_then(|workload| workload.job)
+                && jobs::movable(&instance)
+                && matches!(
+                    jobs::find(&self.connection, job)?.state,
+                    State::Finished { .. }
+                )
             {
                 continue;
             }
@@ -261,6 +272,16 @@ impl ControllerStore {
                         .unwrap_or_else(|| "its entries move to another worker".to_owned()),
                 });
             }
+        }
+
+        // The leader's pass over the blobs of buckets copies them to others.
+        let (blobs, bytes, movable) = holders::left_on(&self.connection, drain.node)?;
+        if blobs > 0 {
+            blockers.push(Blocker::Objects {
+                blobs,
+                bytes,
+                alone: !movable,
+            });
         }
         Ok(blockers)
     }
@@ -366,7 +387,6 @@ impl ControllerStore {
         let revision = self.find_workload_revision(workload.revision)?;
         let mut progressing = workload.state == Lifecycle::Active
             && !revision.spec.launch.has_exclusive_storage()
-            && (workload.managed_publications() || revision.spec.launch.published_ports.is_empty())
             && !instance.spec.has_exclusive_storage()
             && instance.desired == DesiredState::Running;
         let mut reason = if progressing {

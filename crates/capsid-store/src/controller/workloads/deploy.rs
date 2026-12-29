@@ -18,7 +18,11 @@ use crate::{
     controller::{
         ControllerStore, autoscale, autoscale_queue, bundles, checkpoints, datasets, egress,
         job_groups, jobs, ledgers, private_network,
-        projects::{self, policy, quota},
+        projects::{
+            self,
+            policy::{self, Shape},
+            quota,
+        },
         scripts::{refuse_managed, refuse_name},
         volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
@@ -167,9 +171,9 @@ fn admit_deployment(
     project: ProjectId,
     spec: &Spec,
 ) -> Result<()> {
-    egress::validate_selection(connection, project, spec.template.launch.egress)?;
+    egress::validate_selection(connection, project, spec.template.launch.egress.policy()?)?;
     projects::terms(connection, project)?.check_workload(spec)?;
-    policy::check(connection, home, project, &spec.template)?;
+    policy::check(connection, home, project, Shape::try_from(&spec.template)?)?;
     bundles::check(connection, project, &spec.template.launch.bundles)?;
     claims::check_names(connection, project, &spec.template, spec.replicas)?;
     private_network::validate_attachment(
@@ -202,15 +206,6 @@ fn redeclare(connection: &Connection, mut workload: Workload, spec: &Spec) -> Re
         )?
     };
     let current = find_revision(connection, workload.revision)?;
-    if workload.desired_replicas != replicas
-        && !workload.managed_publications()
-        && !current.spec.launch.published_ports.is_empty()
-    {
-        return Err(StoreError::conflict(
-            "job publications are owned by each run; remove and redeploy to scale",
-        ));
-    }
-
     if current.spec != spec.template {
         autoscale_queue::supersede(connection, workload.id, "template updated")?;
         validate_template_change(

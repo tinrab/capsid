@@ -26,7 +26,7 @@ use crate::{
     private_services, published_ports, replicas,
 };
 
-const MAX_CONNECTIONS: usize = 1024;
+const MAX_CONNECTIONS: usize = 65_536;
 
 // What requests from other workers to this one's replicas need.
 #[derive(Clone)]

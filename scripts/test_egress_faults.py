@@ -135,9 +135,7 @@ class Lab:
         require_fault_injection(args.capsid)
         self.report = report
         self.root = report.state()
-        self.session = CliSession(
-            args.capsid, self.root, report.directory, args.assets, default_egress=None
-        )
+        self.session = CliSession(args.capsid, self.root, report.directory, args.assets)
         report.defer(self.session.stop_daemon)
         report.defer(self.session.remove_everything)
         report.defer(self.session.release_faults)

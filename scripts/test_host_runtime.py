@@ -63,14 +63,13 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            default_egress="public",
         )
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         port = unused_port()
         dev = ("--project", "dev")
-        host = ("--runtime", "host", "--entrypoint", "/bin/sh")
+        host = ("--runtime", "host", "--egress", "public", "--entrypoint", "/bin/sh")
 
         session.start()
         session.command(
@@ -193,7 +192,6 @@ def main():
         session.stop_daemon()
         local = report.root / "l"
         environment = {**session.environment, "CAPSID_LOCAL_STATE": str(local)}
-        environment.pop("CAPSID_EGRESS", None)
 
         def run_local(name, *argv):
             """`capsid run --local` with its own state, logged as `local-NAME.log`."""

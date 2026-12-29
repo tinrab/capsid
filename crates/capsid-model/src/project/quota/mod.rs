@@ -4,7 +4,7 @@ use capsid_core::{
     is_default, len_u64, named_enum,
     units::{DAY_MS, GIB, MIB, TIB},
 };
-use capsid_protocol::{session, workspace};
+use capsid_protocol::workspace;
 use jiff::{civil::Time, tz::Offset};
 use serde::{Deserialize, Serialize};
 
@@ -338,6 +338,12 @@ named_enum! {
 // this fraction of it.
 const DEFAULT_SHARE: u64 = 8;
 
+// The commands, terminals, and connections that one daemon carries at once.
+pub const MAX_SESSIONS: usize = 4096;
+
+// The copies of files that one daemon carries at once.
+pub const MAX_COPIES: usize = 64;
+
 // A project other than `default` holds at most this fraction of a queue that
 // every project shares, so a queue one project fills still admits others.
 const QUEUE_SHARE: u64 = 4;
@@ -471,7 +477,7 @@ impl Limit {
     // unset. Sessions are counted per daemon.
     pub fn default_share(self) -> Option<u64> {
         match self {
-            Self::Sessions => Some(len_u64(session::MAX_ACTIVE) / 2),
+            Self::Sessions => Some(len_u64(MAX_SESSIONS).div_ceil(DEFAULT_SHARE)),
             limit => limit.cluster_cap().map(|cap| cap.div_ceil(DEFAULT_SHARE)),
         }
     }

@@ -156,7 +156,6 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            default_egress=None,
             worker=False,
         )
         cluster = Cluster(report, session, 2, cpus=4)

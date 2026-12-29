@@ -115,19 +115,22 @@ Show the project's script host, which Capsid runs while the project has scripts,
 capsid script host [OPTIONS]
 ```
 
-| Option                          | Values                  | Meaning                                                                                         |
-| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `--replicas REPLICAS`           |                         | The replicas it keeps; 1 by default                                                             |
-| `--max-replicas MAX_REPLICAS`   |                         | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default |
-| `--cpus CPUS`                   |                         | The vCPUs of each replica                                                                       |
-| `--memory-mib MEMORY_MIB`       |                         | The memory of each replica, which its isolates share                                            |
-| `--egress EGRESS`               |                         | Where scripts' `fetch` may go: none or public                                                   |
-| `--egress-policy EGRESS_POLICY` |                         | An egress policy of the project that scripts' `fetch` follows                                   |
-| `--runtime RUNTIME`             | `firecracker`, `gvisor` | The runtime of the script host                                                                  |
+| Option                                      | Values                  | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--replicas REPLICAS`                       |                         | The replicas it keeps; 1 by default                                                                                                                                                                                                                                |
+| `--max-replicas MAX_REPLICAS`               |                         | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default                                                                                                                                                                    |
+| `--cpus CPUS`                               |                         | The vCPUs of each replica                                                                                                                                                                                                                                          |
+| `--memory-mib MEMORY_MIB`                   |                         | The memory of each replica, which its isolates share                                                                                                                                                                                                               |
+| `--egress-policy EGRESS_POLICY`             |                         | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
+| `--allow-host HOST[:PORT]`                  |                         | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
+| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` |                         | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--runtime RUNTIME`                         | `firecracker`, `gvisor` | The runtime of the script host                                                                                                                                                                                                                                     |
+| `--egress EGRESS`                           |                         | Where scripts' `fetch` may go: `none` or `public`                                                                                                                                                                                                                  |
 
 **Rules**
 
-- `--egress` can't be used with `--egress-policy`.
+- `--egress-policy` can't be used with `--allow-host`, `--broker`, or `--egress`.
+- `--allow-host` can't be used with `--egress`.
 
 ## capsid route
 

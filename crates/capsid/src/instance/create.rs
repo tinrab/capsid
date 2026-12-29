@@ -4,8 +4,8 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy,
-    RequestId, Resources, RunSpec, Runtime, Validate, VolumeMountRequest, WorkspaceMountRequest,
+    Instance, InstanceId, Launch, Name, ObservedState, PublishedPort, PullPolicy, RequestId,
+    Resources, RunSpec, Runtime, Validate, VolumeMountRequest, WorkspaceMountRequest,
     api::{Creation, RunRequest, route},
     bucket, bundle, ca,
     checkpoint::{PageCache, Settings},
@@ -30,7 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
     cli::{PlacementArgs, RequestArgs, parse},
-    egress,
+    egress::EgressArgs,
     instance::{
         Change, cancel_run, change,
         logs::{self, Follow},
@@ -79,6 +79,9 @@ impl CheckpointArgs {
 }
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where it may connect: `none`, which is the default without --local, or `public`"
+)))]
 pub(crate) struct RunArgs {
     #[arg(long, help = "A name to call the instance by")]
     pub(crate) name: Option<Name>,
@@ -294,19 +297,8 @@ pub(crate) struct RunArgs {
     )]
     http_rules: Vec<HttpRule>,
 
-    #[arg(
-        long,
-        env = "CAPSID_EGRESS",
-        help = "`none` unless --local, which gives public egress"
-    )]
-    pub(crate) egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "The egress policy of the instance, by name or ID:REVISION"
-    )]
-    pub(crate) egress_policy: Option<String>,
+    #[command(flatten)]
+    pub(crate) egress: EgressArgs,
 
     #[arg(
         short = 'd',
@@ -521,10 +513,7 @@ pub(crate) async fn prepare(client: &Client, args: RunArgs, output: Output) -> R
 }
 
 async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Result<RunSpec> {
-    let egress = match &args.egress_policy {
-        Some(policy) => egress::selection(client, policy).await?,
-        None => args.egress.unwrap_or_default(),
-    };
+    let egress = args.egress.choice(client).await?.unwrap_or_default();
     let private_network = args.network.attachment().map(|attachment| Attachment {
         provide: args.private_services,
         callers: args.allowed_callers,

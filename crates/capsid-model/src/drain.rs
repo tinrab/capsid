@@ -123,6 +123,16 @@ pub enum Blocker {
         reason: String,
     },
 
+    // The bytes of bucket objects, which the drain copies to other workers.
+    Objects {
+        blobs: u64,
+
+        bytes: u64,
+
+        // No other worker can hold them.
+        alone: bool,
+    },
+
     // An edge that clients still reach at a shared address.
     Edge {
         address: Name,
@@ -160,6 +170,7 @@ impl Blocker {
                 }
                 | Self::Job { active: false, .. }
                 | Self::Edge { alone: true, .. }
+                | Self::Objects { alone: true, .. }
         )
     }
 }

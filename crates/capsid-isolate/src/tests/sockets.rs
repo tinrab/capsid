@@ -56,6 +56,9 @@ const ROOM: &str = r#"
                 } catch (error) {
                     socket.send(error.message);
                 }
+            } else if (data === "flood") {
+                for (let i = 0; i < 32; i++) socket.send(new Uint8Array(1024 * 1024));
+                this.ctx.sockets.list("bob")[0].send("flooded");
             } else if (data === "write") {
                 this.ctx.storage.put("written", true);
                 socket.send("written");
@@ -162,6 +165,30 @@ async fn test_a_room_of_sockets_sleeps_and_wakes_with_its_attachments() -> Resul
     // The object closes a socket itself.
     ana.send(Message::text("bye")).await?;
     assert_eq!(closed(&mut ana).await?, (4000, "bye".to_owned()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_the_object_learns_of_a_client_that_was_too_slow() -> Result {
+    let host = host(ROOM)?;
+    let port = serve(&host).await?;
+    let room = key("room", true)?;
+    let mut ana = connect(&host, port, &room, "ana").await?;
+    let mut bob = connect(&host, port, &room, "bob").await?;
+    assert_eq!(text(&mut bob).await?, "welcome bob");
+
+    // Ana's socket is closed to the object at once, but it hears of it only
+    // when her connection has ended.
+    ana.send(Message::text("flood")).await?;
+    assert_eq!(text(&mut bob).await?, "flooded");
+    bob.send(Message::text("who")).await?;
+    assert_eq!(text(&mut bob).await?, "bob");
+    let (code, reason) = closed(&mut ana).await?;
+    assert_eq!(code, 1008);
+    ana.next().await;
+    assert_eq!(text(&mut bob).await?, "left 1008");
+    let gone = host.call(&room, "closed", serde_json::json!([])).await?;
+    assert_eq!(gone, serde_json::json!(["ana", 1008, reason, true]));
     Ok(())
 }
 

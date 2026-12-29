@@ -5,6 +5,7 @@ use capsid_client::Stream;
 use capsid_error::Result;
 use capsid_host::net::Acceptor;
 use capsid_identity::Signatory;
+use capsid_model::project::MAX_SESSIONS;
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -16,7 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::PeerSocket;
 
-const MAX_CONNECTIONS: usize = 256;
+// Each session holds one, and the rest carry requests.
+const MAX_CONNECTIONS: usize = 2 * MAX_SESSIONS;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 

@@ -6,7 +6,6 @@ use capsid_database::{
 use capsid_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, OperationKind, RequestId,
     WorkloadId,
-    failure::Retirement,
     job::{
         self, Outcome, RetryPlan, RetryRequest, Run, State,
         schedule::{self, Concurrency},
@@ -300,10 +299,24 @@ fn retry_instance(connection: &Connection, workload: &Workload, current: &Run) -
         ));
     }
 
-    placement::admit_node(connection, instance.worker)?;
+    if !movable(&instance) {
+        placement::admit_node(connection, instance.worker).map_err(|error| {
+            StoreError::conflict(
+                "the job can't run on another worker, since its volume, its workspace, or its placement belongs to this one",
+            )
+            .with_source(error)
+        })?;
+    }
     Ok(instance)
 }
 
+// Whether another worker can run a job that ran in this instance.
+pub(crate) fn movable(instance: &Instance) -> bool {
+    !instance.spec.has_exclusive_storage() && instance.spec.placement.node != Some(instance.worker)
+}
+
+// Starts the next run of a job: in the same instance, or in a new one if its
+// worker takes no work.
 fn start_next(
     connection: &Connection,
     workload: &mut Workload,
@@ -311,39 +324,75 @@ fn start_next(
     instance: &Instance,
     now: UnixMillis,
 ) -> Result<JobRunId> {
-    let next = retry_run(workload, current, instance, now);
-    insert(connection, &next, now)?;
-    job_groups::retry_member(connection, workload.id, next.id)?;
-    workload.job = Some(next.id);
-    Ok(next.id)
-}
-
-fn retry_run(workload: &Workload, current: &Run, instance: &Instance, now: UnixMillis) -> Run {
-    let previous = match &current.state {
-        State::Unknown { reason, .. } => ObservedState::Unknown {
-            reason: reason.clone(),
-        },
-        _ => instance.observed.clone(),
+    let state = if leave_worker(connection, workload, instance, now)? {
+        State::Pending
+    } else {
+        retrying(current, instance, now)
     };
-    Run {
+    let next = Run {
         unavailability: None,
         id: JobRunId::new(),
         workload: workload.id,
         revision: workload.revision,
         attempts: 0,
         last_failure: None,
-        state: State::Retrying {
-            plan: Box::new(RetryPlan {
-                attempt: instance.attempt,
-                previous,
-                accepted_operation: instance.operation,
-                stop: RequestId::internal(),
-                start: RequestId::internal(),
-                not_before: now,
-            }),
-            blocked: None,
+        state,
+    };
+    insert(connection, &next, now)?;
+    job_groups::retry_member(connection, workload.id, next.id)?;
+    workload.job = Some(next.id);
+    Ok(next.id)
+}
+
+fn retrying(current: &Run, instance: &Instance, now: UnixMillis) -> State {
+    let previous = match &current.state {
+        State::Unknown { reason, .. } => ObservedState::Unknown {
+            reason: reason.clone(),
         },
+        _ => instance.observed.clone(),
+    };
+    State::Retrying {
+        plan: Box::new(RetryPlan {
+            attempt: instance.attempt,
+            previous,
+            accepted_operation: instance.operation,
+            stop: RequestId::internal(),
+            start: RequestId::internal(),
+            not_before: now,
+        }),
+        blocked: None,
     }
+}
+
+// Has another worker run the job if the one of `instance` takes no work, and
+// returns whether it does. The old execution, which may still be going, waits
+// there to be removed.
+fn leave_worker(
+    connection: &Connection,
+    workload: &mut Workload,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<bool> {
+    let Some(cause) = placement::departure(connection, instance.worker)? else {
+        return Ok(false);
+    };
+    if !movable(instance) {
+        return Ok(false);
+    }
+
+    let drain_timeout_ms = workload.update.drain_timeout_ms;
+    let replica = workload
+        .replicas
+        .iter_mut()
+        .find(|replica| replica.failure.is_none())
+        .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
+    replica.failure = Some(cause);
+    scaling::retire(connection, replica, drain_timeout_ms, now)?;
+    workload
+        .replicas
+        .retain(|replica| replica.state != WorkloadState::Removed);
+    scaling::add_replica(connection, workload, RequestId::new(), None)?;
+    Ok(true)
 }
 
 impl ControllerStore {
@@ -487,17 +536,21 @@ impl ControllerStore {
             ..Default::default()
         });
         let current = find(&tx, id)?;
-        let finished = matches!(current.state, State::Finished { .. });
+        // A run that nobody can tell the end of is over for the next one.
+        let over = matches!(
+            current.state,
+            State::Finished { .. } | State::Unknown { .. }
+        );
         if let Some(slot) = schedule.due(state.last_slot, now) {
             state.last_slot = slot;
-            if finished || settings.concurrency != Concurrency::Skip {
+            if over || settings.concurrency != Concurrency::Skip {
                 state.pending = true;
             } else {
                 state.skipped += 1;
             }
         }
 
-        if state.pending && finished {
+        if state.pending && over {
             match retry_instance(&tx, &workload, &current) {
                 Ok(instance) => {
                     start_next(&tx, &mut workload, &current, &instance, now)?;
@@ -518,38 +571,24 @@ impl ControllerStore {
         Ok(())
     }
 
-    // Runs a job again on another worker while the old execution, which may
-    // still be going, waits for its worker to come back and remove it.
-    // Returns whether the job can move: its disk may be on that worker only.
-    pub fn replace_lost_job(
+    // Goes on with a run on another worker, as `next`, if the worker of
+    // `instance` takes no work and the job can leave it. Returns whether it
+    // does.
+    pub fn move_job(
         &mut self,
         expected: &Run,
         next: &Run,
-        loss: Retirement,
+        instance: &Instance,
         now: UnixMillis,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let Some(mut workload) = selected(&tx, expected)? else {
             return Ok(true);
         };
-        let drain_timeout_ms = workload.update.drain_timeout_ms;
-        let replica = workload
-            .replicas
-            .iter_mut()
-            .find(|replica| replica.failure.is_none())
-            .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
-        let instance = instances::get_created(&tx, replica.run_request)?
-            .ok_or_else(|| StoreError::conflict("job has no instance"))?;
-        if !instance.spec.mounts.is_empty() || instance.spec.has_exclusive_storage() {
+        if !leave_worker(&tx, &mut workload, instance, now)? {
             return Ok(false);
         }
 
-        replica.failure = Some(loss);
-        scaling::retire(&tx, replica, drain_timeout_ms, now)?;
-        workload
-            .replicas
-            .retain(|replica| replica.state != WorkloadState::Removed);
-        scaling::add_replica(&tx, &mut workload, RequestId::new(), None)?;
         workloads::update_workload(&tx, &workload, now)?;
         update_run(&tx, next, now)?;
         tx.commit()?;

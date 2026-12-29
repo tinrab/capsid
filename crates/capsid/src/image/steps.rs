@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_core::{IgnoreNotFound, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, Launch, RegistryReference, RequestId, Resources, Runtime, Validate as _,
+    IMAGE_ALIAS, Instance, Launch, RegistryReference, RequestId, Resources, Runtime, Validate as _,
     api::{CommitRequest, route},
     bundle::Mount,
     image::{
@@ -188,7 +188,8 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
     })
 }
 
-// The manifest of an image, pulled first when the project sees no such name.
+// The manifest of an image: of the project's own under this name, or else of a
+// pulled one. A tag is pulled again each time, since it may have moved.
 pub(crate) async fn pulled(
     client: &Client,
     image: &str,
@@ -196,8 +197,12 @@ pub(crate) async fn pulled(
     output: Output,
 ) -> Result<ContentDigest> {
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    if let Some(manifest) = ready(&catalog, image, runtime) {
-        return Ok(manifest);
+    if IMAGE_ALIAS.validate(image).is_ok() && catalog.iter().any(|entry| entry.name == image) {
+        return ready(&catalog, image, runtime).ok_or_else(|| {
+            Error::conflict(format!(
+                "the project's image {image} isn't ready for {runtime}; build or import it with --runtime {runtime}"
+            ))
+        });
     }
 
     let reference: RegistryReference = image.parse().map_err(|error| {
@@ -207,7 +212,7 @@ pub(crate) async fn pulled(
         .with_source(error)
     })?;
     let normalized = reference.to_string();
-    // The catalog's name has no tag beside a digest. A tag may have moved.
+    // The catalog's name has no tag beside a digest.
     if reference.digest().is_some()
         && let Some(manifest) = ready(&catalog, &normalized, runtime)
     {
@@ -355,7 +360,7 @@ async fn run_step(
     }
 
     let timeout = Duration::from_millis(step.timeout_ms);
-    launch.egress = step.egress;
+    launch.egress.clone_from(&step.egress);
     launch.secrets = secrets::Delivery {
         environment: step.secrets.clone(),
         ..secrets::Delivery::default()

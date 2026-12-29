@@ -6,10 +6,9 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
+    Egress, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
     api::{RunRequest, route},
     bundle::Mount,
     gpu,
@@ -23,11 +22,12 @@ use crate::{
         IMAGE, OFFLINE, WORKING_DIRECTORY,
         exec::{self, Code},
     },
-    cli::{RequestArgs, parse},
-    egress,
+    cli::RequestArgs,
+    egress::EgressArgs,
     instance::create,
     output::Output,
     runtime,
+    sleep::{self, SleepAfter},
 };
 
 // Where Blender is in `IMAGE`, which doesn't have it on its path.
@@ -48,9 +48,10 @@ const READY_FILE: &str = "/var/lib/capsid-blender/socket";
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
-const USUAL_SLEEP_DELAY: Duration = Duration::from_mins(10);
-
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where it may connect: `none`, which is the default and puts Blender into its offline mode, or `public`"
+)))]
 pub(crate) struct StartArgs {
     #[arg(help = "A name for the sandbox")]
     name: Name,
@@ -86,18 +87,8 @@ pub(crate) struct StartArgs {
     )]
     runtime: Option<Runtime>,
 
-    #[arg(
-        long,
-        help = "What the sandbox may reach; `none` by default, and Blender then runs in offline mode"
-    )]
-    pub(crate) egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "The egress policy of the sandbox, by name or ID:REVISION"
-    )]
-    pub(crate) egress_policy: Option<String>,
+    #[command(flatten)]
+    pub(crate) egress: EgressArgs,
 
     #[arg(
         long,
@@ -115,10 +106,10 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
-        value_parser = parse::duration,
-        help = "Sleep after this long with no code running; 10m by default, and never under gVisor, which can't"
+        value_name = "TIME",
+        help = "Sleep after this long with no code running, or `never`; 10m by default, and never with a GPU"
     )]
-    sleep_after: Option<Duration>,
+    pub(crate) sleep_after: Option<SleepAfter>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -187,10 +178,7 @@ pub(crate) async fn prepare(
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
     let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
-    let egress = match &args.egress_policy {
-        Some(policy) => egress::selection(client, policy).await?,
-        None => args.egress.unwrap_or(EgressPolicy::None),
-    };
+    let egress = args.egress.choice(client).await?.unwrap_or_default();
     let program = args.program.unwrap_or_else(|| {
         let usual = if args.image == IMAGE {
             PROGRAM
@@ -203,7 +191,7 @@ pub(crate) async fn prepare(
     let mut launch = Launch::new(args.image);
     launch.entrypoint = Some("/bin/sh".to_owned());
     launch.argv = vec![START.to_owned(), program];
-    if egress == EgressPolicy::None {
+    if egress == Egress::None {
         launch.argv.push(OFFLINE.to_owned());
     }
 
@@ -221,10 +209,8 @@ pub(crate) async fn prepare(
         ..Resources::default()
     };
 
-    let sleeps = runtime.saves() && launch.resources.gpu.is_none();
-    let usual_sleep = sleeps.then_some(USUAL_SLEEP_DELAY);
     let run = RunSpec {
-        sleep_after_ms: args.sleep_after.or(usual_sleep).map(millis),
+        sleep_after_ms: sleep::after_ms(args.sleep_after, &launch),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

@@ -39,7 +39,7 @@ fn wake_for_callers(context: &mut Context<'_>, instance: &Instance) -> Result<()
 fn waited_for(context: &Context<'_>, workload: &Workload) -> Result<bool> {
     let commits = context.store.commits();
     let revision = context.store.find_workload_revision(workload.revision)?;
-    if publishes(workload, &revision) {
+    if publishes(&revision) {
         publishers::read_load(
             context.root,
             &commits,

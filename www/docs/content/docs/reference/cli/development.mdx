@@ -41,21 +41,24 @@ Run a command on a snapshot of the working tree, once or once per input.
 capsid dev run [OPTIONS] [COMMAND]...
 ```
 
-| Option                        | Default                | Values    | Meaning                                                                                                      |
-| ----------------------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
-| `-i`, `--instance INSTANCE`   |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default      |
-| `--each GLOB`                 | none                   |           | Run once per uploaded file that this glob matches; \{\} is the path, \{stem\} its name without the extension |
-| `--each-line FILE`            | none                   |           | Run once per line of this file, or of standard input for -; \{\} is the line                                 |
-| `--batch N`                   | `1`                    | 1 or more | Give each run up to N files or lines; an argument that is exactly \{\} becomes one argument for each         |
-| `--count N`                   | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                               |
-| `--out OUT`                   | none                   |           | A directory of the tree that the runs write, which starts empty; what they wrote is downloaded into it       |
-| `--concurrency CONCURRENCY`   |                        | 1 or more | How many runs at once; the most a group allows by default                                                    |
-| `--retries RETRIES`           | `0`                    |           | How many times a failed run is tried again                                                                   |
-| `--attach GROUP`              | none                   |           | Follow a fanned-out run that an earlier Ctrl-C left running, by its group's name                             |
-| `--gpu GPU`                   | none                   |           | GPUs, such as any or h100-80gb:1; the run takes gVisor unless the file names a runtime                       |
-| `--local`                     | none                   |           | Run on this machine, through the daemon that `run --local` uses                                              |
-| `--guest-assets GUEST_ASSETS` | `$CAPSID_GUEST_ASSETS` |           | The guest asset bundle a `--local` run starts                                                                |
-| `--egress EGRESS`             | `public`               |           | What the runs may reach; the profile still bounds it                                                         |
+| Option                                      | Default                | Values    | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-i`, `--instance INSTANCE`                 |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default                                                                                                                                                            |
+| `--each GLOB`                               | none                   |           | Run once per uploaded file that this glob matches; \{\} is the path, \{stem\} its name without the extension                                                                                                                                                       |
+| `--each-line FILE`                          | none                   |           | Run once per line of this file, or of standard input for -; \{\} is the line                                                                                                                                                                                       |
+| `--batch N`                                 | `1`                    | 1 or more | Give each run up to N files or lines; an argument that is exactly \{\} becomes one argument for each                                                                                                                                                               |
+| `--count N`                                 | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                                                                                                                                                                                     |
+| `--out OUT`                                 | none                   |           | A directory of the tree that the runs write, which starts empty; what they wrote is downloaded into it                                                                                                                                                             |
+| `--concurrency CONCURRENCY`                 |                        | 1 or more | How many runs at once; the most a group allows by default                                                                                                                                                                                                          |
+| `--retries RETRIES`                         | `0`                    |           | How many times a failed run is tried again                                                                                                                                                                                                                         |
+| `--attach GROUP`                            | none                   |           | Follow a fanned-out run that an earlier Ctrl-C left running, by its group's name                                                                                                                                                                                   |
+| `--gpu GPU`                                 | none                   |           | GPUs, such as any or h100-80gb:1; the run takes gVisor unless the file names a runtime                                                                                                                                                                             |
+| `--local`                                   | none                   |           | Run on this machine, through the daemon that `run --local` uses                                                                                                                                                                                                    |
+| `--guest-assets GUEST_ASSETS`               | `$CAPSID_GUEST_ASSETS` |           | The guest asset bundle a `--local` run starts                                                                                                                                                                                                                      |
+| `--egress-policy EGRESS_POLICY`             | none                   |           | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
+| `--allow-host HOST[:PORT]`                  | none                   |           | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
+| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none                   |           | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--egress EGRESS`                           | none                   |           | Where the runs may connect: `public`, which is the default, or `none`; the profile still bounds it                                                                                                                                                                 |
 
 **Rules**
 
@@ -64,6 +67,8 @@ capsid dev run [OPTIONS] [COMMAND]...
 - `--each-line` can't be used with `--count`, `--attach`, or `--local`.
 - `--count` can't be used with `--attach` or `--local`.
 - `--attach` can't be used with `--local`.
+- `--egress-policy` can't be used with `--allow-host`, `--broker`, or `--egress`.
+- `--allow-host` can't be used with `--egress`.
 
 ### capsid dev up
 
@@ -253,13 +258,18 @@ Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input
 capsid mcp [OPTIONS]
 ```
 
-| Option                          | Default | Values          | Meaning                                                                                                |
-| ------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------ |
-| `--egress EGRESS`               |         |                 | Where the sandboxes that the tools start may connect; `none` by default                                |
-| `--egress-policy EGRESS_POLICY` | none    |                 | The egress policy of the sandboxes that the tools start, by name or ID:REVISION                        |
-| `--secret NAME=SECRET@HOST`     | none    |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several |
-| `--record[=BOOL]`               | `false` | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                       |
+| Option                                      | Default | Values          | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--egress EGRESS`                           | none    |                 | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
+| `--egress-policy EGRESS_POLICY`             | none    |                 | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
+| `--allow-host HOST[:PORT]`                  | none    |                 | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
+| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none    |                 | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--secret NAME=SECRET@HOST`                 | none    |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several                                                                                                                                                             |
+| `--record[=BOOL]`                           | `false` | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                                                                                                                                                                                   |
+| `--sleep-after TIME`                        |         |                 | Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default                                                                                                                                                                |
+| `--image NAME`                              | none    |                 | The image of a sandbox that is started without one                                                                                                                                                                                                                 |
 
 **Rules**
 
-- `--egress` can't be used with `--egress-policy`.
+- `--egress` can't be used with `--egress-policy` or `--allow-host`.
+- `--egress-policy` can't be used with `--allow-host` or `--broker`.

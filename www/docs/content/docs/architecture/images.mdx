@@ -88,6 +88,8 @@ Then Capsid removes the record, and with it a preparation that failed or was pru
 ## In a cluster
 
 Controllers copy prepared images to each other, and the names of images are in the replicated database.
+A name that already has an image gets a new one there only after the new one is prepared.
+Of two builds under one name that run at the same time, the one that started last gets it.
 A controller that becomes the leader can run the same images by the same names.
 A pull or an import that was running when the leader failed has to be started again.
 

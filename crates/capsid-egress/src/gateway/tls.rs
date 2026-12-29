@@ -1,14 +1,12 @@
 use std::{sync::Arc, time::Duration};
 
 use capsid_core::{Failure, find};
+use capsid_model::egress::host::Hostname;
 use rustls::{client::Resumption, pki_types::ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
-use crate::{
-    access::Hostname,
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 

@@ -24,7 +24,7 @@ use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
 use capsid_membership::MemberLink;
-use capsid_model::{Instance, Runtime, RuntimeMode, cluster::WorkerSession};
+use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession};
 use capsid_protocol::{guest, ports};
 use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
 use hyper::server::conn::http1;
@@ -56,15 +56,14 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 // One append plus room for the request line and headers around it.
 const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + bytes_usize(16 * KIB);
 
+// Those of 14 guests with as many as they may have; the others wait.
 const HOST_CONNECTIONS: usize = 4096;
 
 // A ledger read can hold its connection for 30 seconds, so each guest gets its
-// own share of the host's connections and cannot hold all of them.
-const GUEST_CONNECTIONS: usize = 16;
-
-// A script host serves many requests at once, and each body that a script
-// streams through the gateway holds a connection for as long as it takes.
-const SCRIPT_HOST_CONNECTIONS: usize = guest::MAX_CONNECTIONS;
+// own share of the host's connections and cannot hold all of them. The agent
+// makes its programs wait for theirs, so the gateway takes a few more: the
+// agent's own, and those that ended there and not yet here.
+const GUEST_CONNECTIONS: usize = guest::MAX_CONNECTIONS + 32;
 
 const MAX_LISTENERS: usize = 256;
 
@@ -146,6 +145,16 @@ struct Context {
     script: OnceLock<String>,
 }
 
+impl Context {
+    // Whom `capsid-caller` names to what the guest calls.
+    fn caller(&self) -> String {
+        match self.script.get() {
+            Some(script) => format!("script/{script}"),
+            None => format!("instance/{}", self.attempt.instance.spec.name),
+        }
+    }
+}
+
 impl AttemptGateway for Gateway {
     const NAME: &'static str = "guest gateway";
 
@@ -153,16 +162,10 @@ impl AttemptGateway for Gateway {
 
     const MAX_ATTEMPTS: usize = MAX_LISTENERS;
 
+    const CONNECTIONS: usize = GUEST_CONNECTIONS;
+
     // A function's sandbox reports its calls before it ends.
     const SERVES_STOPPING: bool = true;
-
-    fn connections(&self, instance: &Instance) -> usize {
-        if instance.script_host {
-            SCRIPT_HOST_CONNECTIONS
-        } else {
-            GUEST_CONNECTIONS
-        }
-    }
 
     // The host runtime's root is the socket's owner, as Firecracker's VMM
     // is; a container's process runs as the container's user, and gVisor's as

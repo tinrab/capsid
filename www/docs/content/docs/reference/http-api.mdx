@@ -177,9 +177,9 @@ It answers most reads itself, and refuses those of images, uploads, prunes, pend
 | A piece of a dataset's file or a bucket's object | 8 MiB                                                                                            |
 | A bundle                                         | 64 MiB of files                                                                                  |
 | An uploaded file                                 | 64 GiB, in 2 minutes                                                                             |
-| Connections to `--api-listen`                    | 256 at a time; more are closed                                                                   |
-| Copies of directories through one daemon         | 2 at a time, then `busy`                                                                         |
-| Sessions and TCP connections through one daemon  | 16 at a time, then `busy`                                                                        |
+| Connections to `--api-listen`                    | 8,192 at a time; more are closed                                                                 |
+| Copies of directories                            | 64 at a time through one daemon, and 2 for each sandbox, then `busy`                             |
+| Sessions and TCP connections through one daemon  | 4,096 at a time, then `busy`                                                                     |
 | Requests in a minute                             | The [profile's](/docs/reference/profiles) rates for a project and a token, then `quota_exceeded` |
 
 ## Types and the schema
@@ -190,7 +190,7 @@ The tables below name the types of JSON bodies.
   The npm package `@capsidjs/sdk` contains it as `schema/api.json`.
   It covers what the SDKs use.
 - A name with `::`, such as `bucket::Bucket`, isn't in the schema.
-  It's a Rust type in a module of the crate [`capsid-model`](https://github.com/tinrab/capsid/tree/main/capsid-model/src), or of the crate that the name starts with, such as `capsid_egress`.
+  It's a Rust type in a module of the crate [`capsid-model`](https://github.com/tinrab/capsid/tree/main/crates/capsid-model/src), or of the crate that the name starts with, such as `capsid_egress`.
 
 `cargo xtask api-schema` writes the schema from the same Rust types that the daemon uses.
 

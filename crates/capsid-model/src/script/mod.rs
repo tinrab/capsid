@@ -11,9 +11,8 @@ use capsid_protocol::{ContentDigest, Probe, TcpProbe, Timing, secrets::OnChange}
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, ChildBudget, DurableClassId, EgressPolicy, Instance, Name, ProjectId,
-    RegistryReference, RequestId, Resources, Runtime, ScriptId, SecretBindings, Validate,
-    WorkloadId,
+    AttemptId, ChildBudget, DurableClassId, Egress, Instance, Name, ProjectId, RegistryReference,
+    RequestId, Resources, Runtime, ScriptId, SecretBindings, Validate, WorkloadId,
     access::Principal,
     autoscale::{Policy, Source},
     bucket, ca,
@@ -335,6 +334,13 @@ impl ModuleKind {
             _ => None,
         }
     }
+}
+
+// Whether a file's extension says that it is TypeScript, which a script host
+// doesn't run.
+pub fn is_typescript(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| matches!(extension, "ts" | "mts" | "cts" | "tsx"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -707,7 +713,7 @@ pub struct HostSettings {
 
     pub memory_mib: u32,
 
-    pub egress: EgressPolicy,
+    pub egress: Egress,
 
     pub runtime: Runtime,
 }
@@ -719,7 +725,7 @@ impl Default for HostSettings {
             max_replicas: 1,
             vcpus: 1,
             memory_mib: 512,
-            egress: EgressPolicy::None,
+            egress: Egress::None,
             runtime: Runtime::default(),
         }
     }
@@ -739,6 +745,7 @@ impl Validate for HostSettings {
             self.memory_mib,
             MIN_HOST_MEMORY_MIB..=MAX_HOST_MEMORY_MIB,
         )?;
+        self.egress.validate()?;
         // Hosts run Capsid's own image, which Docker and the host runtime
         // can't take without a registry or trust.
         if !matches!(self.runtime, Runtime::Firecracker | Runtime::Gvisor) {
@@ -762,7 +769,7 @@ impl HostSettings {
             port: CONTROL_PORT,
             timing: Timing::NETWORK,
         }));
-        launch.egress = self.egress;
+        launch.egress = self.egress.clone();
         launch.runtime = self.runtime;
         launch.resources = Resources {
             vcpus: self.vcpus,
@@ -831,6 +838,10 @@ pub struct HostScript {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<ContentDigest>,
+
+    // The build of the active version that its next invocations run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<ContentDigest>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crons: Vec<String>,
@@ -1032,6 +1043,10 @@ pub const MAX_METERED_SCRIPTS: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct LoadedVersion {
     pub id: ContentDigest,
+
+    // A digest of the version with the revisions of the secrets in `env`, so
+    // it changes with them.
+    pub build: ContentDigest,
 
     pub script: Name,
 

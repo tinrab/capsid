@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{millis, units::KIB};
+use capsid_core::units::KIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
+    Egress, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
     VolumeMountRequest,
     api::{RunRequest, route},
     bundle::Mount,
@@ -20,12 +20,14 @@ use tokio::fs;
 use crate::{
     browser::build::NAME,
     cli::{RequestArgs, parse},
-    egress,
+    egress::EgressArgs,
     image::steps::ready,
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
-    runtime, volume,
+    runtime,
+    sleep::{self, SleepAfter},
+    volume,
 };
 
 // The driver's socket, which is there once it holds a connection to Chromium.
@@ -65,6 +67,9 @@ const MAX_LANGUAGE_BYTES: usize = 35;
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the browser may connect: `public`, which is the default, or `none`"
+)))]
 pub(crate) struct StartArgs {
     #[arg(help = "A name for the browser's sandbox")]
     name: Name,
@@ -90,15 +95,8 @@ pub(crate) struct StartArgs {
     )]
     pub(crate) secrets: Vec<(String, Secret)>,
 
-    #[arg(long, help = "Where the browser may connect; `public` by default")]
-    pub(crate) egress: Option<EgressPolicy>,
-
-    #[arg(
-        long,
-        conflicts_with = "egress",
-        help = "The egress policy of the browser, by name or ID:REVISION"
-    )]
-    pub(crate) egress_policy: Option<String>,
+    #[command(flatten)]
+    pub(crate) egress: EgressArgs,
 
     #[command(flatten)]
     network: AttachmentArgs,
@@ -146,11 +144,10 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
-        value_parser = parse::duration,
-        default_value = "10m",
-        help = "Sleep after this long with nobody connected and no code running"
+        value_name = "TIME",
+        help = "Sleep after this long with nobody connected and no code running, or `never`; 10m by default"
     )]
-    sleep_after: Duration,
+    pub(crate) sleep_after: Option<SleepAfter>,
 
     #[command(flatten)]
     checkpoint: CheckpointArgs,
@@ -281,10 +278,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     launch.readiness = Some(Probe::File {
         path: READY_FILE.to_owned(),
     });
-    launch.egress = match &args.egress_policy {
-        Some(policy) => egress::selection(client, policy).await?,
-        None => args.egress.unwrap_or(EgressPolicy::Public),
-    };
+    launch.egress = args.egress.choice(client).await?.unwrap_or(Egress::Public);
     launch.private_network = args.network.attachment();
     launch.checkpoint = args.checkpoint.settings();
     let usual_reserve = RESERVE_MIB.min(args.memory_mib);
@@ -345,7 +339,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     }
 
     let run = RunSpec {
-        sleep_after_ms: Some(millis(args.sleep_after)),
+        sleep_after_ms: sleep::after_ms(args.sleep_after, &launch),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

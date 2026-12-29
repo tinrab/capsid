@@ -18,7 +18,7 @@ from capsidpy.errors import Conflict
 from capsidpy.forward import Forward
 from capsidpy.guest import _milliseconds
 from capsidpy.host import Cli, cli_failure
-from capsidpy.sandbox import START_TIMEOUT, Sandbox
+from capsidpy.sandbox import START_TIMEOUT, Sandbox, _egress_flags
 
 DEVTOOLS_PORT = 9222
 
@@ -58,8 +58,10 @@ class Browser(Sandbox):
         name: str | None = None,
         profile: str | None = None,
         secrets: Mapping[str, str] | None = None,
-        egress: str = "public",
+        egress: str | None = None,
         egress_policy: str | None = None,
+        allow_hosts: Iterable[str] = (),
+        brokers: Mapping[str, str] | None = None,
         network: str | None = None,
         allow: Iterable[str] = (),
         window_size: tuple[int, int] | None = None,
@@ -84,8 +86,10 @@ class Browser(Sandbox):
         created if it's missing. `secrets` maps the names that `fill` takes to
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
         is typed into. On the private `network`, it opens the `allow` services,
-        each as `SERVICE:PORT`; `egress` is for everything else. `extensions` are
-        directories here with unpacked Chromium extensions. `record` keeps videos
+        each as `SERVICE:PORT`. Elsewhere it reaches the public internet, unless
+        `egress`, `egress_policy`, or the `allow_hosts` and `brokers` of
+        `Sandbox.create` say otherwise. `extensions` are directories here with
+        unpacked Chromium extensions. `record` keeps videos
         of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
         (seconds) idle the browser sleeps until its next use. `page_cache`,
         `track_changes`, and `memory_reserve_mib` are those of `Sandbox.create`,
@@ -106,9 +110,8 @@ class Browser(Sandbox):
             command += ["--page-cache", page_cache]
         if track_changes:
             command.append("--track-changes")
-        if egress_policy is None:
-            command += ["--egress", egress]
-        else:
+        command += _egress_flags(egress, allow_hosts, brokers)
+        if egress_policy is not None:
             command += ["--egress-policy", egress_policy]
         if network is not None:
             command += ["--network", network]

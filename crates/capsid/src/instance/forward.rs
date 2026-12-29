@@ -10,6 +10,7 @@ use capsid_core::ErrorReport;
 use capsid_error::{Error, Result};
 use capsid_host::{Shutdown, net::Acceptor};
 use capsid_model::{Instance, Selector, api::route};
+use capsid_protocol::forwarding::MAX_CONNECTIONS;
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
@@ -18,8 +19,6 @@ use tokio::{
 };
 
 use crate::output::Output;
-
-const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Args)]
 pub(crate) struct ForwardArgs {

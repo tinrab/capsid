@@ -8,7 +8,7 @@ use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Error, Result, Validate, gpu,
+    Egress, Error, Result, Validate, gpu,
     secrets::{SecretBindings, validate_secret_bindings},
 };
 
@@ -56,7 +56,7 @@ pub struct Step {
 
     // A step is a build, so it may fetch.
     #[serde(default = "default_egress")]
-    pub egress: EgressPolicy,
+    pub egress: Egress,
 
     #[serde(default, skip_serializing_if = "SecretBindings::is_empty")]
     pub secrets: SecretBindings,
@@ -110,6 +110,7 @@ impl Validate for Step {
             }
         }
 
+        self.egress.validate()?;
         validate_secret_bindings(&self.secrets, &Default::default())?;
         if self.vcpus == 0 || self.memory_mib == 0 || self.writable_mib == 0 || self.timeout_ms == 0
         {
@@ -161,8 +162,8 @@ pub fn step_image(key: &ContentDigest) -> String {
     format!("{STEP_PREFIX}{}", key.hex())
 }
 
-fn default_egress() -> EgressPolicy {
-    EgressPolicy::Public
+fn default_egress() -> Egress {
+    Egress::Public
 }
 
 fn default_vcpus() -> u8 {

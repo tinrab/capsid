@@ -15,6 +15,7 @@ use std::{
 
 use capsid_core::{
     millis,
+    silence::RELAY_IDLE_TIMEOUT,
     thread::JoinExt as _,
     units::{KIB, bytes_usize},
 };
@@ -32,8 +33,6 @@ pub use stream::{Streams, open};
 pub const WORKER_STACK_BYTES: usize = bytes_usize(256 * KIB);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
-
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const SOCKET_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
@@ -186,7 +185,7 @@ impl Activity {
             .origin
             .elapsed()
             .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
-            >= IDLE_TIMEOUT
+            >= RELAY_IDLE_TIMEOUT
         {
             self.fail();
         }

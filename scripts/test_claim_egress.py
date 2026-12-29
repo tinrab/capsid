@@ -38,7 +38,6 @@ def main():
             root,
             report.directory,
             args.assets,
-            default_egress=None,
             daemon_args=("--dns-upstream", DNS),
         )
         report.defer(session.stop_daemon)

@@ -268,6 +268,8 @@
 
   // Events and aborts
 
+  const STOPPED = Symbol('stopped');
+
   class Event {
     #type;
     #defaultPrevented = false;
@@ -277,6 +279,7 @@
       this.#cancelable = Boolean(init.cancelable);
       this.target = null;
       this.timeStamp = Date.now();
+      this[STOPPED] = false;
     }
     get type() {
       return this.#type;
@@ -291,7 +294,9 @@
       if (this.#cancelable) this.#defaultPrevented = true;
     }
     stopPropagation() {}
-    stopImmediatePropagation() {}
+    stopImmediatePropagation() {
+      this[STOPPED] = true;
+    }
   }
 
   class CustomEvent extends Event {
@@ -333,7 +338,9 @@
         } catch (error) {
           report(error);
         }
+        if (event[STOPPED]) break;
       }
+      event[STOPPED] = false;
       return !event.defaultPrevented;
     }
   }
@@ -1283,12 +1290,16 @@
     return response[RESPONSE]('basic', parsed.url, parsed.redirected, parsed.status);
   };
 
+  const USER_AGENT = 'Capsid';
+
   const fetch = async (input, init) => {
     const request = new Request(input, init);
+    const headers = new Headers(request.headers);
+    if (!headers.has('user-agent')) headers.set('user-agent', USER_AGENT);
     const meta = JSON.stringify({
       method: request.method,
       url: request.url,
-      headers: [...request.headers],
+      headers: [...headers],
       redirect: request.redirect,
     });
     return exchange(request[TAKE](), request, (number, body) => ops.fetch(number, meta, body));
@@ -1327,7 +1338,7 @@
     Response,
     fetch,
     performance,
-    navigator: Object.freeze({ userAgent: 'Capsid' }),
+    navigator: Object.freeze({ userAgent: USER_AGENT }),
     crypto: Object.freeze({ getRandomValues, randomUUID, subtle }),
   })) {
     define(name, value);

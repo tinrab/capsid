@@ -114,7 +114,9 @@ impl Request for SetHost {
     type Reply = HostStatus;
 
     fn run(self, context: Context<'_>) -> Result<HostStatus> {
-        let settings = Valid::create(self.settings)?;
+        let mut settings = self.settings;
+        context.store.resolve_egress(&mut settings.egress)?;
+        let settings = Valid::create(settings)?;
         Ok(context.store.set_script_host(settings)?)
     }
 }

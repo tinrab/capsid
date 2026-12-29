@@ -22,7 +22,7 @@ use crate::{
     conversion::to_usize,
     executor::{
         failure::{FetchError, LoadError},
-        limits, modules, ops,
+        limits, modules, ops, rejections,
         state::{Settled, State},
     },
     sockets::SOCKET_HEADER,
@@ -239,6 +239,7 @@ pub(crate) fn create(
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.add_near_heap_limit_callback(limits::near_heap_limit, ptr::null_mut());
     isolate.set_allow_wasm_code_generation_callback(limits::deny_wasm);
+    isolate.set_promise_reject_callback(rejections::track);
     isolate.set_slot(state);
     // SAFETY: the isolate was created on this thread and no other isolate is
     // entered on it, as every other one is shared and unlocked between turns.
@@ -253,16 +254,20 @@ impl ScriptIsolate {
         isolate: v8::SharedIsolate,
         version: &LoadedVersion,
     ) -> Result<Self, LoadError> {
-        let (context, dispatch, namespace) = {
+        let evaluated = {
             let mut locker = isolate.lock();
-            v8::scope!(let scope, &mut *locker);
-            let context = v8::Context::new(scope, Default::default());
-            let scope = &mut v8::ContextScope::new(scope, context);
-            let (dispatch, context) = runtime(scope, context, version)?;
-            context.set_allow_generation_from_strings(false);
-            let namespace = modules::evaluate(scope, &version.modules, &version.main)?;
-            (v8::Global::new(scope, context), dispatch, namespace)
+            let evaluated = evaluate_version(&mut locker, version);
+            // What a version logged before it failed says why it did.
+            if let Some(state) = locker.get_slot_mut::<State>() {
+                state.print_outside();
+            }
+            evaluated
         };
+        let Evaluated {
+            context,
+            dispatch,
+            namespace,
+        } = evaluated?;
         Ok(Self {
             context,
             dispatch,
@@ -336,6 +341,7 @@ impl ScriptIsolate {
         let cleared = v8::undefined(tc).into();
         tc.set_continuation_preserved_embedder_data(cleared);
         tc.perform_microtask_checkpoint();
+        rejections::log(tc);
     }
 
     // Settles the promise of an async op.
@@ -391,7 +397,35 @@ impl ScriptIsolate {
         }
 
         tc.perform_microtask_checkpoint();
+        rejections::log(tc);
     }
+}
+
+// What an isolate keeps of its evaluated version.
+struct Evaluated {
+    context: v8::Global<v8::Context>,
+
+    dispatch: v8::Global<v8::Function>,
+
+    namespace: v8::Global<v8::Object>,
+}
+
+fn evaluate_version(
+    isolate: &mut v8::Isolate,
+    version: &LoadedVersion,
+) -> Result<Evaluated, LoadError> {
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let (dispatch, context) = runtime(scope, context, version)?;
+    context.set_allow_generation_from_strings(false);
+    let namespace = modules::evaluate(scope, &version.modules, &version.main)?;
+    rejections::log(scope);
+    Ok(Evaluated {
+        context: v8::Global::new(scope, context),
+        dispatch,
+        namespace,
+    })
 }
 
 // The value of a script in `js/`.

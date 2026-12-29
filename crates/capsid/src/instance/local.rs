@@ -11,7 +11,7 @@ use capsid_client::Client;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Name, RequestId, Runtime,
+    Name, RequestId, Runtime,
     api::{Health, route},
     profile::{PolicyUpdate, Profile, ProfileUpdate},
     project::{CreateRequest, Inspection, PortRange, Project},
@@ -66,7 +66,7 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
         )));
     }
 
-    args.egress.get_or_insert(EgressPolicy::Public);
+    args.egress = args.egress.or_public();
     args.auto_remove = !args.keep;
     let name = match &args.name {
         Some(name) => name.clone(),

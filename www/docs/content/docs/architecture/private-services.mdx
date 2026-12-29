@@ -73,7 +73,8 @@ It answers 400 to a path that two programs could read differently, such as one w
 The caller's worker doesn't do it, so a worker that is taken over can't skip the rules for services that run elsewhere.
 
 On such a port, the backend's worker also names the caller to the backend, in a `capsid-caller` header.
-It replaces any header of that name that the caller sent.
+It removes any header of that name that the caller sent.
+A caller from a project below, through an [import](#imported-services), has the path of its project in front of its name.
 
 ## Imported services
 

@@ -44,15 +44,21 @@ pub fn inspect(
         .iter()
         .map(|replica| inspect_replica(store, replica))
         .collect::<Result<Vec<_>, _>>()?;
-    let (instance, candidate, acquisition) = match replicas.as_slice() {
-        [replica] => (
-            replica.instance.clone(),
-            replica.candidate.clone(),
-            replica.acquisition.clone(),
-        ),
-        _ => (None, None, None),
+    let only = match (workload.job_replica(), replicas.as_slice()) {
+        (Some(current), _) => replicas
+            .iter()
+            .find(|inspected| inspected.replica.id == current.id),
+        (None, [only]) => Some(only),
+        (None, _) => None,
     };
-    let publication = if publishes(&workload, &revision) && workload.state != Lifecycle::Removed {
+    let (instance, candidate, acquisition) = only.map_or((None, None, None), |inspected| {
+        (
+            inspected.instance.clone(),
+            inspected.candidate.clone(),
+            inspected.acquisition.clone(),
+        )
+    });
+    let publication = if publishes(&revision) && workload.state != Lifecycle::Removed {
         Some(publishers::inspect(root, store, workload.id)?)
     } else {
         None
@@ -400,9 +406,7 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     }
 
     let revision = context.store.find_workload_revision(current.revision)?;
-    if !publishes(&current, &revision)
-        || publishers::stopped(context.root, context.store, current.id)?
-    {
+    if !publishes(&revision) || publishers::stopped(context.root, context.store, current.id)? {
         context
             .store
             .finish_workload_removal(current.id, context.wall)?;
@@ -497,8 +501,7 @@ fn launch_blocker(
         )));
     }
 
-    if publishes(workload, revision)
-        && !publishers::inspect(context.root, context.store, workload.id)?.bound
+    if publishes(revision) && !publishers::inspect(context.root, context.store, workload.id)?.bound
     {
         return Ok(Some(
             "waiting for a bound publisher with the required routing capabilities".to_owned(),
@@ -596,7 +599,7 @@ fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> 
     }
 
     let revision = context.store.find_workload_revision(replica.revision)?;
-    let publication = if publishes(workload, &revision) {
+    let publication = if publishes(&revision) {
         let ids: Vec<_> = instances.iter().map(|instance| instance.id).collect();
         let Some(publication) =
             publishers::withdrawn(context.root, context.store, workload.id, &ids)?

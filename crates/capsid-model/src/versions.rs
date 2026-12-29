@@ -1,4 +1,4 @@
-pub const CLUSTER_PROTOCOL: u32 = 15;
+pub const CLUSTER_PROTOCOL: u32 = 16;
 
 pub const STATE_RECORD: u32 = 9;
 
@@ -9,7 +9,7 @@ pub const DOCTOR_REPORT: u32 = 1;
 
 pub const ARTIFACT_CACHE: u32 = 2;
 
-pub const STORE_SCHEMA: u32 = 46;
+pub const STORE_SCHEMA: u32 = 47;
 
 // The manifests of prepared images: a VM's kernel and disks, and a
 // container's archive.

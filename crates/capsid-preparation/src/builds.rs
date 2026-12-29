@@ -114,6 +114,8 @@ impl Controller {
                 self.start(&mut job, shared, room)?;
             }
         }
+
+        self.catalog.move_names()?;
         Ok(())
     }
 

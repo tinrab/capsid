@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    CheckpointId, DURABLE_KEY, DurableClassId, DurableId, EgressPolicy, Instance, InstanceId,
+    CheckpointId, DURABLE_KEY, DurableClassId, DurableId, Egress, Instance, InstanceId,
     InstanceSpec, Launch, Name, NodeId, ProjectId, PullPolicy, RequestId, Resources, RunSpec,
     Runtime, SELECTOR, Validate, VolumeId, VolumeMountRequest,
     access::Principal,
@@ -212,7 +212,7 @@ pub struct ClassSpec {
     pub resources: Resources,
 
     #[serde(default, skip_serializing_if = "is_default")]
-    pub egress: EgressPolicy,
+    pub egress: Egress,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub argv: Vec<String>,
@@ -446,7 +446,7 @@ impl ClassSpec {
                 durables: self.durables.clone(),
                 functions: self.functions.clone(),
                 readiness: self.readiness.clone(),
-                egress: self.egress,
+                egress: self.egress.clone(),
                 runtime: self.runtime,
                 resources: self.resources.clone(),
                 exposed_ports: vec![port],

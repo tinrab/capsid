@@ -61,6 +61,19 @@ await page.evaluate(() => {
 await page.keyboard.press('Control+c');
 """
 
+# A page that asks after the code that opened it has ended.
+ASK_LATER = """
+await page.evaluate(() => {
+  setTimeout(() => { document.title = `said ${confirm('Empty the cart?')}`; }, 1000);
+});
+"""
+
+# The titles of the tabs, also while a dialog is open.
+TITLES = """
+const tabs = await fetch('http://127.0.0.1:9222/json/list');
+console.log((await tabs.json()).map(({ title }) => title).join());
+"""
+
 # An app that only sandboxes on its private network can reach.
 APP = "http.createServer((_, answer) => answer.end('inside')).listen(80)"
 
@@ -174,6 +187,34 @@ def playwright(report, browser):
         and browser.fs.read("/tmp/receipt").decode() == browser_site.RECEIPT
         and browser.fs.read(f"/home/browser/Downloads/{saved}").decode()
         == browser_site.RECEIPT,
+    )
+
+
+def dialogs(report, session, edge, browser):
+    """A dialog waits for a person while no code runs, and holds up no code."""
+    before = title(browser)
+    control = address(browser.link("control").url)
+    screen = Screen(edge, control)
+    browser.run(ASK_LATER)
+
+    def confirmed():
+        screen.type("")
+        node = ("node", "--input-type=module", "-e", TITLES)
+        return b"said true" in browser.exec(*node).stdout
+
+    session.wait(confirmed, 30)
+    screen.socket.close()
+    browser.run(ASK_LATER)
+    time.sleep(3)
+    left = browser.run("return page.title()")
+    during = browser.run("return page.evaluate(() => confirm('Pay now?'))")
+    browser.run(f"await page.evaluate(() => {{ document.title = {before!r}; }})")
+    report.check(
+        "a person answers a dialog, and code goes on after one and says so",
+        left.value == "said false"
+        and "Empty the cart?" in "".join(left.log)
+        and during.value is False
+        and "Pay now?" in "".join(during.log),
     )
 
 
@@ -639,7 +680,6 @@ def main():
                 *("--edge", f"127.0.0.1:{edge}", "--api-listen", api),
                 *("--dns-upstream", DNS, "--seal-file", seal),
             ),
-            default_egress=None,
             kvm=args.runtime != "gvisor",
         )
         report.defer(session.stop_daemon)
@@ -659,6 +699,7 @@ def main():
             copies(report, first)
             with start("viewer") as viewer:
                 links(report, session, edge, api, first, viewer)
+                dialogs(report, session, edge, first)
                 recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)

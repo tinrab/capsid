@@ -82,7 +82,7 @@ pub fn start(
     request: RequestId,
     mut run: RunSpec,
 ) -> Result<RunResponse> {
-    context.store.resolve_private_network(&mut run.launch)?;
+    context.store.resolve_launch(&mut run.launch)?;
     if let Some(response) = replay(context.store, request, &run)? {
         return Ok(response);
     }

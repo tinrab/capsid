@@ -1,3 +1,4 @@
+pub(crate) mod allowed;
 mod grants;
 
 use std::{mem, num::NonZeroU64};
@@ -279,7 +280,7 @@ impl ControllerStore {
 
         let reference = next_reference(current(&tx, project, name)?, expected, &definition)?;
         let entry = Entry {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             reference,
             definition,
         };

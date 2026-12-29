@@ -73,7 +73,21 @@ const INSERT_IMPORT: &str = "INSERT INTO imports (request, spec, preparation) VA
 
 const PUT_NAME: &str = "
     INSERT INTO image_names (project, name, runtime, preparation) VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(project, name, runtime) DO UPDATE SET preparation = excluded.preparation, published = 0";
+    ON CONFLICT(project, name, runtime) DO UPDATE SET
+        preparation = excluded.preparation, next = NULL, published = 0";
+
+const PUT_NEXT: &str = "
+    UPDATE image_names SET next = ?4 WHERE project = ?1 AND name = ?2 AND runtime = ?3";
+
+const MOVE_NAMES: &str = "
+    UPDATE image_names SET preparation = next, next = NULL, published = 0
+    WHERE next IN (
+        SELECT id FROM preparations WHERE json_extract(record, '$.state.kind') = 'ready')";
+
+const DROP_FAILED_NEXT: &str = "
+    UPDATE image_names SET next = NULL
+    WHERE next IN (
+        SELECT id FROM preparations WHERE json_extract(record, '$.state.kind') = 'failed')";
 
 const NAME_OWNER: &str = "
     SELECT preparation FROM image_names
@@ -99,6 +113,10 @@ const ADOPT_NAME: &str = "
     VALUES (?1, ?2, ?3, ?4, ?5, 1)
     ON CONFLICT(project, name, runtime) DO UPDATE SET
         preparation = excluded.preparation, share = excluded.share, published = 1";
+
+const LEAVE_NAMES_TO_NEXT: &str = "
+    UPDATE image_names SET preparation = next, next = NULL, published = 0
+    WHERE preparation = ?1 AND next IS NOT NULL";
 
 const DELETE_NAMES: &str = "DELETE FROM image_names WHERE preparation = ?1";
 
@@ -238,6 +256,15 @@ impl ImageCatalog {
         preparation: PreparationId,
     ) -> Result<()> {
         put_name(&self.connection, project, name, runtime, preparation)
+    }
+
+    // Moves names to the preparations that are next in line for them and are
+    // ready now. One that failed leaves its name where it is.
+    pub fn move_names(&mut self) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(&tx, MOVE_NAMES, [])?;
+        records::execute(&tx, DROP_FAILED_NEXT, [])?;
+        Ok(tx.commit()?)
     }
 
     pub fn list_names<T: DeserializeOwned>(&self) -> Result<Vec<LocalName<T>>> {
@@ -491,7 +518,25 @@ impl ImageTransaction<'_> {
         put_name(&self.0, project, name, runtime, preparation)
     }
 
+    // Has a name move to `preparation` once that is ready.
+    pub fn put_next(
+        &self,
+        project: ProjectId,
+        name: &str,
+        runtime: Runtime,
+        preparation: PreparationId,
+    ) -> Result<()> {
+        records::execute(
+            &self.0,
+            PUT_NEXT,
+            params![project, name, runtime, preparation],
+        )?;
+        Ok(())
+    }
+
+    // A name with a preparation next in line goes to that one.
     pub fn delete_names(&self, preparation: PreparationId) -> Result<()> {
+        records::execute(&self.0, LEAVE_NAMES_TO_NEXT, [preparation])?;
         records::execute(&self.0, DELETE_NAMES, [preparation])?;
         Ok(())
     }

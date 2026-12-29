@@ -72,7 +72,7 @@ use std::{mem, sync::Arc};
 
 use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnection};
 use capsid_database::Result;
-use capsid_model::{AuthorityEpoch, ProjectId, access::Principal};
+use capsid_model::{AuthorityEpoch, Launch, ProjectId, access::Principal};
 
 pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
@@ -228,6 +228,14 @@ impl ControllerStore {
     // work names the project of the record it derives from instead.
     pub fn project(&self) -> ProjectId {
         self.scope.project().unwrap_or(ProjectId::DEFAULT)
+    }
+
+    // Puts what the leader keeps in place of what a launch describes: the ID
+    // of the network it names, and a policy for the hosts and brokers it
+    // allows itself.
+    pub fn resolve_launch(&mut self, launch: &mut Launch) -> Result<()> {
+        self.resolve_private_network(launch)?;
+        self.resolve_egress(&mut launch.egress)
     }
 
     // Whether a record of `project` is visible to the current request; the
