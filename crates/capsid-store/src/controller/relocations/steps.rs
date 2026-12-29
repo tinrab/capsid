@@ -277,7 +277,7 @@ impl ControllerStore {
             && self.list_active_relocations()?.iter().any(|other| {
                 other.from == record.from
                     && other.cause == record.cause
-                    && other.state != State::Placing
+                    && !other.state.undisturbed()
             }))
     }
 

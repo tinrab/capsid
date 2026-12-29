@@ -27,6 +27,9 @@ pub enum State {
     // It looks for a worker with room, and nothing has stopped yet.
     Placing,
 
+    // The worker it found gets the image ready, and the sandbox still runs.
+    Preparing { node: NodeId },
+
     // The sandbox falls asleep in the checkpoint that takes its memory along.
     Sleeping,
 
@@ -48,6 +51,11 @@ pub enum State {
 }
 
 impl State {
+    // Whether the sandbox is where it was, for anybody to start or stop.
+    pub fn undisturbed(&self) -> bool {
+        matches!(self, Self::Placing | Self::Preparing { .. })
+    }
+
     pub fn finished(&self) -> bool {
         matches!(self, Self::Moved | Self::Failed { .. })
     }
@@ -78,11 +86,11 @@ pub struct Restored {
     pub taken_at: Option<UnixMillis>,
 }
 
-// Moves a sandbox to another worker. It sleeps, unless it already does, its
-// checkpoint and its volumes are copied, and the target worker takes over the
-// instance and wakes it if it ran before. The worker it leaves keeps its files
-// until it has landed. A sandbox that can't keep its memory stops instead, and
-// starts afresh with its volumes.
+// Moves a sandbox to another worker. Once that has the image, the sandbox sleeps,
+// unless it already does, its checkpoint and its volumes are copied, and the
+// target worker takes over the instance and wakes it if it ran before. The
+// worker it leaves keeps its files until it has landed. A sandbox that can't
+// keep its memory stops instead, and starts afresh with its volumes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

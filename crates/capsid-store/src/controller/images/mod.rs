@@ -1,3 +1,4 @@
+mod awaited;
 mod removal;
 
 use std::{collections::BTreeSet, num::NonZeroU32};
@@ -458,7 +459,13 @@ impl ControllerStore {
     // Whether something on the worker starts from the image, which nobody else
     // may read.
     pub fn worker_needs_image(&self, worker: NodeId, image: &ContentDigest) -> Result<bool> {
-        records::exists(&self.connection, WORKER_NEEDS, params![worker, image])
+        Ok(
+            records::exists(&self.connection, WORKER_NEEDS, params![worker, image])?
+                || self
+                    .awaited_images(worker)?
+                    .iter()
+                    .any(|awaited| awaited.image == *image),
+        )
     }
 
     pub fn image_has_blob(&self, image: &ContentDigest, blob: &ContentDigest) -> Result<bool> {

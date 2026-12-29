@@ -8,7 +8,7 @@ use capsid_core::units::MIB;
 use capsid_protocol::{ContentDigest, image::ImageDefaults};
 use serde::{Deserialize, Serialize};
 
-use crate::script::HOST_IMAGE;
+use crate::{InstanceSpec, Runtime, script::HOST_IMAGE};
 
 // The image `capsid build` runs.
 pub const BUILD_IMAGE: &str = "capsid-buildkit";
@@ -69,6 +69,24 @@ pub struct Layer {
     pub expanded_bytes: u64,
 
     pub files: u64,
+}
+
+// An image in the form that a runtime starts from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeImage {
+    pub image: ContentDigest,
+
+    pub runtime: Runtime,
+}
+
+impl RuntimeImage {
+    pub fn of(spec: &InstanceSpec) -> Self {
+        Self {
+            image: spec.image.clone(),
+            runtime: spec.runtime,
+        }
+    }
 }
 
 // An image whose blobs the controller read and checked. Its ID is the digest of

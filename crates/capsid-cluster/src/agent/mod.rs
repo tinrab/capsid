@@ -688,6 +688,7 @@ impl Services {
         let images = worker.images().clone();
         let sleepers = worker.sleepers().clone();
         if let Some(table) = table {
+            images.expect(table.images);
             sleepers.replace(table.routes.sleepers);
         }
 

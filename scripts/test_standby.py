@@ -3,12 +3,13 @@
 
 Three workers run beside a controller. A sandbox counts in its memory and writes
 each number to a volume, beside a program that keeps changing its memory, and it is
-saved every minute to a second worker, only what changed after the first time. Killed
-with its worker, it goes on there from the numbers of a save, in memory and on
-the volume alike, as the instance it was, and reads `restored`. With its worker
-stopped while its VM runs, as when the host is cut off, the VM is paused before
-the sandbox runs elsewhere, and the worker removes what it had once it is back.
-A service from a manifest is saved as well, and outlives its worker.
+saved every minute to a second worker, only what changed after the first time. That
+one gets the image as well, which it never ran. Killed with its worker, the sandbox
+goes on there from the numbers of a save, in memory and on the volume alike, as the
+instance it was, and reads `restored`. With its worker stopped while its VM runs, as
+when the host is cut off, the VM is paused before the sandbox runs elsewhere, and
+the worker removes what it had once it is back. A service from a manifest is saved
+as well, and outlives its worker.
 """
 
 import json
@@ -158,6 +159,20 @@ class Counter(Saved):
             json.loads(line)
             for line in self.shell("cat /root/events 2>/dev/null || true").splitlines()
         ]
+
+
+def ready_ahead(report, session, workers, counter):
+    """The worker that keeps the saves gets the image, which nothing there ran."""
+    node = counter.save()["node"]
+    digest = counter.inspect()["spec"]["image"].removeprefix("sha256:")
+    images = workers.workers[workers.nodes.index(node)].root / "images"
+    session.wait(
+        (images / digest / "disk.json").is_file,
+        SAVE_TIMEOUT,
+        1,
+        description="the disk of the image on the standby",
+    )
+    report.check("the standby has the image before it needs it", True)
 
 
 def vm_state(worker, attempt):
@@ -330,6 +345,7 @@ def main():
         workers.up()
 
         counter = Counter(session, "counter", args.image, workers.nodes[0])
+        ready_ahead(report, session, workers, counter)
         web = service(report, session, args.image)
         killed(report, session, workers, counter)
         cut_off(report, session, workers, counter)

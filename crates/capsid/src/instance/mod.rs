@@ -328,6 +328,7 @@ fn restored_from(record: &Relocation, now: UnixMillis) -> String {
 fn relocation_state(state: &State) -> String {
     match state {
         State::Placing => "placing".into(),
+        State::Preparing { node } => format!("preparing worker {node}"),
         State::Sleeping => "falling asleep".into(),
         State::Stopping => "stopping".into(),
         State::Copying => "copying".into(),

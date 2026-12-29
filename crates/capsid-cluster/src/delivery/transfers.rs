@@ -20,6 +20,7 @@ use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime,
     checkpoint::CheckpointRoute,
     cluster::{Role, WorkerSession},
+    image::RuntimeImage,
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, reason};
@@ -248,12 +249,22 @@ impl Transfers {
         let waits = |id: &CheckpointId| !running.contains(&Object::Checkpoint(*id));
         Ok(match kind {
             Kind::Image => {
-                missing_image(&self.handles.images, journal, &running)?.map(|instance| {
-                    let image = Object::Image(instance.spec.image.clone());
-                    let wanted = Some(instance.id);
-                    let fetch = async move { leader.provide_image(&instance).await };
-                    Transfer::new(wanted, fetch).of(image)
-                })
+                let images = &self.handles.images;
+                let fetched =
+                    |image: &ContentDigest| running.contains(&Object::Image(image.clone()));
+                if let Some(instance) = missing_image(images, journal, fetched)? {
+                    let image = RuntimeImage::of(&instance.spec);
+                    let object = Object::Image(image.image.clone());
+                    let fetch = async move { leader.provide_image(&image).await };
+                    Some(Transfer::new(Some(instance.id), fetch).of(object))
+                } else {
+                    // An instance that waits goes before one that may come.
+                    images.next_awaited(fetched)?.map(|image| {
+                        let object = Object::Image(image.image.clone());
+                        let fetch = async move { leader.prepare_image(&image).await };
+                        Transfer::new(None, fetch).of(object)
+                    })
+                }
             }
             Kind::Bundle => missing_bundle(root, journal)?.map(|(instance, id)| {
                 Transfer::new(Some(instance), async move {
@@ -446,7 +457,7 @@ fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> impl Iterator<Item = &T>
 fn missing_image(
     images: &WorkerImages,
     journal: &WorkerJournal,
-    running: &BTreeSet<Object>,
+    fetched: impl Fn(&ContentDigest) -> bool,
 ) -> Result<Option<Instance>> {
     let restores: HashMap<_, _> = journal
         .list_restore_sources()?
@@ -456,7 +467,7 @@ fn missing_image(
     for instance in journal.list_execution_instances()? {
         if instance.desired == DesiredState::Running
             && matches!(instance.observed, ObservedState::Pending { .. })
-            && !running.contains(&Object::Image(instance.spec.image.clone()))
+            && !fetched(&instance.spec.image)
             && images.failure(instance.attempt).is_none()
             && images
                 .missing(&instance, restores.get(&instance.id).copied())?
@@ -597,11 +608,16 @@ struct Leader {
 }
 
 impl Leader {
-    // Fetches the image of an instance, and makes the disk that a VM boots of
-    // it.
-    async fn provide_image(&self, instance: &Instance) -> Result<()> {
-        let id = &instance.spec.image;
-        let runtime = instance.spec.runtime;
+    // Gets an image that no instance here waits for yet.
+    async fn prepare_image(&self, image: &RuntimeImage) -> Result<()> {
+        let provided = self.provide_image(image).await;
+        self.images.note(image, provided.as_ref().err());
+        provided
+    }
+
+    // Fetches an image, and makes the disk that a VM boots of it.
+    async fn provide_image(&self, image: &RuntimeImage) -> Result<()> {
+        let RuntimeImage { image: id, runtime } = image;
         let cache = self.images.cache();
         let image = if let Some(image) = cache.find(id)? {
             image
@@ -610,7 +626,7 @@ impl Leader {
                 session: self.session,
                 image: id.clone(),
             };
-            // The instance may have been removed since.
+            // What needed it may have been removed since.
             let Some(image) = self.link.call(&request).await? else {
                 return Ok(());
             };
@@ -621,7 +637,7 @@ impl Leader {
         };
         let missing = task::block_in_place(|| -> Result<_> {
             cache.add(&image)?;
-            self.images.make_room(&image, runtime)?;
+            self.images.make_room(&image, *runtime)?;
             Ok(cache.missing_blobs(&image))
         })?;
         for blob in missing {
@@ -641,7 +657,7 @@ impl Leader {
             .await?;
         }
 
-        if runtime == Runtime::Firecracker {
+        if *runtime == Runtime::Firecracker {
             self.images.make_disk(&image).await?;
         }
         Ok(())

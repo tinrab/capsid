@@ -9,6 +9,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint, Compatibility},
+    image::RuntimeImage,
+    load::PreparedImage,
     relocation::{Relocation, Restored, State, VolumeMove},
     time::UnixMillis,
     volume::{self, Volume, backup::RestoreRequest},
@@ -22,7 +24,7 @@ use capsid_store::ControllerStore;
 // nothing happened to the sandbox, and later it goes back to where it was.
 pub(crate) fn fail(state: State, error: &Error) -> State {
     match state {
-        State::Placing => State::Failed {
+        State::Placing | State::Preparing { .. } => State::Failed {
             reason: reason::of(error),
         },
         State::Returning { reason } => State::Failed {
@@ -42,7 +44,7 @@ pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result
     }
 
     match record.state.clone() {
-        State::Placing => placing(context, record, &instance),
+        State::Placing | State::Preparing { .. } => placing(context, record, &instance),
         State::Sleeping => sleeping(context, record, &instance),
         State::Stopping => stopping(context, record, &instance),
         State::Copying => copying(context, record, &instance),
@@ -77,7 +79,15 @@ fn placing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
     if context.store.worker_lost(instance.worker)? {
         // Nobody asked to stop it.
         record.wake = true;
-        return leave_cold(context, record, instance);
+        let candidates = placement_candidates(context.root, context.store)?;
+        let node = context.store.place_relocation(
+            instance,
+            record.node,
+            true,
+            &candidates,
+            context.wall,
+        )?;
+        return leave_cold(context, record, instance, node);
     }
 
     if let Some(checkpoint) = context.store.get_resumable_checkpoint(instance)? {
@@ -95,7 +105,65 @@ fn placing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
     }
 
     record.wake = true;
-    leave_running(context, record, instance)
+    // One that can't take its memory along, for want of a worker that could
+    // restore it, starts with its volumes elsewhere.
+    let (candidates, with_memory) = match capturing_candidates(context, instance) {
+        Err(error) if error.is_infrastructure() || instance.spec.mounts.is_empty() => {
+            return Err(error);
+        }
+        Err(_) => (placement_candidates(context.root, context.store)?, false),
+        Ok(candidates) => (candidates, true),
+    };
+    let Some(node) = ready_worker(context, record, instance, &candidates)? else {
+        return Ok(());
+    };
+    if with_memory {
+        leave_running(context, record, instance, node)
+    } else {
+        leave_cold(context, record, instance, node)
+    }
+}
+
+// The worker that a running sandbox moves to, once that has its image.
+fn ready_worker(
+    context: &Context<'_>,
+    record: &mut Relocation,
+    instance: &Instance,
+    candidates: &[Candidate],
+) -> Result<Option<NodeId>> {
+    let place = |named| {
+        context
+            .store
+            .place_relocation(instance, named, true, candidates, context.wall)
+    };
+    let State::Preparing { node } = record.state else {
+        let node = place(record.node)?;
+        record.state = State::Preparing { node };
+        return Ok(None);
+    };
+    match place(Some(node)) {
+        // Another one may take it.
+        Err(error) if !error.is_infrastructure() => {
+            record.state = State::Placing;
+            return Ok(None);
+        }
+        placed => placed?,
+    };
+
+    let image = RuntimeImage::of(&instance.spec);
+    let commits = context.store.commits();
+    match commits.loads().prepared_image(node, &image, context.now) {
+        Some(PreparedImage {
+            failure: Some(reason),
+            ..
+        }) => Err(Error::conflict(format!(
+            "worker {node} couldn't get the sandbox's image: {reason}"
+        ))),
+        Some(_) => Ok(Some(node)),
+        None => Err(Error::busy(format!(
+            "worker {node} is still getting the sandbox's image"
+        ))),
+    }
 }
 
 // One at rest needs nothing but its files copied.
@@ -218,26 +286,14 @@ pub(crate) fn leave_to_wake(
     Ok(())
 }
 
-// A running sandbox sleeps to take its memory along. One that can't, for want
-// of a worker that could restore it or by what it is, stops instead if it has
-// volumes, which it starts with elsewhere.
+// A running sandbox sleeps to take its memory along. One that can't, by what it
+// is, stops instead if it has volumes, which it starts with elsewhere.
 fn leave_running(
     context: &mut Context<'_>,
     record: &mut Relocation,
     instance: &Instance,
+    node: NodeId,
 ) -> Result<()> {
-    let candidates = match capturing_candidates(context, instance) {
-        Err(error) if error.is_infrastructure() || instance.spec.mounts.is_empty() => {
-            return Err(error);
-        }
-        Err(_) => return leave_cold(context, record, instance),
-        Ok(candidates) => candidates,
-    };
-
-    let node =
-        context
-            .store
-            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     let slept = context.store.sleep_instance(
         instance.id,
         record.request_id,
@@ -255,7 +311,7 @@ fn leave_running(
         {
             return Err(error.into());
         }
-        Err(_) => return leave_cold(context, record, instance),
+        Err(_) => return leave_cold(context, record, instance, node),
     };
     set_out(record, instance, node);
     record.checkpoint = Some(sleep.checkpoint);
@@ -264,27 +320,24 @@ fn leave_running(
 }
 
 // Moves a running sandbox whose worker is short of memory, if another worker has
-// room for all that it uses.
+// room for all that it uses. It leaves at once, and the image follows it.
 pub(crate) fn leave_for_room(context: &mut Context<'_>, instance: &Instance) -> Result<bool> {
     let placed = capturing_candidates(context, instance).and_then(|candidates| {
         Ok(context
             .store
             .place_relocation(instance, None, true, &candidates, context.wall)?)
     });
-    if let Err(error) = placed {
-        return if error.is_infrastructure() {
-            Err(error)
-        } else {
-            Ok(false)
-        };
-    }
+    let node = match placed {
+        Err(error) if !error.is_infrastructure() => return Ok(false),
+        placed => placed?,
+    };
 
     let record = context.store.create_relocation(instance.id, None)?;
     let mut next = Relocation {
         wake: true,
         ..record.clone()
     };
-    let left = leave_running(context, &mut next, instance);
+    let left = leave_running(context, &mut next, instance, node);
     if let Err(error) = &left {
         next.state = fail(next.state, error);
     }
@@ -300,24 +353,18 @@ fn leave_cold(
     context: &mut Context<'_>,
     record: &mut Relocation,
     instance: &Instance,
+    node: NodeId,
 ) -> Result<()> {
-    let lost = context.store.worker_lost(instance.worker)?;
-    // A replica that hands over leaves once it answered; until then the
-    // move waits where it is.
-    if !lost
-        && !context
+    if !context.store.worker_lost(instance.worker)? {
+        // A replica that hands over leaves once it answered; until then the
+        // move waits where it is.
+        if !context
             .store
             .hand_over(instance.id, StopReason::Move, context.wall)?
-    {
-        return Ok(());
-    }
+        {
+            return Ok(());
+        }
 
-    let candidates = placement_candidates(context.root, context.store)?;
-    let node =
-        context
-            .store
-            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
-    if !lost {
         context.store.stop_for_relocation(record, context.wall)?;
     }
 
@@ -386,7 +433,7 @@ fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Insta
             source_running: true,
             ..
         } if !instance.spec.mounts.is_empty() && instance.desired == DesiredState::Running => {
-            leave_cold(context, record, instance)
+            leave_cold(context, record, instance, target(record)?)
         }
         checkpoint::State::Failed { error, .. } => Err(Error::conflict(format!(
             "the sandbox could not be captured: {error}"
@@ -398,6 +445,12 @@ fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Insta
     }
 }
 
+fn target(record: &Relocation) -> Result<NodeId> {
+    record
+        .node
+        .ok_or_else(|| Error::internal("a move under way has no target worker"))
+}
+
 fn stopping(context: &Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
     let stopped = instance.desired == DesiredState::Stopped && instance.observed.ended();
     if stopped && context.store.restart_ready(instance)? {
@@ -407,9 +460,7 @@ fn stopping(context: &Context<'_>, record: &mut Relocation, instance: &Instance)
 }
 
 fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
-    let node = record
-        .node
-        .ok_or_else(|| Error::internal("a move under way has no target worker"))?;
+    let node = target(record)?;
     let candidates = placement_candidates(context.root, context.store)?;
     if !candidates.iter().any(|candidate| candidate.node == node)
         || context.store.worker_unavailable(node)?.is_some()

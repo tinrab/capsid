@@ -1,6 +1,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use capsid_artifact::{ImageCache, Kept};
@@ -13,7 +15,8 @@ use capsid_host::{Entries, StateRoot};
 use capsid_model::{
     AttemptId, CheckpointId, Instance, ObservedState, Runtime, StartupStage,
     checkpoint::{Artifact, Attached},
-    image::{Image, ObjectSpec},
+    image::{Image, ObjectSpec, RuntimeImage},
+    load::PreparedImage,
 };
 use capsid_preparation::{BuilderConcurrency, DiskMaker, install_assets};
 use capsid_protocol::{ContentDigest, reason};
@@ -21,6 +24,9 @@ use capsid_runtime::{Drivers, docker, firecracker::VmFiles, gvisor};
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{Host, HostBudget};
+
+// How soon a worker tries again to get an image that no instance waits for.
+const AWAITED_RETRY_INTERVAL: Duration = Duration::from_mins(1);
 
 // What a worker has yet to do before an instance can start from its image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +72,16 @@ pub struct WorkerImages {
 
     // How the attempts end whose disk couldn't be made.
     failures: Arc<Mutex<BTreeMap<AttemptId, ObservedState>>>,
+
+    // The images to have before an instance needs them, with why the last try to
+    // get one failed.
+    awaited: Arc<Mutex<BTreeMap<RuntimeImage, Option<Failure>>>>,
+}
+
+struct Failure {
+    at: Instant,
+
+    reason: String,
 }
 
 impl WorkerImages {
@@ -77,6 +93,7 @@ impl WorkerImages {
             cache: ImageCache::open(root),
             disks: DiskMaker::new(root, drivers),
             failures: Arc::default(),
+            awaited: Arc::default(),
         }
     }
 
@@ -91,36 +108,99 @@ impl WorkerImages {
         instance: &Instance,
         restore: Option<CheckpointId>,
     ) -> Result<Option<Missing>> {
-        let runtime = instance.spec.runtime;
-        if fault::simulated(&self.root)
-            || self.drivers.runtime(runtime).is_err()
-            || self.is_made(instance, restore)?
+        if self.drivers.runtime(instance.spec.runtime).is_err()
+            || self.has_own_files(instance, restore)?
         {
             return Ok(None);
         }
+        self.lacks(&RuntimeImage::of(&instance.spec))
+    }
 
-        let image = self.cache.find(&instance.spec.image)?;
+    // Whether the instance starts from files that don't come from the image.
+    fn has_own_files(&self, instance: &Instance, restore: Option<CheckpointId>) -> Result<bool> {
+        Ok(match instance.spec.runtime {
+            Runtime::Firecracker => self
+                .captured_files(restore)?
+                .is_some_and(|files| files.application.path.is_file()),
+            Runtime::Host => self.root.instance(instance.id).host_root().try_exists()?,
+            Runtime::Gvisor | Runtime::Docker => false,
+        })
+    }
+
+    // What there is to do before any instance can start from the image. The
+    // supervisors of the runtimes but Firecracker make their form of it.
+    fn lacks(&self, needed: &RuntimeImage) -> Result<Option<Missing>> {
+        let RuntimeImage { image, runtime } = needed;
+        let made = match runtime {
+            Runtime::Firecracker => self.disks.find(image)?.is_some(),
+            Runtime::Gvisor => gvisor::image_root(&self.root, image).try_exists()?,
+            Runtime::Docker => docker::is_loaded(&self.root, image),
+            Runtime::Host => false,
+        };
+        if made || fault::simulated(&self.root) {
+            return Ok(None);
+        }
+
+        let image = self.cache.find(image)?;
         if image.is_none_or(|image| !self.cache.missing_blobs(&image).is_empty()) {
             return Ok(Some(Missing::Blobs));
         }
-        Ok((runtime == Runtime::Firecracker).then_some(Missing::Disk))
+        Ok((*runtime == Runtime::Firecracker).then_some(Missing::Disk))
     }
 
-    // Whether the image is here in the form that the runtime starts from. The
-    // supervisors of the other runtimes make theirs themselves.
-    fn is_made(&self, instance: &Instance, restore: Option<CheckpointId>) -> Result<bool> {
-        let image = &instance.spec.image;
-        Ok(match instance.spec.runtime {
-            Runtime::Firecracker => {
-                self.disks.find(image)?.is_some()
-                    || self
-                        .captured_files(restore)?
-                        .is_some_and(|files| files.application.path.is_file())
+    // Takes the images that the leader wants here before an instance needs them.
+    pub fn expect(&self, images: BTreeSet<RuntimeImage>) {
+        let mut awaited = sync::lock(&self.awaited);
+        let mut before = mem::take(&mut *awaited);
+        *awaited = images
+            .into_iter()
+            .map(|image| {
+                let failure = before.remove(&image).flatten();
+                (image, failure)
+            })
+            .collect();
+    }
+
+    // An awaited image that isn't ready and that no transfer brings.
+    pub fn next_awaited(
+        &self,
+        fetched: impl Fn(&ContentDigest) -> bool,
+    ) -> Result<Option<RuntimeImage>> {
+        for (image, failure) in &*sync::lock(&self.awaited) {
+            let rests = failure
+                .as_ref()
+                .is_some_and(|failure| failure.at.elapsed() < AWAITED_RETRY_INTERVAL);
+            if !rests && !fetched(&image.image) && self.lacks(image)?.is_some() {
+                return Ok(Some(image.clone()));
             }
-            Runtime::Gvisor => gvisor::image_root(&self.root, image).try_exists()?,
-            Runtime::Docker => docker::is_loaded(&self.root, image),
-            Runtime::Host => self.root.instance(instance.id).host_root().try_exists()?,
-        })
+        }
+        Ok(None)
+    }
+
+    // Keeps why an awaited image couldn't be got ready. One that others keep from
+    // it for a moment is no failure.
+    pub fn note(&self, image: &RuntimeImage, error: Option<&Error>) {
+        if let Some(failure) = sync::lock(&self.awaited).get_mut(image) {
+            *failure = error.filter(|error| !error.is_busy()).map(|error| Failure {
+                at: Instant::now(),
+                reason: reason::of(error),
+            });
+        }
+    }
+
+    // The awaited images that are ready or that couldn't be got ready.
+    pub fn prepared(&self) -> Result<Vec<PreparedImage>> {
+        let mut prepared = Vec::new();
+        for (image, failure) in &*sync::lock(&self.awaited) {
+            let failure = failure.as_ref().map(|failure| failure.reason.clone());
+            if failure.is_some() || self.lacks(image)?.is_none() {
+                prepared.push(PreparedImage {
+                    image: image.clone(),
+                    failure,
+                });
+            }
+        }
+        Ok(prepared)
     }
 
     // The files that the checkpoint's VM ran from, once its manifest is here.
@@ -259,6 +339,13 @@ impl WorkerImages {
 
         for (id, _) in capsid_host::named_entries(&self.root.checkpoints(), Entries::Skip)? {
             keep_files(&mut kept.objects, self.captured_files(Some(id))?);
+        }
+
+        for awaited in sync::lock(&self.awaited).keys() {
+            kept.images.insert(awaited.image.clone());
+            if self.lacks(awaited)?.is_some() {
+                kept.reading.insert(awaited.image.clone());
+            }
         }
 
         for instance in self.instances()? {

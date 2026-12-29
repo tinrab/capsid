@@ -8,7 +8,8 @@ use capsid_core::sync;
 use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
-    load::{Calls, Load, Reporter, Shortage, Usage, Wakes},
+    image::RuntimeImage,
+    load::{Calls, Load, PreparedImage, Reporter, Shortage, Usage, Wakes},
     time::UnixMillis,
 };
 
@@ -78,6 +79,9 @@ pub struct Loads {
 
     // What the sandboxes on each worker lack of memory.
     shortages: Mutex<HashMap<NodeId, (Shortage, Instant)>>,
+
+    // The images that each worker got ready ahead of an instance.
+    images: Mutex<HashMap<NodeId, (Vec<PreparedImage>, Instant)>>,
 
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
@@ -218,6 +222,25 @@ impl Loads {
             .map_or_default(|(shortage, _)| shortage.clone())
     }
 
+    pub fn record_images(&self, node: NodeId, images: Vec<PreparedImage>, at: Instant) {
+        sync::lock(&self.images).insert(node, (images, at));
+    }
+
+    // What `node` said lately of an image that it is to get ready.
+    pub fn prepared_image(
+        &self,
+        node: NodeId,
+        image: &RuntimeImage,
+        now: Instant,
+    ) -> Option<PreparedImage> {
+        let images = sync::lock(&self.images);
+        let (images, at) = images.get(&node)?;
+        (now.saturating_duration_since(*at) < REPORT_TTL)
+            .then(|| images.iter().find(|prepared| prepared.image == *image))
+            .flatten()
+            .cloned()
+    }
+
     // When `attempt` was last busy; None when its worker hasn't reported it
     // lately, so a sandbox whose worker went quiet never sleeps.
     pub fn busy_at(&self, attempt: AttemptId, now: Instant) -> Option<UnixMillis> {
@@ -255,6 +278,7 @@ impl Loads {
         sync::lock(&self.services).clear();
         sync::lock(&self.busy).clear();
         sync::lock(&self.shortages).clear();
+        sync::lock(&self.images).clear();
         sync::lock(&self.tables).clear();
     }
 }

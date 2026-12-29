@@ -140,3 +140,63 @@ fn read_layer(
     }
     Ok((bytes, files))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use capsid_core::{len_u64, testing::Result};
+    use capsid_oci_spec::{
+        image::{Descriptor, ImageManifest, MediaType},
+        json,
+    };
+    use capsid_protocol::ContentDigest;
+    use tar::{Builder, Header};
+
+    use super::check;
+    use crate::{Blobs, layout::descriptor};
+
+    fn layer(content: &[u8]) -> Result<Vec<u8>> {
+        let mut header = Header::new_ustar();
+        header.set_mode(0o644);
+        header.set_size(len_u64(content.len()));
+        let mut archive = Builder::new(Vec::new());
+        archive.append_data(&mut header, "file", content)?;
+        Ok(archive.into_inner()?)
+    }
+
+    // An image with one layer, whose configuration says that the layer unpacks to
+    // `diff_id`.
+    fn image(blobs: &Blobs, layer: Descriptor, diff_id: &ContentDigest) -> Result<ContentDigest> {
+        let configuration = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "rootfs": {"type": "layers", "diff_ids": [diff_id]},
+        });
+        let configuration =
+            blobs.write(MediaType::ImageConfig, &serde_json::to_vec(&configuration)?)?;
+        let manifest = ImageManifest::new(configuration, vec![layer]);
+        let manifest = blobs.write(MediaType::ImageManifest, &json::to_vec(&manifest)?)?;
+        Ok(ContentDigest::try_from(&manifest.digest)?)
+    }
+
+    #[test]
+    fn test_a_layer_that_differs_from_either_digest_is_refused() -> Result {
+        let directory = tempfile::tempdir()?;
+        let blobs = Blobs::new(directory.path());
+        let (content, other) = (layer(b"content")?, layer(b"another")?);
+        let digest = ContentDigest::of(&content);
+        let named = || descriptor(MediaType::ImageLayer, &digest, len_u64(content.len()));
+
+        fs::write(blobs.path(&digest), &content)?;
+        let sound = image(&blobs, named()?, &digest)?;
+        assert_eq!(check(&blobs, &sound, &[])?.layers[0].files, 1);
+
+        let unpacks_to_other = image(&blobs, named()?, &ContentDigest::of(&other))?;
+        assert!(check(&blobs, &unpacks_to_other, &[]).is_err());
+
+        fs::write(blobs.path(&digest), &other)?;
+        assert!(check(&blobs, &sound, &[]).is_err());
+        Ok(())
+    }
+}

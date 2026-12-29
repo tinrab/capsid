@@ -24,7 +24,7 @@ use capsid_model::{
     execution::{Command, Inventory, Observation, Receipt},
     image::Image,
     ledger::{LedgerReport, LedgerSettled},
-    load::{Calls, Shortage, Usage},
+    load::{Calls, PreparedImage, Shortage, Usage},
     private_network::Network,
     time::UnixMillis,
     volume::remote::{self, Snapshot},
@@ -218,6 +218,10 @@ pub(crate) struct Changes {
     // The running sandboxes here that may sleep, with when each was last busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<BTreeMap<AttemptId, Option<UnixMillis>>>,
+
+    // What became of the images that the worker is to get ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<PreparedImage>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -920,6 +924,10 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
 
         if let Some(busy) = &changes.busy {
             commits.loads().record_busy(busy, wall, now);
+        }
+
+        if let Some(images) = &changes.images {
+            commits.loads().record_images(node, images.clone(), now);
         }
 
         if let Some(calls) = &changes.calls {
