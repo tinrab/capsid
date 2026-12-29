@@ -3,7 +3,8 @@
 
 Build it first with `just vm-build`. The VM shares this repository at /work
 and `.artifacts/vm/results` at /results, and its disk lives in `.artifacts/vm`.
-Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk.
+Delete `.artifacts/vm/capsid-test.qcow2` to start from a clean disk. A second disk,
+for the state of daemons, is new each time.
 """
 
 import argparse
@@ -24,6 +25,9 @@ RESULTS = STATE / "results"
 KEY = STATE / "ssh/id_ed25519"
 PID = STATE / "vm.pid"
 CONSOLE = STATE / "console.log"
+
+# The launcher keeps the second disk here, which grows to tens of GiB.
+SCRATCH = STATE / "scratch"
 PORT = 2222
 
 # The part of the host's files that the VM sees at the same place.
@@ -81,11 +85,15 @@ def up(args):
     if not KEY.exists():
         ssh_key(KEY)
     (RESULTS / "ssh/authorized_keys").write_text(KEY.with_suffix(".pub").read_text())
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    SCRATCH.mkdir()
     environment = dict(
         os.environ,
         CAPSID_REPO=str(REPO),
         CAPSID_RESULTS=str(RESULTS),
         NIX_DISK_IMAGE=str(STATE / "capsid-test.qcow2"),
+        TMPDIR=str(SCRATCH),
+        USE_TMPDIR="1",
     )
     with CONSOLE.open("wb") as console:
         process = subprocess.Popen(
@@ -120,6 +128,7 @@ def down(args):
     if running():
         os.killpg(pid, signal.SIGKILL)
     PID.unlink(missing_ok=True)
+    shutil.rmtree(SCRATCH, ignore_errors=True)
     print("the VM is down")
     return 0
 
