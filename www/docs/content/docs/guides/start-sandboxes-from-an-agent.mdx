@@ -10,7 +10,7 @@ The agent needs no token, and can't use more than the budget you give it.
 ## Before you start
 
 - A host with Capsid, and a root shell on it.
-- `git`, to get the Python package that the agent uses.
+- Python with `pip`, to get the package that the agent uses.
 
 ## Write the agent
 
@@ -21,7 +21,7 @@ mkdir agent
 ```
 
 ```python title="agent/agent.py"
-import capsid
+import capsidpy
 
 IMAGE = "docker.io/library/python:3.13-slim"
 SMALL = {"vcpus": 1, "memory_mib": 256, "writable_mib": 256}
@@ -33,7 +33,7 @@ attempts = {
 }
 
 children = {
-    name: capsid.spawn(name, IMAGE, ["python3", "-c", code], resources=SMALL)
+    name: capsidpy.spawn(name, IMAGE, ["python3", "-c", code], resources=SMALL)
     for name, code in attempts.items()
 }
 
@@ -43,14 +43,13 @@ for name, child in children.items():
     child.remove()
 ```
 
-`capsid.spawn` starts a sandbox and returns at once, so the three run at the same time.
+`capsidpy.spawn` starts a sandbox and returns at once, so the three run at the same time.
 
-The script imports the `capsid` package, which needs nothing but Python's standard library.
-Copy it next to the script, and upload the directory as a **bundle**, which is code that sandboxes mount:
+The script imports the [`capsidpy` package](/docs/reference/python-in-a-sandbox), which needs nothing but Python's standard library.
+Install it next to the script, and upload the directory as a **bundle**, which is code that sandboxes mount:
 
 ```sh
-git clone --depth 1 https://github.com/tinrab/capsid capsid-source
-cp -r capsid-source/sdk/python/capsid agent/
+pip install --target agent capsidpy
 capsid bundle import agent
 ```
 
@@ -121,7 +120,7 @@ The [guest API](/docs/reference/guest-api#child-sandboxes) has all the rules.
 
 ## Start a sandbox from another language
 
-`capsid.spawn` sends an HTTP request that any program in the agent's sandbox can send:
+`capsidpy.spawn` sends an HTTP request that any program in the agent's sandbox can send:
 
 ```sh
 curl -s http://127.0.0.1:7377/v1/children \
@@ -164,7 +163,7 @@ capsid workload rm planner
 capsid bundle rm BUNDLE_ID
 capsid stop workbench
 capsid rm workbench
-rm -r agent agent.toml capsid-source
+rm -r agent agent.toml
 ```
 
 ## Next

@@ -201,7 +201,7 @@ storage_mib = 16
 ```
 
 ```sh
-git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
 capsid durable class create capsid-source/examples/durable/notes.toml
 capsid durable fetch notes/kitchen '/notes?text=milk' -X POST
 capsid durable fetch notes/kitchen /notes
@@ -220,9 +220,9 @@ With `serial = true`, it gets one request at a time.
 The Python SDK makes a class like `notes` from a Python class, with your code, an image, storage, and `serial = true`:
 
 ```python title="forum.py"
-import capsid
+import capsidpy
 
-app = capsid.App("forum")
+app = capsidpy.App("forum")
 
 
 @app.durable(storage_mib=16, idle=30)
@@ -254,7 +254,7 @@ python3 forum.py
 ```
 
 In the cluster, the class is called `forum-room`, after the app and the class.
-Any program that can reach the daemon can call it with `capsid.Durable("forum-room", key)`.
+Any program that can reach the daemon can call it with `capsidpy.Durable("forum-room", key)`.
 A sandbox can call only the classes that its manifest or its app lists in `durables`; an app's own classes are always among them.
 
 ## Clean up

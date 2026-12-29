@@ -25,11 +25,11 @@ SDK = REPO / "sdk/typescript/sdk/src/index.ts"
 APP = """
 import os
 
-import capsid
+import capsidpy
 
 # The sandbox that runs a call imports this file too, without the suite's
 # environment.
-app = capsid.App("ts", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("ts", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 
 
 @app.function(image=os.environ.get("TEST_IMAGE", ""), memory_mib=256, writable_mib=256)

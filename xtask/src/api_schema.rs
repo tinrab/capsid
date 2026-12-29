@@ -24,7 +24,7 @@ const SCHEMA: &str = "sdk/typescript/sdk/schema/api.json";
 
 const TYPESCRIPT_CONSTANTS: &str = "sdk/typescript/sdk/src/generated/constants.ts";
 
-const PYTHON_CONSTANTS: &str = "sdk/python/capsid/constants.py";
+const PYTHON_CONSTANTS: &str = "sdk/python/capsidpy/constants.py";
 
 // Writes the JSON Schema of the API types that the TypeScript SDK uses and
 // the constants of both SDKs, or with `--check` fails when the written ones

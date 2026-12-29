@@ -10,8 +10,8 @@ Here you run it in a sandbox: a VM with its own kernel, a fixed size, no network
 
 You need a [host with Capsid](/docs/installation), and on it:
 
-- for the Python parts, Python 3.12 or later with `venv`, and `git`;
-- for the TypeScript part, Node 22.18 or later, pnpm, and a checkout of Capsid;
+- for the Python parts, Python 3.12 or later with `venv`;
+- for the TypeScript part, Node 22.18 or later;
 - for the copies at the end, 25 GiB of free disk space in `/var/lib`, where checkpoints are stored.
 
 ## Run it from the CLI
@@ -52,24 +52,24 @@ capsid rm session-1
 
 ## Run it from Python
 
-The SDK isn't on PyPI yet, so install it from the repository:
+Install the SDK in a virtual environment:
 
 ```sh
 python3 -m venv venv
-venv/bin/pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+venv/bin/pip install capsidpy
 ```
 
 It runs the `capsid` command, which has to be installed and able to reach your daemon.
 
 ```python title="sandbox.py"
-import capsid
+import capsidpy
 
 code = """
 import sys
 print(sys.version)
 """
 
-with capsid.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
+with capsidpy.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as sandbox:
     sandbox.fs.write("/root/main.py", code)
     process = sandbox.exec("python3", "/root/main.py", timeout=30)
     print(process.returncode, process.text)
@@ -81,17 +81,16 @@ venv/bin/python sandbox.py
 
 It prints `0` and the version of Python in the sandbox.
 The sandbox is removed at the end of the `with` block.
-If the command takes longer than 30 seconds, it's stopped, and you get a `capsid.TimedOut`.
+If the command takes longer than 30 seconds, it's stopped, and you get a `capsidpy.TimedOut`.
 
 [Python sandboxes](/docs/reference/python-sandboxes) lists everything else a sandbox can do.
 
 ## Run it from TypeScript
 
-The TypeScript SDK on npm is older than these pages, so build it in the checkout, here in `./capsid`, and install it in your project:
+Install the SDK in your project:
 
 ```sh
-(cd capsid && pnpm install && pnpm --filter @capsidjs/sdk build)
-npm install ./capsid/sdk/typescript/sdk
+npm install @capsidjs/sdk
 ```
 
 `remove` takes the place of the `with` block:
@@ -133,9 +132,9 @@ capsid rm pandas-setup
 Then start the sandboxes from that image, without a network:
 
 ```python title="offline.py"
-import capsid
+import capsidpy
 
-with capsid.Sandbox.create("pandas", lifetime=600) as sandbox:
+with capsidpy.Sandbox.create("pandas", lifetime=600) as sandbox:
     process = sandbox.exec("python3", "-c", "import pandas; print(pandas.__version__)")
     print(process.text)
 ```
@@ -148,9 +147,9 @@ Even with `--egress public`, a sandbox can't reach your private network or your 
 ## Try several things from the same point
 
 ```python title="ideas.py"
-import capsid
+import capsidpy
 
-with capsid.Sandbox.create("pandas", memory_mib=256, writable_mib=512) as sandbox:
+with capsidpy.Sandbox.create("pandas", memory_mib=256, writable_mib=512) as sandbox:
     copies = sandbox.fork(3)
     for number, copy in enumerate(copies):
         print(copy.exec("echo", f"idea {number}").text)

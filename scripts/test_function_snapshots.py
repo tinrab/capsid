@@ -25,9 +25,9 @@ import ssl
 import time
 import uuid
 
-import capsid
+import capsidpy
 
-app = capsid.App("snap", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("snap", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 SMALL = {{
     "image": os.environ.get("TEST_IMAGE", ""),
     "runtime": "{runtime}",
@@ -40,7 +40,7 @@ SMALL = {{
 
 @app.cls(**SMALL)
 class Model:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         time.sleep(4)
         # Seeds the generator of OpenSSL, which a copy keeps.
@@ -48,18 +48,18 @@ class Model:
         self.token = "{version}" + uuid.uuid4().hex
         open("/var/tmp/loaded", "w").write(self.token)
 
-    @capsid.enter(after_snapshot=True)
+    @capsidpy.enter(after_snapshot=True)
     def connect(self):
-        self.instance = capsid.identity()["instance"]
+        self.instance = capsidpy.identity()["instance"]
 
-    @capsid.method
+    @capsidpy.method
     def look(self, seconds):
         time.sleep(seconds)
         return {{
             "token": self.token,
             "file": open("/var/tmp/loaded").read(),
             "instance": self.instance,
-            "asked": capsid.identity()["instance"],
+            "asked": capsidpy.identity()["instance"],
             "random": random.random(),
             "bytes": ssl.RAND_bytes(8).hex(),
             "skew": time.time(),
@@ -71,7 +71,7 @@ if GPU:
 
     @app.cls(**{{**SMALL, "memory_mib": 2048}}, gpu=GPU)
     class OnGpu:
-        @capsid.enter
+        @capsidpy.enter
         def load(self):
             import ctypes
 
@@ -88,7 +88,7 @@ if GPU:
             ):
                 assert status == 0, status
 
-        @capsid.method
+        @capsidpy.method
         def look(self):
             import ctypes
 
@@ -99,7 +99,7 @@ if GPU:
             ]
             return {{
                 "token": self.token,
-                "instance": capsid.identity()["instance"],
+                "instance": capsidpy.identity()["instance"],
                 "right": statuses == [0, 0] and read.raw == bytes([self.byte]) * 16,
             }}
 

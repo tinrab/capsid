@@ -24,9 +24,9 @@ import json
 import os
 import sys
 
-import capsid
+import capsidpy
 
-app = capsid.App("flow", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("flow", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 SMALL = {"image": IMAGE, "memory_mib": 256, "writable_mib": 256}
 
@@ -44,16 +44,16 @@ class Tally:
 
 @app.function(**SMALL)
 def order(key):
-    charged = capsid.step("charge", lambda: Tally.get(key).add.remote("charge"))
-    capsid.sleep(45)
-    shipped = capsid.step("ship", lambda: Tally.get(key).add.remote("ship"))
+    charged = capsidpy.step("charge", lambda: Tally.get(key).add.remote("charge"))
+    capsidpy.sleep(45)
+    shipped = capsidpy.step("ship", lambda: Tally.get(key).add.remote("ship"))
     return {"charged": charged, "shipped": shipped}
 
 
 @app.function(**SMALL)
 def approve(key):
     Tally.get(key).add.remote("asked")
-    return capsid.receive("approval", timeout=600)
+    return capsidpy.receive("approval", timeout=600)
 
 
 if __name__ == "__main__":
@@ -63,7 +63,7 @@ if __name__ == "__main__":
         approve_call = approve.spawn("a1")
         seen = {"order": order_call.id, "approve": approve_call.id}
     else:
-        seen = {key: capsid.Durable("flow-tally", key, cli=app.cli).read.remote() for key in ("o1", "a1")}
+        seen = {key: capsidpy.Durable("flow-tally", key, cli=app.cli).read.remote() for key in ("o1", "a1")}
     print(json.dumps(seen))
 """
 

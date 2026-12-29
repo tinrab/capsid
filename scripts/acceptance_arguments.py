@@ -13,7 +13,7 @@ from repository import REPO
 # The Python SDK, for this module and for every suite that imports it.
 sys.path.insert(0, str(REPO / "sdk/python"))
 
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from capsidpy.options import DEFAULT_IMAGE  # noqa: E402
 
 CAPSID = REPO / "target/debug/capsid"
 ASSETS = REPO / "fixtures/builder/builder.json"

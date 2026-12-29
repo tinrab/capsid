@@ -22,7 +22,7 @@ capsid project create depot/east
 The [Python SDK](/docs/reference/python-in-a-sandbox#operators) runs the loop: it asks for the objects that changed, calls your function for each, and writes back what the function set.
 
 ```python title="parcel-operator/main.py"
-import capsid
+import capsidpy
 
 
 def reconcile(parcel, ctx):
@@ -36,7 +36,7 @@ def reconcile(parcel, ctx):
     return None
 
 
-capsid.operator("parcel", reconcile)
+capsidpy.operator("parcel", reconcile)
 ```
 
 `reconcile` gets the whole object each time.
@@ -52,7 +52,7 @@ For Node, [`@capsidjs/sdk/guest`](/docs/reference/typescript-in-a-sandbox#operat
 
 ```dockerfile title="parcel-operator/Dockerfile"
 FROM docker.io/library/python:3.13-slim
-RUN pip install --no-cache-dir "https://github.com/tinrab/capsid/archive/refs/heads/main.tar.gz#subdirectory=sdk/python"
+RUN pip install --no-cache-dir capsidpy
 COPY main.py /app/main.py
 CMD ["python3", "/app/main.py"]
 ```

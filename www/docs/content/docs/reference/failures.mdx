@@ -90,10 +90,10 @@ capsid --json rm web 2> failure.json || jq -r .failure failure.json
 From Python:
 
 ```python
-import capsid
+import capsidpy
 
 try:
-    record = capsid.Cli.default().json("inspect", "web")
-except capsid.NotFound:
+    record = capsidpy.Cli.default().json("inspect", "web")
+except capsidpy.NotFound:
     record = None
 ```

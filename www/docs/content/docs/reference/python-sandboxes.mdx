@@ -3,10 +3,10 @@ title: 'Python SDK: sandboxes'
 description: Create a sandbox from Python, run commands in it, work with its files, and take, fork, and restore checkpoints.
 ---
 
-`capsid.Sandbox` is one sandbox that your program starts and controls through the [`capsid` command](/docs/reference/python-sdk#connection).
+`capsidpy.Sandbox` is one sandbox that your program starts and controls through the [`capsid` command](/docs/reference/python-sdk#connection).
 
 ```python
-from capsid import Sandbox
+from capsidpy import Sandbox
 
 with Sandbox.create("docker.io/library/python:3.13-slim") as box:
     box.fs.write("/tmp/hello.py", "print('hello')")
@@ -138,9 +138,9 @@ An entry is a dictionary with `name`, `kind`, `size`, `mode`, `uid`, `gid`, `mod
 You can repeat every call safely, with these exceptions:
 
 - `write` with `append=True` appends the data again.
-- `rename`, and `remove` without `missing_ok`, raise `capsid.NotFound` if they worked the first time.
+- `rename`, and `remove` without `missing_ok`, raise `capsidpy.NotFound` if they worked the first time.
 
-A failure raises its category's exception, such as `capsid.NotFound`.
+A failure raises its category's exception, such as `capsidpy.NotFound`.
 [Files in a sandbox](/docs/reference/files) has the limits.
 
 ## Checkpoints
@@ -183,13 +183,13 @@ To let forks provide services, pass `network`.
 
 ## Browsers
 
-`capsid.Browser` is a sandbox with Chromium, from the image that `capsid browser build` makes.
+`capsidpy.Browser` is a sandbox with Chromium, from the image that `capsid browser build` makes.
 [Browser](/docs/reference/browser) has the rules for its code, profiles, and secrets.
 
 ```python
-import capsid
+import capsidpy
 
-with capsid.Browser.start("https://example.com", profile="research") as browser:
+with capsidpy.Browser.start("https://example.com", profile="research") as browser:
     print(browser.run("return page.title()").value)
     with open("page.png", "wb") as picture:
         picture.write(browser.screenshot())

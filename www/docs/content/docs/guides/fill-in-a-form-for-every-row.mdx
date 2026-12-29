@@ -57,7 +57,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import capsid
+import capsidpy
 
 # Each browser takes up to 2 GiB of the host's memory.
 BROWSERS = 3
@@ -104,7 +104,7 @@ def main():
     with open("orders.csv", newline="") as file:
         orders = [row for row in csv.DictReader(file) if row["number"] not in done]
 
-    browser = capsid.Browser.start("https://www.saucedemo.com")
+    browser = capsidpy.Browser.start("https://www.saucedemo.com")
     browser.run(SIGN_IN)
     signed_in = browser.checkpoint()
 
@@ -112,7 +112,7 @@ def main():
         [copy] = signed_in.fork(names=[f"order-{order['number']}"])
         try:
             total = copy.run(FILL_IN.replace("ORDER", json.dumps(order), 1)).value
-        except capsid.BrowserError as error:
+        except capsidpy.BrowserError as error:
             reason = str(error).splitlines()[0]
             return f"failed, see `capsid screen {copy.name}`: {reason}"
         copy.remove()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive long-lived sandboxes from the Python SDK.
 
-The suite imports `capsid.Sandbox` from `sdk/python` and runs it against a
+The suite imports `capsidpy.Sandbox` from `sdk/python` and runs it against a
 disposable daemon: commands that share files and a working directory, separate
 output streams and exit statuses, standard input, timeouts, background
 processes, file copies, more commands than the guest retains, reattaching by
@@ -33,7 +33,7 @@ from guest_images import holds_text
 from host_prerequisites import jailed, runtime
 from node_observer import NodeObserver
 
-import capsid
+import capsidpy
 
 MARKER_WRITE = (
     "import os;open('/root/marker', 'w').write(os.urandom(16).hex());os.sync()"
@@ -51,7 +51,7 @@ SERVER_PROBE = (
 )
 
 
-def loaded_memory(root: Path, sandbox: capsid.Sandbox) -> Path:
+def loaded_memory(root: Path, sandbox: capsidpy.Sandbox) -> Path:
     """Where the memory lies that a restored sandbox started from. A VM maps it,
     and gVisor reads it, after which it goes."""
     record = sandbox.inspect()
@@ -209,7 +209,7 @@ def connections_live_through_captures(report, session, cli, image):
         "-p", f"127.0.0.1:{published}:{ECHO_PORT}", "--ledger", "notes", image, "--",
         "python3", "-c", ECHO,
     )  # fmt: skip
-    box = capsid.Sandbox.attach("talker", workdir="/root", cli=cli)
+    box = capsidpy.Sandbox.attach("talker", workdir="/root", cli=cli)
     boot = "/proc/sys/kernel/random/boot_id"
     before = (box.inspect()["attempt"], box.exec("cat", boot, check=True).text)
     box.fs.write("/root/follow.py", FOLLOW)
@@ -327,7 +327,7 @@ def remember_marker(sandbox):
 def moves_with_a_volume(report, cli, nodes, image):
     """Move a sandbox with a volume there, back, and there again."""
     cli.output("volume", "create", "work", "--node", nodes[0], "--size", "64MiB")
-    box = capsid.Sandbox.create(
+    box = capsidpy.Sandbox.create(
         image,
         memory_mib=256,
         writable_mib=256,
@@ -345,7 +345,7 @@ def moves_with_a_volume(report, cli, nodes, image):
     def count():
         number = wait_until(
             lambda: box.fs.read("/work/count"),
-            ignored=(capsid.NotFound,),
+            ignored=(capsidpy.NotFound,),
             description="a count",
         )
         counts.append(int(number))
@@ -370,7 +370,7 @@ def moves_with_a_volume(report, cli, nodes, image):
 
 
 def stops_at_its_lifetime(report, cli, image, **options):
-    short = capsid.Sandbox.create(image, lifetime=5, cli=cli, **options)
+    short = capsidpy.Sandbox.create(image, lifetime=5, cli=cli, **options)
     wait_until(
         lambda: short.inspect()["observed"]["kind"] != "running",
         60,
@@ -398,7 +398,7 @@ def cluster(report, session, cli, args):
         session.root,
         *(worker.root for worker in cluster.workers),
     ]
-    box = capsid.Sandbox.create(image, workdir="/root", node=nodes[0], cli=cli)
+    box = capsidpy.Sandbox.create(image, workdir="/root", node=nodes[0], cli=cli)
     report.check(
         "a sandbox starts on the worker it names", box.inspect()["worker"] == nodes[0]
     )
@@ -445,7 +445,7 @@ def cluster(report, session, cli, args):
     # The image reaches the other worker first, so that only the checkpoint
     # is still arriving when the fork starts there; on a slow host the copy
     # could otherwise finish while the image does.
-    capsid.Sandbox.create(image, node=nodes[1], cli=cli).remove()
+    capsidpy.Sandbox.create(image, node=nodes[1], cli=cli).remove()
     [away] = box.fork(1, node=nodes[1])
     report.check(
         "a fork starts on the other worker, reading the checkpoint from the worker that holds it",
@@ -487,7 +487,9 @@ def cluster(report, session, cli, args):
         len(moves) == 2 and all(move["state"]["kind"] == "moved" for move in moves),
     )
     # The command's session lives in the guest, which the moves carried along.
-    with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CapsidError):
+    with contextlib.suppress(
+        capsidpy.SandboxError, capsidpy.ExecError, capsidpy.CapsidError
+    ):
         ticker.kill()
     moves_with_a_volume(report, cli, nodes, image)
 
@@ -566,7 +568,7 @@ def runs_commands(report, session, box):
     try:
         box.exec("false", check=True)
         raise AssertionError("check=True did not raise")
-    except capsid.ExecError as error:
+    except capsidpy.ExecError as error:
         report.check(
             "check=True raises on a failure status", error.process.returncode == 1
         )
@@ -599,7 +601,7 @@ def runs_commands(report, session, box):
     try:
         box.exec("sleep", "60", timeout=2)
         raise AssertionError("timeout did not raise")
-    except capsid.TimedOut:
+    except capsidpy.TimedOut:
         elapsed = time.monotonic() - started
     report.check("a timeout ends a command", elapsed < 20)
 
@@ -666,7 +668,7 @@ def runs_commands(report, session, box):
         box.exec("true", check=True)
     report.check("a sandbox runs more commands than the guest retains")
 
-    again = capsid.Sandbox.attach("main", workdir="/root", cli=box.cli)
+    again = capsidpy.Sandbox.attach("main", workdir="/root", cli=box.cli)
     report.check(
         "a sandbox reopens by name",
         again.exec("cat", "note.txt").text == "first\n",
@@ -775,7 +777,7 @@ def forks_a_running_one(report, session, box, ticker):
     record = box.cli.json(
         "checkpoint", "create", box.name, "--keep-running", "--no-wait-sealed"
     )
-    [early] = capsid.Checkpoint(box.cli, record["id"], box).fork(1)
+    [early] = capsidpy.Checkpoint(box.cli, record["id"], box).fork(1)
     box.cli.json("checkpoint", "rm", record["id"])
     left = [
         path
@@ -832,7 +834,7 @@ def forks_with_a_volume(report, session, cli, image):
     (inputs / "inputs.txt").write_text("read only\n")
     session.json("dataset", "put", "inputs", str(inputs))
     session.json("network", "create", "forked", "--service", "db:7000")
-    stored = capsid.Sandbox.create(
+    stored = capsidpy.Sandbox.create(
         image,
         workdir="/root",
         cli=cli,
@@ -946,7 +948,7 @@ def single(report, session, cli, args):
     report.defer(session.remove_everything)
     session.start()
     session.command("pull", image, timeout=900)
-    box = capsid.Sandbox.create(image, name="main", workdir="/root", cli=cli)
+    box = capsidpy.Sandbox.create(image, name="main", workdir="/root", cli=cli)
     runs_commands(report, session, box)
     box.fs.write("before.txt", "written before the fork\n")
     ticker = tick(box)
@@ -970,7 +972,7 @@ def main():
             args.assets,
             kvm=args.runtime != "gvisor",
         )
-        cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
+        cli = capsidpy.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         run = cluster if args.cluster else single
         run(report, session, cli, args)
         report.succeed()

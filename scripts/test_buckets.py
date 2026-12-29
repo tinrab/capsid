@@ -39,20 +39,20 @@ ENDPOINT = "http://127.0.0.1:7377"
 
 WRITER = """
 import json, capsid
-reports = capsid.Bucket("reports")
+reports = capsidpy.Bucket("reports")
 written = reports.put("sandbox/note.txt", b"from a sandbox", content_type="text/plain",
                       metadata={"writer": "sdk"})
-print(json.dumps({"etag": written.etag, "buckets": capsid.buckets()}))
+print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets()}))
 """
 
 READER = """
 import json, capsid
-reports = capsid.Bucket("reports")
+reports = capsidpy.Bucket("reports")
 data = reports.get("sandbox/note.txt").decode()
 try:
     reports.put("sandbox/other.txt", b"x")
     refused = None
-except capsid.CapsidError as error:
+except capsidpy.CapsidError as error:
     refused = error.category
 print(json.dumps({"data": data, "refused": refused}))
 """
@@ -280,7 +280,7 @@ def python_and_packages(session, root, args):
     session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
-    shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
+    shutil.copytree(REPO / "sdk/python/capsidpy", packages / "capsidpy")
     session.command("dataset", "create", "packages")
     session.command("dataset", "put", "packages", packages)
 

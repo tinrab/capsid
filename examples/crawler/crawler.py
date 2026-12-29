@@ -19,9 +19,9 @@ import sys
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
-import capsid
+import capsidpy
 
-app = capsid.App("crawler", image="crawler")
+app = capsidpy.App("crawler", image="crawler")
 
 
 def address(url):

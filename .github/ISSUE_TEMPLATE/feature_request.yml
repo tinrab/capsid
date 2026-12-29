@@ -1,0 +1,16 @@
+name: Feature request
+description: Something Capsid should do
+labels: [enhancement]
+body:
+    - type: textarea
+      id: need
+      attributes:
+          label: What do you want to do?
+          description: What you are building, and where Capsid falls short.
+      validations:
+          required: true
+    - type: textarea
+      id: idea
+      attributes:
+          label: How could it work?
+          description: If you have an idea of the command, the manifest, or the API, sketch it.

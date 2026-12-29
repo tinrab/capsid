@@ -518,14 +518,14 @@ CHAT = """
 import os
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App("llm", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("llm", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 
 
 @app.cls(image="python", memory_mib=256, writable_mib=256)
 class Chat:
-    @capsid.method
+    @capsidpy.method
     def tell(self, question):
         for number in range(3 if question == "short" else 99):
             yield f"{question}{number} "

@@ -107,9 +107,9 @@ max_attempts = 3`,
     file: {
       name: 'texts.py',
       lang: 'python',
-      code: `import capsid
+      code: `import capsidpy
 
-app = capsid.App("texts")
+app = capsidpy.App("texts")
 
 
 @app.function(timeout=60, retries=2, max_sandboxes=20)
@@ -157,9 +157,9 @@ if __name__ == "__main__":
     file: {
       name: 'rooms.py',
       lang: 'python',
-      code: `import capsid
+      code: `import capsidpy
 
-app = capsid.App("chat")
+app = capsidpy.App("chat")
 
 
 @app.durable(storage_mib=16, idle=30)

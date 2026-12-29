@@ -105,9 +105,9 @@ If the work is a Python function, `map` replaces the group, the manifests, and t
 It needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
 
 ```python title="thumbnails.py"
-import capsid
+import capsidpy
 
-app = capsid.App("thumbnails")
+app = capsidpy.App("thumbnails")
 
 
 @app.function(timeout=60, retries=2, max_sandboxes=2)

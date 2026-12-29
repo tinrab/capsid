@@ -115,13 +115,6 @@ Compare the files that you downloaded with `SHA256SUMS`:
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-GitHub also signs a statement for each file about the commit and the workflow that built it.
-Check it with [GitHub's command](https://cli.github.com/):
-
-```sh
-gh attestation verify capsid-VERSION-x86_64-linux.tar.gz --repo tinrab/capsid
-```
-
 Then unpack the release on the host and install it:
 
 ```sh

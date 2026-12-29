@@ -17,8 +17,7 @@ Make an image that has it:
 ```sh
 capsid run -d --name kms-setup --egress public \
   docker.io/library/python:3.13-slim -- sleep infinity
-capsid exec kms-setup -- pip install \
-  "https://github.com/tinrab/capsid/archive/refs/heads/main.tar.gz#subdirectory=sdk/python"
+capsid exec kms-setup -- pip install capsidpy
 capsid commit kms-setup kms-tools
 ```
 
@@ -44,10 +43,10 @@ This program encrypts a token, with the customer's ID as **context**:
 ```python title="seal.py"
 import sys
 
-import capsid
+import capsidpy
 
 token, customer = sys.argv[1:]
-print(capsid.KmsKey("card-tokens").encrypt(token, context=customer))
+print(capsidpy.KmsKey("card-tokens").encrypt(token, context=customer))
 ```
 
 ```sh
@@ -67,10 +66,10 @@ This program decrypts a token, and Capsid refuses it in this sandbox:
 ```python title="open.py"
 import sys
 
-import capsid
+import capsidpy
 
 sealed, customer = sys.argv[1:]
-print(capsid.KmsKey("card-tokens").decrypt(sealed, context=customer).decode())
+print(capsidpy.KmsKey("card-tokens").decrypt(sealed, context=customer).decode())
 ```
 
 ```sh
@@ -78,7 +77,7 @@ capsid exec -i checkout -- python3 - "$(cat sealed.txt)" customer-7 < open.py
 ```
 
 ```txt
-capsid.errors.PermissionDenied: permission_denied: the caller binds KMS key card-tokens only to encrypt, so it can't decrypt
+capsidpy.errors.PermissionDenied: permission_denied: the caller binds KMS key card-tokens only to encrypt, so it can't decrypt
 ```
 
 ## Decrypt in another sandbox
@@ -97,7 +96,7 @@ tok_4821
 With another customer's ID, the same ciphertext is refused:
 
 ```txt
-capsid.errors.InvalidInput: invalid_input: the ciphertext doesn't open under this key and context
+capsidpy.errors.InvalidInput: invalid_input: the ciphertext doesn't open under this key and context
 ```
 
 In a manifest, the two bindings are:

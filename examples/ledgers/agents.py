@@ -21,8 +21,8 @@ import uuid
 
 import anthropic
 
-import capsid
-from capsid import Ledger
+import capsidpy
+from capsidpy import Ledger
 
 NAMESPACE = uuid.UUID("5d0f3c1e-6a43-4c0e-9b7e-0b8f3f2a6c51")
 MODEL = os.environ.get("MODEL", "claude-haiku-5-5")
@@ -35,7 +35,7 @@ def model():
     The broker adds the real API key on the host; the key given here is a
     placeholder the broker drops.
     """
-    return anthropic.Anthropic(base_url=capsid.broker("model"), api_key="brokered")
+    return anthropic.Anthropic(base_url=capsidpy.broker("model"), api_key="brokered")
 
 
 def ask(prompt):
@@ -55,7 +55,7 @@ def ask(prompt):
 
 
 def answer(count):
-    me = capsid.identity()
+    me = capsidpy.identity()
     ordinal, name = me["ordinal"], me["replica"]
     tasks, answers = Ledger("tasks"), Ledger("answers")
     start = 1
@@ -87,7 +87,7 @@ def answer(count):
 
 
 def plan(image, count, questions):
-    me = capsid.identity()
+    me = capsidpy.identity()
     started = time.monotonic()
     outline, first, _ = ask("plan: " + " | ".join(questions))
     tasks, answers = Ledger("tasks"), Ledger("answers")
@@ -98,7 +98,7 @@ def plan(image, count, questions):
         ).start
         for question in questions
     }
-    answerers = capsid.spawn(
+    answerers = capsidpy.spawn(
         "answerers",
         image=image,
         kind="service",
@@ -130,7 +130,7 @@ def plan(image, count, questions):
                 "answers": sorted(done.values(), key=lambda item: item["task"]),
                 "followed": followed,
                 "probe": probe,
-                "brokers": capsid.brokers(),
+                "brokers": capsidpy.brokers(),
                 "seconds": round(time.monotonic() - started, 2),
                 "environment": sorted(os.environ),
             }

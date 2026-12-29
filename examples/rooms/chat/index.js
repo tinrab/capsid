@@ -58,7 +58,7 @@ export class Room {
   }
 
   // Callers reach this by name, as `env.ROOMS.get(room).history()` or
-  // `capsid.Durable("rooms", room).history.remote()` from Python.
+  // `capsidpy.Durable("rooms", room).history.remote()` from Python.
   history() {
     return this.ctx.storage.sql('SELECT id, name, text, at FROM messages ORDER BY id');
   }

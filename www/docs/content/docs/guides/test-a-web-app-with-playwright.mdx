@@ -12,11 +12,10 @@ The browser of a failed test stays, so you can look at it and use it.
 - The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
 - 8 GiB of free memory on the host.
 - Node 24 or newer.
-- A checkout of the repository in `./capsid`, with [the TypeScript SDK built](/docs/guides/run-untrusted-code#run-it-from-typescript).
 
 ```sh
 npm init -y && npm pkg set type=module
-npm install -D @playwright/test ./capsid/sdk/typescript/sdk
+npm install -D @playwright/test @capsidjs/sdk
 ```
 
 The tests drive the browsers in the sandboxes, so you don't need `npx playwright install`.

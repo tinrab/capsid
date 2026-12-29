@@ -14,13 +14,13 @@ You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) 
 ## Write the scraper
 
 ```python title="scraper.py"
-import capsid
+import capsidpy
 
-app = capsid.App("scraper")
+app = capsidpy.App("scraper")
 
 
 @app.function(
-    image=capsid.Image().pip("httpx==0.28.1", "beautifulsoup4==4.13.4"),
+    image=capsidpy.Image().pip("httpx==0.28.1", "beautifulsoup4==4.13.4"),
     egress="public",
     timeout=60,
     retries=1,

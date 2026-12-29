@@ -12,7 +12,7 @@ conflict instead of interleaving steps.
 import json
 import time
 
-from capsid import Ledger
+from capsidpy import Ledger
 
 SNAPSHOT_EVERY = 20
 

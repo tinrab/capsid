@@ -103,12 +103,12 @@ Neither do health checks, nor connections between the sandbox's own programs.
 To keep a background job awake, run it with `capsid exec -d`, or hold the sandbox awake from inside:
 
 ```python
-import capsid
+import capsidpy
 
-capsid.hold(600)  # ten minutes; call again before they run out
+capsidpy.hold(600)  # ten minutes; call again before they run out
 ```
 
-A hold lasts at most an hour, and `capsid.hold(0)` ends it.
+A hold lasts at most an hour, and `capsidpy.hold(0)` ends it.
 The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other languages.
 
 ## What wakes it

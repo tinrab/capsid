@@ -10,5 +10,9 @@ extend-exclude = ["wip", "target", ".artifacts", "fixtures"]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 ignore = ["B023"]
 
+[tool.ruff.lint.isort]
+# The suites import it last: `acceptance_arguments` puts it on the path.
+known-first-party = ["capsidpy"]
+
 [tool.ruff.format]
 quote-style = "double"

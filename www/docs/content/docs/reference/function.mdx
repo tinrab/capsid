@@ -175,7 +175,7 @@ If that would do harm, let the function check whether the work is done already.
 
 A call can record steps, sleep, and wait for messages.
 Its work then survives a lost sandbox, and it needs no sandbox while it waits.
-The Python SDK has [`capsid.step`, `capsid.sleep`, and `capsid.receive`](/docs/reference/python-functions#steps-sleeps-and-messages), and a program in another language uses the [guest API](/docs/reference/guest-api-functions#steps-sleeps-and-messages).
+The Python SDK has [`capsidpy.step`, `capsidpy.sleep`, and `capsidpy.receive`](/docs/reference/python-functions#steps-sleeps-and-messages), and a program in another language uses the [guest API](/docs/reference/guest-api-functions#steps-sleeps-and-messages).
 
 - A step's result is recorded under the call and the step's name.
   Every later attempt at the call reads the result instead of running the step again.

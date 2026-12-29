@@ -28,14 +28,14 @@ import http.server
 import json
 import os
 
-import capsid
+import capsidpy
 
 # The sandbox imports this module too, where none of the variables is set.
 CLUSTER = bool(os.environ.get("TEST_CLUSTER"))
-app = capsid.App(
+app = capsidpy.App(
     "site",
     labels={{"pool": "functions"}} if CLUSTER else None,
-    cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")),
+    cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")),
 )
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
@@ -46,18 +46,18 @@ PACKAGES = os.path.exists(os.path.join(os.path.dirname(__file__), "packages.flag
 
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256)
 def square(x):
-    return {{"value": x * x, "instance": capsid.identity()["instance"]}}
+    return {{"value": x * x, "instance": capsidpy.identity()["instance"]}}
 
 
 if PACKAGES:
 
     @app.function(
-        image=capsid.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512
+        image=capsidpy.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512
     )
     def packaged():
         import six
 
-        return {{"version": six.__version__, "instance": capsid.identity()["instance"]}}
+        return {{"version": six.__version__, "instance": capsidpy.identity()["instance"]}}
 
 
 @app.endpoint(
@@ -71,7 +71,7 @@ if PACKAGES:
     writable_mib=256,
 )
 def serve():
-    instance = capsid.identity()["instance"]
+    instance = capsidpy.identity()["instance"]
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

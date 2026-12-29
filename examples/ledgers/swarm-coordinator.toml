@@ -1,5 +1,4 @@
-# just build-ledger-image ledger-examples.tar
-# capsid image import --name ledger-examples ledger-examples.tar
+# capsid build . -t ledger-examples --egress public
 # capsid ledger create tasks; capsid ledger create claims; capsid ledger create results
 # capsid deploy swarm-coordinator.toml
 #

@@ -66,8 +66,7 @@ It has to be in the sandbox's image, so make one that has it:
 
 ```sh
 capsid run -d --name bucket-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
-capsid exec bucket-setup -- pip install \
-  "https://github.com/tinrab/capsid/archive/refs/heads/main.tar.gz#subdirectory=sdk/python"
+capsid exec bucket-setup -- pip install capsidpy
 capsid commit bucket-setup python-buckets
 ```
 
@@ -77,15 +76,15 @@ It writes the new total only if nobody wrote in between:
 ```python title="total.py"
 import json
 
-import capsid
+import capsidpy
 
-crawl = capsid.Bucket("crawl")
+crawl = capsidpy.Bucket("crawl")
 reports = [json.loads(crawl.get(item.key)) for item in crawl.list(prefix="reports/")]
 length = sum(report["length"] for report in reports)
 
 try:
     crawl.put("total", b"0", if_absent=True)
-except capsid.PreconditionFailed:
+except capsidpy.PreconditionFailed:
     pass  # another run has made it
 
 while True:
@@ -94,7 +93,7 @@ while True:
         total = int(crawl.get("total", if_match=current.etag)) + length
         crawl.put("total", str(total).encode(), if_match=current.etag)
         break
-    except capsid.PreconditionFailed:
+    except capsidpy.PreconditionFailed:
         continue
 
 print(total)

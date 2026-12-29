@@ -17,7 +17,7 @@ from pydantic_ai import StructuredDict
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
-import capsid
+import capsidpy
 
 MODEL = os.environ.get("MODEL", "claude-opus-5-6")
 MAX_STEPS = 40
@@ -25,7 +25,7 @@ MAX_STEPS = 40
 
 def model():
     # The broker puts the real key in place of this one.
-    provider = AnthropicProvider(api_key="brokered", base_url=capsid.broker("model"))
+    provider = AnthropicProvider(api_key="brokered", base_url=capsidpy.broker("model"))
     return AnthropicModel(MODEL, provider=provider)
 
 
@@ -47,7 +47,7 @@ async def browse(task, schema):
 def main():
     task, *schema = sys.argv[1:]
     answer = asyncio.run(browse(task, json.loads(schema[0]) if schema else None))
-    capsid.result(json.dumps(answer).encode())
+    capsidpy.result(json.dumps(answer).encode())
 
 
 if __name__ == "__main__":

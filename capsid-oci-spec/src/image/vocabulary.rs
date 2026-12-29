@@ -1,4 +1,4 @@
-// Derived from oci-spec-rs 7333834; Apache-2.0.
+// Derived from oci-spec-rs 7333834, Copyright 2021 youki team; Apache-2.0.
 use crate::{Validate, ValidationError, validation::identifier};
 
 const MAX_MEDIA_TYPE_PART_BYTES: usize = 127;

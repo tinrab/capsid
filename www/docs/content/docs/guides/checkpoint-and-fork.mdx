@@ -147,11 +147,11 @@ To fork it, a person there needs `checkpoint.write` in their own project, which 
 `fork` does the same as `capsid fork`:
 
 ```python title="plans.py"
-import capsid
+import capsidpy
 
 IMAGE = "docker.io/library/python:3.13-slim"
 
-with capsid.Sandbox.create(IMAGE) as original:
+with capsidpy.Sandbox.create(IMAGE) as original:
     original.fs.write("/root/plan", "start here\n")
     copies = original.fork(2)
     for number, copy in enumerate(copies):

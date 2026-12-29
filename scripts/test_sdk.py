@@ -41,17 +41,17 @@ from repository import REPO
 SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
 
-import capsid  # noqa: E402
-from capsid import app as app_module  # noqa: E402
-from capsid import endpoint, options  # noqa: E402
+import capsidpy  # noqa: E402
+from capsidpy import app as app_module  # noqa: E402
+from capsidpy import endpoint, options  # noqa: E402
 
 TASKS = """
 import os
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App("tests")
+app = capsidpy.App("tests")
 
 
 class Point:
@@ -110,10 +110,10 @@ def unsent():
 """
 
 PACKAGES = """
-import capsid
+import capsidpy
 
-base = capsid.Image("base:1").pip("pkg-b==2")
-app = capsid.App("packages", image=base)
+base = capsidpy.Image("base:1").pip("pkg-b==2")
+app = capsidpy.App("packages", image=base)
 
 
 @app.function(image=base.run("make model", gpu="any", secrets={"TOKEN": "hub"}))
@@ -131,25 +131,25 @@ import asyncio
 import os
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App("classes")
+app = capsidpy.App("classes")
 
 
-@app.cls(calls_per_sandbox=4, datasets={"/models": capsid.Dataset("weights", 3)})
+@app.cls(calls_per_sandbox=4, datasets={"/models": capsidpy.Dataset("weights", 3)})
 class Model:
-    size: str = capsid.parameter(default="7b")
-    layers: int = capsid.parameter(default=2)
+    size: str = capsidpy.parameter(default="7b")
+    layers: int = capsidpy.parameter(default=2)
 
-    @capsid.enter
+    @capsidpy.enter
     async def load(self):
         self.loaded = [self.size, self.layers]
 
-    @capsid.method
+    @capsidpy.method
     def describe(self, word, end=""):
         return [*self.loaded, word + end]
 
-    @capsid.method
+    @capsidpy.method
     async def later(self, word):
         await asyncio.sleep(0.01)
         return word
@@ -157,45 +157,45 @@ class Model:
     def hidden(self):
         return "hidden"
 
-    @capsid.method
+    @capsidpy.method
     def wait(self, seconds):
         time.sleep(seconds)
         return "waited"
 
-    @capsid.method
+    @capsidpy.method
     async def wait_async(self, seconds):
         await asyncio.sleep(seconds)
         return "waited"
 
-    @capsid.method
+    @capsidpy.method
     def spin(self):
         while True:
             time.sleep(0.01)
 
-    @capsid.method
+    @capsidpy.method
     def count(self, number):
         for value in range(number):
             yield value
         yield {1, 2}
 
-    @capsid.method
+    @capsidpy.method
     async def count_async(self, number):
         for value in range(number):
             await asyncio.sleep(0.001)
             yield "x" * value
 
-    @capsid.exit
+    @capsidpy.exit
     def close(self):
         print("closed", flush=True)
 
 
 @app.cls(batch=4)
 class Pairs:
-    @capsid.method
+    @capsidpy.method
     def double(self, numbers):
         return [[number * 2, len(numbers)] for number in numbers]
 
-    @capsid.method
+    @capsidpy.method
     def triple(self, numbers):
         return [[number * 3, len(numbers)] for number in numbers]
 
@@ -213,19 +213,19 @@ def halves(numbers):
 
 @app.cls()
 class Broken:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         raise OSError("no weights here")
 
-    @capsid.method
+    @capsidpy.method
     def run(self):
         return 1
 """
 
 SCRIPT = """
-import capsid
+import capsidpy
 
-app = capsid.App("script")
+app = capsidpy.App("script")
 
 
 class Pair:
@@ -249,9 +249,9 @@ if __name__ == "__main__":
 STEPS = """
 import os
 
-import capsid
+import capsidpy
 
-app = capsid.App("steps")
+app = capsidpy.App("steps")
 
 
 @app.function()
@@ -261,35 +261,35 @@ def order(counter):
         open(counter, "w").write(str(count))
         return {"charged": count}
 
-    charged = capsid.step("charge", charge)
-    capsid.sleep(0.3)
+    charged = capsidpy.step("charge", charge)
+    capsidpy.sleep(0.3)
     try:
-        capsid.step("broken", lambda: 1 / 0)
+        capsidpy.step("broken", lambda: 1 / 0)
     except ZeroDivisionError:
         pass
-    approved = capsid.receive("approval", timeout=30)
-    return [charged, approved, capsid.step("broken", lambda: "fixed")]
+    approved = capsidpy.receive("approval", timeout=30)
+    return [charged, approved, capsidpy.step("broken", lambda: "fixed")]
 
 
 @app.function()
 def impatient():
     try:
-        capsid.receive("never", timeout=0.3)
-    except capsid.TimedOut:
+        capsidpy.receive("never", timeout=0.3)
+    except capsidpy.TimedOut:
         return "gave up"
 
 
 @app.function(batch=2)
 def batched(items):
-    return [capsid.step("x", lambda: 1) for _ in items]
+    return [capsidpy.step("x", lambda: 1) for _ in items]
 """
 
 ROOMS = """
 import asyncio
 
-import capsid
+import capsidpy
 
-app = capsid.App("rooms", durables=["chat-rooms"])
+app = capsidpy.App("rooms", durables=["chat-rooms"])
 
 
 @app.durable(storage_mib=16, idle=30)
@@ -310,8 +310,8 @@ class Room:
         return [[row["who"], row["text"].decode()] for row in rows]
 
     def remind(self, at):
-        capsid.alarm.set(at)
-        return capsid.alarm.get()
+        capsidpy.alarm.set(at)
+        return capsidpy.alarm.get()
 
     def alarm(self):
         self.storage.put("alarmed", True)
@@ -977,8 +977,8 @@ class Sdk(unittest.TestCase):
         self.saved = dict(os.environ)
         os.environ.update(self.environment)
         sys.path.insert(0, str(self.project))
-        self.cli = capsid.Cli()
-        capsid.Cli._default = self.cli
+        self.cli = capsidpy.Cli()
+        capsidpy.Cli._default = self.cli
 
     def tearDown(self):
         end_api(self.cli)
@@ -999,17 +999,17 @@ class Sdk(unittest.TestCase):
         return [json.loads(line) for line in lines]
 
     def test_objects_of_a_kind_are_applied_read_and_watched(self):
-        databases = capsid.objects("postgres")
+        databases = capsidpy.objects("postgres")
         created = databases.apply("main", {"version": "16"})
         self.assertEqual(created["revision"], 1)
         databases.apply("main", {"version": "17"}, if_revision=1)
-        with self.assertRaises(capsid.Conflict):
+        with self.assertRaises(capsidpy.Conflict):
             databases.apply("main", {"version": "16"}, if_revision=1)
-        capsid.objects("cache").apply("main", {})
+        capsidpy.objects("cache").apply("main", {})
         self.assertEqual(databases.get("main")["spec"], {"version": "17"})
         self.assertEqual([record["name"] for record in databases.list()], ["main"])
         databases.remove("main")
-        with self.assertRaises(capsid.NotFound):
+        with self.assertRaises(capsidpy.NotFound):
             databases.get("main")
         changes = databases.watch()
         seen = [(next(changes)["change"]) for _ in range(3)]
@@ -1025,14 +1025,14 @@ class Sdk(unittest.TestCase):
         guest = Server(self.directory / "guest.sock", answer)
         try:
             os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
-            capsid.objects("postgres", cli=capsid.Cli()).get("main")
+            capsidpy.objects("postgres", cli=capsidpy.Cli()).get("main")
             # Credentials lead elsewhere, from an argument or the environment.
-            named = capsid.Cli(credentials="credentials.json")
+            named = capsidpy.Cli(credentials="credentials.json")
             self.addCleanup(end_api, named)
-            self.assertEqual(capsid.objects("cache", cli=named).list(), [])
+            self.assertEqual(capsidpy.objects("cache", cli=named).list(), [])
             with mock.patch.dict(os.environ, CAPSID_CREDENTIALS="credentials.json"):
-                self.assertEqual(capsid.objects("cache").list(), [])
-                client = capsid.call._client(None)
+                self.assertEqual(capsidpy.objects("cache").list(), [])
+                client = capsidpy.call._client(None)
                 self.assertIs(client, self.cli.client())
         finally:
             guest.shutdown()
@@ -1070,9 +1070,9 @@ class Sdk(unittest.TestCase):
             ctx.status({"count": found["spec"]["count"]})
 
         guest = Server(self.directory / "guest.sock", answer)
-        client = capsid.Client(str(self.directory / "guest.sock"))
+        client = capsidpy.Client(str(self.directory / "guest.sock"))
         try:
-            capsid.operator("counter", reconcile, client=client, stop=stop)
+            capsidpy.operator("counter", reconcile, client=client, stop=stop)
         finally:
             guest.shutdown()
             guest.server_close()
@@ -1102,38 +1102,38 @@ class Sdk(unittest.TestCase):
             runs.append(found["name"])
             if len(runs) == 2:
                 stop.set()
-            raise capsid.NotFound("no such child")
+            raise capsidpy.NotFound("no such child")
 
         guest = Server(self.directory / "guest.sock", answer)
         self.addCleanup(guest.server_close)
         self.addCleanup(guest.shutdown)
-        client = capsid.Client(str(self.directory / "guest.sock"))
-        with mock.patch.object(sys.modules["capsid.operator"], "RETRY_DELAY", 0.01):
+        client = capsidpy.Client(str(self.directory / "guest.sock"))
+        with mock.patch.object(sys.modules["capsidpy.operator"], "RETRY_DELAY", 0.01):
             with contextlib.redirect_stderr(io.StringIO()) as said:
-                capsid.operator("counter", reconcile, client=client, stop=stop)
+                capsidpy.operator("counter", reconcile, client=client, stop=stop)
         self.assertEqual(runs, ["one", "one"])
         self.assertIn("reconciling counter/one failed", said.getvalue())
 
     def test_failures_raise_the_class_of_their_category(self):
-        with self.assertRaises(capsid.NotFound) as missing:
+        with self.assertRaises(capsidpy.NotFound) as missing:
             self.cli.output("rm", "missing")
         self.assertEqual(missing.exception.reason, "instance missing not found")
         self.assertIsNone(missing.exception.status)
-        refused = capsid.errors.from_body(
+        refused = capsidpy.errors.from_body(
             b'{"failure": "conflict", "reason": "stale", "next": 4}', 409
         )
-        self.assertIsInstance(refused, capsid.Conflict)
+        self.assertIsInstance(refused, capsidpy.Conflict)
         self.assertEqual((refused.status, refused.details), (409, {"next": 4}))
-        proxied = capsid.errors.from_body(b"bad gateway", 503)
-        self.assertIsInstance(proxied, capsid.Busy)
+        proxied = capsidpy.errors.from_body(b"bad gateway", 503)
+        self.assertIsInstance(proxied, capsidpy.Busy)
         self.assertEqual(proxied.reason, "bad gateway")
         self.assertIsInstance(
-            capsid.errors.from_body(b'{"failure": "new_one", "reason": "?"}'),
-            capsid.Internal,
+            capsidpy.errors.from_body(b'{"failure": "new_one", "reason": "?"}'),
+            capsidpy.Internal,
         )
 
     def test_a_sandbox_asks_for_a_standby(self):
-        create = partial(capsid.Sandbox.create, "base", cli=self.cli)
+        create = partial(capsidpy.Sandbox.create, "base", cli=self.cli)
         create()
         create(standby="asleep")
         create(standby="always", standby_every=300)
@@ -1150,7 +1150,7 @@ class Sdk(unittest.TestCase):
         )
 
     def test_a_sandboxs_files_are_read_and_written_in_pieces(self):
-        box = capsid.Sandbox(self.cli, "box", workdir="/root")
+        box = capsidpy.Sandbox(self.cli, "box", workdir="/root")
         data = bytes(range(256)) * (5 * 1024)
         box.fs.write("blob", data)
         self.assertEqual(box.fs.read("/root/blob"), data)
@@ -1165,11 +1165,11 @@ class Sdk(unittest.TestCase):
         names = [entry["name"] for entry in box.fs.list()]
         self.assertEqual(names, ["blob", "notes"])
         box.fs.rename("notes", "/root/kept")
-        with self.assertRaises(capsid.NotFound):
+        with self.assertRaises(capsidpy.NotFound):
             box.fs.read("notes")
         box.fs.remove("blob")
         box.fs.remove("blob", missing_ok=True)
-        with self.assertRaises(capsid.NotFound):
+        with self.assertRaises(capsidpy.NotFound):
             box.fs.remove("blob")
 
     def test_a_remote_call_returns_the_value_and_the_function_goes(self):
@@ -1229,11 +1229,11 @@ class Sdk(unittest.TestCase):
     def test_ends_without_a_value_say_why(self):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
-            with self.assertRaisesRegex(capsid.TimedOut, "longer than 0.5 s"):
+            with self.assertRaisesRegex(capsidpy.TimedOut, "longer than 0.5 s"):
                 tasks.slow.remote()
-            with self.assertRaises(capsid.RemoteError) as raised:
+            with self.assertRaises(capsidpy.RemoteError) as raised:
                 tasks.unsent.remote()
-        self.assertEqual(raised.exception.kind, "capsid.Failed")
+        self.assertEqual(raised.exception.kind, "capsidpy.Failed")
         self.assertIn("exited with 3", str(raised.exception))
 
     def test_a_different_python_minor_version_is_refused_without_retries(self):
@@ -1241,11 +1241,11 @@ class Sdk(unittest.TestCase):
         saved = app_module.PYTHON
         app_module.PYTHON = "3.0"
         try:
-            with tasks.app.run(), self.assertRaises(capsid.RemoteError) as raised:
+            with tasks.app.run(), self.assertRaises(capsidpy.RemoteError) as raised:
                 tasks.flaky.remote(str(self.directory / "counter"), 0)
         finally:
             app_module.PYTHON = saved
-        self.assertEqual(raised.exception.kind, "capsid.VersionMismatch")
+        self.assertEqual(raised.exception.kind, "capsidpy.VersionMismatch")
         self.assertEqual(len(self.daemon.attempts), 1)
 
     def test_spawn_map_and_classes_from_the_module(self):
@@ -1254,7 +1254,7 @@ class Sdk(unittest.TestCase):
             call = tasks.add.spawn(4, 5)
             self.assertEqual(call.get(), 9)
             self.assertEqual(call.get(), 9)
-            again = capsid.Call(call.id)
+            again = capsidpy.Call(call.id)
             self.assertEqual(again.get(timeout=5), 9)
             self.assertTrue(again.done())
             sizes = tasks.size.map(b"x" * count for count in range(10))
@@ -1281,12 +1281,12 @@ class Sdk(unittest.TestCase):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
             call = tasks.slow.spawn()
-            with self.assertRaisesRegex(capsid.TimedOut, "still going"):
+            with self.assertRaisesRegex(capsidpy.TimedOut, "still going"):
                 call.get(timeout=0.05)
             call.cancel()
-            with self.assertRaises(capsid.RemoteError) as raised:
+            with self.assertRaises(capsidpy.RemoteError) as raised:
                 call.get()
-        self.assertEqual(raised.exception.kind, "capsid.Cancelled")
+        self.assertEqual(raised.exception.kind, "capsidpy.Cancelled")
 
     def test_functions_call_functions_from_their_sandbox(self):
         tasks = self.module("tasks", TASKS)
@@ -1305,12 +1305,12 @@ class Sdk(unittest.TestCase):
             tasks.add.remote(1, 2)
         tasks.app.deploy()
         self.assertNotIn("lease_ms", self.daemon.functions["tests-add"])
-        found = capsid.Function.lookup("tests", "add")
+        found = capsidpy.Function.lookup("tests", "add")
         self.assertEqual(found.remote(20, 3), 23)
         with self.assertRaises(TypeError):
             found(1, 2)
-        with self.assertRaises(capsid.CapsidError):
-            capsid.Function.lookup("tests", "absent").remote()
+        with self.assertRaises(capsidpy.CapsidError):
+            capsidpy.Function.lookup("tests", "absent").remote()
 
     def test_json_calls_come_back_as_json(self):
         tasks = self.module("tasks", TASKS)
@@ -1320,15 +1320,15 @@ class Sdk(unittest.TestCase):
         call = str(uuid.uuid4())
         body = {"calls": [{"id": call, "input": payload}]}
         self.cli.client().call("POST", "/functions/tests-add/calls", body=body)
-        self.assertEqual(capsid.Call(call).get(), 3)
+        self.assertEqual(capsidpy.Call(call).get(), 3)
         value = self.daemon.calls[call]["outcome"]["value"]
         self.assertEqual(
             (value["format"], base64.b64decode(value["data"])), ("json", b"3")
         )
 
     def test_plain_results_are_json_and_others_keep_their_type(self):
-        from capsid.remote import _value
-        from capsid.runner import _returned
+        from capsidpy.remote import _value
+        from capsidpy.runner import _returned
 
         deep = []
         deep.append(deep)
@@ -1340,8 +1340,8 @@ class Sdk(unittest.TestCase):
         self.assertEqual(_returned("pickle", deep)["format"], "pickle")
 
     def test_options_reach_the_function_and_schedules_only_stay(self):
-        app = capsid.App("nightly", labels={"pool": "batch"}, cli=self.cli)
-        other = capsid.Function.lookup("other", "helper")
+        app = capsidpy.App("nightly", labels={"pool": "batch"}, cli=self.cli)
+        other = capsidpy.Function.lookup("other", "helper")
         app.calls = (other,)
         module = self.module("tasks", TASKS)
         app.function(
@@ -1402,20 +1402,20 @@ class Sdk(unittest.TestCase):
         urls = module.app.deploy()
         self.assertEqual(serve.workload, "tests-add")
         # Its routes start as those of `tests` do.
-        other = capsid.App("tests-admin")
+        other = capsidpy.App("tests-admin")
         other.endpoint(min=0, public=True)(module.size.function)
         other.deploy()
         with module.app.run():
             self.assertRegex(serve.workload, "^tests-add-[0-9a-f]{8}$")
-            self.assertEqual(capsid.App.lookup("tests"), urls)
-        self.assertEqual(capsid.App.lookup("tests"), urls)
+            self.assertEqual(capsidpy.App.lookup("tests"), urls)
+        self.assertEqual(capsidpy.App.lookup("tests"), urls)
         self.assertEqual(urls, {"add": "http://tests-add.example"})
         [service] = (self.state / "services").glob("tests-add*")
         environment = json.loads(service.read_text())["environment"]
         self.assertEqual(environment["FACE"], "\U0001f642")
 
     def test_a_command_that_takes_too_long_is_a_failure_of_capsid(self):
-        with self.assertRaisesRegex(capsid.TimedOut, "took over 0.05 s"):
+        with self.assertRaisesRegex(capsidpy.TimedOut, "took over 0.05 s"):
             self.cli.output("sleep", timeout=0.05)
 
     def test_a_reply_that_breaks_off_is_a_dropped_connection(self):
@@ -1436,20 +1436,20 @@ class Sdk(unittest.TestCase):
                 connection.close()
 
         threading.Thread(target=answer, daemon=True).start()
-        client = capsid.Client(str(path))
+        client = capsidpy.Client(str(path))
         for _ in range(2):
             with self.assertRaises(ConnectionError):
                 client.call("GET", "/self")
         with self.assertRaises(ConnectionError):
-            capsid.Bucket("b", client=client).get("key")
+            capsidpy.Bucket("b", client=client).get("key")
         with self.assertRaises(ConnectionError):
-            capsid.Bucket("b", client=client).download(
+            capsidpy.Bucket("b", client=client).download(
                 "key", str(self.directory / "file")
             )
 
     def test_a_lookup_in_a_sandbox_keeps_the_cli_it_was_given(self):
         os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
-        for found in (capsid.Function, capsid.Class):
+        for found in (capsidpy.Function, capsidpy.Class):
             self.assertIs(found.lookup("a", "b", cli=self.cli)._cli, self.cli)
             self.assertIsNone(found.lookup("a", "b")._cli)
         tasks = self.module("tasks", TASKS)
@@ -1467,7 +1467,7 @@ class Sdk(unittest.TestCase):
             self.assertEqual(tasks.app._code, first)
         stored = self.state / "bundles" / first.removeprefix("sha256:")
         self.assertTrue((stored / "tasks.py").exists())
-        self.assertTrue((stored / ".capsid-sdk/capsid/runner.py").exists())
+        self.assertTrue((stored / ".capsid-sdk/capsidpy/runner.py").exists())
         self.assertFalse((stored / ".venv").exists())
         self.assertFalse((stored / "data.bin").exists())
 
@@ -1518,7 +1518,7 @@ class Sdk(unittest.TestCase):
 
     def runner(self, name, calls, *, together=1, grace=2, timeout=60, batch=""):
         """A runner that gets `calls`, each a method and its arguments."""
-        from capsid.remote import _input
+        from capsidpy.remote import _input
 
         classes = self.module("classes", CLASSES)
         work = [
@@ -1549,7 +1549,7 @@ class Sdk(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         process = subprocess.Popen(
-            [sys.executable, "-m", "capsid.runner"],
+            [sys.executable, "-m", "capsidpy.runner"],
             cwd=self.project,
             env={
                 "PATH": os.environ["PATH"],
@@ -1705,7 +1705,7 @@ class Sdk(unittest.TestCase):
         self.addCleanup(agent.close)
         port = unused_port()
         process = subprocess.Popen(
-            [sys.executable, "-m", "capsid.runner"],
+            [sys.executable, "-m", "capsidpy.runner"],
             cwd=self.project,
             env={
                 "PATH": os.environ["PATH"],
@@ -1734,15 +1734,15 @@ class Sdk(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.05)
 
-        room = capsid.Durable("rooms-room", "kitchen", cli=self.cli)
+        room = capsidpy.Durable("rooms-room", "kitchen", cli=self.cli)
         self.assertEqual(room.post.remote("ana", "hi"), {"key": "kitchen", "count": 1})
         self.assertEqual(room.history.remote(), [["ana", "hi"]])
         self.assertEqual(agent.kv["last"], "ana")
-        with self.assertRaises(capsid.RemoteError) as raised:
+        with self.assertRaises(capsidpy.RemoteError) as raised:
             room.fail.remote()
         self.assertEqual(raised.exception.kind, "builtins.KeyError")
         self.assertIn("raise KeyError", raised.exception.remote_traceback)
-        with self.assertRaises(capsid.CapsidError) as refused:
+        with self.assertRaises(capsidpy.CapsidError) as refused:
             room.missing.remote()
         self.assertEqual(refused.exception.status, 404)
         with self.assertRaises(AttributeError):
@@ -1779,7 +1779,7 @@ class Sdk(unittest.TestCase):
 
 
 def bundle_limit():
-    return capsid.bundle.MAX_FILE_BYTES
+    return capsidpy.bundle.MAX_FILE_BYTES
 
 
 if __name__ == "__main__":

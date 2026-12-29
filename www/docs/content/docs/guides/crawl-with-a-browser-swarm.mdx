@@ -22,14 +22,14 @@ import re
 import subprocess
 import sys
 
-import capsid
+import capsidpy
 
 # The image needs the Python version that deploys the app.
 python = f"{sys.version_info.major}.{sys.version_info.minor}"
-browser = capsid.Image(f"docker.io/library/python:{python}-alpine").run(
+browser = capsidpy.Image(f"docker.io/library/python:{python}-alpine").run(
     "apk add --no-cache chromium"
 )
-app = capsid.App("swarm", image=browser)
+app = capsidpy.App("swarm", image=browser)
 
 
 def render(url):
@@ -62,7 +62,7 @@ def visit(url):
     }
 ```
 
-- `capsid.Image(...).run(...)` describes the image.
+- `capsidpy.Image(...).run(...)` describes the image.
   Capsid builds it in a sandbox when you deploy, and keeps it for the next time.
 - `egress="public"` lets the browser reach the internet.
 - `--dump-dom` prints the page as it is after its scripts have run.

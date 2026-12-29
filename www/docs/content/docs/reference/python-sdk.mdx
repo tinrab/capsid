@@ -1,18 +1,18 @@
 ---
 title: Python SDK
-description: What the capsid package for Python has, how it finds a daemon, which exceptions it raises, and how it reads the objects of a kind.
+description: What the capsidpy package has, how it finds a daemon, which exceptions it raises, and how it reads the objects of a kind.
 ---
 
-The `capsid` package runs Python functions in sandboxes, controls single sandboxes, and uses the [guest API](/docs/reference/guest-api) from inside one.
+The `capsidpy` package runs Python functions in sandboxes, controls single sandboxes, and uses the [guest API](/docs/reference/guest-api) from inside one.
 
 ```sh
-pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+pip install capsidpy
 ```
 
 ```python
-import capsid
+import capsidpy
 
-with capsid.Sandbox.create("docker.io/library/python:3.13-slim") as box:
+with capsidpy.Sandbox.create("docker.io/library/python:3.13-slim") as box:
     print(box.exec("python3", "-c", "print(6 * 7)", check=True).text)
 ```
 
@@ -28,7 +28,7 @@ Durations are in seconds, except in records of the API and in names that end in 
 | `App`, `Function`, `Class`, `parameter`, `enter`, `exit`, `method`, `Image`, `Dataset`, `Call`, `step`, `sleep`, `receive`, `DurableClass`, `Durable`, `storage`, `Storage`, `alarm`, `Alarm`                                                                                               | [Functions](/docs/reference/python-functions)                   |
 | `Sandbox`, `Process`, `Checkpoint`, `Browser`, `BrowserResult`, `BrowserError`, `Forward`                                                                                                                                                                                                   | [Sandboxes](/docs/reference/python-sandboxes)                   |
 | `identity`, `token`, `certificate`, `result`, `broker`, `brokers`, `events`, `lifecycle`, `hold`, `handed_over`, `service`, `Service`, `spawn`, `children`, `Child`, `Client`                                                                                                               | [Inside a sandbox](/docs/reference/python-in-a-sandbox)         |
-| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Snapshot`, `SnapshotRef`, `Replica`, `ReplicaWriter`, `State`, `SQLiteState`, and the module `capsid.testing`                                                                                                         | [Inside a sandbox](/docs/reference/python-in-a-sandbox#ledgers) |
+| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Snapshot`, `SnapshotRef`, `Replica`, `ReplicaWriter`, `State`, `SQLiteState`, and the module `capsidpy.testing`                                                                                                       | [Inside a sandbox](/docs/reference/python-in-a-sandbox#ledgers) |
 | `Bucket`, `buckets`, `KmsKey`, `DataKey`, `CertificateAuthority`, `Issued`, `operator`                                                                                                                                                                                                      | [Inside a sandbox](/docs/reference/python-in-a-sandbox#buckets) |
 | `Cli`                                                                                                                                                                                                                                                                                       | [Connection](#connection)                                       |
 | `CapsidError`, `Internal`, `InvalidInput`, `NotFound`, `Conflict`, `PreconditionFailed`, `Busy`, `QuotaExceeded`, `StorageFull`, `PermissionDenied`, `Unauthenticated`, `Unsupported`, `TimedOut`, `SandboxError`, `ExecError`, `BundleError`, `NotHolder`, `UnknownOutcome`, `RemoteError` | [Errors](#errors)                                               |
@@ -40,8 +40,8 @@ Without a `cli`, the package uses the `capsid` command with its [active context]
 Pass a `Cli` to use another program, daemon, or project:
 
 ```python
-staging = capsid.Cli(context="staging", project="web")
-box = capsid.Sandbox.attach("worker-1", cli=staging)
+staging = capsidpy.Cli(context="staging", project="web")
+box = capsidpy.Sandbox.attach("worker-1", cli=staging)
 ```
 
 | Argument      | Default                                              | Meaning                                                                          |
@@ -79,7 +79,7 @@ Inside a sandbox, they use the [guest API](/docs/reference/guest-api#the-project
 
 ## Errors
 
-A failure of Capsid is a `CapsidError`, and an instance of its category's class, such as `capsid.NotFound`.
+A failure of Capsid is a `CapsidError`, and an instance of its category's class, such as `capsidpy.NotFound`.
 [Failures and exit codes](/docs/reference/failures#categories) has the class of each category.
 
 | Attribute  | Meaning                                                                                       |
@@ -106,21 +106,21 @@ A `RemoteError` isn't a `CapsidError`.
 Its `remote_traceback` is the traceback from the sandbox.
 Its `kind` is the module and name of the exception's type, such as `builtins.ValueError`, or one of these:
 
-| `kind`                   | Meaning                                                        |
-| ------------------------ | -------------------------------------------------------------- |
-| `capsid.Failed`          | The call couldn't run, for example because no sandbox started  |
-| `capsid.Cancelled`       | Someone cancelled the call, or removed the function            |
-| `capsid.Expired`         | The call's result isn't kept any longer                        |
-| `capsid.VersionMismatch` | The image has another minor version of Python than the program |
+| `kind`                     | Meaning                                                        |
+| -------------------------- | -------------------------------------------------------------- |
+| `capsidpy.Failed`          | The call couldn't run, for example because no sandbox started  |
+| `capsidpy.Cancelled`       | Someone cancelled the call, or removed the function            |
+| `capsidpy.Expired`         | The call's result isn't kept any longer                        |
+| `capsidpy.VersionMismatch` | The image has another minor version of Python than the program |
 
 ## Objects of kinds
 
-`capsid.objects(kind, cli=None)` reads and writes the objects of a [kind](/docs/reference/kinds):
+`capsidpy.objects(kind, cli=None)` reads and writes the objects of a [kind](/docs/reference/kinds):
 
 ```python
-import capsid
+import capsidpy
 
-databases = capsid.objects("postgres")
+databases = capsidpy.objects("postgres")
 databases.apply("main", {"version": "17"})
 print(databases.get("main").get("status"))
 for event in databases.watch():

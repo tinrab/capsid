@@ -115,9 +115,9 @@ This program uses the [Python SDK](/docs/reference/python-in-a-sandbox).
 ```python
 import time
 
-import capsid
+import capsidpy
 
-for event in capsid.lifecycle():
+for event in capsidpy.lifecycle():
     if event["kind"] == "restored":
         since = time.time() - event["lost_ms"] / 1000
         for order in orders_since(since):
