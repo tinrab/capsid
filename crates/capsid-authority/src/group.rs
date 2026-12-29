@@ -20,6 +20,7 @@ use capsid_raft::{
 use tokio::{
     runtime,
     sync::watch,
+    task::JoinHandle,
     time::{self, Instant},
 };
 
@@ -74,8 +75,55 @@ fn leading_term(metrics: &Metrics, member: MemberId) -> Option<u64> {
 
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
+// The runtime of the consensus tasks. A store may be dropped inside another
+// runtime, also one that failed to start, where a runtime can't end by itself.
+struct Runtime(Option<runtime::Runtime>);
+
+impl Runtime {
+    fn start() -> Result<Self> {
+        // no-slop-allow: no-runtime-builder -- the raft group owns its runtime and shuts it down with the member
+        let runtime = runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("capsid-raft")
+            .enable_all()
+            .build()?;
+        Ok(Self(Some(runtime)))
+    }
+
+    fn spawn<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Result<JoinHandle<T>> {
+        let runtime = self.0.as_ref().ok_or_else(runtime_stopped)?;
+        Ok(runtime.spawn(future))
+    }
+
+    // Blocks the thread until `future` is done.
+    fn run<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        self.spawn(async move {
+            let _ = sender.send(future.await);
+        })?;
+        receiver.recv().ok().ok_or_else(runtime_stopped)
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // Wait for every task, and the database connections it holds, to end
+        // before the files can be reopened. A helper thread may block also
+        // inside another runtime.
+        if let Some(runtime) = self.0.take() {
+            let _ = thread::spawn(move || runtime.shutdown_timeout(STARTUP_TIMEOUT)).join();
+        }
+    }
+}
+
 pub(crate) struct Group {
-    runtime: Option<runtime::Runtime>,
+    runtime: Runtime,
 
     pub raft: Raft,
 
@@ -93,29 +141,9 @@ pub(crate) struct Group {
     _lock: FileLock,
 }
 
-pub(crate) fn runtime() -> Result<runtime::Runtime> {
-    // no-slop-allow: no-runtime-builder -- the raft group owns its runtime and shuts it down with the member
-    Ok(runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("capsid-raft")
-        .enable_all()
-        .build()?)
-}
-
 // Without a source, since callers retry only what `StoreError::Authority` holds.
 fn runtime_stopped() -> StoreError {
     StoreError::authority("controller consensus runtime stopped")
-}
-
-pub(crate) fn wait<T: Send + 'static>(
-    runtime: &runtime::Runtime,
-    future: impl Future<Output = T> + Send + 'static,
-) -> Result<T> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    runtime.spawn(async move {
-        let _ = sender.send(future.await);
-    });
-    receiver.recv().ok().ok_or_else(runtime_stopped)
 }
 
 impl Group {
@@ -129,10 +157,10 @@ impl Group {
         let lock = capsid_host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
             StoreError::authority("controller state is already open by another controller process")
         })?;
-        let runtime = runtime()?;
+        let runtime = Runtime::start()?;
         let (databases, log_path) = (databases.to_vec(), log.to_owned());
         let reader = transport.clone();
-        let raft = wait(&runtime, async move {
+        let raft = runtime.run(async move {
             let named: Vec<(&str, &Path)> = databases
                 .iter()
                 .map(|(name, path)| (*name, path.as_path()))
@@ -182,7 +210,7 @@ impl Group {
         })??;
         let confirmed = Arc::new(AtomicU64::new(0));
         let (sender, leading) = watch::channel(false);
-        runtime.spawn(follow(member, raft.clone(), Arc::clone(&confirmed), sender));
+        runtime.spawn(follow(member, raft.clone(), Arc::clone(&confirmed), sender))?;
         let read_index = {
             let raft = raft.clone();
             Box::new(move || {
@@ -192,7 +220,7 @@ impl Group {
             })
         };
         Ok(Self {
-            runtime: Some(runtime),
+            runtime,
             raft,
             read_index,
             confirmed,
@@ -234,8 +262,7 @@ impl Group {
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T> {
-        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
-        wait(runtime, future)
+        self.runtime.run(future)
     }
 
     pub(crate) fn propose(&self, database: &str, changeset: Vec<u8>) -> Result<Proposal> {
@@ -266,9 +293,8 @@ impl Group {
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
     pub(crate) async fn read_index(&self) -> Result<()> {
-        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
-        let read = runtime.spawn(time::timeout(CONFIRM_TIMEOUT, (self.read_index)()));
-        match read.await {
+        let read = time::timeout(CONFIRM_TIMEOUT, (self.read_index)());
+        match self.runtime.spawn(read)?.await {
             Ok(Ok(result)) => Ok(result?),
             Ok(Err(_)) => Err(StoreError::busy(
                 "the leader's latest changes were not applied in time",
@@ -334,12 +360,6 @@ impl Drop for Group {
     fn drop(&mut self) {
         let raft = self.raft.clone();
         let _ = self.run(async move { raft.shutdown().await });
-        // Wait for every task, and the database connections it holds, to end
-        // before the files can be reopened. A helper thread may block even when
-        // this store is dropped inside another runtime.
-        if let Some(runtime) = self.runtime.take() {
-            let _ = thread::spawn(move || runtime.shutdown_timeout(STARTUP_TIMEOUT)).join();
-        }
     }
 }
 
