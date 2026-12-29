@@ -141,25 +141,10 @@ def main():
         }
         # Data written after the newest backup does not come back.
         shell("held", "echo after > /data/later; /bin/busybox sync")
-        session.command(
-            "deploy",
-            definition(
-                "batch",
-                "job",
-                "/bin/busybox sleep 45; echo finished",
-                '[job]\nretry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100\n',
-            ),
-            "-d",
-        )
-        session.wait(lambda: cluster.serving_on(nodes[0], "batch"), timeout=120)
-        cluster.label(1, "pool=compute")
-        cluster.start(1)
-        report.check(
-            "a worker runs a sandbox and a service with volumes that have backups, and a job"
-        )
 
         # A schedule whose first run is on the second worker goes on without it.
         cluster.label(1, "clock=yes")
+        cluster.start(1)
         clock = definition(
             "clock", "job", "echo tick", '[job]\nschedule = "*/5 * * * * *"\n'
         )
@@ -172,6 +157,22 @@ def main():
         session.command("cluster", "resume", nodes[1])
         session.command("workload", "rm", "clock")
         report.check("a drain moves the next run of a schedule to another worker")
+
+        session.command(
+            "deploy",
+            definition(
+                "batch",
+                "job",
+                "/bin/busybox sleep 45; echo finished",
+                '[job]\nretry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100\n',
+            ),
+            "-d",
+        )
+        session.wait(lambda: cluster.serving_on(nodes[0], "batch"), timeout=120)
+        cluster.label(1, "pool=compute")
+        report.check(
+            "a worker runs a sandbox and a service with volumes that have backups, and a job"
+        )
 
         originals = {
             name: session.json("volume", "inspect", name)["volume"]["id"]

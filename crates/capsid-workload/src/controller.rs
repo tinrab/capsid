@@ -44,14 +44,20 @@ pub fn inspect(
         .iter()
         .map(|replica| inspect_replica(store, replica))
         .collect::<Result<Vec<_>, _>>()?;
-    let (instance, candidate, acquisition) = match replicas.as_slice() {
-        [replica] => (
-            replica.instance.clone(),
-            replica.candidate.clone(),
-            replica.acquisition.clone(),
-        ),
-        _ => (None, None, None),
+    let only = match (workload.job_replica(), replicas.as_slice()) {
+        (Some(current), _) => replicas
+            .iter()
+            .find(|inspected| inspected.replica.id == current.id),
+        (None, [only]) => Some(only),
+        (None, _) => None,
     };
+    let (instance, candidate, acquisition) = only.map_or((None, None, None), |inspected| {
+        (
+            inspected.instance.clone(),
+            inspected.candidate.clone(),
+            inspected.acquisition.clone(),
+        )
+    });
     let publication = if publishes(&revision) && workload.state != Lifecycle::Removed {
         Some(publishers::inspect(root, store, workload.id)?)
     } else {
