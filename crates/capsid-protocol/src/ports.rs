@@ -1,7 +1,5 @@
 pub const GUEST: u32 = 1024;
 
-pub const BUILDER: u32 = 1025;
-
 pub const FORWARDING: u32 = 1026;
 
 pub const SESSION: u32 = 1027;

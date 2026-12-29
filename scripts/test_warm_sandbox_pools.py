@@ -14,10 +14,9 @@ from committed_image import (
     PYTHON,
     RESOURCES,
     commit,
-    image_disk,
+    disk_unchanged,
     python_suite,
 )
-from guest_images import digest
 from manifest import write_manifest
 
 IDLE = """import os, pathlib, sys, time
@@ -146,12 +145,9 @@ def main():
 
         files = {"idle.py": IDLE, "task.py": TASK}
         source = lab.python_source(files, args.wheel)
-        committed = commit(session, source["id"], "python")
-        image = committed["state"]["image"]["id"]
-        disk = image_disk(root, image)
+        image = commit(session, source["id"], "python")["image"]
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        disk_digest = digest(disk)
 
         definition = write_manifest(root, POOL)
         create_request = str(uuid.uuid4())
@@ -285,7 +281,7 @@ def main():
         session.command("pool", "resume", "agents")
         replenished = settled(1, total=1)
         report.check(
-            "an empty pool replenishes from its pinned image after cache pruning",
+            "an empty pool keeps its image through a prune and replenishes from it",
             replenished["pool"]["sandbox"]["image"] == image,
         )
 
@@ -398,7 +394,7 @@ def main():
 
         report.check(
             "task data never enters the committed image or a later caller sandbox",
-            digest(disk) == disk_digest,
+            disk_unchanged(root, image),
         )
         session.command("pool", "rm", "agents")
         removing = inspect(pool_id)

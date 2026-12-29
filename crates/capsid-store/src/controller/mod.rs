@@ -23,7 +23,7 @@ mod forks;
 mod functions;
 mod gpus;
 mod identity;
-mod image_names;
+mod images;
 mod instances;
 mod issuers;
 mod job_groups;
@@ -82,7 +82,6 @@ pub use bundles::RemovedBundle;
 pub use certificates::{AcmePlan, Due, Ordered, Renewal};
 pub use children::{Child, ChildDefinition, Parent};
 pub use dispatch::RecoveryOwnership;
-pub use durables::ClassSource;
 pub use edge::{LinkedFile, MadeLink, OPEN_ROUTE, Opener};
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
@@ -192,7 +191,7 @@ impl ControllerStore {
         self.scope
     }
 
-    pub(crate) fn requester(&self) -> Requester {
+    pub fn requester(&self) -> Requester {
         Requester {
             scope: self.scope,
             home: self.home,

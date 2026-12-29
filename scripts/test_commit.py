@@ -70,9 +70,8 @@ def main():
         shell("source", CHANGES)
         attempt = session.inspect("source")["attempt"]
 
-        committed = session.json("commit", "source", "snap", timeout=900)
-        assert committed["state"]["kind"] == "ready", committed
-        assert "snap" in {entry["name"] for entry in session.json("image", "ls")}
+        committed = session.json("commit", "source", "snap")
+        assert (committed["name"], committed["number"]) == ("snap", 1), committed
         # The source carries on in the same attempt.
         source = session.inspect("source")
         assert source["observed"]["kind"] == "running", source["observed"]
@@ -97,20 +96,28 @@ def main():
         report.check("the image runs the source's command with the base environment")
 
         shell("copy", "echo again > /app/second.txt && rm /app/new-symlink")
-        session.json("commit", "copy", "snap:2", timeout=900)
-        idle("stacked", "snap:2")
+        stacked = session.json("commit", "copy", "snap")
+        assert stacked["number"] == 2, stacked
+        idle("stacked", "snap")
         assert shell("stacked", "cat /app/new.txt /app/second.txt") == (
             "changed\nagain\n"
         )
         shell("stacked", "test ! -e /app/new-symlink")
         report.check("a commit of a committed image stacks another layer")
 
+        session.refused("image", "rm", "snap@1", contains="copy")
+        assert session.json("image", "rollback", "snap")["image"] == committed["image"]
+        idle("back", "snap")
+        shell("back", "test ! -e /app/second.txt")
+        history = session.json("image", "history", "snap")
+        assert [each["number"] for each in history["versions"]] == [2, 1], history
+        report.check("a name goes back to its earlier version, which nobody can remove")
+
         archive = report.root / "snap.tar"
-        digest = session.command("image", "export", "snap", archive).strip()
-        assert digest.startswith("sha256:") and archive.stat().st_size > 0, digest
+        session.command("image", "export", "snap", archive)
         reimported = session.json("image", "import", archive, "--name", "reimported")
-        assert reimported["state"]["kind"] == "ready", reimported
-        report.check("an export is an OCI layout that imports again")
+        assert reimported["image"] == committed["image"], reimported
+        report.check("an export imports again as the same image")
 
         target = f"{registry.authority}/test/app:committed"
         receipt = session.json("image", "push", "snap", target)

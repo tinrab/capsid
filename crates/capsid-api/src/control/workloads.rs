@@ -113,9 +113,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     if !template.launch.published_ports.is_empty()
         && context.store.get_workload(&template.name)?.is_none()
     {
-        context
-            .admission
-            .reserve_publications(context.store.publication_memory_mib()?);
+        context.refresh_publications()?;
         context.admission.admit_publication()?;
     }
     Ok(())

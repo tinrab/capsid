@@ -39,7 +39,6 @@ def run(lab, *, brokered=False, stalled=False):
     container = lab.runtime != "firecracker"
     image = session.import_image(
         *(REPO / "fixtures/oci/hello.oci.tar" if container else APP, "agent"),
-        runtime=lab.runtime,
     )
     secret = session.json("secret", "put", "mock-api", input=token)["reference"]
     routes = {

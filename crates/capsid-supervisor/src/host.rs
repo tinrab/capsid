@@ -1,6 +1,5 @@
 use std::process::{Command, Stdio};
 
-use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::files;
 use capsid_error::{Error, Result};
@@ -57,11 +56,10 @@ pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = SupervisorConfig::load(state, attempt)?;
-    let image = image::container_image(state, &config.spec.image)?;
     let staging = state.instance(config.instance).host_root_staging();
     Ok(host::unpack(
-        &image.archive,
-        &image.manifest,
+        state,
+        &config.spec.image,
         &staging,
         Owners::Dropped,
     )?)

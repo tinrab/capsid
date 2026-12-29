@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ReporterId, RequestId,
-    Valid,
+    AttemptId, Instance, InstanceSpec, Name, ObservedState, ReporterId, RequestId, Valid,
     autoscale::{Measured, queue::Activity},
     time::UnixMillis,
     workload::{Spec, State as ReplicaState},
@@ -51,10 +50,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     run.name = Name::workload_run(replica.run_request.as_uuid());
     let spec: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
-        .create_instance(new_instance(replica.run_request, spec).run(NamedCreation {
-            run,
-            manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-        }))?
+        .create_instance(new_instance(replica.run_request, spec).run(run))?
         .instance;
     store.observe_instance(
         instance.id,

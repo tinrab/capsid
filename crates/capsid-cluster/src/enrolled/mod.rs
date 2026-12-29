@@ -65,18 +65,10 @@ fn bump(signal: &watch::Sender<u64>) {
     signal.send_modify(|count| *count = count.wrapping_add(1));
 }
 
-// How the worker thread ends: a graceful stop shuts management helpers down
-// first, and a crash, which tests stage, leaves them for recovery.
-enum Stop {
-    Graceful,
-    #[cfg(test)]
-    Crash,
-}
-
 pub(crate) struct Enrolled {
     report: Arc<Mutex<Result<Report, Arc<Error>>>>,
 
-    stop: mpsc::SyncSender<Stop>,
+    stop: mpsc::SyncSender<()>,
 
     task: Option<thread::JoinHandle<()>>,
 
@@ -145,14 +137,6 @@ impl Enrolled {
         &self.signals
     }
 
-    #[cfg(test)]
-    fn crash(mut self) {
-        let _ = self.stop.send(Stop::Crash);
-        if let Some(task) = self.task.take() {
-            let _ = task.join();
-        }
-    }
-
     pub(crate) fn inspect(&self) -> Result<Report> {
         if self
             .task
@@ -189,17 +173,14 @@ impl Runtime {
     fn run(
         mut self,
         report: &Mutex<Result<Report, Arc<Error>>>,
-        stopping: &mpsc::Receiver<Stop>,
+        stopping: &mpsc::Receiver<()>,
         commands: &mpsc::Receiver<management::Message>,
     ) {
         let mut version = None;
         loop {
-            if let Ok(stop) = stopping.try_recv() {
-                if matches!(stop, Stop::Graceful) {
-                    self.management
-                        .shutdown(&mut self.worker, &mut self.intents);
-                }
-
+            if stopping.try_recv().is_ok() {
+                self.management
+                    .shutdown(&mut self.worker, &mut self.intents);
                 break;
             }
 
@@ -284,7 +265,7 @@ fn poll_volumes(
 
 impl Drop for Enrolled {
     fn drop(&mut self) {
-        let _ = self.stop.try_send(Stop::Graceful);
+        let _ = self.stop.try_send(());
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }

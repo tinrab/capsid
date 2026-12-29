@@ -1,13 +1,18 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64, units::GIB};
+use capsid_core::{
+    IgnoreNotFound, files, len_u64,
+    units::{GIB, MIB},
+};
 use capsid_error::{Error, Result};
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, HexDigest};
 
 // What arrives leaves this much of the disk to everything else.
 const MIN_FREE_BYTES: u64 = GIB;
@@ -130,16 +135,35 @@ impl Pieces {
         fs::set_permissions(copy, fs::Permissions::from_mode(READ_ONLY))?;
         Ok(capsid_host::rename_durable(copy, &self.path(digest))?)
     }
+
+    // Removes the files outside `named`, whole or not, that nothing touched for
+    // `grace`.
+    pub(crate) fn sweep(&self, named: &BTreeSet<ContentDigest>, grace: Duration) -> Result<()> {
+        for path in capsid_host::sorted_entries(&self.directory)? {
+            let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
+            let kept = digest.is_some_and(|HexDigest(digest)| named.contains(&digest));
+            if !kept && capsid_host::older_than(&path, grace)? {
+                fs::remove_file(&path).ignore_not_found()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // Refuses `added` bytes that the disk under `directory` has no room for.
 pub fn ensure_room(directory: &Path, added: u64) -> Result<()> {
-    if added > 0
-        && capsid_host::available_disk_bytes(directory)? < MIN_FREE_BYTES.saturating_add(added)
-    {
-        return Err(Error::storage_full("the host has no room for the file"));
+    if added == 0 {
+        return Ok(());
     }
 
+    let available = capsid_host::available_disk_bytes(directory)?.saturating_sub(MIN_FREE_BYTES);
+    if added > available {
+        return Err(Error::storage_full(format!(
+            "it needs {} MiB of the host's disk, which has {} MiB for it",
+            added.div_ceil(MIB),
+            available / MIB
+        )));
+    }
     Ok(())
 }
 

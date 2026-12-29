@@ -7,9 +7,9 @@ use capsid_protocol::{ContentDigest, ExecOverrides, Signal, copy, forwarding, se
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec, Runtime,
-    RuntimeMode, SecretReference, Selector, TransferId, bundle, execution, function, job::group,
-    pool, time::UnixMillis, workload,
+    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
+    RuntimeMode, SecretReference, Selector, bundle, execution, function, job::group, pool,
+    workload,
 };
 
 pub const VERSION: u32 = 4;
@@ -33,11 +33,6 @@ pub const LEADER_NODE_HEADER: &str = "x-capsid-leader-node";
 
 // On part of a list: the `after` that reads on from it.
 pub const NEXT_HEADER: &str = "x-capsid-next";
-
-pub const TRANSFER_HEADER: &str = "x-capsid-transfer";
-
-// The SHA-256 of an exported image archive, which the client checks.
-pub const ARCHIVE_DIGEST_HEADER: &str = "x-capsid-archive-digest";
 
 pub const SECRET_REQUEST_HEADER: &str = "x-capsid-secret-request";
 
@@ -194,8 +189,7 @@ pub struct CopyRequest {
     pub action: copy::Action,
 }
 
-// Commits a running sandbox's changes as an image under `name`; the reply is
-// the preparation that builds it.
+// Commits a running sandbox's changes as a new version of the image `name`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -203,10 +197,6 @@ pub struct CommitRequest {
     pub request_id: RequestId,
 
     pub name: String,
-
-    // The runtime to prepare the image for; the sandbox's own by default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime: Option<Runtime>,
 
     // The image runs what its base runs, rather than the sandbox's command,
     // working directory, and user.
@@ -225,8 +215,6 @@ pub struct NixLayerRequest {
     pub base: String,
 
     pub name: String,
-
-    pub runtime: Runtime,
 
     pub dataset: Selector,
 
@@ -299,19 +287,6 @@ pub struct Dependents {
     pub names: Vec<String>,
 }
 
-// What a daemon has of an uploaded artifact, and until when the transfer
-// keeps it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ArtifactReceipt {
-    pub artifact: ContentDigest,
-
-    pub transfer: TransferId,
-
-    pub expires_at: UnixMillis,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -338,19 +313,27 @@ pub struct ClaimRelease {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CacheUsage {
+    // What every image of the cluster takes on each controller.
+    pub blob_bytes: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerCache>,
+}
+
+// What the worker beside a controller fetched and made, which it can fetch and
+// make again.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorkerCache {
     pub limit_bytes: u64,
 
     pub used_bytes: u64,
 
-    pub reserved_bytes: u64,
+    pub images: usize,
 
-    pub leases: usize,
-
-    pub objects: usize,
-
-    pub reserved_objects: usize,
-
-    // Boot snapshots are kept beside the cache, under their own budget.
+    // The snapshots of functions after their setup, which have a limit of their
+    // own.
     pub snapshots: usize,
 
     pub snapshot_bytes: u64,

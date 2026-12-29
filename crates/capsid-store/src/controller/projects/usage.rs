@@ -15,7 +15,7 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, buckets, datasets, durables, instances, kept_logs, ledgers,
+        ControllerStore, buckets, datasets, durables, images, instances, kept_logs, ledgers,
         projects::quota, workloads::find_revision,
     },
     scope::{Scope, in_projects, in_scope},
@@ -113,6 +113,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         | Limit::Instances
         | Limit::DiskMib
         | Limit::SnapshotMib
+        | Limit::ImageMib
         | Limit::DatasetMib
         | Limit::LogMib
         | Limit::DurableMib
@@ -219,6 +220,7 @@ pub(crate) fn usage_except(
         }
     }
 
+    usage.set(Limit::ImageMib, images::stored_mib(connection, scope)?);
     usage.set(Limit::DatasetMib, datasets::stored_mib(connection, scope)?);
     usage.set(
         Limit::LogMib,

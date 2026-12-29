@@ -44,8 +44,9 @@ const MAX_MAP_COUNT: &str = "/proc/sys/vm/max_map_count";
 // some distributions is too low for that.
 const MAP_COUNT: u64 = 1_048_576;
 
-// What a host must have before anything is installed on it.
-pub(crate) fn check_host() -> Result<()> {
+// What a host must have before anything is installed on it. Only a worker runs
+// sandboxes.
+pub(crate) fn check_host(worker: bool) -> Result<()> {
     if ARCH != release::ARCHITECTURE {
         return Err(Error::unsupported("Capsid runs on x86-64 hosts only"));
     }
@@ -56,7 +57,7 @@ pub(crate) fn check_host() -> Result<()> {
         ));
     }
 
-    if !has_kvm() && !on_path(RUNSC) {
+    if worker && !has_kvm() && !on_path(RUNSC) {
         return Err(Error::unsupported(format!("the host {NO_ISOLATION}")));
     }
     Ok(())

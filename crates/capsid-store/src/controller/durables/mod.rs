@@ -21,10 +21,7 @@ use capsid_model::{
     volume,
 };
 use capsid_placement::Candidate;
-use capsid_protocol::{
-    ContentDigest,
-    guest::{DURABLE_CLASS_VARIABLE, DURABLE_KEY_VARIABLE},
-};
+use capsid_protocol::guest::{DURABLE_CLASS_VARIABLE, DURABLE_KEY_VARIABLE};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -125,14 +122,6 @@ const INSTANCE_NAME_TAKEN: &str = "
         SELECT 1 FROM durables
         WHERE class = ?1 AND state <> 'removed' AND json_extract(record, '$.instance_name') = ?2
     ) OR EXISTS(SELECT 1 FROM instances WHERE project = ?3 AND name = ?2)";
-
-// What an image class runs: the instance spec the API resolved from its
-// image, and the manifest it was selected with.
-pub struct ClassSource {
-    pub manifest: ContentDigest,
-
-    pub sandbox: InstanceSpec,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -259,12 +248,12 @@ fn admit_backing(
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &ClassSpec,
-    source: Option<&ClassSource>,
+    sandbox: Option<&InstanceSpec>,
 ) -> Result<()> {
     bundles::check(connection, project, &spec.bundles)?;
-    match (spec.backing()?, source) {
-        (Backing::Image { .. }, Some(source)) => {
-            admit_source(connection, home, project, spec, source)
+    match (spec.backing()?, sandbox) {
+        (Backing::Image { .. }, Some(sandbox)) => {
+            admit_sandbox(connection, home, project, spec, sandbox)
         }
         (Backing::Image { .. }, None) => Err(StoreError::internal(
             "an image class reaches the store without its resolved image",
@@ -382,7 +371,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: Option<ClassSource>,
+        sandbox: Option<InstanceSpec>,
         now: UnixMillis,
     ) -> Result<DurableClass> {
         let project = self.project();
@@ -396,7 +385,7 @@ impl ControllerStore {
         named::ensure_free::<DurableClass>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::DurableClasses)?;
         projects::terms_for(&tx, project, self.home)?.admit_durable_class(&mut spec)?;
-        admit_backing(&tx, self.home, project, &spec, source.as_ref())?;
+        admit_backing(&tx, self.home, project, &spec, sandbox.as_ref())?;
 
         let class = DurableClass {
             created_by: self.actor.clone(),
@@ -406,8 +395,7 @@ impl ControllerStore {
             revision: 1,
             last_generation: 0,
             spec,
-            manifest: source.as_ref().map(|source| source.manifest.clone()),
-            sandbox: source.map(|source| source.sandbox),
+            sandbox,
             state: ClassState::Active,
             created_at: now,
         };
@@ -450,7 +438,7 @@ impl ControllerStore {
         target: impl Into<Target<DurableClassId>>,
         request: RequestId,
         spec: Valid<ClassSpec>,
-        source: Option<ClassSource>,
+        sandbox: Option<InstanceSpec>,
         now: UnixMillis,
     ) -> Result<DurableClass> {
         let target = target.into();
@@ -509,7 +497,7 @@ impl ControllerStore {
             ));
         }
 
-        admit_backing(&tx, self.home, class.project, &spec, source.as_ref())?;
+        admit_backing(&tx, self.home, class.project, &spec, sandbox.as_ref())?;
         // When a durable stops, how long a request waits, and how much it
         // may store apply at once; a change to what it runs makes a new
         // revision.
@@ -518,14 +506,11 @@ impl ControllerStore {
         runs.idle = class.spec.idle;
         runs.ready_timeout_ms = class.spec.ready_timeout_ms;
         runs.storage_mib = class.spec.storage_mib;
-        let manifest = source.as_ref().map(|source| source.manifest.clone());
-        let sandbox = source.map(|source| source.sandbox);
-        if runs != class.spec || manifest != class.manifest || sandbox != class.sandbox {
+        if runs != class.spec || sandbox != class.sandbox {
             class.revision += 1;
         }
 
         class.spec = spec;
-        class.manifest = manifest;
         class.sandbox = sandbox;
         update_class(&tx, &class)?;
         let receipt = Receipt {
@@ -972,9 +957,7 @@ impl ControllerStore {
         }
 
         let (run, spec) = self.sandbox_spec(durable, class)?;
-        let manifest = class.manifest.clone().ok_or_else(|| script_backed(class))?;
         let source = RunSource::Resolved {
-            manifest,
             spec: Box::new(spec),
         };
         self.begin_run(run_request(durable), run, source, now)?;
@@ -1544,20 +1527,20 @@ pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> 
     Ok(seats)
 }
 
-fn admit_source(
+fn admit_sandbox(
     connection: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &ClassSpec,
-    source: &ClassSource,
+    sandbox: &InstanceSpec,
 ) -> Result<()> {
-    if spec.idle == Idle::Checkpoint && !source.sandbox.runtime.saves() {
+    if spec.idle == Idle::Checkpoint && !sandbox.runtime.saves() {
         return Err(StoreError::invalid(
             "idle checkpoints require the firecracker or the gvisor runtime",
         ));
     }
 
-    policy::check(connection, home, project, &source.sandbox)
+    policy::check(connection, home, project, sandbox)
 }
 
 // The class of the project, named in a script's `[durables]`, which a script

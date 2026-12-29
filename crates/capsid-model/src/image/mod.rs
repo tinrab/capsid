@@ -1,26 +1,21 @@
-pub mod prune;
-pub mod pull;
+pub mod request;
 pub mod steps;
+pub mod version;
 
-use capsid_core::{is_default, named_enum};
-use capsid_protocol::{
-    ContentDigest, VERSION as GUEST_PROTOCOL,
-    builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
-    image::{FailureCategory, ImageDefaults},
-};
+use std::collections::BTreeMap;
+
+use capsid_core::units::MIB;
+use capsid_protocol::{ContentDigest, image::ImageDefaults};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
-    project::Share, script::HOST_IMAGE, versions, worker::CleanupState,
-};
+use crate::script::HOST_IMAGE;
 
-// The image `capsid build` runs, imported into the building project.
+// The image `capsid build` runs.
 pub const BUILD_IMAGE: &str = "capsid-buildkit";
 
-// An image that comes from the daemon's guest assets, imported into a project
-// on first use. Its name is reserved: no import or commit may take it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// An image that comes from the daemon's guest assets, stored on first use. Its
+// name is reserved: no import, pull, or commit may take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssetImage {
     ScriptHost,
 
@@ -28,10 +23,10 @@ pub enum AssetImage {
 }
 
 impl AssetImage {
-    pub fn reserves(name: &str) -> bool {
+    pub fn named(name: &str) -> Option<Self> {
         [Self::ScriptHost, Self::Build]
-            .iter()
-            .any(|image| image.name() == name)
+            .into_iter()
+            .find(|image| image.name() == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -59,319 +54,67 @@ pub struct ObjectSpec {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(transparent)]
-pub struct ConversionKey(ContentDigest);
-
-impl ConversionKey {
-    pub fn create(manifest: &ContentDigest, assets: &str) -> Result<Self> {
-        let recipe = serde_json::json!({
-            "manifest":manifest,"assets":assets,"platform":"linux/amd64",
-            "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
-            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":versions::PREPARED_IMAGE,
-            "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
-        });
-        Ok(Self(ContentDigest::of(&serde_json::to_vec(&recipe)?)))
-    }
-
-    pub fn hex(&self) -> &str {
-        self.0.hex()
-    }
-}
-
+// A layer as its blob has it, and what is inside.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct ImportRequest {
-    pub request_id: RequestId,
+#[cfg_attr(feature = "schema", schemars(rename = "ImageLayer"))]
+pub struct Layer {
+    pub blob: ObjectSpec,
 
-    pub archive: ContentDigest,
+    // The digest of its uncompressed tar, which the configuration names.
+    pub diff_id: ContentDigest,
 
-    pub name: String,
+    // The size of that tar.
+    pub expanded_bytes: u64,
 
-    pub reference: Option<String>,
-
-    // The manifest a registry pull pinned; the builder must resolve the
-    // archive to it before its output is cached under that manifest.
-    pub manifest: Option<ContentDigest>,
-
-    #[serde(default)]
-    pub runtime: Runtime,
+    pub files: u64,
 }
 
-// Pushes the source archive of an image the project sees to a registry tag,
-// with the project's login for that registry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// An image whose blobs the controller read and checked. Its ID is the digest of
+// its manifest, which is also what a registry calls it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PushRequest {
-    pub name: String,
+pub struct Image {
+    pub manifest: ObjectSpec,
 
-    pub reference: RegistryReference,
-}
+    pub configuration: ObjectSpec,
 
-// Shares an image name of the selected project with the projects below it or
-// with every project, or makes it private again.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ShareRequest {
-    pub name: String,
-
-    pub share: Share,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct BuildImageRequest {
-    pub request_id: RequestId,
-
-    #[serde(default)]
-    pub runtime: Runtime,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct PushReceipt {
-    pub reference: RegistryReference,
-
-    pub manifest: ContentDigest,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct PreparedRecord {
-    pub id: ContentDigest,
-
-    pub manifest: ContentDigest,
+    // From the bottom up.
+    pub layers: Vec<Layer>,
 
     pub defaults: ImageDefaults,
-
-    // What a worker stores for the image: its disks, or its archive and the
-    // files unpacked from it.
-    pub stored_mib: u64,
-
-    pub assets: String,
-
-    pub conversion: Option<ConversionKey>,
 }
 
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum Stage {
-        Allocating = "allocating",
-        Starting = "starting",
-        Formatting = "formatting",
-        Validating = "validating",
-        Resolved = "resolved",
-        CacheHit = "cache_hit",
-        Unpacking = "unpacking",
-        Publishing = "publishing",
-        Stopping = "stopping",
+impl Image {
+    pub fn id(&self) -> &ContentDigest {
+        &self.manifest.digest
     }
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum State {
-    Queued,
-
-    Preparing {
-        stage: Stage,
-    },
-
-    Ready {
-        image: Box<PreparedRecord>,
-
-        cache_hit: bool,
-    },
-
-    Failed {
-        reason: String,
-
-        category: FailureCategory,
-    },
-
-    Unknown {
-        reason: String,
-    },
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum StateKind {
-        Queued = "queued",
-        Preparing = "preparing",
-        Ready = "ready",
-        Failed = "failed",
-        Unknown = "unknown",
+    // Every blob once, since two layers may be the same.
+    pub fn blobs(&self) -> Vec<ObjectSpec> {
+        let blobs = [&self.manifest, &self.configuration]
+            .into_iter()
+            .chain(self.layers.iter().map(|layer| &layer.blob));
+        let distinct: BTreeMap<_, _> = blobs.map(|blob| (&blob.digest, blob)).collect();
+        distinct.into_values().cloned().collect()
     }
-}
 
-impl State {
-    pub fn kind(&self) -> StateKind {
-        match self {
-            Self::Queued => StateKind::Queued,
-            Self::Preparing { .. } => StateKind::Preparing,
-            Self::Ready { .. } => StateKind::Ready,
-            Self::Failed { .. } => StateKind::Failed,
-            Self::Unknown { .. } => StateKind::Unknown,
-        }
+    pub fn stored_bytes(&self) -> u64 {
+        self.blobs().iter().map(|blob| blob.bytes).sum()
     }
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ResolvedSource {
-    pub manifest: ContentDigest,
-
-    pub conversion: ConversionKey,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Preparation {
-    pub id: PreparationId,
-
-    pub attempt: AttemptId,
-
-    // The project that first asked for the preparation; queued builds start
-    // in turns by it. A registry preparation serves every project that pulls
-    // the same image.
-    pub project: ProjectId,
-
-    pub request: ImportRequest,
-
-    pub state: State,
-
-    pub cleanup: CleanupState,
-
-    pub resolution: Option<ResolvedSource>,
-
-    pub availability: Availability,
-}
-
-// A finished image under a name, as every controller knows it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct NamedImage {
-    pub key: NameKey,
-
-    pub share: Share,
-
-    // What the preparation is found by when the same source comes again.
-    pub cache_key: String,
-
-    pub image: ContentDigest,
-
-    pub preparation: Preparation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct NameKey {
-    pub project: ProjectId,
-
-    pub name: String,
-
-    pub runtime: Runtime,
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum Availability {
-        #[default]
-        Available = "available",
-        Evicted = "evicted",
+    pub fn expanded_bytes(&self) -> u64 {
+        self.layers.iter().map(|layer| layer.expanded_bytes).sum()
     }
-}
 
-// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in the answer that names a host
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CatalogEntry {
-    // The project that holds the name.
-    pub project: ProjectId,
+    pub fn files(&self) -> u64 {
+        self.layers.iter().map(|layer| layer.files).sum()
+    }
 
-    pub name: String,
-
-    // Shared by a project above the caller's or with every project, rather
-    // than the caller's project's own.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub shared: bool,
-
-    pub preparation: Preparation,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ImageInspection {
-    #[serde(flatten)]
-    pub entry: CatalogEntry,
-
-    pub source_reference: Option<String>,
-
-    pub target_platform: String,
-
-    pub platform: Option<String>,
-
-    pub cache: ImageCacheInspection,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ImageCacheInspection {
-    pub source_archive: CachedSource,
-
-    pub prepared: CachedPreparation,
-
-    pub footprint: Option<CacheFootprint>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CachedSource {
-    Present { bytes: u64 },
-
-    Missing,
-
-    Unavailable { reason: String },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CachedPreparation {
-    NoResult,
-
-    Present { footprint: CacheFootprint },
-
-    Missing,
-
-    Unavailable { reason: String },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct CacheFootprint {
-    pub bytes: u64,
-
-    pub charged_bytes: u64,
-
-    pub objects: usize,
+    // What a worker keeps for the image: its blobs, and what it makes of them.
+    pub fn worker_mib(&self) -> u64 {
+        (self.stored_bytes() + self.expanded_bytes()).div_ceil(MIB)
+    }
 }

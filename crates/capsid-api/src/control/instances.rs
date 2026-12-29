@@ -24,7 +24,7 @@ use capsid_placement::node::Capability;
 use capsid_protocol::copy;
 use capsid_relocation::wake::wake;
 use capsid_store::{NewInstance, Wake as Woken};
-use capsid_worker::{self as worker, UploadAllocation};
+use capsid_worker as worker;
 
 use crate::control::secrets::require_no_restart;
 
@@ -42,21 +42,6 @@ pub(crate) enum CopyTarget {
     Complete { receipt: copy::Receipt },
 
     Waiting { instance: InstanceId },
-}
-
-pub(crate) struct ReserveUpload {
-    pub bytes: u64,
-}
-
-impl Request for ReserveUpload {
-    type Reply = UploadAllocation;
-
-    const ADMITS_RESOURCES: bool = true;
-
-    // Dropping a disconnected receiver also drops its reservation.
-    fn run(self, context: Context<'_>) -> Result<UploadAllocation> {
-        context.admission.reserve_upload(self.bytes)
-    }
 }
 
 // The runtimes that the online workers offer between them, and the caller's
@@ -482,19 +467,15 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Creation>
     store.validate_private_attachment(spec.private_network.as_ref())?;
     require_no_restart(&spec.secrets)?;
     store.check_bindings(&spec.secrets)?;
-    // A token names an image by digest only when its project sees a name for
-    // it or imported it; the digest alone grants nothing.
+    // The digest of an image that the caller's project doesn't see grants
+    // nothing.
     if store.requires_references() {
-        let image = &spec.image;
-        if !context
-            .images
-            .grants(&store.lineage(store.project())?, image)?
-        {
-            return Err(Error::not_found(format!("image {image} not found")));
-        }
+        store.find_image(&spec.image.to_string())?;
+    } else {
+        store.find_image_record(&spec.image)?;
     }
 
-    worker::validate_image(context.root, spec)?;
+    worker::validate_launch(context.root, spec)?;
     context.create_instance(NewInstance::new(
         request.request_id,
         request.spec,

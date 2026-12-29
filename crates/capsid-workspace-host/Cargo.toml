@@ -32,7 +32,6 @@ capsid-worker.workspace = true
 futures-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",

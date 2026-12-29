@@ -292,7 +292,8 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     let setup = &request.setup;
     let role = setup.role;
     setup.validate()?;
-    packages::check_host()?;
+    let worker = setup.worker;
+    packages::check_host(worker)?;
     let source = release::own()?;
     let release = release::open(&source)?;
     let current = release::current()?;
@@ -328,12 +329,12 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     private_directory(Path::new(ETC))?;
     request::seal(&request)?;
 
-    if !packages::has_kvm() {
+    if worker && !packages::has_kvm() {
         output.progress("warning: the host has no KVM, so it runs sandboxes only in gVisor");
     }
 
     output.progress("running capsid doctor");
-    doctor(previous.is_some(), output).await?;
+    doctor(worker, previous.is_some(), output).await?;
     if let Some(join) = request.join {
         output.progress("joining the cluster");
         join_cluster(role, setup.api_listen, join).await?;
@@ -552,10 +553,11 @@ async fn active(unit: &str) -> Result<bool> {
 // checks the Firecracker and guest assets the daemon will use. A host that
 // runs already may be full, which keeps no change of its service from being
 // made.
-async fn doctor(installed: bool, output: Output) -> Result<()> {
+async fn doctor(worker: bool, installed: bool, output: Output) -> Result<()> {
     let finished = Command::new(CURRENT_CAPSID)
         .args(["--json", "doctor", "--storage-path", STORAGE])
         .args(["--guest-assets", CURRENT_GUEST_ASSETS])
+        .args((!worker).then_some("--no-worker"))
         .env("PATH", format!("{CURRENT_BIN}:{SYSTEM_PATH}"))
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())

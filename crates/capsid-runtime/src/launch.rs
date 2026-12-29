@@ -8,9 +8,9 @@ use capsid_protocol::boot::{self, BootConfig, Network, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Artifact, Error, Result,
+    Error, Result,
     docker::Docker,
-    firecracker::{self, Firecracker},
+    firecracker::{self, Firecracker, VmFiles},
     gpu::Assignment,
     gvisor::Gvisor,
     host::Host,
@@ -38,11 +38,7 @@ pub enum DiskSource {
 
 // Host files a VM attempt boots from, resolved by its supervisor.
 pub struct BootFiles {
-    pub kernel: Artifact,
-
-    pub runtime: Artifact,
-
-    pub application: Artifact,
+    pub vm: VmFiles,
 
     // Volume backing files in the order of the instance's mounts.
     pub volumes: Vec<PathBuf>,

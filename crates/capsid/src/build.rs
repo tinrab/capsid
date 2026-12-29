@@ -4,17 +4,14 @@ use capsid_client::Client;
 use capsid_core::{millis, units::MIB_PER_GIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
-    api::route,
-    bundle::Mount,
-    image::{BUILD_IMAGE, BuildImageRequest, Preparation},
+    Instance, Launch, RegistryReference, Resources, Runtime, bundle::Mount, image::BUILD_IMAGE,
 };
 use clap::Args;
 
 use crate::{
     cli::parse,
     egress::EgressArgs,
-    image::{self, PREPARATION_TIMEOUT},
+    image,
     instance::{create, exec, files::Files},
     output::Output,
     runtime,
@@ -74,7 +71,7 @@ pub(crate) struct BuildArgs {
 
     #[arg(
         long,
-        help = "The runtime to build in and for; firecracker by default, or gvisor if no worker has KVM"
+        help = "The runtime to build in; firecracker by default, or gvisor if no worker has KVM"
     )]
     runtime: Option<Runtime>,
 
@@ -122,16 +119,6 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
     let runtime = runtime::choose(client, args.runtime, false).await?;
     let context = client.import_bundle(&args.directory).await?;
     output.progress(format_args!("build context bundle {}", context.id));
-    let preparation: Preparation = client
-        .post(
-            route::BUILD_IMAGES,
-            &BuildImageRequest {
-                request_id: RequestId::new(),
-                runtime,
-            },
-        )
-        .await?;
-    image::wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
 
     let mut launch = Launch::new(BUILD_IMAGE.to_owned());
     launch.bundles = vec![Mount {
@@ -195,19 +182,9 @@ async fn build(
     Files::of(client, sandbox)?
         .copy_to(OUTPUT, 0, None, &mut File::create(&archive)?)
         .await?;
-    image::import(
-        client,
-        image::Import {
-            request_id: RequestId::new(),
-            archive,
-            name: args.name.clone(),
-            reference: None,
-            runtime: sandbox.spec.runtime,
-            timeout: PREPARATION_TIMEOUT,
-        },
-        output,
-    )
-    .await?;
+    let import = image::Import::new(archive, args.name.clone());
+    let built = image::import(client, import, output).await?;
+    output.line(&built, &built)?;
     if let Some(reference) = &args.push {
         image::push(client, args.name.clone(), reference.clone(), output).await?;
     }

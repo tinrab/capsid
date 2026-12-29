@@ -99,7 +99,7 @@ def main():
         def compute(*argv):
             return run("--rm", *argv, IMAGE, "--", "python3", "-c", COMPUTE).split()
 
-        session.command("pull", "--runtime", args.runtime, IMAGE, timeout=600)
+        session.command("pull", IMAGE, timeout=600)
         count, value, visible = compute("--gpu", "any")
         assert (count, value) == ("1", "7"), (count, value)
         assert visible in {gpu["uuid"] for gpu in listed}, "another GPU is visible"

@@ -5,12 +5,12 @@ use capsid_host::StateRoot;
 use capsid_membership::p2p;
 use capsid_model::PendingReason;
 use capsid_network::protection;
-use capsid_placement::reservation::{PUBLISHER_MEMORY_MIB, Reservations, Room};
-use capsid_preparation::pull::{ACQUISITION_RESERVATION, AcquisitionAdmission};
-use capsid_worker::{HostBudget, Share, UploadAllocation};
+use capsid_placement::reservation::{PUBLISHER_MEMORY_MIB, Reservations};
+use capsid_preparation::requests::ImageAdmission;
+use capsid_worker::{HostBudget, Share};
 
-// What the controller runs on its own host, beside the host's worker: image
-// builds, registry pulls, and publishers.
+// What the controller runs on its own host, beside the host's worker: pulls and
+// imports of images, and publishers.
 pub struct Admission {
     root: StateRoot,
 
@@ -18,11 +18,10 @@ pub struct Admission {
 
     dns_upstream: Ipv4Addr,
 
-    images: Option<Reservations>,
+    images: Reservations,
 
-    acquisitions: Reservations,
-
-    publication_memory_mib: u64,
+    // `None` holds every admission on this host back until it can be read again.
+    publication_memory_mib: Option<u64>,
 }
 
 impl Admission {
@@ -31,18 +30,16 @@ impl Admission {
             root,
             budget,
             dns_upstream,
-            images: Some(Reservations::default()),
-            acquisitions: Reservations::default(),
-            publication_memory_mib: 0,
+            images: Reservations::default(),
+            publication_memory_mib: Some(0),
         }
     }
 
     fn held(&self) -> Option<Reservations> {
         Some(
-            self.images?
-                + self.acquisitions
+            self.images
                 + Reservations {
-                    memory_mib: self.publication_memory_mib,
+                    memory_mib: self.publication_memory_mib?,
                     ..Reservations::default()
                 },
         )
@@ -52,32 +49,9 @@ impl Admission {
         self.budget.set(Share::Controller, self.held());
     }
 
-    // `None` holds every admission on this host back until the builds can be
-    // read again.
-    pub fn reserve_images(&mut self, reservations: Option<Reservations>) {
-        self.images = reservations;
-        self.publish();
-    }
-
-    pub fn reserve_publications(&mut self, memory_mib: u64) {
+    pub fn reserve_publications(&mut self, memory_mib: Option<u64>) {
         self.publication_memory_mib = memory_mib;
         self.publish();
-    }
-
-    pub fn room(&self) -> Result<Room> {
-        self.budget.room()
-    }
-
-    // What this host holds besides the image builds.
-    pub fn beside_images(&self) -> Option<Reservations> {
-        Some(
-            self.budget.beside(Share::Controller)?
-                + self.acquisitions
-                + Reservations {
-                    memory_mib: self.publication_memory_mib,
-                    ..Reservations::default()
-                },
-        )
     }
 
     fn admit(&self, needed: Reservations) -> Result<()> {
@@ -92,10 +66,6 @@ impl Admission {
             memory_mib: PUBLISHER_MEMORY_MIB,
             ..Reservations::default()
         })
-    }
-
-    pub fn reserve_upload(&self, bytes: u64) -> Result<UploadAllocation> {
-        self.budget.reserve_upload(bytes)
     }
 
     pub fn configure_peer_profile(&mut self, config: &capsid_p2p::Config) -> Result<()> {
@@ -123,14 +93,14 @@ impl Admission {
     }
 }
 
-impl AcquisitionAdmission for Admission {
-    fn reserve_acquisitions(&mut self, reservations: Reservations) {
-        self.acquisitions = reservations;
+impl ImageAdmission for Admission {
+    fn hold_images(&mut self, reservations: Reservations) {
+        self.images = reservations;
         self.publish();
     }
 
-    fn acquisition_wait(&self) -> Result<Option<PendingReason>> {
-        match self.admit(ACQUISITION_RESERVATION) {
+    fn image_wait(&self, needed: Reservations) -> Result<Option<PendingReason>> {
+        match self.admit(needed) {
             Ok(()) => Ok(None),
             Err(error) => match error.pending() {
                 Some(reason) => Ok(Some(reason)),

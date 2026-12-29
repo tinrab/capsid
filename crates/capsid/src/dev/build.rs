@@ -1,22 +1,24 @@
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IMAGE_ALIAS, RegistryReference, Runtime,
-    api::route,
+    RegistryReference, Runtime,
     dev::{LOCK, Lock},
-    image::{CatalogEntry, ImageInspection, ShareRequest, steps::step_image},
+    image::steps::step_image,
     project::Share,
 };
 use capsid_protocol::ContentDigest;
 
 use crate::{
     dev::{Found, nix},
-    image::steps::{self, Chain, pulled, ready},
+    image::{
+        find, latest, pulled_by, share,
+        steps::{self, Chain},
+    },
     output::Output,
 };
 
-// Builds the environment's image for `runtime` unless the project or one
-// above it has it, and returns its name. Each image it commits is shared with
+// Builds the environment's image unless the project or one above it has it,
+// and returns its name. Each image it commits is shared with
 // the projects below, so the team's other instances reuse it.
 pub(crate) async fn build(
     client: &Client,
@@ -25,22 +27,22 @@ pub(crate) async fn build(
     runtime: Runtime,
     output: Output,
 ) -> Result<String> {
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
     let (reference, pin) = (&lock.image.reference, &lock.image.manifest);
     // An image the project sees under the file's name is used as it is when
     // it is still the one the lock pins; otherwise the base is pulled by the
     // pinned digest, so a tag that moved since the lock pulls nothing new.
-    let base = match ready(&catalog, reference, runtime) {
-        Some(manifest) if manifest == *pin => reference.clone(),
+    let base = match find(client, reference).await? {
+        Some(found) if found.image.id() == pin => reference.clone(),
         // No registry has the project's own image.
-        Some(manifest) if IMAGE_ALIAS.validate(reference).is_ok() => {
+        Some(found) if pulled_by(&found, reference).is_none() => {
             return Err(Error::precondition_failed(format!(
-                "{reference} is now {manifest}, not the {pin} that {LOCK} pins; run `capsid dev lock`"
+                "{reference} is now {}, not the {pin} that {LOCK} pins; run `capsid dev lock`",
+                found.image.id()
             )));
         }
         _ => {
             let base = pinned(reference, pin);
-            pulled(client, &base, runtime, output).await?;
+            latest(client, &base, output).await?;
             base
         }
     };
@@ -54,8 +56,7 @@ pub(crate) async fn build(
                     .as_bytes(),
             );
             let image = step_image(&key);
-            let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-            if ready(&catalog, &image, runtime).is_none() {
+            if find(client, &image).await?.is_none() {
                 output.progress(format_args!(
                     "build: {} store paths into one layer",
                     locked.paths.len()
@@ -64,11 +65,10 @@ pub(crate) async fn build(
                 let request = nix::LayerRequest {
                     base: &base,
                     image: &image,
-                    runtime,
                     nix: locked,
                     stored: &stored,
                 };
-                nix::layer(client, request, output).await?;
+                nix::layer(client, request).await?;
                 committed.push(image.clone());
             }
             (image, key.hex().to_owned())
@@ -87,11 +87,7 @@ pub(crate) async fn build(
     let built = steps::build(client, chain, output).await?;
     committed.extend(built.committed);
     for image in committed {
-        let request = ShareRequest {
-            name: image,
-            share: Share::Subtree,
-        };
-        let _: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
+        share(client, image, Share::Subtree).await?;
     }
     Ok(built.image)
 }

@@ -9,7 +9,6 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{
     Baseline, Gate, LeaseWatch,
@@ -147,16 +146,10 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
 }
 
 fn boot_files(state: &StateRoot, config: &SupervisorConfig) -> Result<BootFiles> {
-    let image = PreparedImage::open(state, &config.spec.image)?;
-    config
-        .runtime
-        .firecracker()?
-        .guest
-        .check(&image.kernel, &image.runtime)?;
+    let vm = config.vm_files()?;
+    vm.verify()?;
     Ok(BootFiles {
-        kernel: image.kernel,
-        runtime: image.runtime,
-        application: image.application,
+        vm: vm.clone(),
         volumes: volume_backings(state, config),
         datasets: dataset_disks(state, config),
     })
@@ -489,10 +482,8 @@ impl Attempt<'_> {
                 gvisor::prepare(self.state, self.config, &self.config.launch())
             }
             RuntimeConfig::Docker(settings) => {
-                let image = image::container_image(self.state, &self.config.spec.image)?;
-                Ok(self
-                    .engine()?
-                    .prepare(self.state, &self.config.launch(), settings, &image)?)
+                let launch = self.config.launch();
+                Ok(self.engine()?.prepare(self.state, &launch, settings)?)
             }
             RuntimeConfig::Host(_) => host::prepare(self.state, self.config, &self.config.launch()),
         }

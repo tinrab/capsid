@@ -2,9 +2,8 @@ use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Launch, NodeId, ObservedState, OperationKind, PreparationId, ProjectId, RequestId, RunSpec,
-    Runtime, Valid, VolumeMount, VolumeMountRequest, run::RunSource, standby::Standby,
-    time::UnixMillis, volume,
+    Launch, NodeId, ObservedState, OperationKind, ProjectId, RequestId, RunSpec, Runtime, Valid,
+    VolumeMount, VolumeMountRequest, standby::Standby, time::UnixMillis, volume,
 };
 
 use crate::{
@@ -138,9 +137,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         read_only: false,
     }];
     let request = RequestId::new();
-    let source = RunSource::Preparation {
-        preparation: PreparationId::new(),
-    };
+    let source = testing::pulled();
     let intent = store.begin_run(request, input.clone(), source.clone(), UnixMillis::now())?;
     assert_eq!(intent.mounts[0].volume, volume.id);
     drop(store);

@@ -38,14 +38,17 @@ routes! {
         VOLUMES = "/v1/volumes";
         BACKUPS = "/v1/backups";
         NETWORKS = "/v1/networks";
-        IMAGE_CATALOG = "/v1/image-catalog";
-        IMAGE = "/v1/image-catalog/{*name}";
-        IMAGE_SHARES = "/v1/image-shares";
-        IMAGE_PULLS = "/v1/image-pulls";
-        IMAGE_IMPORTS = "/v1/image-imports";
+        IMAGES = "/v1/images";
+        IMAGE = "/v1/images/{*name}";
+        IMAGE_REQUESTS = "/v1/image-requests";
+        IMAGE_HISTORY = "/v1/image-history/{*name}";
         IMAGE_ARCHIVE = "/v1/image-archives/{*name}";
         IMAGE_PUSHES = "/v1/image-pushes";
-        BUILD_IMAGES = "/v1/build-images";
+        IMAGE_SHARES = "/v1/image-shares";
+        IMAGE_TAGS = "/v1/image-tags";
+        IMAGE_ROLLBACKS = "/v1/image-rollbacks";
+        IMAGE_REMOVALS = "/v1/image-removals";
+        IMAGE_PRUNES = "/v1/image-prunes";
         NIX_LAYERS = "/v1/nix-layers";
         BUNDLES = "/v1/bundles";
         BUNDLE_PUSHES = "/v1/bundle-pushes";
@@ -53,7 +56,6 @@ routes! {
         SCRIPT_PUSHES = "/v1/script-pushes";
         SCRIPT_PULLS = "/v1/script-pulls";
         CACHE = "/v1/cache";
-        CACHE_PRUNES = "/v1/cache/prunes";
         CHECKPOINTS = "/v1/checkpoints";
         RELOCATIONS = "/v1/relocations";
         PENDING = "/v1/pending";
@@ -215,12 +217,10 @@ routes! {
         NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
         NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
-        IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
-        IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
-        ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
+        IMAGE_REQUEST, image_request = "/v1/image-requests/{id}" (id);
+        IMAGE_UPLOAD, image_upload = "/v1/image-uploads/{digest}" (digest);
         BUNDLE, bundle = "/v1/bundles/{id}" (id);
         BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
-        CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
 
         CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
         CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
@@ -388,9 +388,14 @@ pub fn project_target(path: &str) -> String {
     path.replace('/', "%2F")
 }
 
-// The image route captures the rest of the path, so its pattern is not a format string.
+// The image routes capture the rest of the path, so their patterns are not
+// format strings.
 pub fn image(name: impl Display) -> String {
-    format!("{IMAGE_CATALOG}/{name}")
+    format!("{IMAGES}/{name}")
+}
+
+pub fn image_history(name: impl Display) -> String {
+    format!("/v1/image-history/{name}")
 }
 
 pub fn image_archive(name: impl Display) -> String {

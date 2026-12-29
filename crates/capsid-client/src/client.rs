@@ -1,5 +1,5 @@
 use std::{
-    io::Seek,
+    io::{self, Seek},
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,9 +16,9 @@ use capsid_host::{
     },
     with_deadline,
 };
-use capsid_image::{MAX_SOURCE_BYTES, pack_layout};
+use capsid_image::{Archive, MAX_SOURCE_BYTES};
 use capsid_model::{
-    InstanceId, NodeId, RequestId, SecretName, SecretReference, TransferId,
+    InstanceId, NodeId, RequestId, SecretName, SecretReference,
     api::{self, SecretMetadata, route},
     bucket,
 };
@@ -121,8 +121,6 @@ impl Endpoint {
 pub struct Client {
     pub(crate) endpoint: Endpoint,
 
-    transfer: TransferId,
-
     leader: LeaderNotice,
 
     pub(crate) delegate: Option<Arc<dyn Delegate>>,
@@ -182,7 +180,6 @@ impl Client {
     fn from_endpoint(endpoint: Endpoint, project: Option<String>) -> Self {
         Self {
             endpoint,
-            transfer: TransferId::new(),
             leader: LeaderNotice::default(),
             delegate: None,
             project,
@@ -378,7 +375,7 @@ impl Client {
         let (file, digest, length) = task::spawn_blocking(move || -> Result<_> {
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
-                pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
+                io::copy(&mut Archive::of_layout(&path)?, &mut file)?;
                 file.rewind()?;
                 file
             } else {
@@ -404,7 +401,7 @@ impl Client {
         })
         .await??;
         self.send_file(
-            &Call::new(Method::PUT, &route::artifact(&digest)),
+            &Call::new(Method::PUT, &route::image_upload(&digest)),
             File::from_std(file),
             length,
         )
@@ -412,8 +409,8 @@ impl Client {
         Ok(digest)
     }
 
-    // Streams an image's source archive, an OCI layout tar, into a new file
-    // at `destination`, and returns its digest.
+    // Writes an image as an OCI layout in a tar to a new file, and returns the
+    // file's digest.
     pub async fn export_image(&self, name: &str, destination: &Path) -> Result<ContentDigest> {
         let partial = PathBuf::from(format!("{}.partial", destination.display()));
         let result = self.receive_archive(name, &partial).await;
@@ -440,7 +437,6 @@ impl Client {
                 "image export",
             )
             .await?;
-        let expected: ContentDigest = reply.parsed(api::ARCHIVE_DIGEST_HEADER)?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -448,12 +444,7 @@ impl Client {
             .await?;
         let copied = reply.copy_to("image export", &mut file).await?;
         file.sync_all().await?;
-        if copied.digest() != expected {
-            return Err(Error::conflict(
-                "the exported archive differs from its digest",
-            ));
-        }
-        Ok(expected)
+        Ok(copied.digest())
     }
 
     pub fn leader_notice(&self) -> LeaderNotice {
@@ -546,7 +537,6 @@ impl Client {
     ) -> Result<Buffered, Refusal> {
         let mut request = exchange::build(
             self.request(call.method.clone(), call.path)
-                .header(api::TRANSFER_HEADER, self.transfer.to_string())
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, length),
             body,

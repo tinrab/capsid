@@ -1,12 +1,6 @@
-use std::{
-    collections::BTreeSet,
-    fmt,
-    fs::{self, File},
-    sync::Arc,
-    time::Duration,
-};
+use std::{fmt, fs, sync::Arc, time::Duration};
 
-use capsid_artifact::payload;
+use capsid_artifact::{ImageBlobs, payload, sweep_imports};
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -23,7 +17,7 @@ use capsid_identity::Identity;
 use capsid_model::{
     BackupId, CheckpointId,
     checkpoint::{self, Export, Manifest},
-    image::ObjectSpec,
+    image::{Image, ObjectSpec},
     volume::backup::{self, Backup},
 };
 use capsid_protocol::ContentDigest;
@@ -34,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{task, time};
 
 use crate::{
-    artifacts::{self, read_chunk, read_object_chunk},
+    artifacts,
     controllers::{ControllerConnections, controller_address},
 };
 
@@ -46,19 +40,9 @@ const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Fetch {
-    Image {
-        image: ContentDigest,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        object: Option<ContentDigest>,
+    ImageBlob {
+        blob: ContentDigest,
         offset: u64,
-    },
-    // The archive that an image was prepared from.
-    Archive {
-        archive: ContentDigest,
-        offset: u64,
-    },
-    ArchiveSize {
-        archive: ContentDigest,
     },
     Bundle {
         bundle: ContentDigest,
@@ -88,23 +72,7 @@ pub(crate) enum Fetch {
 
 pub(crate) fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
     match fetch {
-        Fetch::Image {
-            image,
-            object: Some(object),
-            offset,
-        } => read_object_chunk(root, &image, &object, offset),
-        Fetch::Image {
-            image,
-            object: None,
-            ..
-        } => Ok(fs::read(root.image(&image).manifest())?),
-        Fetch::Archive { archive, offset } => {
-            Ok(read_chunk(File::open(root.artifact(&archive))?, offset)?)
-        }
-        Fetch::ArchiveSize { archive } => {
-            let bytes = fs::metadata(root.artifact(&archive))?.len();
-            Ok(serde_json::to_vec(&bytes)?)
-        }
+        Fetch::ImageBlob { blob, offset } => ImageBlobs::of(root).read(&blob, offset, CHUNK_BYTES),
         Fetch::Bundle { bundle, offset } => bundle::read_chunk(root, &bundle, offset, CHUNK_BYTES),
         Fetch::Dataset {
             version,
@@ -173,15 +141,9 @@ async fn replicate(
     // One that no peer holds does not hold back the others.
     let mut unavailable = Vec::new();
     for missing in &missing {
-        let Err(Unavailable { reports, last }) = fetch(&peers, missing).await else {
-            continue;
-        };
-        // Every controller may have pruned an archive, as `commit` then says.
-        if matches!(missing, Missing::Archive(_)) && last.is_not_found() {
-            continue;
+        if let Err(Unavailable { reports }) = fetch(&peers, missing).await {
+            unavailable.push(format!("{missing} ({})", reports.join("; ")));
         }
-
-        unavailable.push(format!("{missing} ({reports})"));
     }
 
     if !unavailable.is_empty() {
@@ -197,26 +159,16 @@ async fn replicate(
 // the copies of what the records no longer name.
 fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec<Missing>> {
     let mut missing = Vec::new();
-    for image in store.referenced_images()? {
-        if !root.image(&image).manifest().try_exists()? {
-            missing.push(Missing::Image(image));
-        }
+    let blobs = ImageBlobs::of(root);
+    let images = store.list_image_records()?;
+    if sweep {
+        let named = images.iter().flat_map(Image::blobs);
+        blobs.sweep(&named.map(|blob| blob.digest).collect())?;
+        sweep_imports(root)?;
     }
 
-    // The leader may have pruned an archive on purpose. A follower keeps a
-    // copy, so that `commit` and `push` work once it leads.
-    if !store.is_leader() {
-        let archives: BTreeSet<_> = store
-            .list_named_images()?
-            .into_iter()
-            .map(|named| named.preparation.request.archive)
-            .collect();
-        for archive in archives {
-            if !root.artifact(&archive).try_exists()? {
-                missing.push(Missing::Archive(archive));
-            }
-        }
-    }
+    let lacking = images.iter().flat_map(|image| blobs.missing(image));
+    missing.extend(lacking.map(Missing::ImageBlob));
 
     // The leader's pruning sweeps its own bundles; this sweeps the copies a
     // follower kept of removed ones.
@@ -287,8 +239,7 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
 }
 
 enum Missing {
-    Image(ContentDigest),
-    Archive(ContentDigest),
+    ImageBlob(ObjectSpec),
     Bundle(ContentDigest),
     Dataset(Key),
     Payload(ContentDigest),
@@ -299,8 +250,7 @@ enum Missing {
 impl fmt::Display for Missing {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Image(image) => write!(formatter, "image {image}"),
-            Self::Archive(archive) => write!(formatter, "archive {archive}"),
+            Self::ImageBlob(blob) => write!(formatter, "blob {} of an image", blob.digest),
             Self::Bundle(bundle) => write!(formatter, "bundle {bundle}"),
             Self::Dataset(version) => write!(formatter, "dataset version {}", version.manifest),
             Self::Payload(payload) => write!(formatter, "content {payload} of a call"),
@@ -310,30 +260,22 @@ impl fmt::Display for Missing {
     }
 }
 
-// What every peer answered when none had an artifact.
-struct Unavailable {
-    reports: String,
-
-    last: Box<Error>,
-}
-
-// Tries each peer in turn until one succeeds; there is at least one.
+// Tries each peer in turn until one succeeds, and otherwise returns what they
+// all answered.
 async fn fetch(peers: &[Peer<'_>], missing: &Missing) -> Result<(), Unavailable> {
     let mut reports = Vec::new();
-    let mut last = None;
     for peer in peers {
         match peer.fetch(missing).await {
             Ok(()) => return Ok(()),
-            Err(error) => {
-                reports.push(format!("{}: {}", peer.address, error.report()));
-                last = Some(error);
-            }
+            Err(error) => reports.push(format!("{}: {}", peer.address, error.report())),
         }
     }
-    Err(Unavailable {
-        reports: reports.join("; "),
-        last: Box::new(last.unwrap_or_else(|| Error::not_found("no controller peer is known"))),
-    })
+    Err(Unavailable { reports })
+}
+
+// What each peer answered.
+struct Unavailable {
+    reports: Vec<String>,
 }
 
 struct Peer<'a> {
@@ -356,8 +298,16 @@ impl Peer<'_> {
 
     async fn fetch(&self, missing: &Missing) -> Result<()> {
         match missing {
-            Missing::Image(image) => self.fetch_image(image).await,
-            Missing::Archive(archive) => self.fetch_archive(archive).await,
+            Missing::ImageBlob(blob) => {
+                let blobs = ImageBlobs::of(self.root);
+                artifacts::fetch_blob(blobs.pieces(), blob, |offset| {
+                    self.request(Fetch::ImageBlob {
+                        blob: blob.digest.clone(),
+                        offset,
+                    })
+                })
+                .await
+            }
             Missing::Bundle(id) => {
                 artifacts::fetch_bundle(self.root, id, |offset| {
                     self.request(Fetch::Bundle {
@@ -410,37 +360,5 @@ impl Peer<'_> {
                 .await
             }
         }
-    }
-
-    async fn fetch_image(&self, image: &ContentDigest) -> Result<()> {
-        let request = |object, offset| {
-            self.request(Fetch::Image {
-                image: image.clone(),
-                object,
-                offset,
-            })
-        };
-        let manifest = request(None, 0).await?;
-        artifacts::fetch_image(self.root, image, &manifest, |object, offset| {
-            request(Some(object.clone()), offset)
-        })
-        .await
-    }
-
-    async fn fetch_archive(&self, archive: &ContentDigest) -> Result<()> {
-        let size = Fetch::ArchiveSize {
-            archive: archive.clone(),
-        };
-        let object = ObjectSpec {
-            digest: archive.clone(),
-            bytes: serde_json::from_slice(&self.request(size).await?)?,
-        };
-        artifacts::fetch_archive(self.root, &object, |offset| {
-            self.request(Fetch::Archive {
-                archive: archive.clone(),
-                offset,
-            })
-        })
-        .await
     }
 }

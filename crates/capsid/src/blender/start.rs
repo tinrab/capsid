@@ -46,7 +46,7 @@ const GUEST_FILES: [(&str, &str); 3] = [
 // Where Blender takes code, once it has opened its scene.
 const READY_FILE: &str = "/var/lib/capsid-blender/socket";
 
-const START_TIMEOUT: Duration = Duration::from_secs(120);
+const START_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Args)]
 #[command(mut_arg("egress", |arg| arg.help(

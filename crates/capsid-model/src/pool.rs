@@ -4,7 +4,7 @@ use capsid_core::{
     is_default, named_enum, one, range,
     units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
-use capsid_protocol::{ContentDigest, Probe, claim::Settings};
+use capsid_protocol::{Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -255,8 +255,6 @@ pub struct Pool {
     pub request_id: RequestId,
 
     pub spec: Spec,
-
-    pub manifest: ContentDigest,
 
     pub sandbox: InstanceSpec,
 

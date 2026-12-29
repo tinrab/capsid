@@ -55,16 +55,12 @@
               "const": "acquiring",
               "type": "string"
             },
-            "source": {
-              "$ref": "#/$defs/RunSource"
-            },
             "stage": {
               "$ref": "#/$defs/RunStage"
             }
           },
           "required": [
             "kind",
-            "source",
             "stage"
           ],
           "type": "object"
@@ -76,16 +72,12 @@
               "const": "ready",
               "type": "string"
             },
-            "manifest": {
-              "type": "string"
-            },
             "resolved": {
               "$ref": "#/$defs/InstanceSpec"
             }
           },
           "required": [
             "kind",
-            "manifest",
             "resolved"
           ],
           "type": "object"
@@ -6067,7 +6059,7 @@
         "creation_input": {
           "anyOf": [
             {
-              "$ref": "#/$defs/NamedCreation"
+              "$ref": "#/$defs/RunSpec"
             },
             {
               "type": "null"
@@ -7389,6 +7381,7 @@
         "instance_seconds",
         "disk_mib_seconds",
         "snapshot_mib_seconds",
+        "image_mib_seconds",
         "dataset_mib_seconds",
         "script_invocations",
         "script_cpu_ms",
@@ -7515,22 +7508,6 @@
       ],
       "type": "string"
     },
-    "NamedCreation": {
-      "additionalProperties": false,
-      "properties": {
-        "manifest": {
-          "type": "string"
-        },
-        "run": {
-          "$ref": "#/$defs/RunSpec"
-        }
-      },
-      "required": [
-        "run",
-        "manifest"
-      ],
-      "type": "object"
-    },
     "NetworkId": {
       "format": "uuid",
       "type": "string"
@@ -7598,7 +7575,6 @@
         "backup",
         "checkpoint",
         "image",
-        "artifact",
         "bundle",
         "network",
         "route",
@@ -8219,6 +8195,7 @@
         "resource_capacity",
         "authority_unavailable",
         "fetching_image",
+        "preparing_image",
         "fetching_bundle",
         "fetching_dataset",
         "preparation_unavailable",
@@ -8356,10 +8333,6 @@
         "weight"
       ],
       "type": "object"
-    },
-    "PreparationId": {
-      "format": "uuid",
-      "type": "string"
     },
     "Principal": {
       "oneOf": [
@@ -9440,6 +9413,11 @@
               "type": "integer"
             },
             "gpus": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "image_mib": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -11149,16 +11127,12 @@
               "const": "resolved",
               "type": "string"
             },
-            "manifest": {
-              "type": "string"
-            },
             "spec": {
               "$ref": "#/$defs/InstanceSpec"
             }
           },
           "required": [
             "kind",
-            "manifest",
             "spec"
           ],
           "type": "object"
@@ -11167,37 +11141,16 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
-              "const": "registry",
+              "const": "awaited",
               "type": "string"
             },
-            "pull_request": {
+            "request": {
               "$ref": "#/$defs/RequestId"
-            },
-            "reference": {
-              "type": "string"
             }
           },
           "required": [
             "kind",
-            "reference",
-            "pull_request"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "preparation",
-              "type": "string"
-            },
-            "preparation": {
-              "$ref": "#/$defs/PreparationId"
-            }
-          },
-          "required": [
-            "kind",
-            "preparation"
+            "request"
           ],
           "type": "object"
         }
@@ -11502,7 +11455,7 @@
         "queued",
         "resolving",
         "transferring",
-        "preparing"
+        "checking"
       ],
       "type": "string"
     },

@@ -127,6 +127,7 @@ impl Measure {
                     || needs(Limit::Gpus)
                     || needs(Limit::DiskMib)
                     || needs(Limit::SnapshotMib)
+                    || needs(Limit::ImageMib)
                     || needs(Limit::DatasetMib)
                     || needs(Limit::DurableMib)
                     || needs(Limit::LedgerMib)
@@ -140,6 +141,7 @@ impl Measure {
                 Meter::InstanceSeconds => compute,
                 Meter::DiskMibSeconds => needs(Limit::DiskMib),
                 Meter::SnapshotMibSeconds => needs(Limit::SnapshotMib),
+                Meter::ImageMibSeconds => needs(Limit::ImageMib),
                 Meter::DatasetMibSeconds => needs(Limit::DatasetMib),
                 Meter::DurableMibSeconds => needs(Limit::DurableMib),
                 Meter::LedgerMibSeconds => needs(Limit::LedgerMib),
@@ -310,6 +312,9 @@ named_enum! {
         // What buckets hold together, equal objects of one project once.
         BucketMib = "bucket_mib",
         Secrets = "secrets",
+        // What the versions of image names hold together, equal layers of one
+        // project once.
+        ImageMib = "image_mib",
         Datasets = "datasets",
         // What datasets hold together, equal files of one project once.
         DatasetMib = "dataset_mib",
@@ -378,6 +383,7 @@ impl Limit {
             Self::MemoryMib
             | Self::DiskMib
             | Self::SnapshotMib
+            | Self::ImageMib
             | Self::DatasetMib
             | Self::LogMib
             | Self::DurableMib
@@ -422,6 +428,7 @@ impl Limit {
             Self::Buckets => "buckets",
             Self::BucketMib => "bucket-size",
             Self::Secrets => "secrets",
+            Self::ImageMib => "image-size",
             Self::Datasets => "datasets",
             Self::DatasetMib => "dataset-size",
             Self::LogMib => "logs",
@@ -465,6 +472,7 @@ impl Limit {
             | Self::Instances
             | Self::DiskMib
             | Self::SnapshotMib
+            | Self::ImageMib
             | Self::DatasetMib
             | Self::DurableMib
             | Self::LedgerMib

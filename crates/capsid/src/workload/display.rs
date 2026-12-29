@@ -207,17 +207,17 @@ pub(crate) fn workload_rows(table: &mut Table, workloads: &[Workload]) {
 }
 
 pub(crate) fn revisions(revisions: &[RevisionInspection]) -> Table {
-    let mut table = Table::new("REVISION\tIMAGE\tMANIFEST");
+    let mut table = Table::new("REVISION\tIMAGE\tDIGEST");
     for value in revisions {
-        let manifest = match &value.source.state {
-            AcquisitionState::Ready { manifest, .. } => Some(manifest),
+        let image = match &value.source.state {
+            AcquisitionState::Ready { resolved } => Some(&resolved.image),
             _ => None,
         };
         table.row(format_args!(
             "{}\t{}\t{}",
             value.revision.id,
             value.revision.spec.launch.image,
-            or_dash(manifest),
+            or_dash(image),
         ));
     }
     table

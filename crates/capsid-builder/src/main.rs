@@ -5,44 +5,30 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, ExitCode, Stdio},
-    time::Duration,
 };
 
 use capsid_core::{
     ErrorReport, files,
     units::{KIB, MIB, bytes_usize},
 };
-use capsid_guest::{
-    boot,
-    transport::{Transport, Wait},
-};
-use capsid_image::{ImageLimits, VerifiedImage, unpack_transport};
 use capsid_protocol::{
-    AttemptId, ContentDigest,
+    ContentDigest,
     builder::{
-        Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
-        PREPARER, Report, Resolution, VERSION,
+        BLOCK_SIZE, FailureReport, INPUT_LAYOUT, INPUT_REQUEST, LAYOUT_REFERENCE, Report, Request,
+        VERSION,
     },
     console,
     image::{FailureCategory, ImageFailure},
-    ports, read_frame, write_frame,
 };
-use clap::Parser;
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
 
 const STDERR_LIMIT: usize = bytes_usize(4 * KIB);
 
-const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
-
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-
-const OCI_LAYOUT: &str = "/work/oci";
-
-const OCI_IMAGE: &str = "/work/oci:capsid";
+const INPUT: &str = "/input";
 
 const ROOTFS: &str = "/work/rootfs";
 
@@ -70,68 +56,32 @@ const JOURNAL_RESERVE: u64 = 16 * MIB;
 // allocation slack.
 const SLACK_DIVISOR: u64 = 4;
 
-#[derive(Parser)]
-struct Arguments {
-    #[arg(long)]
-    archive: PathBuf,
+const MIN_OUTPUT_BYTES: u64 = 32 * MIB;
 
-    #[arg(long)]
-    reference: Option<String>,
+fn read_request() -> Result<Request> {
+    let request: Request =
+        serde_json::from_reader(File::open(Path::new(INPUT).join(INPUT_REQUEST))?)?;
+    if request.version != VERSION {
+        return Err(Error::invalid(
+            "the builder's request has another protocol version",
+        ));
+    }
+    Ok(request)
 }
 
-fn builder_attempt() -> Result<AttemptId> {
-    boot::kernel_argument(KERNEL_ARGUMENT)?
-        .ok_or_else(|| {
-            Error::invalid("capsid-builder can run only inside its managed builder guest")
-        })?
-        .parse()
-        .map_err(|error| Error::invalid("invalid builder attempt").with_source(error))
-}
-
-fn run(attempt: AttemptId, arguments: &Arguments) -> Result<()> {
+// Unpacks the image and copies its files to the output disk. The host checked
+// the image, and the application guest resolves its users at launch.
+fn run(request: Request) -> Result<()> {
     let capacity = files::block_device_bytes(&File::open(OUTPUT_DEVICE)?).map_err(|error| {
         Error::invalid("builder output is not its assigned block device").with_source(error)
     })?;
-    let limits = ImageLimits::DISK;
-    let image = unpack(arguments, &limits)?;
-    let resolution = Resolution {
-        version: VERSION,
-        attempt,
-        manifest: image.manifest.clone(),
-        defaults: image.defaults.clone(),
-    };
-    let outcome = match decide(&resolution)? {
-        Action::Reuse => Outcome::Reused,
-        Action::Materialize => materialize(&image, &limits, capacity)?,
-    };
-    report(resolution, outcome)
-}
-
-fn unpack(arguments: &Arguments, limits: &ImageLimits) -> Result<VerifiedImage> {
-    if fs::metadata(&arguments.archive)?.len() > limits.source_bytes {
-        return Err(Error::invalid("OCI archive exceeds source byte limit"));
-    }
-
-    let layout = Path::new(OCI_LAYOUT);
-    unpack_transport(File::open(&arguments.archive)?, layout, limits)?;
-    Ok(VerifiedImage::load(
-        layout,
-        arguments.reference.as_deref(),
-        limits,
-    )?)
-}
-
-fn materialize(image: &VerifiedImage, limits: &ImageLimits, capacity: u64) -> Result<Outcome> {
-    image.select_for_unpack(Path::new(OCI_LAYOUT))?;
-    // Runtime bundle generation resolves users during conversion. Only materialize
-    // files here; the application guest owns identity resolution at launch.
-    println!("{}", console::BUILDER_MATERIALIZING);
-    status(Command::new(UMOCI).args(["raw", "unpack", "--image", OCI_IMAGE, ROOTFS]))?;
-    let (count, data_bytes) = measure_tree(Path::new(ROOTFS), limits.files)?;
-    let output_bytes = filesystem_size(count, data_bytes, capacity)?;
+    let image = format!("{INPUT}/{INPUT_LAYOUT}:{LAYOUT_REFERENCE}");
+    status(Command::new(UMOCI).args(["raw", "unpack", "--image", &image, ROOTFS]))?;
+    let (files, data_bytes) = measure_tree(Path::new(ROOTFS))?;
+    let output_bytes = filesystem_size(files, data_bytes, capacity)?;
     // The same image gives the same disk: the UUID and hash seed come from
     // the image, and fake time keeps the clock out of every timestamp.
-    let uuid = filesystem_uuid(&image.manifest)?.to_string();
+    let uuid = filesystem_uuid(&request.image)?.to_string();
     status(
         Command::new(MKE2FS)
             .env("E2FSPROGS_FAKE_TIME", FIXED_TIME)
@@ -152,7 +102,7 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits, capacity: u64) -> Re
                 "-U",
                 &uuid,
                 "-N",
-                &(count + EXTRA_INODES).to_string(),
+                &(files + EXTRA_INODES).to_string(),
                 "-E",
                 &format!(
                     "lazy_itable_init=0,lazy_journal_init=0,nodiscard,root_owner=0:0,hash_seed={uuid}"
@@ -164,64 +114,37 @@ fn materialize(image: &VerifiedImage, limits: &ImageLimits, capacity: u64) -> Re
             ]),
     )?;
     File::open(OUTPUT_DEVICE)?.sync_all()?;
-    Ok(Outcome::Materialized {
+    let report = Report {
+        request,
         output_bytes,
-        files: count,
-    })
-}
-
-// The UUID made of the first 32 hex digits of the image's manifest digest.
-fn filesystem_uuid(manifest: &ContentDigest) -> Result<Uuid> {
-    Uuid::try_parse(&manifest.hex()[..32])
-        .map_err(|error| Error::internal("the manifest digest is not hex").with_source(error))
-}
-
-fn report(resolution: Resolution, outcome: Outcome) -> Result<()> {
-    let result = Report {
-        resolution,
-        outcome,
-        preparer: PREPARER.to_owned(),
     };
     println!(
         "{}{}",
         console::BUILDER_RESULT,
-        serde_json::to_string(&result)?
+        serde_json::to_string(&report)?
     );
     Ok(())
 }
 
-fn decide(resolution: &Resolution) -> Result<Action> {
-    let mut listener = Transport::Vsock.listen(ports::BUILDER)?;
-    let mut stream = listener
-        .accept(Wait::Within(DECISION_TIMEOUT))?
-        .ok_or_else(|| Error::timed_out("host did not connect for a builder decision"))?;
-    stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
-    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    write_frame(&mut stream, resolution)?;
-    let decision: Decision = read_frame(&mut stream)?;
-    if decision.version != VERSION || decision.attempt != resolution.attempt {
-        return Err(Error::invalid(
-            "builder decision has the wrong version or attempt",
-        ));
-    }
-    Ok(decision.action)
+// The UUID made of the first 32 hex digits of the image's manifest digest.
+fn filesystem_uuid(image: &ContentDigest) -> Result<Uuid> {
+    Uuid::try_parse(&image.hex()[..32])
+        .map_err(|error| Error::internal("the manifest digest is not hex").with_source(error))
 }
 
-fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64)> {
+// How many files the tree has, and what their content takes in blocks.
+fn measure_tree(path: &Path) -> Result<(u64, u64)> {
     let mut stack = vec![path.to_owned()];
     let mut count = 0;
     let mut bytes = 0u64;
-    let mut inodes = HashSet::new();
+    let mut linked = HashSet::new();
     while let Some(path) = stack.pop() {
         count += 1;
-        if count > limit {
-            return Err(Error::invalid("materialized file count limit exceeded"));
-        }
-
         let metadata = fs::symlink_metadata(&path)?;
-        if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
+        let counted = metadata.nlink() > 1 && !linked.insert((metadata.dev(), metadata.ino()));
+        if metadata.is_file() && !counted {
             bytes = bytes
-                .checked_add(metadata.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE)
+                .checked_add(metadata.len().next_multiple_of(BLOCK_SIZE))
                 .ok_or_else(|| Error::internal("materialized size overflow"))?;
         }
         if metadata.is_dir() {
@@ -240,12 +163,12 @@ fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64> {
         .and_then(|metadata| data_bytes.checked_add(metadata))
         .and_then(|bytes| bytes.checked_add(bytes / SLACK_DIVISOR))
         .and_then(|bytes| bytes.checked_add(JOURNAL_RESERVE))
-        .and_then(|bytes| bytes.checked_add(MIB - 1))
-        .map(|bytes| (bytes / MIB * MIB).max(MIN_OUTPUT_MIB * MIB))
+        .and_then(|bytes| bytes.checked_next_multiple_of(MIB))
+        .map(|bytes| bytes.max(MIN_OUTPUT_BYTES))
         .ok_or_else(|| Error::internal("materialized size overflow"))?;
     if bytes > capacity {
         return Err(Error::invalid(
-            "materialized filesystem exceeds output disk limit",
+            "the image's files take more than its layers declared",
         ));
     }
     Ok(bytes)
@@ -300,28 +223,23 @@ fn status(command: &mut Command) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let arguments = Arguments::parse();
-    let attempt = match builder_attempt() {
-        Ok(attempt) => attempt,
+    let request = match read_request() {
+        Ok(request) => request,
         Err(error) => {
-            // Without an attempt the host cannot match a failure report to a build.
+            // Without an attempt the host cannot match a failure report to a disk.
             eprintln!("capsid-builder failed: {}", error.report());
             return ExitCode::FAILURE;
         }
     };
-    let Err(error) = run(attempt, &arguments) else {
+    let attempt = request.attempt;
+    let Err(error) = run(request) else {
         return ExitCode::SUCCESS;
     };
     let failure = match &error {
-        Error::Image(error) => ImageFailure::new(error.image_category(), error.report()),
         Error::Io(error) => ImageFailure::from_io(error, FailureCategory::ConversionFailed),
         error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
     };
-    if let Ok(report) = serde_json::to_string(&FailureReport {
-        version: VERSION,
-        attempt,
-        failure,
-    }) {
+    if let Ok(report) = serde_json::to_string(&FailureReport { attempt, failure }) {
         eprintln!("{}{report}", console::BUILDER_FAILURE);
     }
     ExitCode::FAILURE

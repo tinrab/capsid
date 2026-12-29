@@ -187,10 +187,7 @@ pub(crate) fn launch_source(
     };
     let function = super::find(connection, runner.function)?;
     let Revision {
-        spec,
-        manifest,
-        mut sandbox,
-        ..
+        spec, mut sandbox, ..
     } = revision(connection, runner.function, runner.revision)?;
     let mut run = spec.run();
     run.name = instance_name(&function.name, request)?;
@@ -206,7 +203,6 @@ pub(crate) fn launch_source(
         project: function.project,
         run,
         source: RunSource::Resolved {
-            manifest,
             spec: Box::new(sandbox),
         },
     }))

@@ -9,8 +9,7 @@ import uuid
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import attempt_terminal, terminal
-from committed_image import RESOURCES, SIZE, commit, image_disk, python_suite
-from guest_images import digest
+from committed_image import RESOURCES, SIZE, commit, disk_unchanged, python_suite
 
 TASK = """import json, os, pathlib, stat, sys, time
 sys.path.insert(0, '/work/deps')
@@ -62,6 +61,8 @@ def accept_clone(session, name, image, request):
     run = {
         "name": name,
         "image": image,
+        # What the CLI sends, whose replay has to match.
+        "pull_policy": "missing",
         "environment": {"FRESH": name},
         "egress": "none",
         "resources": RESOURCES,
@@ -91,7 +92,7 @@ def main():
         source = fixture.python_source(files, args.wheel)
         fixture.python(source, "-c", CHANGE)
         committed = commit(session, source["id"], "python")
-        image = committed["state"]["image"]["id"]
+        image = committed["image"]
         report.check(
             "the source keeps running in the same attempt after its commit",
             fixture.running(source["id"])["attempt"] == source["attempt"],
@@ -104,16 +105,9 @@ def main():
         session.start()
         report.check(
             "the committed image survives a daemon restart",
-            "python" in {entry["name"] for entry in session.json("image", "ls")},
+            session.json("image", "inspect", "python")["version"]["image"] == image,
         )
         fixture.remove(source)
-        session.command("image", "prune")
-        disk = image_disk(root, image)
-        disk_digest = digest(disk)
-        report.check(
-            "the committed image remains after source removal and cache pruning",
-            "python" in {entry["name"] for entry in session.json("image", "ls")},
-        )
 
         first_request = str(uuid.uuid4())
         accept_clone(session, "clone-a", "python", first_request)
@@ -131,7 +125,7 @@ def main():
         second = run_clone("clone-b", str(uuid.uuid4()))
         report.check(
             "an accepted clone survives daemon restart with the committed image",
-            first["creation_input"]["run"]["image"] == "python"
+            first["creation_input"]["image"] == "python"
             and first["spec"]["image"] == image,
         )
 
@@ -171,7 +165,7 @@ def main():
             "clone changes leave the sibling and the image's disk unchanged",
             fixture.exec(second, "/bin/cat", "/work/project/data").strip()
             == "prepared once"
-            and digest(disk) == disk_digest,
+            and disk_unchanged(root, image),
         )
         previous_attempt = first["attempt"]
         session.command("stop", first["id"])

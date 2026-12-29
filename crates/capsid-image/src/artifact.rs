@@ -5,9 +5,7 @@ use capsid_oci_spec::{
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{
-    Error, MAX_DOCUMENT_BYTES, Result, oci_layout::descriptor, selection::check_descriptor,
-};
+use crate::{Error, MAX_DOCUMENT_BYTES, Result, layout::descriptor, selection::check_descriptor};
 
 const BUNDLE_TYPE: &str = "application/vnd.capsid.bundle.v1";
 

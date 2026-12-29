@@ -22,6 +22,7 @@ use capsid_model::{
     durable::{Activity, KeyAlarm, Settled, ShardReport},
     edge::{Traffic, passes::Entered},
     execution::{Command, Inventory, Observation, Receipt},
+    image::Image,
     ledger::{LedgerReport, LedgerSettled},
     load::{Calls, Shortage, Usage},
     private_network::Network,
@@ -249,30 +250,19 @@ pub(crate) struct Refusal {
     pub reason: String,
 }
 
-// Asks for the manifest of an instance's image.
+// Asks for an image that something on the worker starts from.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageRequest {
     pub session: WorkerSession,
 
-    pub instance: InstanceId,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Image {
-    pub instance: InstanceId,
-
-    pub id: ContentDigest,
-
-    #[serde(with = "capsid_core::encoding")]
-    pub manifest: Vec<u8>,
+    pub image: ContentDigest,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Artifact {
-    Image(Asset),
+    Image(ImageChunk),
     Bundle(BundleChunk),
     Dataset(DatasetChunk),
     Checkpoint(CheckpointChunk),
@@ -411,14 +401,12 @@ pub(crate) enum DatasetChecked {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Asset {
+pub(crate) struct ImageChunk {
     pub session: WorkerSession,
-
-    pub instance: InstanceId,
 
     pub image: ContentDigest,
 
-    pub digest: ContentDigest,
+    pub blob: ContentDigest,
 
     pub offset: u64,
 }

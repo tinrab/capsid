@@ -13,7 +13,6 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::Service;
 use capsid_controller::Channel;
@@ -59,8 +58,6 @@ pub struct Config {
 
     pub controller: Channel,
 
-    pub cache: ArtifactCache,
-
     pub commits: Arc<Commits>,
 
     pub uploads: Arc<Semaphore>,
@@ -92,11 +89,9 @@ pub async fn serve(
         copies: Arc::new(Semaphore::new(MAX_COPIES)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
-        cache: config.cache,
         commits: config.commits,
         api_listen: config.api_listen,
         open_sessions: Arc::default(),
-        transfers: Arc::default(),
         delegations: Arc::default(),
         rates: Arc::default(),
         requests: Arc::default(),

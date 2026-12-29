@@ -1,46 +1,54 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{BufWriter, Write},
-    path::Path,
     sync::Arc,
 };
 
 use axum::{Json, routing::post};
+use capsid_artifact::ImageBlobs;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_image::Addition;
 use capsid_model::{
     access::ObjectKind,
     api::{NixLayerRequest, NixPath, route},
-    image::{ImportRequest, Preparation},
+    image::{
+        ObjectSpec,
+        version::{Origin, Tagged},
+    },
 };
 use capsid_nix::{STORE, StorePath, TarSink, decompress, read_nar, write_store_directories};
+use capsid_preparation::Staging;
 use capsid_protocol::{ContentDigest, HashingReader, copy::MAX_LAYER_BYTES};
 use tar::Builder;
 use tokio::task;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     ApiState,
     access::{Routes, collection},
-    control::images::Archive,
-    datasets, layers, scratch,
+    control::images::{Add, Get, Made},
+    datasets, layers,
 };
 
 const MAX_PATHS: usize = 16_384;
 
+// What the history of an image says about the layer.
+const CREATED_BY: &str = "capsid dev build";
+
+// The layer until its digest is known.
+const LAYER_FILE: &str = "layer.tar";
+
 // Unpacks the store paths of a closure from the compressed NARs of a dataset
-// version into one layer over the base image, and imports the result, as a
-// commit does. The NARs are read as bytes and written as tar entries; nothing
-// of them is written to this host's file system as a tree.
-async fn add_layer(
-    state: ApiState,
-    Json(request): Json<NixLayerRequest>,
-) -> Result<Json<Preparation>> {
+// version into one layer, and puts it on top of the base image. The NARs are
+// read as bytes and written as tar entries; nothing of them is written to this
+// host's file system as a tree.
+async fn add_layer(state: ApiState, Json(request): Json<NixLayerRequest>) -> Result<Json<Tagged>> {
     let NixLayerRequest {
         request_id,
         base,
         name,
-        runtime,
         dataset: selector,
         manifest,
         paths,
@@ -52,31 +60,38 @@ async fn add_layer(
     }
 
     let permit = state.session(&state.uploads, "nix layer")?;
+    let made = Made {
+        request_id,
+        name: name.clone(),
+    };
+    if let Some(made) = state.call(made).await? {
+        return Ok(Json(made));
+    }
+
     let key = datasets::version(&state, selector.to_string(), manifest).await?;
-    let base = state.call(Archive { name: base }).await?;
-    let scratch = scratch::create(&state.root, "nix-layer")?;
+    let origin = Origin::Packages { base: base.clone() };
+    let base = state.call(Get { image: base }).await?.image;
+    let staging = Staging::create(&state.root, CancellationToken::new())?;
     let root = Arc::clone(&state.root);
-    let directory = scratch.path().to_owned();
-    let object = task::spawn_blocking(move || {
-        let (digest, bytes) = write_layer(&root, &key, &paths, &layers::layer_path(&directory))?;
-        let extended = layers::Base {
-            archive: &base.archive.digest,
-            reference: base.reference.as_deref(),
-            manifest: &base.manifest,
+    let image = task::spawn_blocking(move || {
+        let layer = write_layer(&root, &key, &paths, &staging)?;
+        let addition = Addition {
+            layer: &layer,
+            created_by: CREATED_BY,
+            process: None,
         };
-        layers::compose(&root, &directory, &extended, &digest, bytes, None)
+        layers::compose(&root, &staging, &base, &addition)
     })
     .await??;
-
-    let request = ImportRequest {
-        request_id,
-        archive: object.digest.clone(),
-        name,
-        reference: None,
-        manifest: None,
-        runtime,
-    };
-    layers::import(&state, scratch.path(), object, permit, request).await
+    drop(permit);
+    state
+        .reply(Add {
+            request_id,
+            name,
+            image,
+            origin,
+        })
+        .await
 }
 
 // Writes every path, sorted, under the store, checking each archive's digest
@@ -85,12 +100,18 @@ fn write_layer(
     root: &StateRoot,
     key: &dataset::Key,
     paths: &[NixPath],
-    output: &Path,
-) -> Result<(ContentDigest, u64)> {
+    staging: &Staging,
+) -> Result<ObjectSpec> {
     let mut sorted: Vec<&NixPath> = paths.iter().collect();
     sorted.sort_by(|left, right| left.path.cmp(&right.path));
     sorted.dedup_by(|left, right| left.path == right.path);
-    let mut builder = Builder::new(BufWriter::new(File::create(output)?));
+    let expanded = sorted
+        .iter()
+        .fold(0u64, |sum, path| sum.saturating_add(path.nar_size));
+    ImageBlobs::of(root).ensure_room(expanded)?;
+    let blobs = staging.blobs()?;
+    let output = blobs.directory().join(LAYER_FILE);
+    let mut builder = Builder::new(BufWriter::new(File::create(&output)?));
     write_store_directories(&mut builder)?;
     let store = STORE.trim_start_matches('/');
     for path in sorted {
@@ -114,14 +135,16 @@ fn write_layer(
     let file = writer
         .into_inner()
         .map_err(|error| Error::from(error.into_error()))?;
-    file.sync_all()?;
     let bytes = file.metadata()?.len();
     if bytes > MAX_LAYER_BYTES {
         return Err(Error::invalid(
             "the closure's layer exceeds the largest layer",
         ));
     }
-    Ok((ContentDigest::read(File::open(output)?)?, bytes))
+
+    let digest = ContentDigest::read(File::open(&output)?)?;
+    fs::rename(output, blobs.path(&digest))?;
+    Ok(ObjectSpec { digest, bytes })
 }
 
 pub(crate) fn routes() -> Routes {

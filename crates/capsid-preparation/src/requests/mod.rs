@@ -1,0 +1,464 @@
+mod worker;
+
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use capsid_artifact::ImageBlobs;
+use capsid_error::{Error, Result};
+use capsid_host::{StateRoot, secret::Keyring};
+use capsid_model::{
+    PendingReason, RequestId,
+    image::{
+        AssetImage, Image, Layer, ObjectSpec,
+        request::{ImageOperation, ImageRequest, Source, State},
+        version::validate_name,
+    },
+    time::UnixMillis,
+};
+use capsid_placement::reservation::Reservations;
+use capsid_protocol::{ContentDigest, image::FailureCategory};
+use capsid_registry::{RegistryClient, RegistryOptions};
+use capsid_runtime::GuestAssets;
+use capsid_store::{ControllerStore, Requester, Scope};
+
+use self::worker::{Pull, Report, Stored, Task, Worker};
+use crate::{
+    registry_login,
+    turns::{admit, in_turns},
+};
+
+const MAX_RUNNING: usize = 2;
+
+const MAX_QUEUED: u64 = 128;
+
+// What the helper that checks an image may take.
+const RUNNING_MEMORY_MIB: u64 = 256;
+
+// How long an answer to a request is kept in memory. The version that a request
+// made is found again by the receipt in the store.
+const FINISHED_TTL: Duration = Duration::from_hours(1);
+
+// The room of the leader's host, which pulls and imports share with the rest.
+pub trait ImageAdmission {
+    fn hold_images(&mut self, reservations: Reservations);
+
+    // Why nothing more fits, if `needed` more doesn't.
+    fn image_wait(&self, needed: Reservations) -> Result<Option<PendingReason>>;
+}
+
+// What the requests need of the controller to go on.
+pub struct Turn<'a> {
+    pub store: &'a mut ControllerStore,
+
+    pub admission: &'a mut dyn ImageAdmission,
+
+    pub keyring: &'a Keyring,
+
+    pub now: UnixMillis,
+}
+
+enum Step {
+    Waiting,
+
+    Running(Worker),
+
+    // The blobs are stored, and the version isn't.
+    Stored(Box<Stored>),
+
+    Finished(Instant),
+}
+
+struct Job {
+    source: Source,
+
+    requester: Requester,
+
+    operation: ImageOperation,
+
+    step: Step,
+
+    // What the worker still writes.
+    disk_bytes: u64,
+}
+
+// An image from the guest assets, since this daemon leads.
+enum Asset {
+    Checking(Worker),
+
+    Stored(ContentDigest),
+}
+
+// The pulls and imports on the leader. They start over when another controller
+// leads, since whoever waits for one asks again under the same ID.
+pub struct ImageRequests {
+    root: StateRoot,
+
+    client: RegistryClient,
+
+    assets: Option<Arc<GuestAssets>>,
+
+    jobs: Vec<Job>,
+
+    asset_images: HashMap<AssetImage, Asset>,
+}
+
+impl ImageRequests {
+    pub fn create(
+        root: &StateRoot,
+        options: RegistryOptions,
+        assets: Option<Arc<GuestAssets>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            root: root.clone(),
+            client: RegistryClient::create(options)?,
+            assets,
+            jobs: Vec::new(),
+            asset_images: HashMap::new(),
+        })
+    }
+
+    pub fn client(&self) -> RegistryClient {
+        self.client.clone()
+    }
+
+    // Ends everything, on a controller that doesn't lead.
+    pub fn abandon(&mut self) {
+        self.jobs.clear();
+        self.asset_images.clear();
+    }
+
+    // Starts a request for the store's project, or finds what came of it.
+    pub fn start(
+        &mut self,
+        store: &ControllerStore,
+        request: ImageRequest,
+    ) -> Result<ImageOperation> {
+        let ImageRequest { request_id, source } = request;
+        let project = store.project();
+        if let Some(job) = self.find_job(request_id) {
+            if job.operation.project != project || job.source != source {
+                return Err(Error::conflict(
+                    "the request ID was already used for another image",
+                ));
+            }
+            return Ok(job.operation.clone());
+        }
+
+        let name = source.name();
+        let operation = |state| ImageOperation {
+            request_id,
+            project,
+            name: name.clone(),
+            state,
+        };
+        if let Some(image) = store.find_image_receipt(request_id, Some(&name))? {
+            return Ok(operation(State::Ready { image }));
+        }
+
+        if matches!(source, Source::Archive { .. }) {
+            validate_name(&name)?;
+        }
+
+        let waiting: Vec<_> = self.unfinished().collect();
+        admit("image queue", MAX_QUEUED, project, &waiting, |job| {
+            job.operation.project
+        })?;
+        let operation = operation(State::Queued { reason: None });
+        self.jobs.push(Job {
+            source,
+            requester: Requester {
+                scope: Scope::Project(project),
+                home: store.home(),
+                actor: store.actor().cloned(),
+            },
+            operation: operation.clone(),
+            step: Step::Waiting,
+            disk_bytes: 0,
+        });
+        Ok(operation)
+    }
+
+    fn find_job(&self, id: RequestId) -> Option<&Job> {
+        self.jobs.iter().find(|job| job.operation.request_id == id)
+    }
+
+    // How far a request is that the store's scope sees. A new leader knows only
+    // those that made a version.
+    pub fn find(&self, store: &ControllerStore, id: RequestId) -> Result<ImageOperation> {
+        let project = store.project();
+        if let Some(job) = self.find_job(id)
+            && job.operation.project == project
+        {
+            return Ok(job.operation.clone());
+        }
+
+        let image = store.find_image_receipt(id, None)?.ok_or_else(|| {
+            Error::not_found("the image request isn't known here; send it again under its ID")
+        })?;
+        Ok(ImageOperation {
+            request_id: id,
+            project,
+            name: image.name.clone(),
+            state: State::Ready { image },
+        })
+    }
+
+    fn unfinished(&self) -> impl Iterator<Item = &Job> {
+        self.jobs
+            .iter()
+            .filter(|job| !matches!(job.step, Step::Finished(_)))
+    }
+
+    // What the project's requests do that aren't done, or everyone's.
+    pub fn list(&self, scope: Scope) -> Vec<ImageOperation> {
+        self.unfinished()
+            .map(|job| &job.operation)
+            .filter(|operation| {
+                scope
+                    .project()
+                    .is_none_or(|project| project == operation.project)
+            })
+            .cloned()
+            .collect()
+    }
+
+    // An image that Capsid brings itself, once its blobs are stored.
+    pub fn asset(
+        &mut self,
+        store: &mut ControllerStore,
+        kind: AssetImage,
+        now: UnixMillis,
+    ) -> Result<Option<Image>> {
+        match self.asset_images.get_mut(&kind) {
+            Some(Asset::Stored(id)) => match store.find_image_record(id) {
+                Ok(image) => return Ok(Some(image)),
+                // Nothing used it for a while, and its blobs went with it.
+                Err(error) if error.is_not_found() => {}
+                Err(error) => return Err(error.into()),
+            },
+            Some(Asset::Checking(worker)) => {
+                let Some(finished) = worker.finish() else {
+                    return Ok(None);
+                };
+                self.asset_images.remove(&kind);
+                let image = finished?.image;
+                store.add_image(&image, now)?;
+                self.asset_images
+                    .insert(kind, Asset::Stored(image.id().clone()));
+                return Ok(Some(image));
+            }
+            None => {}
+        }
+
+        let assets = self.assets.as_ref().ok_or_else(|| {
+            Error::unsupported(format!(
+                "{} need guest assets; start the daemon with --guest-assets",
+                kind.user()
+            ))
+        })?;
+        let archive = match kind {
+            AssetImage::ScriptHost => &assets.script_host,
+            AssetImage::Build => &assets.build,
+        };
+        let worker = Worker::start(
+            &self.root,
+            Task::Import {
+                archive: archive.path.clone(),
+                reference: None,
+            },
+        )?;
+        self.asset_images.insert(kind, Asset::Checking(worker));
+        Ok(None)
+    }
+
+    pub fn reservations(&self) -> Reservations {
+        self.jobs
+            .iter()
+            .filter(|job| matches!(job.step, Step::Running(_)))
+            .fold(Reservations::default(), |held, job| {
+                held + Reservations {
+                    memory_mib: RUNNING_MEMORY_MIB,
+                    disk_bytes: job.disk_bytes,
+                    ..Reservations::default()
+                }
+            })
+    }
+
+    // Moves every request on as far as it gets. Answers the first error after
+    // each had its turn, so that one doesn't hold up the others.
+    pub fn poll(&mut self, turn: &mut Turn<'_>) -> Result<()> {
+        self.jobs
+            .retain(|job| !matches!(job.step, Step::Finished(at) if at.elapsed() >= FINISHED_TTL));
+        let blobs = ImageBlobs::of(&self.root);
+        let own = turn.store.requester();
+        let mut result = Ok(());
+        for job in &mut self.jobs {
+            turn.store.act_for(job.requester.clone());
+            let advanced = job.advance(turn.store, &blobs, turn.now);
+            result = result.and(advanced);
+        }
+
+        turn.store.act_for(own);
+        turn.admission.hold_images(self.reservations());
+        let launched = self.launch(turn);
+        result.and(launched)
+    }
+
+    fn launch(&mut self, turn: &Turn<'_>) -> Result<()> {
+        let mut running = self
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.step, Step::Running(_)))
+            .count();
+        let waiting = self
+            .jobs
+            .iter_mut()
+            .filter(|job| matches!(job.step, Step::Waiting))
+            .collect();
+        for job in in_turns(waiting, |job: &&mut Job| job.operation.project) {
+            if running >= MAX_RUNNING {
+                break;
+            }
+
+            let needed = Reservations {
+                memory_mib: RUNNING_MEMORY_MIB,
+                ..Reservations::default()
+            };
+            if let Some(reason) = turn.admission.image_wait(needed)? {
+                job.operation.state = State::Queued {
+                    reason: Some(reason),
+                };
+                break;
+            }
+
+            match job.task(&self.root, &self.client, turn) {
+                Ok(task) => {
+                    job.step = Step::Running(Worker::start(&self.root, task)?);
+                    job.operation.state = State::Resolving;
+                    running += 1;
+                }
+                Err(error) => job.settle(error)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Job {
+    fn task(&self, root: &StateRoot, client: &RegistryClient, turn: &Turn<'_>) -> Result<Task> {
+        let project = self.operation.project;
+        Ok(match &self.source {
+            Source::Registry { reference } => Task::Pull(Pull {
+                client: client.clone(),
+                reference: reference.clone(),
+                credentials: registry_login(turn.store, turn.keyring, project, reference)?,
+            }),
+            Source::Archive {
+                archive, reference, ..
+            } => {
+                let path = root.import(project, archive);
+                if !path.try_exists()? {
+                    return Err(Error::not_found("the archive isn't here; upload it again"));
+                }
+                Task::Import {
+                    archive: path,
+                    reference: reference.clone(),
+                }
+            }
+        })
+    }
+
+    fn advance(
+        &mut self,
+        store: &mut ControllerStore,
+        blobs: &ImageBlobs,
+        now: UnixMillis,
+    ) -> Result<()> {
+        if let Step::Running(worker) = &mut self.step {
+            while let Some(report) = worker.next_report() {
+                match report {
+                    Report::Checking => self.operation.state = State::Checking,
+                    Report::Resolved {
+                        blobs: resolved,
+                        known,
+                    } => match missing(store, blobs, &resolved) {
+                        Ok((layers, bytes)) => {
+                            self.disk_bytes = bytes;
+                            self.operation.state = State::Transferring;
+                            let _ = known.send(layers);
+                        }
+                        Err(error) => return self.settle(error),
+                    },
+                }
+            }
+
+            match worker.finish() {
+                None => return Ok(()),
+                Some(Ok(stored)) => self.step = Step::Stored(Box::new(stored)),
+                Some(Err(error)) => return self.settle(error),
+            }
+        }
+
+        let Step::Stored(stored) = &self.step else {
+            return Ok(());
+        };
+        let added = store.add_image_version(
+            self.operation.request_id,
+            &self.operation.name,
+            &stored.image,
+            stored.origin.clone(),
+            now,
+        );
+        match added {
+            Ok(image) => {
+                self.finish(State::Ready { image });
+                Ok(())
+            }
+            Err(error) => self.settle(error.into()),
+        }
+    }
+
+    fn finish(&mut self, state: State) {
+        self.operation.state = state;
+        self.step = Step::Finished(Instant::now());
+        self.disk_bytes = 0;
+    }
+
+    // Fails the request for an error that stays. A store or a keyring that
+    // can't answer now is asked again.
+    fn settle(&mut self, error: Error) -> Result<()> {
+        if !matches!(self.step, Step::Running(_)) && (error.is_infrastructure() || error.is_busy())
+        {
+            return Err(error);
+        }
+
+        let failure = error.image_failure(FailureCategory::Unclassified);
+        self.finish(State::Failed {
+            reason: failure.reason,
+            category: failure.category,
+        });
+        Ok(())
+    }
+}
+
+// The layers of `resolved` that needn't be fetched, and how much the others
+// take of the disk.
+fn missing(
+    store: &ControllerStore,
+    blobs: &ImageBlobs,
+    resolved: &[ObjectSpec],
+) -> Result<(Vec<Layer>, u64)> {
+    store.check_image_blobs(resolved)?;
+    let mut layers = store.seen_layers(resolved)?;
+    layers.retain(|layer| blobs.pieces().holds(&layer.blob.digest));
+    let bytes = resolved
+        .iter()
+        .filter(|blob| !layers.iter().any(|layer| layer.blob == **blob))
+        .map(|blob| blob.bytes)
+        .sum();
+    blobs.ensure_room(bytes)?;
+    Ok((layers, bytes))
+}

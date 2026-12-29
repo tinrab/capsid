@@ -7,10 +7,9 @@ use capsid_egress::access::{
 };
 use capsid_host::StateRoot;
 use capsid_model::{
-    Egress, EgressId, EgressPolicy, InstanceSpec, Launch, NamedCreation, PolicyReference,
-    PreparationId, RunSpec, SecretId, SecretReference,
+    Egress, EgressId, EgressPolicy, InstanceSpec, Launch, PolicyReference, RunSpec, SecretId,
+    SecretReference,
     egress::CredentialHeader,
-    run::RunSource,
     time::UnixMillis,
     workload::{AcquisitionState, Spec},
 };
@@ -196,9 +195,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         "egress":selection
     }))?;
     let request = RequestId::new();
-    let source = RunSource::Preparation {
-        preparation: PreparationId::new(),
-    };
+    let source = testing::pulled();
     store.begin_run(request, run.clone(), source.clone(), UnixMillis::now())?;
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":selection
@@ -250,10 +247,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         egress: selection,
         ..testing::spec("agent")
     };
-    let input = NamedCreation {
-        run,
-        manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
-    };
+    let input = run;
     let created = store.create_instance(new_instance(request, spec.clone()).run(input.clone()))?;
     assert_eq!(created.instance.spec.egress, selection);
     assert_eq!(
@@ -265,7 +259,6 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     );
     let acquisition = store.request_revision_source(workload.revision)?;
     let state = AcquisitionState::Ready {
-        manifest: capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
         resolved: Box::new(spec),
     };
     store.observe_revision_source(&acquisition, state)?;
@@ -306,14 +299,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
     let request = RequestId::new();
     assert!(
         store
-            .begin_run(
-                request,
-                run,
-                RunSource::Preparation {
-                    preparation: PreparationId::new()
-                },
-                UnixMillis::now()
-            )
+            .begin_run(request, run, testing::pulled(), UnixMillis::now())
             .is_err()
     );
     assert!(store.get_run_intent(request)?.is_none());
@@ -395,9 +381,7 @@ fn test_a_launch_uses_the_secrets_of_its_brokers_until_it_ends() -> Result {
     store.begin_run(
         RequestId::new(),
         RunSpec::new("agent".parse()?, later),
-        RunSource::Preparation {
-            preparation: PreparationId::new(),
-        },
+        testing::pulled(),
         UnixMillis::now(),
     )?;
     assert!(store.remove_secret("provider").is_err());

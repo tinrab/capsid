@@ -1,9 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    Name, NamedCreation, ReplicaId, Valid, script::HOST_WORKLOAD, time::UnixMillis,
-    workload::AcquisitionState,
+    Name, ReplicaId, Valid, script::HOST_WORKLOAD, time::UnixMillis, workload::AcquisitionState,
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{
     ControllerStore, NewInstance,
@@ -36,17 +34,12 @@ pub fn script_host_replica(
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
     let resolved = small_spec(run.name.as_str());
-    let manifest = ContentDigest::read(b"fixed manifest".as_slice())?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: manifest.clone(),
             resolved: Box::new(resolved.clone()),
         },
     )?;
-    Ok((
-        replica,
-        new_instance(request, resolved).run(NamedCreation { run, manifest }),
-    ))
+    Ok((replica, new_instance(request, resolved).run(run)))
 }

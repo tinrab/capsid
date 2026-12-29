@@ -4,11 +4,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, InstanceId, ObservedState, ProjectId, RuntimeMode, time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
-use capsid_runtime::{
-    Purpose, RuntimeConfig,
-    firecracker::{Firecracker, Guest, GuestBundle},
-};
+use capsid_runtime::{Purpose, RuntimeConfig, firecracker::Firecracker};
 use capsid_store::testing::spec;
 
 use crate::run;
@@ -40,11 +36,8 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),
             jailer: None,
-            guest: Guest::new(GuestBundle {
-                kernel: ContentDigest::of(b"kernel"),
-                runtime: ContentDigest::of(b"runtime"),
-            }),
         }),
+        vm_files: None,
     };
     capsid_host::atomic_json(&directory.supervisor(), &config)?;
     capsid_host::atomic_json(

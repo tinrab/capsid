@@ -1,20 +1,16 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
     mem,
     num::NonZeroU8,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    ops::Add,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use capsid_checkpoint::ledger;
 use capsid_core::{procfs, sync, units::MIB};
-use capsid_disk as disk;
 use capsid_error::{Error, Result};
-use capsid_host::{DiskSpace, StateRoot};
+use capsid_host::StateRoot;
 use capsid_membership::p2p;
 use capsid_model::{AttemptId, PendingReason, load::Shortage, placement::Resource};
 use capsid_p2p::MemoryReservation;
@@ -27,8 +23,8 @@ use crate::grants::{self, Claim, Grant, GrantRoom};
 const REFUSED_TTL: Duration = Duration::from_secs(5);
 
 // Who a reservation belongs to: the worker, for its instances, volumes, and
-// file management, or the controller beside it, for image builds, registry
-// pulls, and publishers.
+// file management, or the controller beside it, for the images it stores and
+// its publishers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Share {
     Worker,
@@ -44,6 +40,9 @@ struct Shares {
     controller: Option<Reservations>,
 
     peer_network: Option<MemoryReservation>,
+
+    // What the VMs hold that make the disks of images, each until it ends.
+    making: Vec<Reservations>,
 
     // What the instances that reserved less than their size have now.
     grants: BTreeMap<AttemptId, Grant>,
@@ -63,7 +62,7 @@ impl Shares {
         self.grants.values().map(Grant::beyond_mib).sum()
     }
 
-    // What everything on this host holds, but for uploads.
+    // What everything on this host holds.
     fn reserved(&self) -> Option<Reservations> {
         Some(self.worker? + self.beside(Share::Worker)?)
     }
@@ -80,15 +79,14 @@ impl Shares {
             Share::Worker => self.controller,
             Share::Controller => self.worker,
         }?;
-        Some(
-            other
-                + Reservations {
-                    memory_mib: self
-                        .peer_network
-                        .map_or(0, |reservation| reservation.memory_mib),
-                    ..Reservations::default()
-                },
-        )
+        let peer_network = Reservations {
+            memory_mib: self
+                .peer_network
+                .map_or(0, |reservation| reservation.memory_mib),
+            ..Reservations::default()
+        };
+        let making = self.making.iter().copied();
+        Some(making.fold(other + peer_network, Reservations::add))
     }
 }
 
@@ -121,8 +119,6 @@ pub struct HostBudget {
 
     shares: Arc<Mutex<Shares>>,
 
-    uploads: UploadBudget,
-
     shortage: watch::Sender<Shortage>,
 }
 
@@ -135,10 +131,10 @@ impl HostBudget {
                 worker: Some(Reservations::default()),
                 controller: Some(Reservations::default()),
                 peer_network: None,
+                making: Vec::new(),
                 grants: BTreeMap::new(),
                 refused: BTreeMap::new(),
             })),
-            uploads: UploadBudget::default(),
             shortage: watch::Sender::default(),
         };
         budget.reserve_peer_network(p2p::peer_memory_reservation(root)?)?;
@@ -278,13 +274,31 @@ impl HostBudget {
 
     // What everything on this host but `share` holds.
     pub fn beside(&self, share: Share) -> Option<Reservations> {
-        Some(sync::lock(&self.shares).beside(share)? + self.uploads.reservations())
+        sync::lock(&self.shares).beside(share)
     }
 
     // Adds `needed` to what `share` holds now, if the host has room for both.
     // The lock keeps the two owners from taking the same room.
     pub fn admit(&self, share: Share, held: Reservations, needed: Reservations) -> Result<()> {
-        self.admit_beside(&mut sync::lock(&self.shares), share, held, needed, 0)
+        let mut shares = sync::lock(&self.shares);
+        self.ensure_room(&shares, share, held, needed, 0)?;
+        *shares.share(share) = Some(held + needed);
+        Ok(())
+    }
+
+    // Sets room aside for a VM that makes the disk of an image, until what this
+    // returns is dropped.
+    pub(crate) fn reserve(&self, needed: Reservations) -> Result<Reserved> {
+        let mut shares = sync::lock(&self.shares);
+        let held = shares
+            .worker
+            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
+        self.ensure_room(&shares, Share::Worker, held, needed, 0)?;
+        shares.making.push(needed);
+        Ok(Reserved {
+            shares: Arc::clone(&self.shares),
+            reservations: needed,
+        })
     }
 
     // The same for an attempt of the worker, which may need `filled_mib` at once
@@ -298,9 +312,10 @@ impl HostBudget {
     ) -> Result<()> {
         let needed = claim.needed;
         let mut shares = sync::lock(&self.shares);
-        let admitted = self.admit_beside(&mut shares, Share::Worker, held, needed, filled_mib);
+        let admitted = self.ensure_room(&shares, Share::Worker, held, needed, filled_mib);
         match &admitted {
             Ok(()) => {
+                shares.worker = Some(held + needed);
                 shares.refused.remove(&attempt);
                 if filled_mib > 0 {
                     shares
@@ -322,9 +337,9 @@ impl HostBudget {
         admitted
     }
 
-    fn admit_beside(
+    fn ensure_room(
         &self,
-        shares: &mut Shares,
+        shares: &Shares,
         share: Share,
         held: Reservations,
         needed: Reservations,
@@ -333,7 +348,6 @@ impl HostBudget {
         let total = shares
             .beside(share)
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?
-            + self.uploads.reservations()
             + held;
         let room = self.room_beside(shares)?.with_grant(filled_mib);
         match room.shortage(total + needed, needed) {
@@ -346,8 +360,6 @@ impl HostBudget {
         if !total.fits_disk(available, needed.disk_bytes) {
             return Err(Error::from(PendingReason::DiskCapacity));
         }
-
-        *shares.share(share) = Some(held + needed);
         Ok(())
     }
 
@@ -372,72 +384,19 @@ impl HostBudget {
         }
         Ok(mem::replace(&mut shares.peer_network, reservation))
     }
-
-    pub fn reserve_upload(&self, bytes: u64) -> Result<UploadAllocation> {
-        let shares = sync::lock(&self.shares);
-        let held = shares
-            .worker
-            .zip(shares.controller)
-            .map(|(worker, controller)| worker + controller + self.uploads.reservations())
-            .ok_or_else(|| {
-                Error::busy(
-                    "shared resource reservations are unavailable; retry after node state can be inspected",
-                )
-            })?;
-        let disk = DiskSpace::of(&self.root)?;
-        let reserved = bytes
-            .checked_next_multiple_of(disk.block_bytes)
-            .ok_or_else(|| Error::invalid("the artifact is too large"))?;
-        if !held.fits_disk(disk.available_bytes, reserved) {
-            return Err(Error::storage_full(
-                "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
-            ));
-        }
-        Ok(self.uploads.claim(bytes, reserved))
-    }
 }
 
-#[derive(Clone, Default)]
-struct UploadBudget {
-    pending: Arc<AtomicU64>,
+pub(crate) struct Reserved {
+    shares: Arc<Mutex<Shares>>,
+
+    reservations: Reservations,
 }
 
-impl UploadBudget {
-    fn reservations(&self) -> Reservations {
-        Reservations {
-            disk_bytes: self.pending.load(Ordering::Acquire),
-            ..Reservations::default()
-        }
-    }
-
-    fn claim(&self, bytes: u64, reserved: u64) -> UploadAllocation {
-        self.pending.fetch_add(reserved, Ordering::AcqRel);
-        UploadAllocation {
-            pending: Arc::clone(&self.pending),
-            bytes,
-            reserved,
-        }
-    }
-}
-
-pub struct UploadAllocation {
-    pending: Arc<AtomicU64>,
-
-    bytes: u64,
-
-    reserved: u64,
-}
-
-impl UploadAllocation {
-    pub fn preallocate(self, file: &File) -> Result<()> {
-        // Dropping self releases only a future promise. The allocated blocks
-        // already reduce free space before an admission reader can observe zero.
-        disk::reserve(file, self.bytes, "artifact staging")
-    }
-}
-
-impl Drop for UploadAllocation {
+impl Drop for Reserved {
     fn drop(&mut self) {
-        self.pending.fetch_sub(self.reserved, Ordering::AcqRel);
+        let making = &mut sync::lock(&self.shares).making;
+        if let Some(index) = making.iter().position(|held| *held == self.reservations) {
+            making.swap_remove(index);
+        }
     }
 }

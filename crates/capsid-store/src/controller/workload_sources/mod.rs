@@ -74,18 +74,14 @@ fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
 // resolved, so it runs the same image. The name, volumes, and
 // workspaces are `next`'s own.
 pub(crate) fn carry(connection: &Connection, previous: RevisionId, next: &Revision) -> Result<()> {
-    let AcquisitionState::Ready {
-        manifest,
-        mut resolved,
-    } = find(connection, previous)?.state
-    else {
+    let AcquisitionState::Ready { mut resolved } = find(connection, previous)?.state else {
         return Ok(());
     };
     resolved.name = next.spec.run(next.id).name;
     resolved.mounts.clone_from(&next.mounts);
     resolved.workspaces.clone_from(&next.workspaces);
     let mut source = find(connection, next.id)?;
-    source.state = AcquisitionState::Ready { manifest, resolved };
+    source.state = AcquisitionState::Ready { resolved };
     update_source(connection, &source)
 }
 

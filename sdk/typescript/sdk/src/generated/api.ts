@@ -12,11 +12,9 @@ export type AcquisitionState = {
   kind: "queued";
 } | {
   kind: "acquiring";
-  source: RunSource;
   stage: RunStage;
 } | {
   kind: "ready";
-  manifest: string;
   resolved: InstanceSpec;
 } | {
   kind: "failed";
@@ -1231,7 +1229,7 @@ export type Instance = {
   attempt: AttemptId;
   completion?: Completion | null;
   created_by?: Principal | null;
-  creation_input?: NamedCreation | null;
+  creation_input?: RunSpec | null;
   desired: DesiredState;
   fault?: InstanceFault | null;
   gpu_kind?: string | null;
@@ -1504,7 +1502,7 @@ export type Measured = {
   waiting: number;
 };
 
-export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
+export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "image_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
 
 export type Migration = {
   node: NodeId;
@@ -1533,11 +1531,6 @@ export type MountStatus = {
 
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
 
-export type NamedCreation = {
-  manifest: string;
-  run: RunSpec;
-};
-
 export type NetworkId = string;
 
 export type NewCall = {
@@ -1554,7 +1547,7 @@ export type Object = {
   kind: ObjectKind;
 };
 
-export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "artifact" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
 
 export type ObjectTarget = {
   kind: ObjectKind;
@@ -1681,7 +1674,7 @@ export type PayloadOutcome = {
   kind: "cancelled";
 };
 
-export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
+export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "preparing_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
 
 export type Period = "day" | "month";
 
@@ -1715,8 +1708,6 @@ export type Preference = {
   labels: Labels;
   weight: number;
 };
-
-export type PreparationId = string;
 
 export type Principal = {
   kind: "root";
@@ -1931,6 +1922,7 @@ export type Quota = {
     durable_mib?: number;
     functions?: number;
     gpus?: number;
+    image_mib?: number;
     instances?: number;
     job_groups?: number;
     ledger_mib?: number;
@@ -2291,15 +2283,10 @@ export type RunResponse = Creation | RunIntent;
 
 export type RunSource = {
   kind: "resolved";
-  manifest: string;
   spec: InstanceSpec;
 } | {
-  kind: "registry";
-  pull_request: RequestId;
-  reference: string;
-} | {
-  kind: "preparation";
-  preparation: PreparationId;
+  kind: "awaited";
+  request: RequestId;
 };
 
 export type RunSpec = {
@@ -2353,7 +2340,7 @@ export type RunSpec = {
   workspaces?: WorkspaceMountRequest[];
 };
 
-export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "preparing";
+export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "checking";
 
 export type RunState = {
   blocked?: Blocked | null;

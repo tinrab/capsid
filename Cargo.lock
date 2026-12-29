@@ -849,15 +849,14 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-core",
  "capsid-error",
- "capsid-fault",
  "capsid-host",
+ "capsid-image",
  "capsid-model",
  "capsid-protocol",
  "capsid-runtime",
  "futures-util",
  "hyper",
  "serde",
- "serde_json",
  "tempfile",
  "tokio",
  "uuid",
@@ -924,10 +923,7 @@ name = "capsid-builder"
 version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-core",
- "capsid-guest",
- "capsid-image",
  "capsid-protocol",
- "clap",
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
@@ -952,7 +948,6 @@ dependencies = [
 name = "capsid-checkpoint"
 version = "0.1.0-alpha.6"
 dependencies = [
- "capsid-artifact",
  "capsid-attempt",
  "capsid-core",
  "capsid-error",
@@ -1023,7 +1018,6 @@ dependencies = [
  "capsid-egress-authority",
  "capsid-error",
  "capsid-fault",
- "capsid-file",
  "capsid-guest-gateway",
  "capsid-host",
  "capsid-identity",
@@ -1122,7 +1116,6 @@ name = "capsid-controller"
 version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-acme",
- "capsid-artifact",
  "capsid-attempt",
  "capsid-authority",
  "capsid-cluster-registry",
@@ -1136,8 +1129,6 @@ dependencies = [
  "capsid-p2p",
  "capsid-placement",
  "capsid-preparation",
- "capsid-protocol",
- "capsid-runtime",
  "capsid-store",
  "capsid-worker",
  "tokio",
@@ -1194,7 +1185,6 @@ dependencies = [
  "capsid-proxy",
  "capsid-publication",
  "capsid-recovery",
- "capsid-registry",
  "capsid-relocation",
  "capsid-runtime",
  "capsid-store",
@@ -1397,7 +1387,6 @@ dependencies = [
  "capsid-runtime",
  "hyper",
  "rusqlite",
- "rustix 1.1.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1537,6 +1526,7 @@ name = "capsid-image"
 version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-core",
+ "capsid-model",
  "capsid-oci-spec",
  "capsid-protocol",
  "flate2",
@@ -1547,20 +1537,6 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "capsid-image-catalog"
-version = "0.1.0-alpha.6"
-dependencies = [
- "capsid-core",
- "capsid-database",
- "capsid-host",
- "capsid-model",
- "capsid-protocol",
- "rusqlite",
- "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1611,7 +1587,6 @@ dependencies = [
 name = "capsid-job"
 version = "0.1.0-alpha.6"
 dependencies = [
- "capsid-artifact",
  "capsid-authority",
  "capsid-cluster-registry",
  "capsid-controller",
@@ -1620,10 +1595,8 @@ dependencies = [
  "capsid-error",
  "capsid-fault",
  "capsid-host",
- "capsid-image-catalog",
  "capsid-model",
  "capsid-placement",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-store",
  "serde_json",
@@ -1811,16 +1784,13 @@ name = "capsid-preparation"
 version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-artifact",
- "capsid-attempt",
- "capsid-authority",
  "capsid-core",
  "capsid-disk",
  "capsid-error",
- "capsid-fault",
  "capsid-host",
  "capsid-image",
- "capsid-image-catalog",
  "capsid-model",
+ "capsid-oci-spec",
  "capsid-placement",
  "capsid-protocol",
  "capsid-registry",
@@ -1830,8 +1800,8 @@ dependencies = [
  "rustix 1.1.5",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
+ "tokio-util",
  "zeroize",
 ]
 
@@ -1941,9 +1911,7 @@ dependencies = [
  "capsid-disk",
  "capsid-error",
  "capsid-host",
- "capsid-image-catalog",
  "capsid-model",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
  "capsid-publication",
@@ -1953,7 +1921,6 @@ dependencies = [
  "rusqlite",
  "rustix 1.1.5",
  "serde",
- "serde_json",
  "tempfile",
 ]
 
@@ -2102,7 +2069,6 @@ dependencies = [
 name = "capsid-supervisor"
 version = "0.1.0-alpha.6"
 dependencies = [
- "capsid-artifact",
  "capsid-attempt",
  "capsid-bundle",
  "capsid-checkpoint",
@@ -2204,6 +2170,7 @@ dependencies = [
  "capsid-network",
  "capsid-p2p",
  "capsid-placement",
+ "capsid-preparation",
  "capsid-protocol",
  "capsid-publication",
  "capsid-runtime",
@@ -2252,7 +2219,6 @@ dependencies = [
  "capsid-host",
  "capsid-model",
  "capsid-placement",
- "capsid-preparation",
  "capsid-protocol",
  "capsid-proxy",
  "capsid-publication",
@@ -2306,7 +2272,6 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
- "rustix 1.1.5",
  "serde",
  "tempfile",
  "tokio",

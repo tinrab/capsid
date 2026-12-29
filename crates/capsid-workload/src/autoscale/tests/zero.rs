@@ -7,8 +7,7 @@ use std::{
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, ReporterId,
-    RequestId, Valid,
+    Instance, InstanceSpec, Name, ObservedState, OperationKind, ReporterId, RequestId, Valid,
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
         queue::{
@@ -123,12 +122,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     run.name = Name::workload_run(replica.run_request.as_uuid());
     let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
     let instance = store
-        .create_instance(
-            new_instance(replica.run_request, resolved).run(NamedCreation {
-                run,
-                manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-            }),
-        )?
+        .create_instance(new_instance(replica.run_request, resolved).run(run))?
         .instance;
     store.observe_instance(
         instance.id,

@@ -7,39 +7,28 @@ use std::{
 };
 
 use capsid_api as api;
-use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_cluster::{
     ControllerConnections, RaftPeers, Service, agent::HostWorker, finish_replacement,
 };
-use capsid_controller::{Admission, Channel, Core};
-use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};
+use capsid_controller::{Admission, Channel, Core, Failures, PoolClaimWaiters};
+use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _};
 use capsid_dataset as dataset;
 use capsid_edge::Listen;
 use capsid_error::{Error, Result};
-use capsid_host::{
-    FileLock, ServiceTask, Shutdown, StateRoot,
-    secret::{Keyring, SealingKey},
-};
-use capsid_model::RuntimeMode;
-use capsid_preparation::{
-    self as preparation, BuilderConcurrency,
-    pruning::Pruner,
-    pull::{self, Puller},
-};
+use capsid_host::{FileLock, ServiceTask, Shutdown, StateRoot, secret::SealingKey};
+use capsid_preparation::{registry_options, requests::ImageRequests, sweep_image_work};
 use capsid_recovery as recovery;
-use capsid_registry::RegistryOptions;
-use capsid_runtime::Drivers;
 use capsid_store::ControllerStore;
 use capsid_worker::{Host, HostBudget};
 use capsid_worker_journal::WorkerJournal;
-use capsid_workload::{autoscale, publishers::Publishers};
+use capsid_workload::publishers::Publishers;
 use capsid_workspace_host as workspace;
 use tokio::{runtime, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    actor::{Actor, DURABLE_INTERVAL, PURGE_INTERVAL, REAP_INTERVAL, SWEEP_INTERVAL},
+    actor::Actor,
     conversion::to_usize,
     host::{Runtime, RuntimeOptions},
     keyring,
@@ -54,8 +43,6 @@ pub struct Config {
     pub socket: PathBuf,
 
     pub seal_file: Option<PathBuf>,
-
-    pub builder_concurrency: BuilderConcurrency,
 
     // Registries pulled over plain HTTP on loopback, and extra CA files.
     pub registry_http_loopback: Vec<String>,
@@ -92,7 +79,6 @@ pub async fn serve(config: Config) -> Result<Exit> {
         runtime,
         socket,
         seal_file,
-        builder_concurrency,
         registry_http_loopback,
         registry_ca,
         api_listen,
@@ -103,11 +89,9 @@ pub async fn serve(config: Config) -> Result<Exit> {
     } = config;
     let Runtime {
         host,
-        guest_assets,
-        image_storage,
         dataset_storage,
-    } = runtime.resolve(state_dir)?;
-    let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
+    } = runtime.resolve(state_dir, worker)?;
+    let registry = registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
     finish_replacement(&root)?;
@@ -133,24 +117,29 @@ pub async fn serve(config: Config) -> Result<Exit> {
     let drivers = host.drivers.clone();
     let budget = HostBudget::open(&root, host.memory)?;
     let admission = Admission::new(root.clone(), budget.clone(), host.network.dns_upstream);
-    let cache = ArtifactCache::create(&root, image_storage)?;
+    sweep_image_work(&root, drivers.systemd.as_ref())?;
     dataset::limit(&root, dataset_storage)?;
-    let controllers = Controllers::open(
-        &root,
-        mode,
-        drivers,
-        guest_assets.as_deref(),
-        builder_concurrency,
-        registry,
-    )?
-    .recover(&store)?;
+    let images = ImageRequests::create(&root, registry, drivers.guest_assets)?;
+    let publishers = Publishers::open(&root, mode, drivers.executable)?;
     let listener = api::bind(&socket).await?;
     let mut shutdown = Shutdown::listen()?;
     cluster.start(node).await?;
     let (controller, receiver) = Channel::create();
     let commits = store.commits();
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
-    let actor = controllers.into_actor(root.clone(), store, admission, keyring.clone(), &cluster);
+    let core = Core {
+        root: root.clone(),
+        store,
+        admission,
+        images,
+        pool_claims: PoolClaimWaiters::default(),
+        failures: Failures::default(),
+        keyring: keyring.clone(),
+        challenges: Default::default(),
+    };
+    let workspaces =
+        workspace::Controller::new(runtime::Handle::current(), Arc::clone(&cluster.attachments));
+    let actor = Actor::new(core, publishers, workspaces);
     let actor = thread::spawn(move || actor.run(receiver));
     let uploads = Arc::new(Semaphore::new(to_usize(
         api::UPLOAD_CONCURRENCY,
@@ -177,7 +166,6 @@ pub async fn serve(config: Config) -> Result<Exit> {
             mode,
             cluster: Arc::clone(&cluster),
             controller,
-            cache,
             commits,
             uploads: Arc::clone(&uploads),
             keyring,
@@ -226,88 +214,6 @@ pub async fn serve(config: Config) -> Result<Exit> {
         diagnostic::warning!("stopping: {}", error.report());
     }
     Ok(Exit::Poisoned)
-}
-
-struct Controllers {
-    images: preparation::Controller,
-
-    publishers: Publishers,
-
-    pulls: Puller,
-
-    pruner: Pruner,
-}
-
-impl Controllers {
-    fn open(
-        root: &StateRoot,
-        mode: RuntimeMode,
-        drivers: Drivers,
-        guest_assets: Option<&Path>,
-        builder_concurrency: BuilderConcurrency,
-        registry: RegistryOptions,
-    ) -> Result<Self> {
-        let executable = drivers.executable.clone();
-        let images =
-            preparation::Controller::open(root, mode, drivers, guest_assets, builder_concurrency)?;
-        let publishers = Publishers::open(root, mode, executable)?;
-        let pulls = Puller::open(root, registry)?;
-        let pruner = Pruner::open(root)?;
-        Ok(Self {
-            images,
-            publishers,
-            pulls,
-            pruner,
-        })
-    }
-
-    fn recover(mut self, store: &ControllerStore) -> Result<Self> {
-        self.pruner.recover(store, &mut self.images)?;
-        Ok(self)
-    }
-
-    fn into_actor(
-        self,
-        root: StateRoot,
-        store: ControllerStore,
-        admission: Admission,
-        keyring: Keyring,
-        cluster: &Service,
-    ) -> Actor {
-        let workspaces = workspace::Controller::new(
-            runtime::Handle::current(),
-            Arc::clone(&cluster.attachments),
-        );
-        Actor {
-            core: Core {
-                root,
-                store,
-                admission,
-                images: self.images,
-                pulls: self.pulls,
-                pruner: self.pruner,
-                pool_claims: capsid_controller::PoolClaimWaiters::default(),
-                failures: capsid_controller::Failures::default(),
-                keyring,
-                challenges: Default::default(),
-            },
-            publishers: self.publishers,
-            workspaces,
-            autoscale: autoscale::Controller::new(),
-            turn: Default::default(),
-            sealing: Default::default(),
-            leading: false,
-            swept: Every::new(SWEEP_INTERVAL),
-            bundles_swept: Every::new(capsid_bundle::SWEEP_INTERVAL),
-            reaped: Every::new(REAP_INTERVAL),
-            purged: Every::new(PURGE_INTERVAL),
-            durables: Every::new(DURABLE_INTERVAL),
-            contacts: Default::default(),
-            issuers: Default::default(),
-            certificates: Default::default(),
-            addresses: Default::default(),
-        }
-    }
 }
 
 async fn drain(

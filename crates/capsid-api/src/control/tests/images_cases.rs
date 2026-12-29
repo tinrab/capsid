@@ -1,14 +1,34 @@
 use super::*;
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
-    cases.empty(
-        &[route::IMAGE_CATALOG],
-        dispatch(images::List, &mut world.core),
-    )?;
+    let list = dispatch(images::List, &mut world.core)?;
+    assert!(list.requests.is_empty());
+    cases.empty(&[route::IMAGES], Ok(list.images))?;
+    for image in ["local".to_owned(), image_id('a').to_string()] {
+        cases.hidden(
+            &[route::IMAGE, route::IMAGE_ARCHIVE, route::IMAGE_PUSHES],
+            dispatch(
+                images::Get {
+                    image: image.clone(),
+                },
+                &mut world.core,
+            ),
+        );
+        let request = TagRequest {
+            request_id: RequestId::new(),
+            image,
+            name: "taken".into(),
+        };
+        cases.hidden(
+            &[route::IMAGE_TAGS],
+            dispatch(images::Tag { request }, &mut world.core),
+        );
+    }
+
     cases.hidden(
-        &[route::IMAGE],
+        &[route::IMAGE_HISTORY],
         dispatch(
-            images::Get {
+            images::History {
                 name: "local".into(),
             },
             &mut world.core,
@@ -28,46 +48,51 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::IMAGE_ARCHIVE, route::IMAGE_PUSHES],
+        &[route::IMAGE_ROLLBACKS],
         dispatch(
-            images::Archive {
-                name: "local".into(),
+            images::Rollback {
+                request: ImageRollbackRequest {
+                    request_id: RequestId::new(),
+                    image: "local".into(),
+                },
             },
             &mut world.core,
         ),
     );
     cases.hidden(
-        &[route::IMAGE_PREPARATION],
+        &[route::IMAGE_REMOVALS],
         dispatch(
-            images::GetPreparation {
-                id: world.preparation.id,
+            images::Remove {
+                request: ImageRemoveRequest {
+                    image: "local".into(),
+                },
             },
             &mut world.core,
         ),
     );
-    cases.refused(
-        &[route::IMAGE_IMPORTS],
-        dispatch(
-            images::Import {
-                request: world.import.clone(),
-                transfer: TransferId::new(),
-            },
-            &mut world.core,
-        ),
+    let pruned = dispatch(
+        images::Prune {
+            request: PruneRequest { unused_for_ms: 0 },
+        },
+        &mut world.core,
     );
+    cases.empty(
+        &[route::IMAGE_PRUNES],
+        pruned.map(|removed| removed.versions),
+    )?;
     cases.hidden(
-        &[route::IMAGE_PULL],
+        &[route::IMAGE_REQUEST],
         dispatch(
-            images::PullStatus {
-                request_id: world.pull.request_id,
+            images::Status {
+                id: world.pull.request_id,
             },
             &mut world.core,
         ),
     );
     cases.refused(
-        &[route::IMAGE_PULLS],
+        &[route::IMAGE_REQUESTS],
         dispatch(
-            images::Pull {
+            images::Start {
                 request: world.pull.clone(),
             },
             &mut world.core,

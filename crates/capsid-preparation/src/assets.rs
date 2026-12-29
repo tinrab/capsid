@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
+use capsid_artifact::ImageCache;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -8,88 +9,13 @@ use capsid_protocol::{
     ContentDigest, builder,
     image::{FailureCategory, ImageFailure},
 };
-use capsid_runtime::{
-    Artifact, GuestAssets,
-    firecracker::{self, Guest, GuestBundle},
-};
+use capsid_runtime::{Artifact, GuestAssets, GuestBundle, firecracker};
 use serde::{Deserialize, Serialize};
 
 const MAX_ASSET_BYTES: u64 = 512 * MIB;
 
 // Starting value: a release every few weeks for a year.
 const MAX_EARLIER_BUNDLES: usize = 32;
-
-const SCRIPT_HOST_ARCHIVE: &str = "capsid-isolate.oci.tar";
-
-const BUILD_ARCHIVE: &str = "buildkit.oci.tar";
-
-pub fn guest_assets(path: &Path) -> Result<GuestAssets> {
-    let assets = Assets::load(path)?;
-    Ok(GuestAssets {
-        guest: Guest::new(GuestBundle {
-            kernel: assets.kernel.digest.clone(),
-            runtime: assets.runtime.digest.clone(),
-        }),
-        fingerprint: assets.fingerprint(),
-        agent: assets.agent.path,
-    })
-}
-
-// The bundles a worker had, newest first, under one guest protocol.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GuestBundles {
-    schema_version: u32,
-
-    guest_protocol: u32,
-
-    bundles: Vec<GuestBundle>,
-}
-
-// Adds the bundles this worker had before to `guest`, and remembers its own
-// for the releases after this one. An agent of another protocol can't talk to
-// this host, so a change of the protocol forgets them.
-pub fn remember_bundles(root: &StateRoot, guest: &mut Guest) -> Result<()> {
-    let known = capsid_host::read_json_optional::<GuestBundles>(&root.guest_bundles())?;
-    let mut bundles = known
-        .filter(|known| {
-            known.schema_version == versions::STATE_RECORD
-                && known.guest_protocol == capsid_protocol::VERSION
-        })
-        .map_or_else(Vec::new, |known| known.bundles);
-    bundles.retain(|bundle| *bundle != guest.own);
-    bundles.truncate(MAX_EARLIER_BUNDLES);
-    guest.earlier.clone_from(&bundles);
-    bundles.insert(0, guest.own.clone());
-    Ok(capsid_host::atomic_json(
-        &root.guest_bundles(),
-        &GuestBundles {
-            schema_version: versions::STATE_RECORD,
-            guest_protocol: capsid_protocol::VERSION,
-            bundles,
-        },
-    )?)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Assets {
-    pub kernel: Artifact,
-
-    pub builder: Artifact,
-
-    pub runtime: Artifact,
-
-    pub agent: Artifact,
-
-    // An OCI archive whose one layer holds `capsid-isolate`, the image that
-    // script hosts run.
-    pub script_host: Artifact,
-
-    // An OCI archive of BuildKit, runc, and the `capsid-build` wrapper, the
-    // image that `capsid build` runs.
-    pub build: Artifact,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,13 +35,9 @@ struct Manifest {
     artifacts: BTreeMap<String, Artifact>,
 }
 
-impl Assets {
-    pub(crate) fn load(path: &Path) -> Result<Self> {
-        let path = fs::canonicalize(path)?;
-        let root = path
-            .parent()
-            .ok_or_else(|| Error::internal("guest asset manifest has no directory"))?;
-        let manifest: Manifest = capsid_host::read_json(&path)?;
+impl Manifest {
+    fn load(path: &Path) -> Result<Self> {
+        let manifest: Self = capsid_host::read_json(path)?;
         if manifest.guest_protocol_version != capsid_protocol::VERSION
             || manifest.schema_version != builder::BUNDLE_SCHEMA_VERSION
             || manifest.builder_protocol_version != builder::VERSION
@@ -128,52 +50,115 @@ impl Assets {
                 "incompatible guest asset bundle; rebuild it with scripts/build_builder.py",
             )));
         }
-
-        let asset = |name: &str| -> Result<Artifact> {
-            let declared = manifest.artifacts.get(name).ok_or_else(|| {
-                Error::internal(format!(
-                    "guest asset bundle is missing {name}; rebuild it with scripts/build_builder.py"
-                ))
-            })?;
-            if declared.size_bytes > MAX_ASSET_BYTES {
-                return Err(Error::internal(format!(
-                    "guest asset exceeds {} MiB",
-                    MAX_ASSET_BYTES / MIB
-                )));
-            }
-
-            let asset = declared.resolve(root)?;
-            asset.verify()?;
-            Ok(asset)
-        };
-        Ok(Self {
-            kernel: asset("vmlinux")?,
-            builder: asset("builder.ext4")?,
-            runtime: asset("runtime.ext4")?,
-            agent: asset("capsid-agent")?,
-            script_host: asset(SCRIPT_HOST_ARCHIVE)?,
-            build: asset(BUILD_ARCHIVE)?,
-        })
+        Ok(manifest)
     }
 
-    // Covers every file, so two hosts with the same fingerprint run the same
-    // guest code under every runtime.
-    pub(crate) fn fingerprint(&self) -> String {
-        ContentDigest::of(
-            format!(
-                "{}:{}:{}:{}:{}:{}:builder-v{}:guest-v{}",
-                self.kernel.digest.hex(),
-                self.builder.digest.hex(),
-                self.runtime.digest.hex(),
-                self.agent.digest.hex(),
-                self.script_host.digest.hex(),
-                self.build.digest.hex(),
-                builder::VERSION,
-                capsid_protocol::VERSION,
-            )
-            .as_bytes(),
+    fn asset(&self, root: &Path, name: &str) -> Result<Artifact> {
+        let declared = self.artifacts.get(name).ok_or_else(|| {
+            Error::internal(format!(
+                "guest asset bundle is missing {name}; rebuild it with scripts/build_builder.py"
+            ))
+        })?;
+        if declared.size_bytes > MAX_ASSET_BYTES {
+            return Err(Error::internal(format!(
+                "guest asset exceeds {} MiB",
+                MAX_ASSET_BYTES / MIB
+            )));
+        }
+
+        let asset = declared.resolve(root)?;
+        asset.verify()?;
+        Ok(asset)
+    }
+}
+
+pub fn guest_assets(path: &Path) -> Result<GuestAssets> {
+    let path = fs::canonicalize(path)?;
+    let root = path
+        .parent()
+        .ok_or_else(|| Error::internal("guest asset manifest has no directory"))?;
+    let manifest = Manifest::load(&path)?;
+    let asset = |name| manifest.asset(root, name);
+    let mut assets = GuestAssets {
+        fingerprint: String::new(),
+        agent: asset("capsid-agent")?,
+        kernel: asset("vmlinux")?,
+        runtime_disk: asset("runtime.ext4")?,
+        builder_disk: asset("builder.ext4")?,
+        script_host: asset("capsid-isolate.oci.tar")?,
+        build: asset("buildkit.oci.tar")?,
+        earlier: Vec::new(),
+    };
+    assets.fingerprint = fingerprint(&assets);
+    Ok(assets)
+}
+
+fn fingerprint(assets: &GuestAssets) -> String {
+    ContentDigest::of(
+        format!(
+            "{}:{}:{}:{}:{}:{}:builder-v{}:guest-v{}",
+            assets.kernel.digest.hex(),
+            assets.builder_disk.digest.hex(),
+            assets.runtime_disk.digest.hex(),
+            assets.agent.digest.hex(),
+            assets.script_host.digest.hex(),
+            assets.build.digest.hex(),
+            builder::VERSION,
+            capsid_protocol::VERSION,
         )
-        .hex()
-        .to_owned()
+        .as_bytes(),
+    )
+    .hex()
+    .to_owned()
+}
+
+// Copies what VMs boot into the worker's cache, where a checkpoint that names
+// it keeps it after an upgrade.
+pub fn install_assets(root: &StateRoot, assets: &mut GuestAssets) -> Result<()> {
+    let cache = ImageCache::open(root);
+    for asset in [
+        &mut assets.kernel,
+        &mut assets.runtime_disk,
+        &mut assets.builder_disk,
+    ] {
+        *asset = cache.install(asset)?;
     }
+    remember_bundle(root, assets)
+}
+
+// The bundles a worker had, newest first, under one guest protocol.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuestBundles {
+    schema_version: u32,
+
+    guest_protocol: u32,
+
+    bundles: Vec<GuestBundle>,
+}
+
+// Adds the bundles this worker had before to `assets`, and remembers its own
+// for the releases after this one. An agent of another protocol can't talk to
+// this host, so a change of the protocol forgets them.
+fn remember_bundle(root: &StateRoot, assets: &mut GuestAssets) -> Result<()> {
+    let own = assets.bundle();
+    let known = capsid_host::read_json_optional::<GuestBundles>(&root.guest_bundles())?;
+    let mut bundles = known
+        .filter(|known| {
+            known.schema_version == versions::STATE_RECORD
+                && known.guest_protocol == capsid_protocol::VERSION
+        })
+        .map_or_else(Vec::new, |known| known.bundles);
+    bundles.retain(|bundle| *bundle != own);
+    bundles.truncate(MAX_EARLIER_BUNDLES);
+    assets.earlier.clone_from(&bundles);
+    bundles.insert(0, own);
+    Ok(capsid_host::atomic_json(
+        &root.guest_bundles(),
+        &GuestBundles {
+            schema_version: versions::STATE_RECORD,
+            guest_protocol: capsid_protocol::VERSION,
+            bundles,
+        },
+    )?)
 }

@@ -33,7 +33,7 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
-# The CLI waits for the sandbox's layer, then for the image build.
+# The CLI waits for the sandbox's layer.
 COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
@@ -615,14 +615,15 @@ class Sandbox:
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
 
     def commit(self, name: str) -> str:
-        """Save the sandbox's file changes as an image named `name`, and return the name.
+        """Save the sandbox's file changes as a version of the image `name`, and return it,
+        such as `tools@3`.
 
         The sandbox pauses while its changes are read, then resumes. The
         image runs the sandbox's command and keeps its base image's
-        environment; the build that prepares it runs before this returns.
+        environment.
         """
-        self.cli.output("commit", self.name, name, timeout=COMMIT_TIMEOUT)
-        return name
+        made = self.cli.json("commit", self.name, name, timeout=COMMIT_TIMEOUT)
+        return f"{made['name']}@{made['number']}"
 
     def checkpoint(
         self,

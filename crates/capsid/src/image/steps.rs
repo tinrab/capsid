@@ -8,13 +8,10 @@ use capsid_client::Client;
 use capsid_core::{IgnoreNotFound, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IMAGE_ALIAS, Instance, Launch, RegistryReference, RequestId, Resources, Runtime, Validate as _,
-    api::{CommitRequest, route},
+    Instance, Launch, RequestId, Resources, Runtime, Validate as _,
+    api::CommitRequest,
     bundle::Mount,
-    image::{
-        CatalogEntry, Preparation, State as PreparationState,
-        steps::{MAX_INPUT_FILES, Step, Steps, step_image},
-    },
+    image::steps::{MAX_INPUT_FILES, Step, Steps, step_image},
 };
 use capsid_protocol::{ContentDigest, secrets};
 use globset::GlobBuilder;
@@ -22,7 +19,7 @@ use serde::Serialize;
 
 use crate::{
     definition::read_toml_within,
-    image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
+    image::{commit, find, latest},
     instance::{create, exec, shell},
     output::Output,
     runtime,
@@ -53,7 +50,7 @@ pub(crate) struct BuildStepsArgs {
 
     #[arg(
         long,
-        help = "The runtime to prepare the images for; firecracker by default, or gvisor if no worker has KVM"
+        help = "The runtime to run the steps in; firecracker by default, or gvisor if no worker has KVM"
     )]
     runtime: Option<Runtime>,
 }
@@ -116,7 +113,7 @@ pub(crate) async fn build_steps(
         .ok_or_else(|| Error::invalid("the steps' file has no directory"))?
         .to_owned();
     let runtime = runtime::choose(client, args.runtime, false).await?;
-    let base = pulled(client, &args.base, runtime, output).await?;
+    let base = latest(client, &args.base, output).await?;
     let chain = Chain {
         source: args.base,
         previous: base.hex().to_owned(),
@@ -150,11 +147,11 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
         });
     }
 
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    let kept = planned
-        .iter()
-        .rposition(|planned| ready(&catalog, &planned.image, chain.runtime).is_some())
-        .map_or(0, |index| index + 1);
+    let mut kept = planned.len();
+    while kept > 0 && find(client, &planned[kept - 1].image).await?.is_none() {
+        kept -= 1;
+    }
+
     let mut source = match kept {
         0 => chain.source,
         _ => planned[kept - 1].image.clone(),
@@ -186,62 +183,6 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
         kept,
         committed,
     })
-}
-
-// The manifest of an image: of the project's own under this name, or else of a
-// pulled one. A tag is pulled again each time, since it may have moved.
-pub(crate) async fn pulled(
-    client: &Client,
-    image: &str,
-    runtime: Runtime,
-    output: Output,
-) -> Result<ContentDigest> {
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    if IMAGE_ALIAS.validate(image).is_ok() && catalog.iter().any(|entry| entry.name == image) {
-        return ready(&catalog, image, runtime).ok_or_else(|| {
-            Error::conflict(format!(
-                "the project's image {image} isn't ready for {runtime}; build or import it with --runtime {runtime}"
-            ))
-        });
-    }
-
-    let reference: RegistryReference = image.parse().map_err(|error| {
-        Error::not_found(format!(
-            "the project sees no image {image} for {runtime}, and it is no registry reference"
-        ))
-        .with_source(error)
-    })?;
-    let normalized = reference.to_string();
-    // The catalog's name has no tag beside a digest.
-    if reference.digest().is_some()
-        && let Some(manifest) = ready(&catalog, &normalized, runtime)
-    {
-        return Ok(manifest);
-    }
-
-    let request = RequestId::new();
-    fetch(client, &reference, runtime, request, PULL_TIMEOUT, output).await?;
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    ready(&catalog, &normalized, runtime)
-        .ok_or_else(|| Error::internal(format!("{image} was pulled but is not in the catalog")))
-}
-
-// The manifest of an image the project sees under `name`, ready for `runtime`.
-pub(crate) fn ready(
-    catalog: &[CatalogEntry],
-    name: &str,
-    runtime: Runtime,
-) -> Option<ContentDigest> {
-    catalog
-        .iter()
-        .find_map(|entry| match &entry.preparation.state {
-            PreparationState::Ready { image, .. }
-                if entry.name == name && entry.preparation.request.runtime == runtime =>
-            {
-                Some(image.manifest.clone())
-            }
-            _ => None,
-        })
 }
 
 // The files `patterns` name below `directory`, sorted, with their digests. A
@@ -377,7 +318,7 @@ async fn run_step(
     shell::idle(&mut launch);
     let run = create::throwaway("step", launch)?;
     create::with_sandbox(client, run, output, async |sandbox| {
-        commit_step(client, sandbox, planned, runtime, timeout, output).await
+        commit_step(client, sandbox, planned, timeout).await
     })
     .await
 }
@@ -386,9 +327,7 @@ async fn commit_step(
     client: &Client,
     sandbox: &Instance,
     planned: &Planned<'_>,
-    runtime: Runtime,
     timeout: Duration,
-    output: Output,
 ) -> Result<()> {
     let script = if planned.inputs.is_empty() {
         planned.step.run.clone()
@@ -409,12 +348,8 @@ async fn commit_step(
     let request = CommitRequest {
         request_id: RequestId::new(),
         name: planned.image.clone(),
-        runtime: Some(runtime),
         base_process: true,
     };
-    let preparation: Preparation = client
-        .post(&route::instance_commit(sandbox.id), &request)
-        .await?;
-    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
+    commit(client, sandbox.id, &request).await?;
     Ok(())
 }

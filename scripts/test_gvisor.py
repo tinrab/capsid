@@ -47,7 +47,7 @@ def main():
             )
 
         session.start()
-        session.command("pull", "--runtime", "gvisor", IMAGE, timeout=600)
+        session.command("pull", IMAGE, timeout=600)
         run("--name", "canary", IMAGE, "--", "sleep", "3600", detach=True)
         static = run(IMAGE, "--", "python", "-c", program, "static")
         assert static.returncode == 0, static

@@ -21,8 +21,7 @@ use capsid_host::{
     userfault,
 };
 use capsid_model::{RuntimeMode, versions};
-use capsid_placement::reservation::Reservations;
-use capsid_preparation::{self as preparation, pull::ACQUISITION_RESERVATION};
+use capsid_preparation as preparation;
 use capsid_runtime::{
     docker::Engine,
     firecracker,
@@ -38,6 +37,9 @@ use thiserror::Error;
 
 #[derive(Debug)]
 pub struct DoctorOptions {
+    // Whether the host runs instances, or only a controller.
+    pub worker: bool,
+
     // Where to look for Firecracker and the jailer before `PATH`.
     pub release_directories: Vec<PathBuf>,
 
@@ -67,6 +69,9 @@ enum ProbeError {
 
 // Whether the storage directory is writable and has enough free space.
 pub const STORAGE_CHECK: &str = "storage";
+
+// Starting value: a few images with the disks that VMs boot of them.
+const MINIMUM_FREE_BYTES: u64 = 16 * GIB;
 
 const DOCKER_REMEDY: &str =
     "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
@@ -201,6 +206,17 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         ));
     }
 
+    report.checks.push(Check::from_result(
+        STORAGE_CHECK,
+        storage(options),
+        "Select an existing writable storage directory with sufficient free space using --storage-path.",
+    ));
+    if options.worker {
+        inspect_worker(options, report);
+    }
+}
+
+fn inspect_worker(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
         inspect_docker(socket, report);
     }
@@ -258,11 +274,6 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         ));
     }
 
-    report.checks.push(Check::from_result(
-        STORAGE_CHECK,
-        storage(options),
-        "Select an existing writable storage directory with sufficient free space using --storage-path.",
-    ));
     report.checks.push(Check::from_result(
         "key_directory",
         key_directory(),
@@ -430,7 +441,7 @@ fn gvisor_release(version: &str, runsc: &Path) -> Result<String, ProbeError> {
 fn try_saving(runsc: &Path, assets: &Path) -> Result<String, ProbeError> {
     let assets = preparation::guest_assets(assets).map_err(failed("guest asset bundle"))?;
     let trial = env::temp_dir().join(format!("capsid-doctor-{}", process::getpid()));
-    gvisor::try_saving(runsc, &assets.agent, &trial).map_err(failed("gVisor"))?;
+    gvisor::try_saving(runsc, &assets.agent.path, &trial).map_err(failed("gVisor"))?;
     Ok("saved a sandbox and restored it".to_owned())
 }
 
@@ -646,12 +657,11 @@ fn storage(options: &DoctorOptions) -> Result<String, ProbeError> {
     access(&options.storage_path, Access::WRITE_OK | Access::EXEC_OK)
         .map_err(failed("storage directory access"))?;
     let bytes = stat.f_bavail.saturating_mul(stat.f_frsize);
-    // A pull that doesn't fit waits without failing.
-    if !Reservations::default().fits_disk(bytes, ACQUISITION_RESERVATION.disk_bytes) {
+    if bytes < MINIMUM_FREE_BYTES {
         return Err(ProbeError::Unmet(format!(
-            "{} GiB available; a pull of an image needs more than {} GiB",
+            "{} GiB available; images need at least {} GiB",
             bytes / GIB,
-            ACQUISITION_RESERVATION.disk_bytes / GIB
+            MINIMUM_FREE_BYTES / GIB
         )));
     }
     Ok(format!(

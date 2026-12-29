@@ -6,7 +6,7 @@ use capsid_model::{
     RegistryReference,
     api::route,
     bundle::{Bundle, PullRequest, PushRequest},
-    image::PushReceipt,
+    image::version::PushReceipt,
 };
 use capsid_protocol::ContentDigest;
 use clap::Subcommand;

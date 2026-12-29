@@ -10,8 +10,7 @@ from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import terminal
 from cli_session import FAILURE
-from committed_image import PYTHON, PYTHON_BASE, commit, image_disk, python_suite
-from guest_images import digest
+from committed_image import PYTHON, PYTHON_BASE, commit, disk_unchanged, python_suite
 from manifest import write_manifest
 from prepared_queue import SERVER, TASK, PreparedQueue, definition
 
@@ -88,11 +87,9 @@ def main():
         for version in ("v1", "v2"):
             if version == "v2":
                 lab.exec(source, "/bin/sh", "-c", "echo v2 > /work/project/version")
-            images.append(commit(session, source["id"], f"python-{version}"))
+            images.append(commit(session, source["id"], f"python-{version}")["image"])
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        prepared = [image["state"]["image"]["id"] for image in images]
-        disks = {image: digest(image_disk(root, image)) for image in prepared}
         report.check(
             "two committed Python images survive source removal before serving"
         )
@@ -102,7 +99,7 @@ def main():
         first = wait(lambda value: settled(value, 1, revision))
         report.check(
             "the service becomes ready through its stable publication with fresh runtime settings",
-            first["source"]["state"]["resolved"]["image"] == prepared[0]
+            first["source"]["state"]["resolved"]["image"] == images[0]
             and response()["version"] == "v1",
         )
         session.request(
@@ -185,7 +182,7 @@ def main():
         wait(lambda value: len(queue.completed) == 4, reports=True)
         results.append(task_result(busy, final_task))
         report.check(
-            "all four prepared Python tasks return results from independent private disks",
+            "all four Python tasks return results from independent private disks",
             len({result["task"] for result in results}) == 4
             and sorted(result["count"] for result in results) == [1, 1, 2, 2],
         )
@@ -223,11 +220,8 @@ def main():
             "manual scale pauses automatic decisions",
             queue.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
-        session.command("image", "prune")
-        report.check(
-            "a manually scaled service keeps serving its pinned image through cache pruning",
-            response()["version"] == "v1",
-        )
+        session.refused("image", "rm", "python-v1", contains="workers")
+        report.check("an image that a service runs isn't removed")
         spec_v2 = definition(port, "python-v2")
         _, updating = deploy(spec_v2)
         second_revision = updating["workload"]["revision"]
@@ -235,7 +229,7 @@ def main():
         report.check(
             "an update to another committed image preserves the publication",
             response()["version"] == "v2"
-            and second["source"]["state"]["resolved"]["image"] == prepared[1],
+            and second["source"]["state"]["resolved"]["image"] == images[1],
         )
         session.command("workload", "rollback", "workers", revision)
         restored = wait(lambda value: settled(value, 2, revision), timeout=120)
@@ -262,10 +256,10 @@ def main():
         )
         history = session.json("workload", "revisions", "workers")
         report.check(
-            "revision history pins each revision's prepared image",
+            "revision history pins each revision's image",
             any(
                 entry["id"] == revision
-                and entry["source"]["state"]["resolved"]["image"] == prepared[0]
+                and entry["source"]["state"]["resolved"]["image"] == images[0]
                 for entry in history
             ),
         )
@@ -285,7 +279,7 @@ def main():
         )
         report.check(
             "replica work and updates leave both committed images' disks unchanged",
-            all(digest(image_disk(root, image)) == disks[image] for image in prepared),
+            all(disk_unchanged(root, image) for image in images),
         )
         session.command("workload", "rm", "workers")
         session.wait(lambda: terminal(root), timeout=60)

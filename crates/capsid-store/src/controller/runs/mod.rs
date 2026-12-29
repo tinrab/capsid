@@ -2,13 +2,14 @@ use std::mem;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, Name, NamedCreation,
-    NodeId, ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, Name, NodeId,
+    ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
     ProjectId, RequestId, RunSpec, StartupStage,
     access::Principal,
     api::Creation,
     event::{Detail, Kind as EventKind},
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
+    placement::Blocked,
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     standby::Saves,
@@ -127,7 +128,7 @@ pub struct NewInstance<'a> {
 
     pub spec: InstanceSpec,
 
-    pub run: Option<NamedCreation>,
+    pub run: Option<RunSpec>,
 
     pub placement: Placement<'a>,
 
@@ -189,7 +190,7 @@ impl<'a> NewInstance<'a> {
         self
     }
 
-    pub fn run(mut self, input: NamedCreation) -> Self {
+    pub fn run(mut self, input: RunSpec) -> Self {
         self.run = Some(input);
         self
     }
@@ -406,6 +407,34 @@ impl ControllerStore {
         Ok(intent)
     }
 
+    // The run waits for room with the image that its name means now, since the
+    // name may move before there is any.
+    pub fn hold_run(
+        &mut self,
+        request: RequestId,
+        spec: InstanceSpec,
+        blocked: Blocked,
+        now: UnixMillis,
+    ) -> Result<RunIntent> {
+        let tx = self.connection.write()?;
+        let mut intent = get_intent(&tx, request)?.ok_or_else(|| missing(request))?;
+        let state = run::State::Pending {
+            stage: RunStage::Capacity,
+            blocked: Some(blocked),
+        };
+        if !matches!(intent.state, run::State::Pending { .. }) || intent.state == state {
+            return Ok(intent);
+        }
+
+        intent.source = RunSource::Resolved {
+            spec: Box::new(spec),
+        };
+        intent.state = state;
+        update_intent(&tx, &intent, now)?;
+        tx.commit()?;
+        Ok(intent)
+    }
+
     pub fn cancel_run(&mut self, request: RequestId, now: UnixMillis) -> Result<RunIntent> {
         let intent = self
             .get_run_intent(request)?
@@ -601,7 +630,7 @@ impl Creator {
         buckets::pin(connection, project, &mut spec.buckets)?;
         datasets::pin(connection, project, &mut spec.datasets)?;
         let lookup = match &input {
-            Some(input) => CreationLookup::Named(&input.run),
+            Some(input) => CreationLookup::Named(input),
             None if fork.is_some() => CreationLookup::Forked(&spec),
             None => CreationLookup::Resolved(&spec),
         };
@@ -737,9 +766,9 @@ impl Admission {
         &self,
         connection: &Connection,
         spec: &InstanceSpec,
-        input: Option<&NamedCreation>,
+        input: Option<&RunSpec>,
     ) -> Result<()> {
-        if input.is_some_and(|input| input.run.launch.egress != spec.egress.into()) {
+        if input.is_some_and(|input| input.launch.egress != spec.egress.into()) {
             return Err(StoreError::conflict(
                 "resolved egress differs from its creation input",
             ));

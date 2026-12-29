@@ -1,16 +1,14 @@
-use capsid_artifact::ArtifactCache;
-use capsid_controller::Context;
+use capsid_controller::{Context, LaunchImage};
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, NamedCreation, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
+    InstanceSpec, RequestId, RunSpec, Validate, VolumeMount, WorkspaceMount,
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
     time::UnixMillis,
 };
-use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, NewInstance};
 
@@ -51,7 +49,7 @@ enum Attempt {
 fn try_create(
     context: &mut Context<'_>,
     request: RequestId,
-    input: NamedCreation,
+    run: RunSpec,
     spec: InstanceSpec,
 ) -> Result<Attempt> {
     if fault::blocked(context.root, "run_capacity", request)? {
@@ -61,19 +59,12 @@ fn try_create(
         )));
     }
 
-    match context.create_instance(NewInstance::new(request, spec, context.wall).run(input)) {
+    match context.create_instance(NewInstance::new(request, spec, context.wall).run(run)) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
         Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
         }
         Err(error) => Err(error),
-    }
-}
-
-fn pending(stage: RunStage) -> State {
-    State::Pending {
-        stage,
-        blocked: None,
     }
 }
 
@@ -87,48 +78,33 @@ pub fn start(
         return Ok(response);
     }
 
-    let _guard = ArtifactCache::open(context.root).try_lock()?;
     let storage = admit(context, &run)?;
-    let lineage = context.store.lineage(context.store.project())?;
-    let selection = acquisition::select(
-        context.images,
-        &lineage,
-        &run.launch.image,
-        run.launch.runtime,
-        run.launch.pull_policy.unwrap_or_default(),
-        RequestId::new(),
-    )?;
-    let (image, preparation) = match selection {
-        Selection::Ready { preparation, image } => (image, preparation),
-        Selection::Pending(source) => {
-            return Ok(RunResponse::Pending(Box::new(context.store.begin_run(
-                request,
-                run,
-                source,
-                context.wall,
-            )?)));
-        }
+    let project = context.store.project();
+    let Some(image) = context.stored_image(project, &run.launch)? else {
+        let source = RunSource::Awaited {
+            request: RequestId::new(),
+        };
+        let intent = context
+            .store
+            .begin_run(request, run, source, context.wall)?;
+        return Ok(RunResponse::Pending(Box::new(intent)));
     };
     let mut spec = run.resolve(&image)?;
     (spec.mounts, spec.workspaces) = storage;
-    let input = NamedCreation {
-        run: run.clone(),
-        manifest: image.manifest,
-    };
-    let blocked = match try_create(context, request, input, spec)? {
+    let blocked = match try_create(context, request, run.clone(), spec.clone())? {
         Attempt::Created(creation) => return Ok(RunResponse::Created(creation)),
         Attempt::Waiting(blocked) => blocked,
     };
 
-    context.store.begin_run(
-        request,
-        run,
-        RunSource::Preparation { preparation },
-        context.wall,
-    )?;
+    let source = RunSource::Resolved {
+        spec: Box::new(spec.clone()),
+    };
+    context
+        .store
+        .begin_run(request, run, source, context.wall)?;
     let intent = context
         .store
-        .advance_run(request, waiting(blocked), context.wall)?;
+        .hold_run(request, spec, blocked, context.wall)?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
@@ -184,14 +160,7 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
             continue;
         }
         match advance(context, &intent) {
-            Ok(Some(state)) => {
-                if intent.state != state {
-                    context
-                        .store
-                        .advance_run(intent.request_id, state, context.wall)?;
-                }
-            }
-            Ok(None) => {}
+            Ok(()) => {}
             Err(error) if error.is_infrastructure() => return Err(error),
             Err(error) if error.is_busy() => {}
             // A launch accepted before the project filled waits for room.
@@ -220,65 +189,51 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
     Ok(())
 }
 
-fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<Option<State>> {
-    if fault::blocked(context.root, "run_accepted", intent.request_id)? {
-        return Ok(Some(pending(RunStage::Queued)));
+fn advance(context: &mut Context<'_>, intent: &RunIntent) -> Result<()> {
+    let request = intent.request_id;
+    if fault::blocked(context.root, "run_accepted", request)? {
+        return reach(context, intent, RunStage::Queued);
     }
 
-    if let RunSource::Resolved { manifest, spec } = &intent.source {
-        let input = NamedCreation {
-            run: intent.run.clone(),
-            manifest: manifest.clone(),
-        };
-        let attempt = try_create(context, intent.request_id, input, *spec.clone())?;
-        return Ok(capacity(attempt));
-    }
+    let spec = match &intent.source {
+        RunSource::Resolved { spec } => InstanceSpec::clone(spec),
+        RunSource::Awaited { request: pull } => {
+            let launch = &intent.run.launch;
+            let image = match context.launch_image(intent.project, launch, *pull)? {
+                LaunchImage::Ready(image) => image,
+                LaunchImage::Waiting(stage) => return reach(context, intent, stage),
+            };
+            if fault::blocked(context.root, "run_prepared", request)? {
+                return reach(context, intent, RunStage::Checking);
+            }
 
-    let runtime = intent.run.launch.runtime;
-    let preparation = match acquisition::preparation(
-        context.images,
-        context.pulls,
-        intent.project,
-        &intent.source,
-        runtime,
-    )? {
-        Progress::Ready(preparation) => preparation,
-        Progress::Waiting(stage) => return Ok(Some(pending(stage))),
+            let mut spec = intent.run.resolve(&image)?;
+            spec.mounts.clone_from(&intent.mounts);
+            spec.workspaces.clone_from(&intent.workspaces);
+            spec
+        }
     };
-    let image = match acquisition::prepared(context.images.find(preparation)?)? {
-        Progress::Ready(image) => image,
-        Progress::Waiting(stage) => return Ok(Some(pending(stage))),
-    };
-    if fault::blocked(context.root, "run_prepared", intent.request_id)? {
-        return Ok(Some(pending(RunStage::Preparing)));
+    if let Attempt::Waiting(blocked) =
+        try_create(context, request, intent.run.clone(), spec.clone())?
+    {
+        context
+            .store
+            .hold_run(request, spec, blocked, context.wall)?;
     }
-
-    let _guard = ArtifactCache::open(context.root).try_lock()?;
-    let mut spec = intent.run.resolve(&image)?;
-    spec.mounts.clone_from(&intent.mounts);
-    spec.workspaces.clone_from(&intent.workspaces);
-    let input = NamedCreation {
-        run: intent.run.clone(),
-        manifest: image.manifest,
-    };
-    let attempt = try_create(context, intent.request_id, input, spec)?;
-    Ok(capacity(attempt))
+    Ok(())
 }
 
-// The state of a run after it tried to create its instance: none once the
-// instance exists, or waiting for capacity with the reason.
-fn capacity(attempt: Attempt) -> Option<State> {
-    match attempt {
-        Attempt::Created(_) => None,
-        Attempt::Waiting(blocked) => Some(waiting(blocked)),
+fn reach(context: &mut Context<'_>, intent: &RunIntent, stage: RunStage) -> Result<()> {
+    let state = State::Pending {
+        stage,
+        blocked: None,
+    };
+    if intent.state != state {
+        context
+            .store
+            .advance_run(intent.request_id, state, context.wall)?;
     }
-}
-
-fn waiting(blocked: Blocked) -> State {
-    State::Pending {
-        stage: RunStage::Capacity,
-        blocked: Some(blocked),
-    }
+    Ok(())
 }
 
 #[cfg(test)]

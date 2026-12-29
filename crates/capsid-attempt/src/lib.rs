@@ -18,7 +18,8 @@ use capsid_model::{
 };
 use capsid_protocol::workspace::RequiredMount;
 use capsid_runtime::{
-    DiskSource, LaunchSpec, Purpose, RuntimeConfig, gpu::Assignment, guest_network,
+    DiskSource, LaunchSpec, Purpose, RuntimeConfig, firecracker::VmFiles, gpu::Assignment,
+    guest_network,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +82,10 @@ pub struct SupervisorConfig {
 
     pub runtime: RuntimeConfig,
 
+    // What a VM runs from, which the worker chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_files: Option<VmFiles>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpus: Option<Assignment>,
 }
@@ -96,6 +101,12 @@ impl SupervisorConfig {
             ));
         }
         Ok(config)
+    }
+
+    pub fn vm_files(&self) -> Result<&VmFiles> {
+        self.vm_files
+            .as_ref()
+            .ok_or_else(|| Error::internal("the attempt has no files for a VM"))
     }
 
     pub fn launch(&self) -> LaunchSpec<'_> {

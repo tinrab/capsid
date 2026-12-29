@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{ErrorReport, diagnostic, files, poll_until, units::mib};
 use capsid_dataset as dataset;
@@ -112,14 +111,13 @@ fn namespace(path: &Path) -> io::Result<u64> {
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let config = SupervisorConfig::load(state, attempt)?;
-    let image = image::container_image(state, &config.spec.image)?;
     let owners = match config.mode {
         RuntimeMode::Jailed => Owners::Kept,
         RuntimeMode::Confined => Owners::Dropped,
     };
     Ok(host::unpack(
-        &image.archive,
-        &image.manifest,
+        state,
+        &config.spec.image,
         &gvisor::image_staging(state, &config.spec.image),
         owners,
     )?)

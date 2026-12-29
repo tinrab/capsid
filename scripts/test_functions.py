@@ -830,8 +830,7 @@ def single(report, args):
     report.defer(session.stop_daemon)
     report.defer(session.remove_everything)
     session.start()
-    for selected in ((), ("--runtime", args.runtime)):
-        session.command("pull", *selected, args.image, timeout=900)
+    session.command("pull", args.image, timeout=900)
     files = {"tasks.py": TASKS, "main.py": MAIN, "data.txt": "one"}
     project = SdkProject(report, session, args.image, files)
     if args.packages:
@@ -840,7 +839,7 @@ def single(report, args):
             "pip packages are installed into a reusable committed image",
             seen["packaged"] == "1.17.0",
         )
-        images = [entry["name"] for entry in session.json("image", "ls")]
+        images = [entry["name"] for entry in session.json("image", "ls")["images"]]
         packaged = any(name.startswith("step-") for name in images)
         report.check("the package image is kept", packaged)
     else:

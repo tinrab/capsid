@@ -316,6 +316,6 @@ fn verified_manifest(root: &StateRoot, record: &Checkpoint, directory: &Path) ->
         ));
     }
 
-    verify_manifest(&manifest, directory, root, &config.runtime)?;
+    verify_manifest(&manifest, directory, &config)?;
     Ok(manifest)
 }

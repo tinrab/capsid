@@ -25,7 +25,9 @@ pub(crate) use intervals::{forget_attempt, forget_worker, observe};
 pub(crate) use ledger::{Ledger, Owner};
 
 use crate::{
-    controller::{ControllerStore, buckets::sizes as bucket_sizes, datasets, durables, ledgers},
+    controller::{
+        ControllerStore, buckets::sizes as bucket_sizes, datasets, durables, images, ledgers,
+    },
     scope::Scope,
 };
 
@@ -113,6 +115,14 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
             Owner::new(backup.project, "backup", backup.id, name, &untagged),
             Meter::SnapshotMibSeconds,
             backup.spec.size_mib,
+        ));
+    }
+
+    for (line, bytes) in images::sizes(connection)? {
+        stored.push((
+            Owner::new(line.project, "image", line.id, line.name, &untagged),
+            Meter::ImageMibSeconds,
+            bytes.div_ceil(MIB),
         ));
     }
 

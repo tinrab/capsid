@@ -241,18 +241,6 @@ def fixtures():
                 [*PYTHON, "scripts/build_builder.py", "--output", staging]
             ),
         ),
-        Fixture(
-            "hello",
-            FIXTURES / "hello",
-            lambda: {
-                "script": script("build_fixture.py"),
-                "hello": digest(REPO / "guest/hello"),
-                "builder": digest(builder),
-            },
-            lambda staging: run(
-                [*PYTHON, "scripts/build_fixture.py", "--output", staging]
-            ),
-        ),
         oci("hello"),
         oci("app"),
         oci("identity"),
@@ -260,8 +248,8 @@ def fixtures():
         fetched("postgres", POSTGRES),
         fetched("python", PYTHON_IMAGE),
         fetched("llama", LLAMA, large=True),
-        workspace("workspace", "--image"),
-        workspace("workspace-sshfs", "--sshfs"),
+        workspace("workspace"),
+        workspace("workspace-vm", "--vm"),
         image("ledger", "examples/ledgers", REPO / "sdk/python"),
         image(
             "database",

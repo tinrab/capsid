@@ -8,8 +8,8 @@ use capsid_egress::{
 };
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, Valid, job::Retry,
-    time::UnixMillis, workload,
+    EgressPolicy, Instance, InstanceSpec, OperationKind, Valid, job::Retry, time::UnixMillis,
+    workload,
 };
 use capsid_placement::node::Capability;
 use capsid_store::{
@@ -80,12 +80,7 @@ impl Fixture {
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.launch.egress
         }))?;
         let instance = store
-            .create_instance(
-                new_instance(workload.replicas[0].run_request, resolved).run(NamedCreation {
-                    run,
-                    manifest: capsid_protocol::ContentDigest::read(b"fixture".as_slice())?,
-                }),
-            )?
+            .create_instance(new_instance(workload.replicas[0].run_request, resolved).run(run))?
             .instance;
         store.observe_replica(
             workload.id,

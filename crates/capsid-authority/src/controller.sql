@@ -370,14 +370,35 @@ CREATE TABLE IF NOT EXISTS autoscale_queues (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     record TEXT NOT NULL
 );
+-- The images whose blobs the leader stored and checked, by the digest of their
+-- manifest.
+CREATE TABLE IF NOT EXISTS images (
+    id TEXT PRIMARY KEY,
+    added_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS image_blobs (
+    image TEXT NOT NULL REFERENCES images(id),
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY(image, digest)
+);
 CREATE TABLE IF NOT EXISTS image_names (
+    id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     name TEXT NOT NULL,
-    runtime TEXT NOT NULL,
-    image TEXT NOT NULL,
+    share TEXT NOT NULL,
     record TEXT NOT NULL,
-    PRIMARY KEY(project, name, runtime)
+    UNIQUE(project, name)
 );
+CREATE TABLE IF NOT EXISTS image_versions (
+    line TEXT NOT NULL REFERENCES image_names(id),
+    number INTEGER NOT NULL,
+    image TEXT NOT NULL REFERENCES images(id),
+    record TEXT NOT NULL,
+    PRIMARY KEY(line, number)
+);
+CREATE INDEX IF NOT EXISTS image_versions_image ON image_versions(image);
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gpu_withdrawals (
     uuid TEXT PRIMARY KEY,

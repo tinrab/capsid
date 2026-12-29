@@ -10,7 +10,7 @@ use crate::{
     blender::{IMAGE, OFFLINE, WORKING_DIRECTORY},
     dataset,
     egress::EgressArgs,
-    image::steps::pulled,
+    image::latest,
     output::Output,
     runtime,
     tree::{self, Selection, Source},
@@ -136,7 +136,7 @@ fn arguments(args: &RunArgs) -> Vec<String> {
 
 async fn launch(client: &Client, args: &RunArgs, output: Output) -> Result<Launch> {
     let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
-    pulled(client, &args.image, runtime, output).await?;
+    latest(client, &args.image, output).await?;
     let mut launch = Launch::new(args.image.clone());
     launch.working_directory = Some(WORKING_DIRECTORY.to_owned());
     launch.runtime = runtime;

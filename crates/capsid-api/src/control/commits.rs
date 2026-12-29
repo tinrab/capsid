@@ -1,17 +1,14 @@
-use std::fs;
-
 use capsid_attachment::{self as attachment, Access, Target};
 use capsid_cluster_registry::placement::require_online_worker;
 use capsid_controller::{Context, InstanceUse, Request};
-use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
     ObservedState, Runtime,
     access::{Action, ObjectKind, Verb},
-    image::State,
+    image::{Image, version::Origin},
 };
 use capsid_placement::node::Capability;
-use capsid_protocol::{ContentDigest, ProcessSettings};
+use capsid_protocol::ProcessSettings;
 
 use crate::tokens::Caller;
 
@@ -21,21 +18,17 @@ pub(crate) struct Source {
     pub target: String,
 }
 
-// Where a commit reads a sandbox's layer from, and the image it extends.
+// Where a commit reads a sandbox's layer from, and the image that it goes on.
 pub(crate) struct Base {
     pub target: Target,
 
-    pub archive: ContentDigest,
+    pub image: Image,
 
-    pub reference: Option<String>,
-
-    pub manifest: ContentDigest,
+    pub origin: Origin,
 
     pub argv: Vec<String>,
 
     pub process: ProcessSettings,
-
-    pub runtime: Runtime,
 }
 
 impl Request for Source {
@@ -67,21 +60,6 @@ impl Request for Source {
             ));
         }
 
-        let lineage = context.store.lineage(instance.project)?;
-        let preparation = context.images.source(&lineage, &instance.spec.image)?;
-        let State::Ready { image, .. } = &preparation.state else {
-            return Err(Error::internal("an image source is not ready"));
-        };
-        let archive = preparation.request.archive.clone();
-        if fs::metadata(context.root.artifact(&archive))
-            .ignore_not_found()?
-            .is_none()
-        {
-            return Err(Error::conflict(
-                "the cache no longer holds the source archive of the sandbox's image; pull or import it again",
-            ));
-        }
-
         let target = Target::of(&instance);
         require_online_worker(
             context.root,
@@ -92,12 +70,13 @@ impl Request for Source {
         attachment::check(context.store, &target, Access::Application, context.wall)?;
         Ok(Base {
             target,
-            archive,
-            reference: preparation.request.reference.clone(),
-            manifest: image.manifest.clone(),
+            image: context.store.find_image_record(&instance.spec.image)?,
+            origin: Origin::Commit {
+                instance: instance.id,
+                name: instance.spec.name.clone(),
+            },
             argv: instance.spec.argv.clone(),
             process: instance.spec.process.clone(),
-            runtime: instance.spec.runtime,
         })
     }
 }

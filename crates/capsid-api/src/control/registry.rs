@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::RegistryReference;
-use capsid_preparation::pull::registry_login;
+use capsid_preparation::registry_login;
 use capsid_registry::{Credentials, RegistryClient};
 
 // The registry client and the project's login for pushing or pulling an
@@ -21,7 +21,7 @@ impl Request for Access {
 
     fn run(self, context: Context<'_>) -> Result<RegistryAccess> {
         Ok(RegistryAccess {
-            client: context.pulls.client(),
+            client: context.images.client(),
             credentials: registry_login(
                 context.store,
                 context.keyring,

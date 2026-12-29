@@ -8,7 +8,6 @@ use capsid_model::{
     run::{self, RunStage},
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 use rusqlite::params;
 
 use crate::{
@@ -57,7 +56,6 @@ impl ControllerStore {
     pub fn deploy_pool(
         &mut self,
         request: Valid<pool::DeployRequest>,
-        manifest: ContentDigest,
         mut sandbox: InstanceSpec,
         now: UnixMillis,
     ) -> Result<Pool> {
@@ -80,12 +78,11 @@ impl ControllerStore {
                 ));
             }
 
-            if record.manifest != manifest || record.sandbox != sandbox || request.recreate {
+            if record.sandbox != sandbox || request.recreate {
                 record.revision = record
                     .revision
                     .checked_add(1)
                     .ok_or_else(|| StoreError::conflict("the pool was deployed too often"))?;
-                record.manifest = manifest;
                 record.sandbox = sandbox;
             }
 
@@ -110,7 +107,6 @@ impl ControllerStore {
                 project,
                 request_id: request.request_id,
                 spec,
-                manifest,
                 sandbox,
                 revision: 1,
                 state: State::Active,

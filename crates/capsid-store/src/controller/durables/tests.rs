@@ -2,19 +2,19 @@ use std::slice;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId, ObservedState,
-    RequestId, SleepReason, Valid, checkpoint,
+    DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId,
+    SleepReason, Valid, checkpoint,
     durable::{self, Activity, ClassSpec, ClassState, Inspection, KeyAlarm, Settled, State},
     private_network::{Fencing, Seat},
     relocation::{self, MoveRequest, Relocation},
     run::RunSource,
     time::UnixMillis,
 };
-use capsid_protocol::{ContentDigest, guest::DURABLE_KEY_VARIABLE};
+use capsid_protocol::guest::DURABLE_KEY_VARIABLE;
 
 use crate::{
     ControllerStore,
-    controller::durables::{ClassSource, durable_routes},
+    controller::durables::durable_routes,
     testing::{
         candidate, contact, image_id, new_instance, node, silent, store, valid_name,
         workers::Workers,
@@ -59,17 +59,14 @@ impl Fixture {
         Ok(serde_json::from_value(definition)?)
     }
 
-    fn source() -> Result<ClassSource> {
+    fn source() -> Result<InstanceSpec> {
         let mut sandbox: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"chat","image":image_id('a'),"argv":["/bin/sh"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         sandbox.name = valid_name("chat");
         sandbox.exposed_ports = vec![PORT.try_into()?];
-        Ok(ClassSource {
-            manifest: ContentDigest::of(b"pinned image manifest"),
-            sandbox,
-        })
+        Ok(sandbox)
     }
 
     fn activate(&mut self, key: &str, now: u64) -> Result<Inspection> {
@@ -106,15 +103,12 @@ impl Fixture {
             .store
             .get_run_intent(request)?
             .ok_or("missing durable run")?;
-        let RunSource::Resolved { manifest, spec } = intent.source else {
+        let RunSource::Resolved { spec } = intent.source else {
             return Err("wrong durable run source".into());
         };
         Ok(self
             .store
-            .create_instance(new_instance(request, *spec).run(NamedCreation {
-                run: intent.run,
-                manifest,
-            }))?
+            .create_instance(new_instance(request, *spec).run(intent.run))?
             .instance)
     }
 
@@ -150,7 +144,7 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     assert!(fixture.activate("bad/key", 0).is_err());
 
     // An instance of the project's own already holds the name of room-3.
-    let mut spec = Fixture::source()?.sandbox;
+    let mut spec = Fixture::source()?;
     spec.name = durable::instance_name(&valid_name("chat"), "room-3")?;
     fixture
         .store

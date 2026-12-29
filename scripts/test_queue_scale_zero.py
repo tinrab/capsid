@@ -11,8 +11,7 @@ from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal
 from cli_session import FAILURE, fault_injection
-from committed_image import commit, image_disk, python_suite
-from guest_images import digest
+from committed_image import commit, disk_unchanged, python_suite
 from manifest import write_manifest
 from prepared_queue import SERVER, TASK, PreparedQueue, definition
 
@@ -52,8 +51,7 @@ def main():
         def live_vmms():
             return [
                 value["runtime"]["process"]
-                for category in ("attempts", "preparations")
-                for path in (root / category).glob("*/status.json")
+                for path in (root / "attempts").glob("*/status.json")
                 for value in [json.loads(path.read_text())]
                 if value.get("runtime", {}).get("kind") == "running"
                 and process(value["runtime"]["process"])
@@ -115,10 +113,7 @@ def main():
 
         files = {"server.py": SERVER, "task.py": TASK, "version": "v1"}
         source = lab.python_source(files, args.wheel)
-        committed = commit(session, source["id"], "python")
-        image = committed["state"]["image"]["id"]
-        disk = image_disk(root, image)
-        disk_digest = digest(disk)
+        image = commit(session, source["id"], "python")["image"]
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
         report.check(
@@ -281,7 +276,7 @@ def main():
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["status"]["progress"]["kind"] == "blocked",
         )
-        session.command("image", "prune", "--all")
+        session.command("image", "prune")
         second = wait(
             lambda value: (
                 value
@@ -333,7 +328,7 @@ def main():
         )
         report.check(
             "worker tasks leave the committed image's disk unchanged",
-            digest(disk) == disk_digest,
+            disk_unchanged(root, image),
         )
         session.command("workload", "autoscale", "resume", "workers")
         queue.replace()

@@ -10,7 +10,6 @@ use capsid_model::{
     testing::valid_name,
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 use capsid_store::{
     ChildDefinition, ControllerStore, Parent, Scope,
     testing::{children, project, sleepers, spec, store},
@@ -133,7 +132,6 @@ fn test_a_caller_reaches_only_the_calls_it_sent() -> Result {
             }))?,
             lease_ms: None,
         })?,
-        ContentDigest::of(b"manifest"),
         spec("square"),
         NOW,
     )?;

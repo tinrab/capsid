@@ -48,13 +48,9 @@ pub enum Limit {
 
     LayerFiles,
 
-    LayoutFiles,
-
     TransportEntries,
 
     TransportBytes,
-
-    TransferBytes,
 
     MetadataEntries,
 
@@ -81,10 +77,8 @@ impl fmt::Display for Limit {
             Self::SourceBytes => "the source byte limit",
             Self::ExpandedBytes => "the expanded layer byte limit",
             Self::LayerFiles => "the layer file count limit",
-            Self::LayoutFiles => "the OCI layout file count limit",
             Self::TransportEntries => "the transport entry limit",
             Self::TransportBytes => "the transport byte limit",
-            Self::TransferBytes => "the transfer byte limit",
             Self::MetadataEntries => "the metadata collection limit",
             Self::UploadLocationBytes => "the upload location byte limit",
             Self::TokenBytes => "the token byte limit",

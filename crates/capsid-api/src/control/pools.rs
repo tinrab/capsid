@@ -8,7 +8,6 @@ use capsid_model::{
         RenewRequest, State,
     },
 };
-use capsid_worker as worker;
 use capsid_workload::pool::online;
 
 use crate::control::secrets::require_no_restart;
@@ -24,7 +23,7 @@ impl Request for Deploy {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Inspection> {
+    fn run(self, mut context: Context<'_>) -> Result<Inspection> {
         let mut request = self.request;
         context.store.resolve_egress(&mut request.spec.egress)?;
         if let Some(record) = context.store.replay_deploy_pool(&request)? {
@@ -32,11 +31,8 @@ impl Request for Deploy {
         }
 
         let request = Valid::create(request)?;
-        let (manifest, sandbox) = context.resolve_prepared(&request.spec.run())?;
-        worker::validate_image(context.root, &sandbox)?;
-        let record = context
-            .store
-            .deploy_pool(request, manifest, sandbox, context.wall)?;
+        let sandbox = context.resolve_stored(&request.spec.run())?;
+        let record = context.store.deploy_pool(request, sandbox, context.wall)?;
         Ok(context.store.inspect_pool(record.id)?)
     }
 }

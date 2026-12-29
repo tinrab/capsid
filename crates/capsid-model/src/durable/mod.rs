@@ -517,10 +517,6 @@ pub struct DurableClass {
 
     pub spec: ClassSpec,
 
-    // The manifest an image class's image was selected with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<ContentDigest>,
-
     // What an image class's sandboxes run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<InstanceSpec>,

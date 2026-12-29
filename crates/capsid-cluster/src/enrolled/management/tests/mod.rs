@@ -1,5 +1,3 @@
-mod native;
-
 use std::{fs, num::NonZeroU64, thread, time::Instant};
 
 use capsid_core::testing::Result;

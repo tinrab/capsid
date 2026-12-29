@@ -161,13 +161,13 @@ def main():
         def steps(who, *scope):
             return [
                 image
-                for image in who.json(*scope, "image", "ls")
+                for image in who.json(*scope, "image", "ls")["images"]
                 if str(image.get("name", "")).startswith("step-")
             ]
 
         assert len(steps(session)) == 1, steps(session)
         seen = steps(developer, *instance)
-        assert seen and all(image.get("shared") for image in seen), seen
+        assert seen and all(image["foreign"] for image in seen), seen
         report.check("the team builds the environment once and an instance reuses it")
 
         read = shell("cat /work/hello.txt; ls /work")

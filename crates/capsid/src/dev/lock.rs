@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::{
     dev::{Found, nix, quote},
-    image::steps::pulled,
+    image::latest,
     instance::{create, files::Files, shell},
     output::Output,
     runtime,
@@ -61,8 +61,7 @@ struct Locked {
 pub(crate) async fn lock(client: &Client, found: &Found, output: Output) -> Result<ExitCode> {
     let environment = &found.file.environment;
     output.progress(format_args!("lock: resolving {}", environment.image));
-    let runtime = found.runtime(client, false).await?;
-    let manifest = pulled(client, &environment.image, runtime, output).await?;
+    let manifest = latest(client, &environment.image, output).await?;
     let nix = if environment.packages.is_empty() {
         None
     } else {

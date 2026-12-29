@@ -63,7 +63,6 @@ mod tcp;
 mod tls;
 mod tokens;
 mod top;
-mod transfers;
 mod usage;
 mod volumes;
 mod workloads;

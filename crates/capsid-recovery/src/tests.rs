@@ -1,17 +1,15 @@
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{PermissionsExt, symlink},
-    process,
 };
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, PreparationId,
+    AttemptId, InstanceId,
     management::{Observation, State},
     time::UnixMillis,
-    versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::{ControllerStore, testing::management::Fixture};
@@ -43,10 +41,6 @@ pub(crate) fn node() -> Result<tempfile::TempDir> {
     fs::write(state_root.daemon_lock(), b"")?;
     ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
     capsid_worker_journal::WorkerJournal::open(&state_root.worker_db())?;
-    let images = Connection::open(state_root.images_db())?;
-    images
-        .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")?;
-    images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     Ok(root)
 }
 
@@ -92,52 +86,14 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
 }
 
 #[test]
-fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
-    let root = node()?;
-    let state = StateRoot::new(root.path());
-    let mut worker = process::Command::new("sleep").arg("60").spawn()?;
-    let result = (|| {
-        let id = PreparationId::new();
-        let directory = state.preparation(id);
-        fs::create_dir_all(&directory)?;
-        let mut dead_owner = capsid_host::process_identity(process::id())?;
-        dead_owner.start_ticks += 1;
-        capsid_host::atomic_json(
-            &directory.guard(),
-            &serde_json::json!({
-                "schema_version":versions::PREPARATION_GUARD,"id":id,"attempt":AttemptId::new(),
-                "owner":dead_owner,"worker":capsid_host::process_identity(worker.id())?,
-                "deadline":{"boot_id":capsid_host::boot_id()?,"ms":1},"outcome":null
-            }),
-        )?;
-        inspect(&state)
-    })();
-    let alive = worker.try_wait();
-    let _ = worker.kill();
-    worker.wait()?;
-    assert!(
-        alive?.is_none(),
-        "read-only inventory killed the builder worker"
-    );
-    let report = result?;
-    assert!(!report.quiescent);
-    assert!(
-        report
-            .blockers
-            .iter()
-            .any(|blocker| matches!(blocker, Blocker::Preparation { .. }))
-    );
-    Ok(())
-}
-
-#[test]
 fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     let root = node()?;
     let state = StateRoot::new(root.path());
-    let images = Connection::open(state.images_db())?;
-    images.pragma_update(None, "user_version", 999)?;
+    let worker = Connection::open(state.worker_db())?;
+    let version: u32 = worker.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    worker.pragma_update(None, "user_version", 999)?;
     assert!(inspect(&state).is_err());
-    images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
+    worker.pragma_update(None, "user_version", version)?;
     fs::create_dir(root.path().join("disk-leases"))?;
     symlink("missing", root.path().join("disk-leases/fake.json"))?;
     assert!(inspect(&state).is_err());
@@ -149,7 +105,6 @@ fn test_offline_recovery_requires_management_release_after_vm_termination() -> R
     let mut f = Fixture::create()?;
     fs::set_permissions(f.root.path(), fs::Permissions::from_mode(0o700))?;
     fs::write(StateRoot::new(f.root.path()).daemon_lock(), b"")?;
-    capsid_image_catalog::ImageCatalog::open(&StateRoot::new(f.root.path()))?;
     assert!(inspect(&StateRoot::new(f.root.path()))?.quiescent);
     let (_, lease) = f.grant()?;
     for state in [

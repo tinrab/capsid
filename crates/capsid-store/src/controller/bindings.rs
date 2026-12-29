@@ -8,6 +8,8 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params, types::FromSql};
 
+use crate::scope::{Scope, in_scope};
+
 // Whether the record of `r` names what ?2 names or ?3 identifies at one of the
 // places in ?4, which are patterns over the path and the key of a value. A
 // binding to a secret is its name, alone or followed by `@` or `:`. ?5 is the
@@ -23,7 +25,7 @@ macro_rules! binds {
     };
 }
 
-// The records of the project ?1, or of every project for NULL, that bind it.
+// The records of the projects that ?1 matches that bind it.
 macro_rules! binding {
     ($label:literal, $project:literal, $from:literal, $live:literal) => {
         concat!(
@@ -31,9 +33,9 @@ macro_rules! binding {
             $label,
             " FROM ",
             $from,
-            " WHERE (?1 IS NULL OR ",
-            $project,
-            " = ?1) AND ",
+            " WHERE (",
+            in_scope!($project, "?1"),
+            ") AND ",
             $live,
             " AND ",
             binds!(),
@@ -56,6 +58,20 @@ macro_rules! mounted_bundles {
             ", json_tree(r.record) b WHERE ",
             $live,
             " AND b.key = 'bundle' AND b.path GLOB '*.bundles[[]*'"
+        )
+    };
+}
+
+// The images named at the places in ?1. A definition may name one by its
+// digest too, and otherwise has a name there.
+macro_rules! named_images {
+    ($label:literal, $project:literal, $from:literal, $live:literal) => {
+        concat!(
+            "SELECT DISTINCT b.atom FROM ",
+            $from,
+            ", json_tree(r.record) b, json_each(?1) place WHERE ",
+            $live,
+            " AND b.path || '#' || b.key = place.value AND b.atom GLOB 'sha256:*'"
         )
     };
 }
@@ -152,6 +168,49 @@ const LAUNCH_USERS: &[(&str, &str)] = launches!(users);
 
 const LAUNCH_BUNDLES: &[(&str, &str)] = launches!(mounted_bundles);
 
+const LAUNCH_IMAGES: &[(&str, &str)] = launches!(named_images);
+
+// What keeps an image besides a launch.
+macro_rules! image_records {
+    ($select:ident) => {
+        &[
+            (
+                "workloads",
+                $select!(
+                    "COALESCE(o.name, o.id)",
+                    "o.project",
+                    "workload_sources r JOIN workload_revisions v ON v.id = r.revision
+                        JOIN workloads o ON o.id = v.workload",
+                    "o.state <> 'removed'"
+                ),
+            ),
+            (
+                "checkpoints",
+                $select!(
+                    "COALESCE(r.name, r.id)",
+                    "r.project",
+                    "checkpoints r",
+                    "r.state <> 'deleted'"
+                ),
+            ),
+        ]
+    };
+}
+
+const IMAGE_USERS: &[(&str, &str)] = image_records!(users);
+
+const KEPT_IMAGES: &[(&str, &str)] = image_records!(named_images);
+
+// Where a record names the image that it runs, as the path and the key of the
+// value.
+const IMAGE_PLACES: &[&str] = &[
+    "$.spec#image",
+    "$.sandbox#image",
+    "$.source.spec#image",
+    "$.state.resolved#image",
+    "$.manifest.spec#image",
+];
+
 // What takes a secret besides a launch.
 const SECRET_USERS: &[(&str, &str)] = &[
     (
@@ -218,7 +277,7 @@ const LIST_BINDING_SERVICES: &str = binding!(
 
 // Something that other records bind, by its ID.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Bound {
+pub(crate) enum Bound<'a> {
     Secret(SecretId),
 
     // A network policy or a broker route.
@@ -232,9 +291,11 @@ pub(crate) enum Bound {
 
     // A dataset, or one version of it.
     Dataset(DatasetId, Option<u32>),
+
+    Image(&'a ContentDigest),
 }
 
-impl Bound {
+impl Bound<'_> {
     fn resource(self) -> Resource {
         match self {
             Self::Secret(_) => Resource::Secret,
@@ -243,6 +304,7 @@ impl Bound {
             Self::Ledger(_) => Resource::Ledger,
             Self::Issuer(_) => Resource::Issuer,
             Self::Dataset(..) => Resource::Dataset,
+            Self::Image(_) => Resource::Image,
         }
     }
 
@@ -254,17 +316,20 @@ impl Bound {
             Self::Ledger(id) => id.to_string(),
             Self::Issuer(id) => id.to_string(),
             Self::Dataset(id, _) => id.to_string(),
+            Self::Image(id) => id.to_string(),
         }
     }
 
-    fn name_by_id(self) -> &'static str {
+    // An image has no name of its own; the names of a project lead to it.
+    fn name_by_id(self) -> Option<&'static str> {
         match self {
-            Self::Secret(_) => SECRET_NAME,
-            Self::Egress(_) => EGRESS_NAME,
-            Self::Bucket(_) => BUCKET_NAME,
-            Self::Ledger(_) => LEDGER_NAME,
-            Self::Issuer(_) => ISSUER_NAME,
-            Self::Dataset(..) => DATASET_NAME,
+            Self::Secret(_) => Some(SECRET_NAME),
+            Self::Egress(_) => Some(EGRESS_NAME),
+            Self::Bucket(_) => Some(BUCKET_NAME),
+            Self::Ledger(_) => Some(LEDGER_NAME),
+            Self::Issuer(_) => Some(ISSUER_NAME),
+            Self::Dataset(..) => Some(DATASET_NAME),
+            Self::Image(_) => None,
         }
     }
 
@@ -287,6 +352,7 @@ impl Bound {
             Self::Ledger(_) => &["*.ledgers[[.]*#name"],
             Self::Issuer(_) => &["*.secrets.credentials.*#issuer"],
             Self::Dataset(..) => &["*.datasets[[]*.pinned#dataset"],
+            Self::Image(_) => IMAGE_PLACES,
         }
     }
 
@@ -294,17 +360,18 @@ impl Bound {
         let others: &'static [(&str, &str)] = match self {
             Self::Secret(_) => SECRET_USERS,
             Self::Egress(_) => EGRESS_USERS,
+            Self::Image(_) => IMAGE_USERS,
             _ => &[],
         };
         LAUNCH_USERS.iter().chain(others).copied()
     }
 
-    // The projects below that share a dataset mount it by its ID; everything
-    // else is bound by name, or belongs to one project.
-    fn within(self, project: ProjectId) -> Option<ProjectId> {
+    // The projects below use a dataset or an image that is shared with them;
+    // everything else belongs to one project.
+    fn within(self, project: ProjectId) -> Scope {
         match self {
-            Self::Dataset(..) => None,
-            _ => Some(project),
+            Self::Dataset(..) | Self::Image(_) => Scope::Subtree(project),
+            _ => Scope::Project(project),
         }
     }
 
@@ -317,8 +384,10 @@ impl Bound {
 
     // A removed record no longer has a name, but may still be bound by its ID.
     fn name(self, connection: &Connection) -> Result<Option<String>> {
-        let name: Option<Option<String>> =
-            records::value(connection, self.name_by_id(), [self.id()])?;
+        let Some(sql) = self.name_by_id() else {
+            return Ok(None);
+        };
+        let name: Option<Option<String>> = records::value(connection, sql, [self.id()])?;
         Ok(name.flatten())
     }
 
@@ -333,7 +402,7 @@ impl Bound {
             connection,
             sql,
             params![
-                self.within(project),
+                self.within(project).glob(),
                 name,
                 self.id(),
                 records::encode(self.places())?,
@@ -347,7 +416,7 @@ impl Bound {
 pub(crate) fn dependents(
     connection: &Connection,
     project: ProjectId,
-    bound: Bound,
+    bound: Bound<'_>,
 ) -> Result<Vec<Dependents>> {
     let mut users = BTreeMap::new();
     collect(connection, project, bound, &mut users)?;
@@ -363,7 +432,7 @@ pub(crate) fn dependents(
 fn collect(
     connection: &Connection,
     project: ProjectId,
-    bound: Bound,
+    bound: Bound<'_>,
     users: &mut BTreeMap<&'static str, BTreeSet<String>>,
 ) -> Result<()> {
     let name = bound.name(connection)?;
@@ -399,7 +468,7 @@ pub(crate) fn described(dependents: &[Dependents]) -> String {
 pub(crate) fn users(
     connection: &Connection,
     project: ProjectId,
-    bound: Bound,
+    bound: Bound<'_>,
 ) -> Result<Vec<String>> {
     Ok(described_each(&dependents(connection, project, bound)?))
 }
@@ -407,7 +476,7 @@ pub(crate) fn users(
 pub(crate) fn ensure_unused(
     connection: &Connection,
     project: ProjectId,
-    bound: Bound,
+    bound: Bound<'_>,
 ) -> Result<()> {
     let users = users(connection, project, bound)?;
     if users.is_empty() {
@@ -426,10 +495,24 @@ pub(crate) fn ensure_unused(
 pub(crate) fn services(
     connection: &Connection,
     project: ProjectId,
-    bound: Bound,
+    bound: Bound<'_>,
 ) -> Result<Vec<WorkloadId>> {
     let name = bound.name(connection)?;
     bound.query(connection, project, LIST_BINDING_SERVICES, name.as_deref())
+}
+
+// The images that something in any project runs, or may run again.
+pub(crate) fn images(connection: &Connection) -> Result<BTreeSet<ContentDigest>> {
+    let places = records::encode(IMAGE_PLACES)?;
+    let mut named = BTreeSet::new();
+    for (_, sql) in LAUNCH_IMAGES.iter().chain(KEPT_IMAGES) {
+        named.extend(records::values::<ContentDigest>(
+            connection,
+            sql,
+            [&places],
+        )?);
+    }
+    Ok(named)
 }
 
 // The bundles that every live launch mounts.

@@ -547,6 +547,7 @@ const SETTINGS: &[Record] = &[
     record!(Oidc, OidcProvider, "oidc_providers", "TRUE"),
     record!(Hook, Hook, "admission_hooks", "TRUE"),
     record!(ApiKey, ApiKey, "api_keys", "TRUE"),
+    record!(Image, Image, "image_names", "TRUE"),
 ];
 
 // Settings that name secrets, which would keep a purge from removing them.
@@ -556,7 +557,7 @@ const SECRET_SETTINGS: [&str; 2] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 20] = [
+const LEFTOVERS: [&str; 21] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
     "DELETE FROM screen_links WHERE project = ?1",
@@ -571,6 +572,8 @@ const LEFTOVERS: [&str; 20] = [
         WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
     "DELETE FROM function_calls WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
+    "DELETE FROM image_versions
+        WHERE line IN (SELECT id FROM image_names WHERE project = ?1)",
     "DELETE FROM image_names WHERE project = ?1",
     "DELETE FROM checkpoint_keys WHERE project = ?1",
     "DELETE FROM checkpoint_volume_keys

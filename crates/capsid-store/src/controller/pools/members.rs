@@ -248,7 +248,6 @@ pub(crate) fn launch_source(
         project: record.project,
         run,
         source: RunSource::Resolved {
-            manifest: record.manifest,
             spec: Box::new(spec),
         },
     }))

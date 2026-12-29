@@ -98,7 +98,7 @@ def main():
         report.defer(session.stop_daemon)
         session.start()
         report.defer(session.remove_everything)
-        session.import_image(args.image, IMAGE, runtime=args.runtime)
+        session.import_image(args.image, IMAGE)
         session.command("ledger", "create", "session")
         examples = Examples(report, session, args.runtime)
         resumes_a_session(examples)

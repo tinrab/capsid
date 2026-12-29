@@ -12,7 +12,7 @@ use capsid_model::{
     },
     dataset::{Inspection as DatasetInspection, Pinned},
     dev::BOX,
-    image::ImageInspection,
+    image::version::ImageInspection,
     private_network::NetworkTarget,
     workload::{FailoverPolicy, Inspection as WorkloadInspection, RemoveRequest, Spec},
 };
@@ -419,5 +419,5 @@ async fn same_image(client: &Client, instance: &Client, image: &str) -> Result<b
     let path = route::image(image);
     let ours: ImageInspection = client.get(&path).await?;
     let theirs: ImageInspection = instance.get(&path).await?;
-    Ok(ours.entry.preparation.id == theirs.entry.preparation.id)
+    Ok(ours.image.id() == theirs.image.id())
 }

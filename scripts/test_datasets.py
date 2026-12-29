@@ -48,8 +48,7 @@ def main():
             return session.json("dataset", "inspect", name)["dataset"]["newest"]
 
         first, second = cluster.up()
-        for runtime in ["gvisor", "firecracker"]:
-            session.import_image(args.layout, "base", runtime=runtime)
+        session.import_image(args.layout, "base")
 
         # A model as Hugging Face keeps it: content, and links to it.
         model = root / "model"

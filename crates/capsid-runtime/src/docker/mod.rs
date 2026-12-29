@@ -1,10 +1,9 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    fmt, fs,
+    fmt,
+    fs::{self, File},
     future::Future,
-    io::Write as _,
     path::{Path, PathBuf},
-    str::FromStr as _,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -25,23 +24,21 @@ use capsid_core::{
     Category, IgnoreNotFound, files,
     units::{MIB, mib},
 };
-use capsid_host::{IMAGE_MANIFEST, StateRoot};
+use capsid_host::{Entries, StateRoot};
+use capsid_image::{Archive, Blobs};
 use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
-    ContentDigest,
+    ContentDigest, HexDigest,
     boot::{
         BOOT_FILE, CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform,
         RUN_DIRECTORY, RUN_OPTIONS,
     },
     network::HOST_ADDRESS,
 };
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use tokio::{
-    fs::File,
-    runtime::{self, Runtime},
-};
-use tokio_util::io::ReaderStream;
+use tokio::runtime::{self, Runtime};
+use tokio_util::bytes::Bytes;
 
 use crate::{
     DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
@@ -96,12 +93,6 @@ pub struct Docker {
     pub socket: PathBuf,
 
     pub agent: PathBuf,
-}
-
-pub struct ContainerImage {
-    pub manifest: ContentDigest,
-
-    pub archive: PathBuf,
 }
 
 fn container_name(instance: InstanceId) -> String {
@@ -160,18 +151,17 @@ impl Engine {
         state: &StateRoot,
         launch: &LaunchSpec<'_>,
         docker: &Docker,
-        image: &ContainerImage,
     ) -> Result<()> {
         let channel = reset_channel(state, launch.instance)?;
         capsid_host::atomic_json(
             &channel.join(BOOT_FILE),
             &boot_config(launch, Platform::Container)?,
         )?;
-        let reference = image.manifest.to_string();
+        let reference = launch.spec.image.to_string();
         let name = container_name(launch.instance);
         let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         if !require_existing {
-            self.load_image(image)?;
+            self.load_image(state, &launch.spec.image)?;
         }
 
         let body = spec(state, launch, docker, &reference, &channel)?;
@@ -207,18 +197,27 @@ impl Engine {
         })
     }
 
-    fn load_image(&self, image: &ContainerImage) -> Result<()> {
-        let archive = image.archive.clone();
-        let manifest = image.manifest.clone();
-        self.call(move |client| async move {
-            if client.inspect_image(&manifest.to_string()).await.is_ok() {
-                return Ok(());
-            }
+    // Loads the image from its blobs, which nothing here reads again once the
+    // engine has it.
+    fn load_image(&self, state: &StateRoot, id: &ContentDigest) -> Result<()> {
+        let mark = state.docker_images().join(id.hex());
+        let reference = id.to_string();
+        let found = reference.clone();
+        let loaded =
+            self.call(move |client| async move { Ok(client.inspect_image(&found).await.is_ok()) })?;
+        if !loaded {
+            fs::remove_file(&mark).ignore_not_found()?;
+            let archive = Archive::of_image(&Blobs::new(state.artifacts()), id)?;
+            let timeout =
+                REQUEST_TIMEOUT + Duration::from_secs(archive.length() / LOAD_BYTES_PER_SECOND);
+            self.call(move |client| async move {
+                load_archive(&client.with_timeout(timeout), archive, &reference).await
+            })?;
+        }
 
-            let bytes = archive.metadata()?.len();
-            let timeout = REQUEST_TIMEOUT + Duration::from_secs(bytes / LOAD_BYTES_PER_SECOND);
-            load_archive(&client.with_timeout(timeout), &archive, &manifest).await
-        })
+        files::private_directory(&state.docker_images())?;
+        File::create(mark)?.sync_all()?;
+        Ok(())
     }
 
     // Starts the holder with a fresh namespace for this attempt and returns its
@@ -349,35 +348,24 @@ impl Engine {
         })
     }
 
+    // Removes the images that this worker loaded and no longer keeps.
     pub fn collect_images(&self, state: &StateRoot) -> Result<()> {
-        let directory = state.docker_images();
-        let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
-            return Ok(());
-        };
-        for entry in entries {
-            let entry = entry?;
-            let prepared = state
-                .images()
-                .join(entry.file_name())
-                .join(IMAGE_MANIFEST)
-                .try_exists()?;
-            let removed = prepared || {
-                let manifest = fs::read_to_string(entry.path())?;
-                let reference = ContentDigest::from_str(&manifest)
-                    .map_err(|error| {
-                        Error::corrupt("the record of a docker image is damaged").with_source(error)
-                    })?
-                    .to_string();
-                self.call(move |client| async move {
-                    let removed = client
-                        .remove_image(&reference, None::<RemoveImageOptions>, None)
-                        .await
-                        .map(drop);
-                    unless_in_use(removed)
-                })?
-            };
+        for (HexDigest(id), mark) in
+            capsid_host::named_entries(&state.docker_images(), Entries::Skip)?
+        {
+            if state.image(&id).record().try_exists()? {
+                continue;
+            }
+
+            let removed = self.call(move |client| async move {
+                let removed = client
+                    .remove_image(&id.to_string(), None::<RemoveImageOptions>, None)
+                    .await
+                    .map(drop);
+                unless_in_use(removed)
+            })?;
             if removed {
-                fs::remove_file(entry.path())?;
+                fs::remove_file(mark)?;
             }
         }
         Ok(())
@@ -617,11 +605,10 @@ fn holder_spec(
     })
 }
 
-async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
-    let reference = manifest.to_string();
-    let file = File::open(archive).await?;
+async fn load_archive(client: &Client, archive: Archive, reference: &str) -> Result<()> {
+    let chunks = archive.into_chunks().map(|chunk| chunk.map(Bytes::from));
     let mut progress =
-        client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
+        client.import_image_stream(ImportImageOptions::default(), stream::iter(chunks), None);
     while let Some(item) = progress.next().await {
         let info = item?;
         if let Some(error) = info.error_detail.and_then(|detail| detail.message) {
@@ -631,7 +618,7 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
         }
     }
 
-    client.inspect_image(&reference).await.map_err(|error| {
+    client.inspect_image(reference).await.map_err(|error| {
         Error::internal(format!(
             "docker did not load the expected manifest {reference}"
         ))
@@ -640,13 +627,9 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
     Ok(())
 }
 
-pub fn forget_image(state: &StateRoot, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
-    let directory = state.docker_images();
-    files::private_directory(&directory)?;
-    let manifest = manifest.to_string();
-    Ok(files::atomic_write(&directory.join(id.hex()), |file| {
-        file.write_all(manifest.as_bytes())
-    })?)
+// Whether the engine has the image, so that its blobs aren't needed.
+pub fn is_loaded(state: &StateRoot, id: &ContentDigest) -> bool {
+    state.docker_images().join(id.hex()).is_file()
 }
 
 // A container that is gone or already stopped needs no kill.

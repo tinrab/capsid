@@ -1,15 +1,11 @@
 pub mod blob;
-mod cache;
-pub mod image;
+mod image_blobs;
+mod image_cache;
+mod import;
 pub mod payload;
 mod pieces;
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
-mod upload;
 
-pub use cache::{
-    ArtifactCache, CacheLock, ManifestSpec, Partial, RENEW_INTERVAL, Roots, TransferReceipt, Usage,
-    Writer, WriterKind, charged, dedup_objects,
-};
+pub use image_blobs::ImageBlobs;
+pub use image_cache::{ImageCache, Kept, Usage};
+pub use import::{receive_import, sweep_imports};
 pub use pieces::{Incoming, Pieces, ensure_room, read_piece};
-pub use upload::Upload;

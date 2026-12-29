@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::{
     cluster_up::probe::Probe,
     install::{
+        packages::NO_ISOLATION,
         release::refusal,
         unit::{Edge, Setup},
     },
@@ -165,6 +166,10 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
     let mut problems = Vec::new();
     for (host, probe) in file.hosts.iter().zip(probes) {
         let mut problem = |what: String| problems.push(format!("{}: {what}", host.name));
+        if host.worker && probe.lacks_isolation {
+            problem(format!("it {NO_ISOLATION}"));
+        }
+
         for lacks in &probe.problems {
             problem(lacks.clone());
         }

@@ -4,23 +4,19 @@ use capsid_controller::{Context, Request};
 use capsid_database::target;
 use capsid_error::Result;
 use capsid_model::{
-    DurableClassId, RequestId, Valid,
+    DurableClassId, InstanceSpec, RequestId, Valid,
     durable::{ClassRequest, ClassSpec, Durable, DurableClass, Inspection, Shard},
 };
-use capsid_store::ClassSource;
-use capsid_worker as worker;
 
 // Resolves the image an image class names into the instance spec its
 // sandboxes run; a script class runs none.
-fn source(context: &Context<'_>, spec: &ClassSpec) -> Result<Option<ClassSource>> {
+fn sandbox(context: &mut Context<'_>, spec: &ClassSpec) -> Result<Option<InstanceSpec>> {
     if spec.is_script() {
         return Ok(None);
     }
 
     let run = spec.run(spec.name.clone(), None)?;
-    let (manifest, sandbox) = context.resolve_prepared(&run)?;
-    worker::validate_image(context.root, &sandbox)?;
-    Ok(Some(ClassSource { manifest, sandbox }))
+    Ok(Some(context.resolve_stored(&run)?))
 }
 
 pub(crate) struct CreateClass {
@@ -34,7 +30,7 @@ impl Request for CreateClass {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<DurableClass> {
+    fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
         let mut request = self.request;
         context.store.resolve_egress(&mut request.spec.egress)?;
         if let Some(class) =
@@ -46,10 +42,10 @@ impl Request for CreateClass {
         }
 
         let spec = Valid::create(request.spec)?;
-        let source = source(&context, &spec)?;
+        let sandbox = sandbox(&mut context, &spec)?;
         Ok(context
             .store
-            .create_durable_class(request.request_id, spec, source, context.wall)?)
+            .create_durable_class(request.request_id, spec, sandbox, context.wall)?)
     }
 }
 
@@ -88,7 +84,7 @@ impl Request for UpdateClass {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<DurableClass> {
+    fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
         let mut request = self.request;
         context.store.resolve_egress(&mut request.spec.egress)?;
         let target = target::Target::from(&self.target);
@@ -101,12 +97,12 @@ impl Request for UpdateClass {
         }
 
         let spec = Valid::create(request.spec)?;
-        let source = source(&context, &spec)?;
+        let sandbox = sandbox(&mut context, &spec)?;
         Ok(context.store.update_durable_class(
             target,
             request.request_id,
             spec,
-            source,
+            sandbox,
             context.wall,
         )?)
     }

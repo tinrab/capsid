@@ -393,7 +393,7 @@ pub(crate) fn get_creation(
         (None, CreationLookup::Forked(spec)) => {
             old.spec.name == spec.name && old.spec.check_restorable_as(spec).is_ok()
         }
-        (Some(original), CreationLookup::Named(input)) => &original.run == input,
+        (Some(original), CreationLookup::Named(input)) => original == input,
         (None, CreationLookup::Named(_))
         | (Some(_), CreationLookup::Resolved(_) | CreationLookup::Forked(_)) => false,
     };

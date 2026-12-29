@@ -147,7 +147,7 @@ named_enum! {
         Instance = "instance",
         Attempt = "attempt",
         Bundle = "bundle",
-        Preparation = "image preparation",
+        Image = "image",
         Pull = "registry pull",
         Volume = "volume",
         Backup = "volume backup",

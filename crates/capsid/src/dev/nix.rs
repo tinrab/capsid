@@ -10,11 +10,11 @@ use capsid_client::Client;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RequestId, Runtime, Selector,
+    RequestId, Selector,
     api::{NixLayerRequest, NixPath, route},
     dataset::{Dataset, Entry, Manifest, ShareRequest},
     dev::{Cache, LockedNix, LockedPath},
-    image::Preparation,
+    image::version::Tagged,
 };
 use capsid_nix::{NarInfo, PublicKey, StorePath, decompress, format_sha256, parse_sha256};
 use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
@@ -23,7 +23,6 @@ use tokio::task;
 
 use crate::{
     dataset::{ensure, newest_manifest, publish, send_file},
-    image::{PREPARATION_TIMEOUT, wait_preparation},
     output::Output,
     version::VERSION,
 };
@@ -72,8 +71,6 @@ pub(crate) struct LayerRequest<'a> {
     pub(crate) base: &'a str,
 
     pub(crate) image: &'a str,
-
-    pub(crate) runtime: Runtime,
 
     pub(crate) nix: &'a LockedNix,
 
@@ -354,11 +351,7 @@ async fn download(
 
 // The layer of the closure over `base`, made by the controller from the store
 // dataset's version and named `image`.
-pub(crate) async fn layer(
-    client: &Client,
-    request: LayerRequest<'_>,
-    output: Output,
-) -> Result<()> {
+pub(crate) async fn layer(client: &Client, request: LayerRequest<'_>) -> Result<()> {
     let paths = request
         .nix
         .paths
@@ -382,12 +375,10 @@ pub(crate) async fn layer(
         request_id: RequestId::new(),
         base: request.base.to_owned(),
         name: request.image.to_owned(),
-        runtime: request.runtime,
         dataset: STORE_DATASET.parse()?,
         manifest: request.stored.manifest.clone(),
         paths,
     };
-    let preparation: Preparation = client.post(route::NIX_LAYERS, &body).await?;
-    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
+    let _: Tagged = client.post(route::NIX_LAYERS, &body).await?;
     Ok(())
 }

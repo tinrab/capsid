@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, NamedCreation, ObservedState, OperationKind, RunSpec, Runtime, Valid,
+    DesiredState, ObservedState, OperationKind, RunSpec, Runtime, Valid,
     cluster::Labels,
     drain::DrainRequest,
     gpu,
@@ -144,18 +144,12 @@ fn candidate(cpus: usize) -> Candidate {
     worker
 }
 
-fn input(name: &str) -> Result<(NamedCreation, InstanceSpec)> {
+fn input(name: &str) -> Result<(RunSpec, InstanceSpec)> {
     let spec: InstanceSpec = testing::small_spec(name);
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"test","resources":spec.resources}),
     )?;
-    Ok((
-        NamedCreation {
-            run,
-            manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-        },
-        spec,
-    ))
+    Ok((run, spec))
 }
 
 // Deploys a service with `fields` added to a small one, and returns
@@ -212,7 +206,7 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
         serde_json::json!({"name": "batch", "priority": 10}),
     )?;
     let victim = bind_batch(&mut store, &batch, &workers)?;
-    let urgent = |name: &str, priority: u8| -> Result<(NamedCreation, InstanceSpec)> {
+    let urgent = |name: &str, priority: u8| -> Result<(RunSpec, InstanceSpec)> {
         let (run, mut spec) = input(name)?;
         spec.priority = priority.try_into()?;
         Ok((run, spec))
@@ -329,8 +323,8 @@ fn place_gpu(
     spec.resources.gpu = Some(request.parse()?);
     spec.priority = priority.try_into()?;
     spec.preemptible = true;
-    run.run.launch.runtime = runtime;
-    run.run.launch.resources = spec.resources.clone();
+    run.launch.runtime = runtime;
+    run.launch.resources = spec.resources.clone();
     match store.create_instance(
         new_instance(RequestId::new(), spec)
             .run(run)

@@ -9,7 +9,7 @@ use std::{
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
-use capsid_model::{AttemptId, RequestId, TransferId, WorkloadId, time::UnixMillis};
+use capsid_model::{AttemptId, RequestId, WorkloadId, time::UnixMillis};
 use serde::Serialize;
 use tokio::task;
 
@@ -26,8 +26,6 @@ const MAX_SELECTION_BYTES: u64 = 32;
 #[serde(rename_all = "snake_case")]
 pub enum Record {
     Attempt(AttemptId),
-
-    Transfer(TransferId),
 
     Request(RequestId),
 
@@ -61,7 +59,6 @@ macro_rules! subjects {
 
 subjects!(
     AttemptId => Attempt,
-    TransferId => Transfer,
     RequestId => Request,
     WorkloadId => Workload,
 );

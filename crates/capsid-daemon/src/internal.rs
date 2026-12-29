@@ -20,8 +20,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         .map_err(|error| Error::invalid("invalid internal task").with_source(error))?;
     let state = &state_dir;
     match task {
-        Task::PrepareImage { id } => preparation::run_guard(state, id),
-        Task::PrepareImageWorker { id, owner } => preparation::run_executor(state, id, owner),
+        Task::CheckImage { id, owner } => preparation::run_check(state, id, &owner),
+        Task::MakeImageDisk { id } => preparation::run_maker(state, id),
         Task::FormatPrivateDisk {
             instance,
             attempt,

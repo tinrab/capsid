@@ -1,12 +1,11 @@
 use capsid_core::named_enum;
-use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     CustomObjectId, Instance, InstanceSpec, RequestId, RevisionId, autoscale,
     job::Run,
     publication::Publication,
-    run::{RunSource, RunStage},
+    run::RunStage,
     workload::{Allowance, DesiredSelection, Replica, Revision, Workload},
 };
 
@@ -38,21 +37,12 @@ pub enum AcquisitionState {
 
     Queued,
 
-    Acquiring {
-        source: RunSource,
+    // Under the image request of the acquisition's ID.
+    Acquiring { stage: RunStage },
 
-        stage: RunStage,
-    },
+    Ready { resolved: Box<InstanceSpec> },
 
-    Ready {
-        manifest: ContentDigest,
-
-        resolved: Box<InstanceSpec>,
-    },
-
-    Failed {
-        reason: String,
-    },
+    Failed { reason: String },
 }
 
 named_enum! {

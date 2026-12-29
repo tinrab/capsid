@@ -12,7 +12,6 @@ use capsid_model::{
     project::Limit,
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -95,14 +94,8 @@ fn put_revision(connection: &Connection, revision: &Revision) -> Result<()> {
 }
 
 // What an idle or busy sandbox goes by stays the same, so it may stay too.
-fn same_sandbox(
-    old: &Revision,
-    spec: &Spec,
-    manifest: &ContentDigest,
-    sandbox: &InstanceSpec,
-) -> bool {
-    old.manifest == *manifest
-        && old.sandbox == *sandbox
+fn same_sandbox(old: &Revision, spec: &Spec, sandbox: &InstanceSpec) -> bool {
+    old.sandbox == *sandbox
         && old.spec.reuse == spec.reuse
         && old.spec.calls_per_sandbox == spec.calls_per_sandbox
         && old.spec.setup_timeout_ms == spec.setup_timeout_ms
@@ -194,7 +187,6 @@ impl ControllerStore {
     pub fn deploy_function(
         &mut self,
         request: &Valid<DeployRequest>,
-        manifest: ContentDigest,
         mut sandbox: InstanceSpec,
         now: UnixMillis,
     ) -> Result<Function> {
@@ -215,7 +207,7 @@ impl ControllerStore {
         let function = if let Some(mut function) = existing {
             let old = revision(&tx, function.id, function.revision)?;
             function.schedule = scheduled(spec, Some((&old.spec, &function)), now)?;
-            if !same_sandbox(&old, spec, &manifest, &sandbox) {
+            if !same_sandbox(&old, spec, &sandbox) {
                 function.revision = next_revision(&function)?;
             }
 
@@ -252,7 +244,6 @@ impl ControllerStore {
             function: function.id,
             number: function.revision,
             spec: spec.clone(),
-            manifest,
             sandbox,
         };
         put_revision(&tx, &next)?;

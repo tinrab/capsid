@@ -37,6 +37,9 @@ named_enum! {
         DiskMibSeconds = "disk_mib_seconds",
         // Backups and checkpoints.
         SnapshotMibSeconds = "snapshot_mib_seconds",
+        // Images by the versions of their names, equal layers of one project
+        // once, however many hosts have them.
+        ImageMibSeconds = "image_mib_seconds",
         // Versions of datasets, equal files of one project once, however many
         // hosts have them.
         DatasetMibSeconds = "dataset_mib_seconds",

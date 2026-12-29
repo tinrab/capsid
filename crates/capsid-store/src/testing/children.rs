@@ -2,7 +2,7 @@ use std::result;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ChildBudget, Instance, InstanceSpec, Name, NamedCreation, RequestId, Runtime,
+    ChildBudget, Instance, InstanceSpec, Name, RequestId, Runtime,
     ledger::{Access, Binding},
     workload::{AcquisitionState, Spec, Workload},
 };
@@ -71,17 +71,15 @@ pub fn bind(
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
     }))?;
     resolved.children = children;
-    let manifest = capsid_protocol::ContentDigest::read(b"fixed manifest".as_slice())?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: manifest.clone(),
             resolved: Box::new(resolved.clone()),
         },
     )?;
     let created = store
-        .create_instance(new_instance(request, resolved).run(NamedCreation { run, manifest }))?
+        .create_instance(new_instance(request, resolved).run(run))?
         .instance;
     Ok(store.find_instance(created.id)?)
 }

@@ -93,6 +93,19 @@ def serve_proxy(controller, root, report_dir, public):
         )
 
 
+def has_image(controller, image):
+    """Whether a controller holds the manifest, the configuration, and every layer."""
+    blobs = controller.root / "image-blobs"
+    try:
+        manifest = json.loads((blobs / image.removeprefix("sha256:")).read_bytes())
+    except FileNotFoundError:
+        return False
+    named = [manifest["config"], *manifest["layers"]]
+    return all(
+        (blobs / each["digest"].removeprefix("sha256:")).is_file() for each in named
+    )
+
+
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     failovers = []
@@ -244,15 +257,10 @@ def main():
         current.wait(lambda: node_epoch(current), 60)
         # Warm the worker's image cache so the paused run below is the only one.
         current.command("deploy", definition("job", COUNTER))
-        # A paused leader stops serving artifacts, so followers must hold the
-        # image before the pause or the new leader has nothing to dispatch.
-        current.wait(
-            lambda: all(
-                any((controller.root / "images").glob("*/prepared.json"))
-                for controller in controllers
-            ),
-            120,
-        )
+        # A paused leader stops serving blobs, so followers must hold the image
+        # before the pause or the new leader has nothing to dispatch.
+        base = current.json("image", "inspect", "base")["version"]["image"]
+        current.wait(lambda: all(has_image(each, base) for each in controllers), 120)
         current.wait(lambda: current.json("identity", "jwks")["keys"], 60)
         published = current.json("identity", "jwks")
         pause("workload_created")
@@ -438,7 +446,7 @@ def main():
             "-c",
             "sleep 600",
         )
-        commit(current, "source", "prepared")
+        committed = commit(current, "source", "prepared")
         current.command("stop", "source")
         current.command("rm", "source")
         rooms = root / "rooms.toml"
@@ -456,21 +464,15 @@ def main():
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
         first = current.json("durable", "activate", "rooms/r1")
-        prepared = current.json("image", "inspect", "prepared")["preparation"]
-        digest = prepared["state"]["image"]["id"].removeprefix("sha256:")
         current.wait(
-            lambda: all(
-                (controller.root / "images" / digest / "prepared.json").is_file()
-                for controller in controllers
-            ),
-            60,
+            lambda: all(has_image(each, committed["image"]) for each in controllers), 60
         )
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
 
         def named():
-            return {entry["name"] for entry in current.json("image", "ls")}
+            return {entry["name"] for entry in current.json("image", "ls")["images"]}
 
         current.wait(lambda: {"base", "prepared"} <= named(), 30)
         current.command("pool", "deploy", warm)

@@ -1,5 +1,4 @@
-use std::fs;
-
+use capsid_artifact::ImageBlobs;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
 use capsid_cluster_protocol::CHUNK_BYTES;
@@ -8,9 +7,10 @@ use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    BackupId, CheckpointId, DesiredState, InstanceId, NodeId, RequestId, VolumeId,
+    BackupId, CheckpointId, NodeId, RequestId, VolumeId,
     access::Principal,
     checkpoint::{Checkpoint, Export, State},
+    image::Image,
     time::UnixMillis,
     volume::{self, Volume, backup::Backup},
 };
@@ -19,19 +19,15 @@ use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
-use crate::{
-    artifacts::read_object_chunk,
-    dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChecked, DatasetChunk,
-        Image, ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
-    },
+use crate::dispatch::{
+    Artifact, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChecked, DatasetChunk, ImageChunk,
+    ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
 };
 
 // A piece of a file that a worker may read. The control loop checks the
 // request, and the file is read outside it.
 pub(crate) enum ArtifactSource {
-    Object {
-        image: ContentDigest,
+    ImageBlob {
         digest: ContentDigest,
         offset: u64,
     },
@@ -64,11 +60,9 @@ pub(crate) enum ArtifactSource {
 impl ArtifactSource {
     pub(crate) fn read(&self, root: &StateRoot) -> Result<Vec<u8>> {
         match self {
-            Self::Object {
-                image,
-                digest,
-                offset,
-            } => read_object_chunk(root, image, digest, *offset),
+            Self::ImageBlob { digest, offset } => {
+                ImageBlobs::of(root).read(digest, *offset, CHUNK_BYTES)
+            }
             Self::Bundle { id, offset } => bundle::read_chunk(root, id, *offset, CHUNK_BYTES),
             Self::Dataset {
                 version,
@@ -120,7 +114,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
     };
     let node = session.node;
     worker.execute(session, |store, _| match request {
-        Artifact::Image(request) => image_object(store, node, request),
+        Artifact::Image(request) => image_chunk(store, node, request),
         Artifact::Bundle(request) => bundle_chunk(store, node, request),
         Artifact::Dataset(request) => dataset_chunk(store, node, request),
         Artifact::Checkpoint(request) => checkpoint_chunk(root, store, node, request),
@@ -128,16 +122,18 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
     })
 }
 
-fn image_object(store: &ControllerStore, node: NodeId, request: Asset) -> Result<ArtifactSource> {
-    let instance = store.find_instance(request.instance)?;
-    if instance.worker != node || instance.spec.image != request.image {
-        return Err(Error::denied(
-            "artifact does not belong to an assigned worker image",
-        ));
+fn image_chunk(
+    store: &ControllerStore,
+    node: NodeId,
+    request: ImageChunk,
+) -> Result<ArtifactSource> {
+    if !store.worker_needs_image(node, &request.image)?
+        || !store.image_has_blob(&request.image, &request.blob)?
+    {
+        return Err(Error::denied("this worker has no use for the image"));
     }
-    Ok(ArtifactSource::Object {
-        image: request.image,
-        digest: request.digest,
+    Ok(ArtifactSource::ImageBlob {
+        digest: request.blob,
         offset: request.offset,
     })
 }
@@ -418,37 +414,15 @@ fn receive_backup(
     }
 }
 
+// `None` once nothing on the worker needs the image any more.
 pub(crate) fn image(worker: Worker<'_>, request: &ImageRequest) -> Result<Option<Image>> {
-    let root = worker.root;
     let node = request.session.node;
     worker.execute(request.session, |store, _| {
-        instance_image(root, store, node, request.instance)
+        if !store.worker_needs_image(node, &request.image)? {
+            return Ok(None);
+        }
+        Ok(Some(store.find_image_record(&request.image)?))
     })
-}
-
-fn prepared_manifest(root: &StateRoot, id: &ContentDigest) -> Result<Vec<u8>> {
-    Ok(fs::read(root.image(id).manifest())?)
-}
-
-fn instance_image(
-    root: &StateRoot,
-    store: &ControllerStore,
-    node: NodeId,
-    id: InstanceId,
-) -> Result<Option<Image>> {
-    let instance = store.find_instance(id)?;
-    if instance.worker != node {
-        return Err(Error::denied("image request belongs to another worker"));
-    }
-
-    if instance.desired != DesiredState::Running {
-        return Ok(None);
-    }
-    Ok(Some(Image {
-        instance: id,
-        manifest: prepared_manifest(root, &instance.spec.image)?,
-        id: instance.spec.image,
-    }))
 }
 
 #[cfg(test)]
@@ -456,7 +430,9 @@ mod tests {
     use std::num::NonZeroU64;
 
     use capsid_core::{Category, testing::Result as TestResult};
-    use capsid_model::{AgentId, AgentTag, ClusterId, ProjectId, cluster::WorkerSession};
+    use capsid_model::{
+        AgentId, AgentTag, ClusterId, ProjectId, cluster::WorkerSession, testing::image,
+    };
     use capsid_store::testing;
 
     use super::*;
@@ -470,8 +446,10 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let root = StateRoot::new(directory.path());
         let mut store = testing::store()?;
-        let spec = testing::small_spec("app");
-        let image = spec.image.clone();
+        let image = image('a', 'd');
+        store.add_image(&image, UnixMillis::from_ms(1))?;
+        let mut spec = testing::small_spec("app");
+        spec.image = image.id().clone();
         let instance =
             testing::running_instance(&mut store, testing::new_instance(RequestId::new(), spec))?
                 .id;
@@ -487,17 +465,16 @@ mod tests {
         };
         let digest = ContentDigest::of(b"file");
 
-        let asset = |image: &ContentDigest| Asset {
+        let chunk = |blob: &ContentDigest| ImageChunk {
             session,
-            instance,
-            image: image.clone(),
-            digest: digest.clone(),
+            image: image.id().clone(),
+            blob: blob.clone(),
             offset: 0,
         };
-        image_object(&store, own, asset(&image))?;
-        assert!(refused(image_object(&store, own, asset(&digest))));
-        assert!(refused(image_object(&store, other, asset(&image))));
-        assert!(refused(instance_image(&root, &store, other, instance)));
+        let layer = &image.layers[0].blob.digest;
+        image_chunk(&store, own, chunk(layer))?;
+        assert!(refused(image_chunk(&store, own, chunk(&digest))));
+        assert!(refused(image_chunk(&store, other, chunk(layer))));
 
         for node in [own, other] {
             let bundle = BundleChunk {

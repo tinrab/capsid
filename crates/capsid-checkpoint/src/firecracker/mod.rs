@@ -10,7 +10,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, procfs, units::mib};
 use capsid_error::{Error, Result};
@@ -19,7 +18,7 @@ use capsid_host::{
     secret::{SealedFile, SealingKey},
 };
 use capsid_model::checkpoint::{Artifact, Attached, Manifest, RestoreSource};
-use capsid_protocol::{CheckpointId, ContentDigest, checkpoint::Action};
+use capsid_protocol::{CheckpointId, checkpoint::Action};
 use capsid_runtime::firecracker::{
     self, API_SOCKET, CHECKPOINT_STAGE, LentMemory, MEMORY_SOCKET, MemorySource, PRIVATE_DISK,
     RESTORE_MACHINE, RESTORE_MEMORY, RESTORE_PRIVATE, RESTORE_VOLUME, SNAPSHOT_MACHINE,
@@ -53,17 +52,18 @@ pub(crate) struct Lending<'a> {
     pub(crate) baseline: Option<&'a Baseline>,
 }
 
-pub(crate) fn attached(root: &StateRoot, image: &ContentDigest) -> Result<Attached> {
-    // Opening the prepared image verifies its files.
-    let image = PreparedImage::open(root, image)?;
-    let artifact = |file: capsid_runtime::Artifact| Artifact {
+// The files that the attempt's VM runs from, once they match their digests.
+pub(crate) fn attached(config: &SupervisorConfig) -> Result<Attached> {
+    let files = config.vm_files()?;
+    files.verify()?;
+    let artifact = |file: &capsid_runtime::Artifact| Artifact {
         size_bytes: file.size_bytes,
-        digest: file.digest,
+        digest: file.digest.clone(),
     };
     Ok(Attached::Firecracker {
-        kernel: artifact(image.kernel),
-        runtime_disk: artifact(image.runtime),
-        application: artifact(image.application),
+        kernel: artifact(&files.kernel),
+        runtime_disk: artifact(&files.runtime_disk),
+        application: artifact(&files.application),
     })
 }
 

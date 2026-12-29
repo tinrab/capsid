@@ -1,0 +1,150 @@
+use capsid_core::{Category, testing::Result};
+use capsid_model::{
+    OperationKind,
+    image::version::{KEPT_VERSIONS, NamedImage},
+};
+
+use super::*;
+use crate::testing::{self, image, image_id, new_instance};
+
+fn add(store: &mut ControllerStore, name: &str, image: &Image) -> Result<Tagged> {
+    let now = UnixMillis::now();
+    Ok(store.add_image_version(RequestId::new(), name, image, Origin::Import, now)?)
+}
+
+fn blobs(store: &ControllerStore) -> Result<BTreeSet<ContentDigest>> {
+    Ok(store
+        .list_image_records()?
+        .iter()
+        .flat_map(Image::blobs)
+        .map(|blob| blob.digest)
+        .collect())
+}
+
+fn names(images: &[NamedImage]) -> Vec<(&str, u32, bool)> {
+    images
+        .iter()
+        .map(|image| (image.name.as_str(), image.current.number, image.foreign))
+        .collect()
+}
+
+#[test]
+fn test_a_name_moves_through_its_versions_and_back() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    let request = RequestId::new();
+    let first = store.add_image_version(request, "app", &image('1', '0'), Origin::Import, now)?;
+    let second = add(&mut store, "app", &image('2', '0'))?;
+    assert_eq!((first.number, second.number), (1, 2));
+    // A retry finds what it made, and the same image makes nothing.
+    let again = store.add_image_version(request, "app", &image('1', '0'), Origin::Import, now)?;
+    assert_eq!(again, first);
+    assert_eq!(add(&mut store, "app", &image('2', '0'))?, second);
+
+    let rollback = RollbackRequest {
+        request_id: RequestId::new(),
+        image: "app".to_owned(),
+    };
+    assert_eq!(store.rollback_image(&rollback, now)?, first);
+    assert_eq!(store.rollback_image(&rollback, now)?, first);
+    assert_eq!(store.find_image("app")?.image.id(), &image_id('1'));
+    assert_eq!(store.find_image("app@2")?.image.id(), &image_id('2'));
+    // The next version goes on counting.
+    assert_eq!(add(&mut store, "app", &image('3', '0'))?.number, 3);
+    assert_eq!(store.image_history("app")?.versions.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn test_a_project_sees_its_own_names_and_what_is_shared_with_it() -> Result {
+    let mut store = testing::store()?;
+    let team = testing::project(&mut store, "team")?;
+    let shop = testing::project(&mut store, "team/shop")?;
+    let other = testing::project(&mut store, "other")?;
+    store.set_scope(Scope::Project(team));
+    add(&mut store, "base", &image('1', '0'))?;
+    add(&mut store, "secret", &image('2', '0'))?;
+    store.share_image("base", Share::Subtree)?;
+
+    store.set_scope(Scope::Project(shop));
+    assert_eq!(names(&store.list_images()?), [("base", 1, true)]);
+    assert!(store.get_image("secret")?.is_none());
+    assert!(store.get_image(&image_id('2').to_string())?.is_none());
+    assert!(store.get_image(&image_id('1').to_string())?.is_some());
+    let refused = store.remove_image("base").err().ok_or("removed")?;
+    assert_eq!(refused.category(), Category::PermissionDenied);
+    // Its own name comes before the shared one.
+    add(&mut store, "base", &image('3', '0'))?;
+    assert_eq!(names(&store.list_images()?), [("base", 1, false)]);
+    assert_eq!(store.find_image("base")?.image.id(), &image_id('3'));
+
+    store.set_scope(Scope::Project(other));
+    assert!(store.list_images()?.is_empty());
+    assert!(store.get_image("base")?.is_none());
+    assert!(store.get_image(&image_id('1').to_string())?.is_none());
+    Ok(())
+}
+
+#[test]
+fn test_removal_spares_what_is_used_and_the_layers_of_others() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    for (name, digit) in [("app", '1'), ("app", '2'), ("other", '3')] {
+        add(&mut store, name, &image(digit, '0'))?;
+    }
+    let mut spec = testing::spec("web");
+    spec.image = image_id('1');
+    let instance = store
+        .create_instance(new_instance(RequestId::new(), spec))?
+        .instance;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop, now)?;
+
+    for used in ["app", "app@1"] {
+        let refused = store.remove_image(used).err().ok_or("removed")?;
+        assert_eq!(refused.category(), Category::Conflict);
+        assert!(refused.to_string().contains("instances web"));
+    }
+    assert_eq!(
+        names(&store.list_images()?),
+        [("app", 2, false), ("other", 1, false)]
+    );
+    assert_eq!(store.prune_images(0, now)?.versions.len(), 1);
+
+    // The image that only went by its name goes too, with its own layer.
+    let later = now.after(2 * HOUR_MS);
+    store.expire_images(later)?;
+    let kept = blobs(&store)?;
+    assert!(store.find_image_record(&image_id('3')).is_err());
+    for digit in ['1', '2'] {
+        for blob in image(digit, '0').blobs() {
+            assert!(kept.contains(&blob.digest));
+        }
+    }
+    assert_eq!(kept.len(), 7);
+    Ok(())
+}
+
+#[test]
+fn test_old_versions_go_unless_something_runs_them() -> Result {
+    let mut store = testing::store()?;
+    let mut spec = testing::spec("web");
+    spec.image = image_id('1');
+    let digits = "0123456789abcdef";
+    add(&mut store, "app", &image('0', '0'))?;
+    add(&mut store, "app", &image('1', '0'))?;
+    store.create_instance(new_instance(RequestId::new(), spec))?;
+    for digit in digits.chars().skip(2).chain("0123".chars()) {
+        add(&mut store, "app", &image(digit, '0'))?;
+    }
+
+    let numbers: Vec<u32> = store
+        .image_history("app")?
+        .versions
+        .iter()
+        .map(|version| version.number)
+        .collect();
+    let newest: Vec<u32> = (5..=20).rev().collect();
+    assert_eq!(newest.len(), KEPT_VERSIONS);
+    assert_eq!(numbers, [newest, vec![2]].concat());
+    Ok(())
+}

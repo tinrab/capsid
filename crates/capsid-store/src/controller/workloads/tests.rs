@@ -2,14 +2,11 @@ use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, PreparationId,
-    ReplicaId, Valid,
-    run::{self, RunSource},
+    DesiredState, Instance, InstanceSpec, Name, ObservedState, ReplicaId, Valid, run,
     time::UnixMillis,
     volume,
     workload::{AcquisitionState, Selection, UpdatePhase, UpdateStrategy},
 };
-use capsid_protocol::ContentDigest;
 use serde_json::Value;
 
 use crate::{
@@ -49,9 +46,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
         store.begin_run(
             replica.run_request,
             run,
-            RunSource::Preparation {
-                preparation: PreparationId::new(),
-            },
+            testing::pulled(),
             UnixMillis::now(),
         )?;
     }
@@ -153,15 +148,11 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
         },
     )?;
     let created = store
-        .create_instance(new_instance(request, resolved).run(NamedCreation {
-            run,
-            manifest: ContentDigest::read(b"fixed manifest".as_slice())?,
-        }))?
+        .create_instance(new_instance(request, resolved).run(run))?
         .instance;
     store.observe_instance(
         created.id,
@@ -309,11 +300,9 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     let source = store.request_revision_source(revision.id)?;
     let mut resolved = testing::small_spec(revision.spec.run(revision.id).name);
     resolved.egress = revision.spec.launch.egress.policy()?;
-    let manifest = ContentDigest::read(b"pinned manifest".as_slice())?;
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: manifest.clone(),
             resolved: Box::new(resolved),
         },
     )?;
@@ -357,16 +346,13 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
     assert_eq!(store.find_workload("quiet")?.revision, quiet.revision);
 
     // The new revision runs the image the old one resolved.
-    let AcquisitionState::Ready {
-        manifest: carried,
-        resolved,
-        ..
-    } = store.find_revision_source(restarted.revision)?.state
+    let AcquisitionState::Ready { resolved } =
+        store.find_revision_source(restarted.revision)?.state
     else {
         panic!("the restarted revision has no source");
     };
-    assert_eq!(carried, manifest);
     let next = store.find_workload_revision(restarted.revision)?;
+    assert_eq!(resolved.image, testing::image_id('a'));
     assert_eq!(resolved.name, next.spec.run(next.id).name);
     Ok(())
 }

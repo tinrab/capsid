@@ -16,7 +16,7 @@ use capsid_model::{
     api::route,
     durable::parse_target,
     event,
-    image::PushReceipt,
+    image::version::PushReceipt,
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
         MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, PullRequest, PushRequest,

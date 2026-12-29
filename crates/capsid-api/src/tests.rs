@@ -7,9 +7,13 @@ use capsid_model::{
     access::{self, MEMBER, Role},
     api::{CreateRequest, Creation},
     edge::PutRouteRequest,
+    image::version::Origin,
     time::UnixMillis,
 };
-use capsid_store::testing::{image_id, new_instance, running_instance, spec};
+use capsid_store::{
+    Scope,
+    testing::{image, image_id, new_instance, project as new_project, running_instance, spec},
+};
 use serde_json::json;
 
 use crate::{
@@ -106,7 +110,16 @@ fn test_a_token_names_an_image_by_digest_only_when_its_project_sees_a_name_for_i
             spec: spec.clone(),
         },
     };
-    let unnamed = format!("image {} not found", borrowed.image);
+    let other = new_project(&mut core.store, "other")?;
+    core.store.in_scope(Scope::Project(other), |store| {
+        store.add_image_version(
+            RequestId::new(),
+            "app",
+            &image('a', '0'),
+            Origin::Import,
+            UnixMillis::now(),
+        )
+    })?;
     core.store.set_actor(Some(access::Principal::Token {
         id: capsid_model::TokenId::new(),
         name: "ci".into(),
@@ -115,15 +128,10 @@ fn test_a_token_names_an_image_by_digest_only_when_its_project_sees_a_name_for_i
         .err()
         .ok_or("created")?;
     assert_eq!(refused.category(), Category::NotFound);
-    assert!(refused.to_string().contains(&unnamed), "{refused}");
+    assert!(refused.to_string().contains("image not found"), "{refused}");
 
-    // The socket owner is trusted with any digest.
     core.store.set_actor(Some(access::Principal::Root));
-    let other = InstanceSpec {
-        image: image_id('b'),
-        ..spec("root")
-    };
-    if let Err(error) = dispatch(create(&other), &mut core) {
+    if let Err(error) = dispatch(create(&borrowed), &mut core) {
         assert!(!error.to_string().contains("not found"), "{error}");
     }
     Ok(())

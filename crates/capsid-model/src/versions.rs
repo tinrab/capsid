@@ -1,25 +1,16 @@
-pub const CLUSTER_PROTOCOL: u32 = 16;
+pub const CLUSTER_PROTOCOL: u32 = 17;
 
-pub const STATE_RECORD: u32 = 9;
+pub const STATE_RECORD: u32 = 10;
 
 // Checkpoint manifests, whose files are sealed.
-pub const CHECKPOINT: u32 = 11;
+pub const CHECKPOINT: u32 = 12;
 
 pub const DOCTOR_REPORT: u32 = 1;
 
-pub const ARTIFACT_CACHE: u32 = 2;
+// The blobs on a host, and what a worker made of an image.
+pub const ARTIFACT_CACHE: u32 = 3;
 
-pub const STORE_SCHEMA: u32 = 47;
-
-// The manifests of prepared images: a VM's kernel and disks, and a
-// container's archive.
-pub const PREPARED_IMAGE: u32 = 5;
-
-pub const CONTAINER_IMAGE: u32 = 4;
-
-pub const PREPARATION_STORAGE: u32 = 2;
-
-pub const PREPARATION_GUARD: u32 = 2;
+pub const STORE_SCHEMA: u32 = 48;
 
 pub const DISK_RECORD: u32 = 2;
 

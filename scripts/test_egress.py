@@ -113,7 +113,7 @@ class Lab:
             session.import_image(args.layout, "hello")
         else:
             archive = args.layout.with_name(f"{args.layout.name}.oci.tar")
-            session.import_image(archive, "hello", runtime=self.runtime)
+            session.import_image(archive, "hello")
             session.import_image(args.layout, "hello-vm")
 
     def arguments(self, name, *options, argv, egress="none", vm=False):

@@ -40,7 +40,7 @@ FAILURE = frozenset(EXIT_CODES.values())
 # Longer than the CLI waits for a launch, so that its own failure shows.
 COMMAND_TIMEOUT = 330
 
-# How long the import and preparation of an image may take.
+# How long the import of an image may take.
 IMPORT_TIMEOUT = 900
 
 # States of an instance that has no supervisor any more.
@@ -162,12 +162,11 @@ class CliSession:
             *argv, expected=expected, timeout=timeout, input=input
         ).stdout
 
-    def import_image(self, archive, name, *scope, runtime=None, timeout=IMPORT_TIMEOUT):
+    def import_image(self, archive, name, *scope, timeout=IMPORT_TIMEOUT):
         """Imports an OCI archive or layout under `name`, in the project that
         `scope` selects, such as `("--project", "alpha")`, and returns the name."""
-        selected = ("--runtime", runtime) if runtime else ()
         self.command(
-            *(*scope, "image", "import", *selected, archive, "--name", name),
+            *(*scope, "image", "import", archive, "--name", name),
             timeout=timeout,
         )
         return name
