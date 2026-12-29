@@ -20,7 +20,7 @@ Private notes for this checkout, such as the current plan and where reference ma
 ## Environment
 
 The toolchain comes from `flake.nix`, loaded by direnv (`.envrc`: `use flake`).
-Rust comes from the host; the Nix shell adds Firecracker, the guest kernel and tools, the prebuilt V8 that `capsid-isolate` links (through `RUSTY_V8_ARCHIVE`), and the rest of what the fixtures and acceptance suites need.
+Rust comes from rustup, in the version and with the targets of `rust-toolchain.toml`; the Nix shell adds Firecracker, the guest kernel and tools, the prebuilt V8 that `capsid-isolate` links (through `RUSTY_V8_ARCHIVE`), and the rest of what the fixtures and acceptance suites need.
 Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
@@ -32,7 +32,7 @@ Run Python through `uv`; the justfile does this for every script.
 | Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                        |
 | Workspace tests, then the tests of the Python SDK                                                         | `just test` (a filter runs only matching Rust tests)                              |
 | Build the binaries                                                                                        | `just build`                                                                      |
-| Build a release archive in `dist/`                                                                        | `just release`                                                                    |
+| Build a release in `dist/VERSION/`                                                                        | `just release` (`--sources` adds the archive of sources)                          |
 | Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                      |
 | An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                                |
 | Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`, `--jobs <n>`)            |
@@ -42,7 +42,7 @@ Run Python through `uv`; the justfile does this for every script.
 | The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file and the style of the documentation's pages (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file and the style of the documentation's pages (`scripts/check_docs.py`), Ruff, and shellcheck on `scripts/install.sh.in`, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -271,7 +271,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `guest/`: guest-side scripts and probes that the fixtures install.
 - `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, Blender scripts, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
-- `nix/`: the test VM.
+  `release.py` packs a release, and fills in `install.sh.in`, the script that people install it with; `try_release.sh` installs, uses, and removes one on a machine that is thrown away.
+- `nix/`: the test VM, the kernel's configuration, and in `third-party.nix` the programs in a release that others wrote, with the libraries linked into them, from which their licenses and sources are collected.
+- `about.toml` and `about.hbs`: the licenses that crates in a release may have, and the page that `cargo about` writes of them.
+- `releases/`: the notes of each published release.
 - `sdk/python`: the Python SDK, the `capsid` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
@@ -297,6 +300,20 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Suites write reports and the state of failed runs outside the repository, and exit 77 when a host prerequisite is missing, which the runner reports as `BLOCKED`.
   Shared helpers live in modules such as `acceptance_arguments.py`, `cli_session.py`, `cluster_fixture.py`, and `host_prerequisites.py`; a suite never imports another suite.
 - A test that needs root runs in the test VM, never on the development machine.
+
+## Releasing
+
+A release is what `.github/workflows/release.yml` built, tried, and published on GitHub, with `install.sh` for people to install it.
+Published releases can't change, so a broken one gets a new version.
+Publish only when the user asks for it.
+
+1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge both to `main`.
+2. Start the workflow without `publish`, which builds the release and tries it on a fresh runner: `gh workflow run release.yml`.
+3. Start it with `publish`, which does the same and then publishes what it tried and makes the tag `vVERSION`: `gh workflow run release.yml -f publish=true`.
+4. Deploy the documentation with `pnpm deploy:production` if its pages changed.
+
+A program that joins the guest images needs an entry in `nix/third-party.nix`, with every library that is linked into it, and a crate with another license needs a decision about `about.toml`.
+An action in a workflow is named by its commit, with its version in a comment.
 
 ## The no-slop checker
 
