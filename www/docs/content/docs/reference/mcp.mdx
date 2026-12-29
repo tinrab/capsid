@@ -11,15 +11,15 @@ description: The tools that capsid mcp and the API's MCP endpoint give to an age
 These options of `capsid mcp` apply to every sandbox that the tools start.
 Over HTTP they are parameters of the server's URL, such as `https://capsid.example.com/v1/mcp/coding-agent?egress=public&record=true`.
 
-| Option                        | Sets                                                                                                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--egress`, `--egress-policy` | Where the sandboxes may connect, as in [`capsid run`](/docs/reference/cli/sandboxes#capsid-run). Without any of these options, they have no network       |
-| `--allow-host HOST`           | A [host](/docs/reference/egress#hosts-and-keys) that they may reach. Repeat it for several                                                                |
-| `--broker NAME=SECRET@HOST`   | An [API](/docs/reference/egress#hosts-and-keys) that they can call without having the key. Repeat it for several                                          |
-| `--secret NAME=SECRET@HOST`   | A [secret](/docs/reference/browser#secrets) that `browser_fill` can type in every browser. Repeat it for several                                          |
-| `--record`                    | [Records the screen](/docs/reference/browser#recordings) of every browser                                                                                 |
-| `--sleep-after TIME`          | How long a sandbox, a browser, or Blender is idle before it [sleeps](/docs/reference/sleep-and-standby), such as `30m`, or `never`. 10 minutes by default |
-| `--image NAME`                | The image of a sandbox that the model starts without naming one                                                                                           |
+| Option                        | Sets                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--egress`, `--egress-policy` | Where the sandboxes may connect, as in [`capsid run`](/docs/reference/cli/sandboxes#capsid-run). Without these, `--allow-host`, or `--broker`, they have no network |
+| `--allow-host HOST`           | A [host](/docs/reference/egress#hosts-and-keys) that they may reach. Repeat it for several                                                                          |
+| `--broker NAME=SECRET@HOST`   | An [API](/docs/reference/egress#hosts-and-keys) that they can call without having the key. Repeat it for several                                                    |
+| `--secret NAME=SECRET@HOST`   | A [secret](/docs/reference/browser#secrets) that `browser_fill` can type in every browser. Repeat it for several                                                    |
+| `--record`                    | [Records the screen](/docs/reference/browser#recordings) of every browser                                                                                           |
+| `--sleep-after TIME`          | How long a sandbox, a browser, or Blender is idle before it [sleeps](/docs/reference/sleep-and-standby), such as `30m`, or `never`. 10 minutes by default           |
+| `--image NAME`                | The image of a sandbox that the model starts without naming one                                                                                                     |
 
 The model can name another image.
 No tool takes any of the other settings from it, because a page or a file that the model reads could talk it into them.
