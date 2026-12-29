@@ -95,11 +95,22 @@ The leader then takes these steps:
 A drained worker still serves the blobs that it has, so it can hold the only copy when the drain starts.
 
 If every holder of a blob is lost, the object's row is still there, but its bytes can't be read.
+`capsid bucket inspect` has the number of such objects as `unreadable`, and so does the metric [`capsid_unreadable_objects`](/docs/reference/metrics#projects).
+They can be read again when one of the holders comes back.
 
 If most of the holders of a put are out of reach, the put fails, and no row is written.
 
-`capsid bucket inspect` has the number of such objects as `unreadable`, and so does the metric [`capsid_unreadable_objects`](/docs/reference/metrics#projects).
-They can be read again when one of the holders comes back.
+## Damaged copies
+
+A disk can lose a file or change its bytes without an error.
+Each worker therefore reads all its copies again once in 30 days, a small share of them every hour, and compares them with their digests.
+
+A copy that is missing or differs no longer counts, and the leader has another one made from an intact copy.
+If there's no intact copy, the object counts as `unreadable`.
+What's left of the damaged one then stays on the worker for 30 days, at the path that its log names.
+
+A host without a cluster doesn't do this, since it has nothing to repair a copy from.
+
 ## How space is freed
 
 When no object names a blob, the leader forgets its holders.
@@ -115,7 +126,7 @@ Both take a lock on the file, and the put renews the file's age under that lock,
 | Crate                  | What it holds                                                                       |
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | `capsid-store`         | The rows of objects, in `buckets`, and the choice of holders, in `buckets::holders` |
-| `capsid-artifact`      | A holder's files: uploads, joins of parts, and the hourly sweep, in `blob`          |
+| `capsid-artifact`      | A holder's files: uploads, joins of parts, checks, and the hourly sweep, in `blob`  |
 | `capsid-guest-gateway` | The writer's and the reader's side, in `blobs`, and the S3 API, in `gateway::s3`    |
 | `capsid-cluster`       | The messages between hosts, and the copies to new holders, in `blobs`               |
 | `capsid-api`           | Puts and gets from the CLI and the HTTP API                                         |

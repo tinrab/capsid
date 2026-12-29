@@ -160,6 +160,11 @@ routes! {
         // keep.
         Blobs = execution("/worker/v1/blobs");
 
+        // The copies that a worker is to compare with their digests, and those
+        // that were missing or damaged.
+        BlobChecks = execution("/worker/v1/blob-checks");
+        LostBlobs = execution("/worker/v1/lost-blobs");
+
         // A sandbox's or a script's request to the project API, with its body
         // in base64.
         ProjectApi = leader("/worker/v1/project-api")

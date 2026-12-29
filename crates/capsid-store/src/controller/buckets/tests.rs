@@ -3,7 +3,8 @@ use std::{collections::BTreeMap, slice};
 use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
-    bucket::{BLOB_GONE_MS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
+    bucket::{BLOB_GONE_MS, CHECK_HOURS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
+    drain::{Blocker, DrainRequest, Phase},
     ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
     time::UnixMillis,
 };
@@ -101,12 +102,10 @@ fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
         project: bucket.project,
         digest: digest.clone(),
     };
-    let mut sources = vec![lost, kept];
-    sources.sort();
     for copier in &copiers {
         let copies = store.blob_copies(*copier)?;
         assert_eq!(copies.len(), 1);
-        assert_eq!(copies[0].sources, sources);
+        assert_eq!(copies[0].sources, [kept, lost]);
         assert_eq!(
             store.blobs_kept(*copier, slice::from_ref(&held))?,
             vec![true]
@@ -127,6 +126,121 @@ fn test_blobs_go_to_three_workers_and_a_lost_holder_is_replaced() -> Result {
     expected.push(kept);
     expected.sort();
     assert_eq!(sources, expected);
+    Ok(())
+}
+
+#[test]
+fn test_blobs_without_a_holder_dont_keep_others_from_repair() -> Result {
+    let (mut store, bucket) = store_with_bucket("reports")?;
+    let nodes: Vec<NodeId> = (0..3).map(|_| NodeId::new()).collect();
+    let (gone, first, second) = (nodes[0], nodes[1], nodes[2]);
+    let put = |store: &mut ControllerStore, content: &str, holder: NodeId| {
+        store.put_object(
+            bucket.id,
+            Valid::create(write(content, content, 3))?,
+            &[holder],
+            None,
+            NOW,
+        )
+    };
+    for index in 0..200 {
+        put(&mut store, &format!("gone {index}"), gone)?;
+    }
+
+    put(&mut store, "kept", first)?;
+    store.place_blobs(&[
+        worker(gone, BLOB_GONE_MS),
+        worker(first, 0),
+        worker(second, 0),
+    ])?;
+    let copies = store.blob_copies(second)?;
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].digest, ContentDigest::of(b"kept"));
+    assert_eq!(store.inspect_bucket(bucket.id)?.unreadable, 200);
+    Ok(())
+}
+
+#[test]
+fn test_a_drain_waits_until_others_hold_what_the_worker_had() -> Result {
+    let (mut store, bucket) = store_with_bucket("reports")?;
+    let nodes: Vec<NodeId> = (0..2).map(|_| NodeId::new()).collect();
+    let (drained, other) = (nodes[0], nodes[1]);
+    let contacts = testing::online(&nodes);
+    let object = Valid::create(write("a", "one", 3))?;
+    let held = HeldBlob {
+        project: bucket.project,
+        digest: object.digest.clone(),
+    };
+    store.place_blobs(&contacts)?;
+    store.put_object(bucket.id, object, &[drained], None, NOW)?;
+    store.drain_node(
+        drained,
+        Valid::create(DrainRequest {
+            request_id: RequestId::new(),
+            timeout_ms: MINUTE_MS,
+        })?,
+        NOW,
+    )?;
+    store.place_blobs(&contacts)?;
+    assert_eq!(
+        store.blob_holders(bucket.project, None, Some(drained), HOLDERS)?,
+        [other]
+    );
+    assert_eq!(store.blob_copies(other)?[0].sources, [drained]);
+    let drain = store.inspect_node_drain(drained, NOW)?;
+    assert_eq!(drain.phase, Phase::Draining);
+    assert!(matches!(
+        drain.blockers[..],
+        [Blocker::Objects {
+            blobs: 1,
+            bytes: 3,
+            alone: false,
+        }]
+    ));
+
+    store.blobs_copied(other, slice::from_ref(&held))?;
+    store.place_blobs(&contacts)?;
+    assert_eq!(store.blob_sources(bucket.project, &held.digest)?, [other]);
+    assert_eq!(
+        store.inspect_node_drain(drained, NOW)?.phase,
+        Phase::Drained
+    );
+    Ok(())
+}
+
+#[test]
+fn test_a_damaged_copy_is_made_again_and_the_last_one_counts_as_unreadable() -> Result {
+    let (mut store, bucket) = store_with_bucket("reports")?;
+    let mut nodes: Vec<NodeId> = (0..2).map(|_| NodeId::new()).collect();
+    nodes.sort();
+    let object = Valid::create(write("a", "one", 3))?;
+    let held = HeldBlob {
+        project: bucket.project,
+        digest: object.digest.clone(),
+    };
+    store.place_blobs(&testing::online(&nodes))?;
+    store.put_object(bucket.id, object, &nodes, None, NOW)?;
+    let mut due = Vec::new();
+    for share in 0..CHECK_HOURS {
+        let page = store.blobs_to_check(nodes[0], share, None)?;
+        if let Some(last) = page.last() {
+            assert!(
+                store
+                    .blobs_to_check(nodes[0], share, Some(last))?
+                    .is_empty()
+            );
+        }
+
+        due.extend(page);
+    }
+    assert_eq!(due, slice::from_ref(&held));
+
+    assert_eq!(store.blobs_lost(nodes[0], slice::from_ref(&held))?, [true]);
+    store.place_blobs(&testing::online(&nodes))?;
+    assert_eq!(store.blob_copies(nodes[0])?[0].sources, [nodes[1]]);
+    assert_eq!(store.inspect_bucket(bucket.id)?.unreadable, 0);
+    assert_eq!(store.blobs_lost(nodes[1], slice::from_ref(&held))?, [false]);
+    assert_eq!(store.inspect_bucket(bucket.id)?.unreadable, 1);
     Ok(())
 }
 

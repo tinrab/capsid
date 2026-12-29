@@ -66,7 +66,23 @@ const DELETE_UNNAMED: &str = "
         SELECT 1 FROM bucket_objects o
         WHERE o.project = blob_holders.project AND o.digest = blob_holders.digest)";
 
-// Blobs with fewer than `?2` rows on the live workers `?1`, a JSON list.
+const DELETE_HOLDER: &str =
+    "DELETE FROM blob_holders WHERE project = ?1 AND digest = ?2 AND node = ?3";
+
+// What `?1` should hold with a digest from `?2` to `?3`, after the blob `?4` of
+// the project `?5`.
+const PAGE_HELD: &str = "
+    SELECT project, digest FROM blob_holders
+    WHERE node = ?1 AND held = 1 AND digest BETWEEN ?2 AND ?3
+        AND (digest, project) > (?4, ?5)
+    ORDER BY digest, project
+    LIMIT ?6";
+
+const HELD_ON: &str = "
+    SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM blob_holders WHERE node = ?1 AND held = 1";
+
+// Blobs that can be read now, with fewer than `?2` rows on the workers `?1`, a
+// JSON list.
 const LIST_SHORT_BLOBS: &str = "
     SELECT project, digest, MAX(bytes) FROM blob_holders
     GROUP BY project, digest
@@ -271,6 +287,45 @@ impl ControllerStore {
                 )
             })
             .collect()
+    }
+
+    // What `node` should hold of the share of blobs that it checks in the hour
+    // `share` of `CHECK_HOURS`, a page after `after`.
+    pub fn blobs_to_check(
+        &self,
+        node: NodeId,
+        share: u32,
+        after: Option<&HeldBlob>,
+    ) -> Result<Vec<HeldBlob>> {
+        let (first, last) = digests_of(share % CHECK_HOURS);
+        let (digest, project) = after.map_or_else(Default::default, |blob| {
+            (blob.digest.to_string(), blob.project.to_string())
+        });
+        records::rows(
+            &self.connection,
+            PAGE_HELD,
+            params![node, first, last, digest, project, PAGE_CHECKED],
+            |row| {
+                Ok(HeldBlob {
+                    project: row.get(0)?,
+                    digest: row.get(1)?,
+                })
+            },
+        )
+    }
+
+    // Forgets copies that `node` found missing or damaged, and answers for
+    // each whether another worker holds the blob, which the next pass copies.
+    pub fn blobs_lost(&mut self, node: NodeId, lost: &[HeldBlob]) -> Result<Vec<bool>> {
+        let tx = self.connection.write()?;
+        let mut others = Vec::new();
+        for blob in lost {
+            records::execute(&tx, DELETE_HOLDER, params![blob.project, blob.digest, node])?;
+            others.push(!held_by(&tx, blob.project, &blob.digest)?.is_empty());
+        }
+
+        tx.commit()?;
+        Ok(others)
     }
 
     // Follows the workers: those that take new blobs, the blobs that need
