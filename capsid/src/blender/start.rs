@@ -221,7 +221,8 @@ pub(crate) async fn prepare(
         ..Resources::default()
     };
 
-    let usual_sleep = (runtime == Runtime::Firecracker).then_some(USUAL_SLEEP_DELAY);
+    let sleeps = runtime.saves() && launch.resources.gpu.is_none();
+    let usual_sleep = sleeps.then_some(USUAL_SLEEP_DELAY);
     let run = RunSpec {
         sleep_after_ms: args.sleep_after.or(usual_sleep).map(millis),
         ..RunSpec::new(args.name, launch)

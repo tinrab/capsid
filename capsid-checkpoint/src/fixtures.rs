@@ -8,7 +8,7 @@ use capsid_core::{len_u64, testing::Result};
 use capsid_host::{StateRoot, secret::SealingKey};
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId, ProjectId, RuntimeMode,
-    checkpoint::{Artifact, Compatibility, Manifest, SealedFiles},
+    checkpoint::{Artifact, Attached, Compatibility, Manifest, Programs, SealedFiles},
     versions,
 };
 use capsid_protocol::ContentDigest;
@@ -57,7 +57,7 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
     fs::write(folder.join("machine"), b"vcpu state")?;
     fs::write(folder.join("private.ext4"), b"filesystem")?;
     let memory = seal_captured(id, &folder, SNAPSHOT_MEMORY)?;
-    let machine_state = seal_captured(id, &folder, SNAPSHOT_MACHINE)?;
+    let machine = seal_captured(id, &folder, SNAPSHOT_MACHINE)?;
     let private_disk = seal_captured(id, &folder, PRIVATE_DISK)?;
     let manifest = Manifest {
         mode: RuntimeMode::Confined,
@@ -69,17 +69,21 @@ pub(crate) fn captured(root: &StateRoot) -> Result<Manifest> {
         spec: spec("source"),
         compatibility: Compatibility {
             architecture: "x86_64".into(),
-            kernel: "6.1".into(),
             cpu_digest: ContentDigest::of(b"cpu"),
-            firecracker: artifact(b"vmm"),
+            programs: Programs::Firecracker {
+                host_kernel: "6.1".into(),
+                vmm: artifact(b"vmm"),
+            },
         },
-        kernel: artifact(b"kernel"),
-        runtime: artifact(b"runtime"),
-        application: artifact(b"application"),
+        attached: Attached::Firecracker {
+            kernel: artifact(b"kernel"),
+            runtime_disk: artifact(b"runtime"),
+            application: artifact(b"application"),
+        },
         sealed: Some(SealedFiles {
             memory,
             used_memory_bytes: 0,
-            machine_state,
+            state: vec![machine],
             private_disk,
             volumes: Vec::new(),
         }),

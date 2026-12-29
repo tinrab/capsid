@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, files, poll_until};
+use capsid_core::{IgnoreNotFound, poll_until};
 use capsid_protocol::{boot::Network, reason};
 use nix::sched::{CloneFlags, unshare};
 use rustix::{
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Error, Result,
     gvisor::{CONTAINER, Sandbox, Writable},
-    host::{enter_user_namespace, mount_privately, remove_root},
+    host::{enter_user_namespace, mount_privately},
 };
 
 const EXIT_POLL_INTERVAL: Timespec = Timespec {
@@ -37,8 +37,11 @@ const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const BLOCK_DEVICES: &str = "/sys/block";
 
-// What the supervisor writes to the lifeline to have the sandbox saved.
+// What the supervisor writes to the lifeline to have the sandbox saved, after which
+// its disks stand still, and to have them go on.
 pub(crate) const SAVE_REQUEST: [u8; 1] = *b"S";
+
+pub(crate) const THAW_REQUEST: [u8; 1] = *b"T";
 
 // What a sandbox keeps in its store.
 const KEPT: [&str; 2] = ["upper", "data"];
@@ -81,20 +84,29 @@ pub fn launch(
                 CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWIPC | CloneFlags::CLONE_NEWUTS,
             )?;
             let child = init.stdin(Stdio::null()).spawn()?;
-            wait(child, &lifeline, || save_and_report(sandbox, saver()))
+            wait(child, &lifeline, &mut mounted, |mounted| {
+                save_and_report(sandbox, saver(), mounted)
+            })
         });
-    if result.is_ok() {
+    let thawed = mounted.thaw();
+    if result.is_ok() && thawed.is_ok() {
         ended();
     }
 
     let released = mounted.release();
     let status = result?;
+    thawed?;
     released?;
     Ok(status)
 }
 
 // The kernel ends every process of the PID namespace with its first process.
-fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Result<ExitStatus> {
+fn wait(
+    mut child: Child,
+    lifeline: &Stdin,
+    mounted: &mut Mounted,
+    save: impl Fn(&mut Mounted) -> Result<()>,
+) -> Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -107,13 +119,18 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
             Ok(0) | Err(Errno::INTR) => {}
             Ok(_) => {
                 let mut request = [0];
-                if read(lifeline, &mut request)? == 1 && request == SAVE_REQUEST {
-                    save()?;
-                    continue;
+                read(lifeline, &mut request)?;
+                match request {
+                    SAVE_REQUEST => save(mounted)?,
+                    THAW_REQUEST => mounted.thaw()?,
+                    _ => {
+                        // A process that writes to a disk that stands still
+                        // doesn't end.
+                        mounted.thaw()?;
+                        child.kill()?;
+                        return Ok(child.wait()?);
+                    }
                 }
-
-                child.kill()?;
-                return Ok(child.wait()?);
             }
             Err(error) => return Err(error.into()),
         }
@@ -123,7 +140,7 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
 // How a save went, which the launcher writes for the supervisor.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Saved {
+pub struct SaveResult {
     pub error: Option<String>,
 
     // Of the state and the files.
@@ -131,10 +148,10 @@ pub struct Saved {
 }
 
 // Saves the sandbox, which goes on afterwards, and writes how that went.
-fn save_and_report(sandbox: &Sandbox, saver: Command) -> Result<()> {
-    let saved = match save_sandbox(sandbox, saver) {
-        Ok(bytes) => Saved { error: None, bytes },
-        Err(error) => Saved {
+fn save_and_report(sandbox: &Sandbox, saver: Command, mounted: &mut Mounted) -> Result<()> {
+    let saved = match save_sandbox(sandbox, saver, mounted) {
+        Ok(bytes) => SaveResult { error: None, bytes },
+        Err(error) => SaveResult {
             error: Some(reason::of(&error)),
             bytes: 0,
         },
@@ -143,15 +160,15 @@ fn save_and_report(sandbox: &Sandbox, saver: Command) -> Result<()> {
 }
 
 // The sandbox's processes are stopped, so its files stay as they are until the
-// agent lets them go on.
-fn save_sandbox(sandbox: &Sandbox, mut saver: Command) -> Result<u64> {
+// agent lets them go on. The supervisor copies its disks, which hold still.
+fn save_sandbox(sandbox: &Sandbox, mut saver: Command, mounted: &mut Mounted) -> Result<u64> {
     let saved = sandbox.saved();
-    remove_root(&saved)?;
-    files::private_directory(&saved)?;
     run(saver.stdin(Stdio::null()), "saving the sandbox")?;
     if let Writable::Directory(directory) = &sandbox.writable {
         copy_files(directory, &saved)?;
     }
+
+    mounted.freeze()?;
     Ok(size(&saved)?)
 }
 
@@ -194,10 +211,10 @@ fn copy_files(from: &Path, to: &Path) -> Result<()> {
 fn run(command: &mut Command, what: &str) -> Result<()> {
     let output = command.output()?;
     if !output.status.success() {
-        return Err(Error::internal(format!(
-            "{what} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        // `runsc` may print the stacks of its threads after what went wrong.
+        let printed = String::from_utf8_lossy(&output.stderr);
+        let reason = printed.trim().lines().next().unwrap_or_default();
+        return Err(Error::internal(format!("{what} failed: {reason}")));
     }
     Ok(())
 }
@@ -227,6 +244,8 @@ pub fn save(sandbox: &Sandbox) -> Result<Infallible> {
     let command = vec![
         "checkpoint".into(),
         "--leave-running".into(),
+        // Some releases compress by default, and then write one file.
+        "--compression=none".into(),
         path_flag("--image-path=", &sandbox.saved()),
         CONTAINER.into(),
     ];
@@ -268,9 +287,9 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
             Network::Egress | Network::Private => "--network=sandbox",
         }
         .into(),
-        // The agent and the host reach each other through sockets in the
-        // channel directory.
-        "--host-uds=all".into(),
+        // The agent connects to the host's sockets in the channel directory. A
+        // sandbox that may also bind some there can't be saved.
+        "--host-uds=open".into(),
         // Changes go through to the writable layer, which outlives the sandbox.
         "--overlay2=none".into(),
         // The attempt's unit already limits every process of the sandbox.
@@ -288,7 +307,16 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
 struct Mounted {
     targets: Vec<PathBuf>,
 
-    disks: Vec<PathBuf>,
+    disks: Vec<Mount>,
+
+    // Where the disks are mounted that stand still.
+    frozen: Vec<PathBuf>,
+}
+
+struct Mount {
+    backing: PathBuf,
+
+    target: PathBuf,
 }
 
 impl Mounted {
@@ -353,7 +381,33 @@ impl Mounted {
             .stdin(Stdio::null());
         run(&mut command, "mounting a sandbox disk")?;
         self.targets.push(target.to_owned());
-        self.disks.push(backing.to_owned());
+        self.disks.push(Mount {
+            backing: backing.to_owned(),
+            target: target.to_owned(),
+        });
+        // A launcher that was killed may have left the disk frozen, which the
+        // kernel keeps for its next mount. Any other can't be thawed.
+        let _ = run(&mut fsfreeze("--unfreeze", target), "thawing a disk");
+        Ok(())
+    }
+
+    // Writes out what the host still has to write to the disks, and keeps their
+    // files as they are.
+    fn freeze(&mut self) -> Result<()> {
+        for Mount { target, .. } in &self.disks {
+            run(&mut fsfreeze("--freeze", target), "freezing a sandbox disk")?;
+            self.frozen.push(target.clone());
+        }
+        Ok(())
+    }
+
+    fn thaw(&mut self) -> Result<()> {
+        while let Some(target) = self.frozen.pop() {
+            run(
+                &mut fsfreeze("--unfreeze", &target),
+                "thawing a sandbox disk",
+            )?;
+        }
         Ok(())
     }
 
@@ -371,6 +425,12 @@ impl Mounted {
     }
 }
 
+fn fsfreeze(flag: &str, target: &Path) -> Command {
+    let mut command = Command::new("fsfreeze");
+    command.arg(flag).arg(target).stdin(Stdio::null());
+    command
+}
+
 // The upper directory gives the sandbox's `/` its mode, which every user of
 // the sandbox must be able to search.
 fn layer_directory(path: &Path) -> Result<()> {
@@ -381,7 +441,7 @@ fn layer_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn attached(disks: &[PathBuf]) -> Result<bool> {
+fn attached(disks: &[Mount]) -> Result<bool> {
     if disks.is_empty() {
         return Ok(false);
     }
@@ -391,7 +451,7 @@ fn attached(disks: &[PathBuf]) -> Result<bool> {
         if let Some(backing) = fs::read_to_string(backing).ignore_not_found()?
             && disks
                 .iter()
-                .any(|disk| disk == Path::new(backing.trim_end()))
+                .any(|disk| disk.backing == Path::new(backing.trim_end()))
         {
             return Ok(true);
         }

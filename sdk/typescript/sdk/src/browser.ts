@@ -142,7 +142,6 @@ export class Browser extends Sandbox {
   ): Promise<Browser> {
     const runtime =
       options.runtime ?? options.spec?.runtime ?? (await usualRuntime(transport, false));
-    const sleeps = runtime === 'firecracker';
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
     const { windowSize, extensions = [], timezone, language, record } = options;
@@ -162,13 +161,12 @@ export class Browser extends Sandbox {
       resources: {
         vcpus: options.cpus ?? 2,
         memory_mib: memoryMib,
-        memory_reserve_mib:
-          options.memoryReserveMib ?? (sleeps ? Math.min(RESERVE_MIB, memoryMib) : undefined),
+        memory_reserve_mib: options.memoryReserveMib ?? Math.min(RESERVE_MIB, memoryMib),
         writable_mib: options.writableMib ?? 4096,
       },
       egress: options.egress ?? 'public',
       private_network: attachment(options),
-      sleep_after_ms: sleeps ? milliseconds(options.sleepAfter ?? 600) : undefined,
+      sleep_after_ms: milliseconds(options.sleepAfter ?? 600),
       secrets: {
         files: Object.fromEntries(secrets.map(([key, { secret }]) => [key, secret])),
       },

@@ -1,20 +1,18 @@
-mod directory;
 mod session;
+mod switchboard;
 
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
-    os::{
-        fd::{AsRawFd as _, OwnedFd},
-        unix::net::UnixStream,
-    },
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
-use capsid_host::StateRoot;
-use capsid_model::AttemptId;
+use capsid_core::files;
+use capsid_host::{NOBODY, StateRoot};
+use capsid_model::{AttemptId, InstanceId, RuntimeMode};
 use capsid_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned,
     boot::{guest_socket, host_socket},
@@ -22,12 +20,11 @@ use capsid_protocol::{
     stream::RESUME_TIMEOUT,
     write_frame,
 };
-pub use directory::check_channel;
-pub(crate) use directory::reset_channel;
-use rustix::fs::{self, Mode, OFlags};
+use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
 pub use session::attached;
 use socket2::{Domain, SockAddr, Socket, Type};
+pub use switchboard::Switchboard;
 
 use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory, firecracker::VSOCK_SOCKET};
 
@@ -85,12 +82,30 @@ const MAX_SOCKET_PATH: usize = 108;
 
 const MAX_ACKNOWLEDGEMENT: usize = 64;
 
+// An empty channel directory for a new attempt. A container can only read it.
+pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<PathBuf> {
+    let channel = state.instance(instance).channel();
+    capsid_host::remove_tree(&channel)?;
+    files::private_directory(&channel)?;
+    Ok(channel)
+}
+
+// The user that owns the sockets which a guest or its VMM connects to.
+pub fn guest_user(mode: RuntimeMode) -> u32 {
+    match mode {
+        RuntimeMode::Jailed => NOBODY,
+        RuntimeMode::Confined => geteuid().as_raw(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Channel {
     Vsock { socket: PathBuf },
 
-    Unix { directory: PathBuf },
+    // The agent and the host share `directory`, and a switchboard connects who
+    // asks for the agent at `calls`.
+    Unix { directory: PathBuf, calls: PathBuf },
 }
 
 impl Channel {
@@ -99,7 +114,10 @@ impl Channel {
         match launch.runtime {
             RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),
             RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
-                Self::Unix { directory }
+                Self::Unix {
+                    directory,
+                    calls: state.instance(launch.instance).calls(),
+                }
             }
         }
     }
@@ -113,7 +131,7 @@ impl Channel {
     pub fn check(&self) -> Result<()> {
         let longest = match self {
             Self::Vsock { .. } => self.listener(u32::from(u16::MAX)),
-            Self::Unix { directory } => guest_socket(directory, u32::from(u16::MAX)),
+            Self::Unix { directory, .. } => guest_socket(directory, u32::from(u16::MAX)),
         };
         let length = longest.as_os_str().len();
         if length >= MAX_SOCKET_PATH {
@@ -134,7 +152,7 @@ impl Channel {
                 path.push(format!("_{port}"));
                 path.into()
             }
-            Self::Unix { directory } => host_socket(directory, port),
+            Self::Unix { directory, .. } => host_socket(directory, port),
         }
     }
 
@@ -145,21 +163,15 @@ impl Channel {
 
         let deadline = Instant::now() + timeout;
         let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        match self {
-            Self::Vsock { socket } => {
-                connection.connect_timeout(&SockAddr::unix(socket)?, timeout)?;
-            }
-            Self::Unix { directory } => {
-                let socket = GuestSocket::open(&guest_socket(directory, port))?;
-                connection.connect_timeout(&SockAddr::unix(socket.path())?, timeout)?;
-            }
-        }
-
+        let (Self::Vsock { socket } | Self::Unix { calls: socket, .. }) = self;
+        connection.connect_timeout(&SockAddr::unix(socket)?, timeout)?;
         let mut stream = DeadlineStream {
             stream: connection.into(),
             deadline,
         };
         if matches!(self, Self::Unix { .. }) {
+            stream.stream.set_read_timeout(Some(stream.remaining()?))?;
+            stream.stream = switchboard::call(&stream.stream, port).map_err(expired)?;
             return Ok(stream);
         }
 
@@ -176,8 +188,8 @@ impl Channel {
         }
     }
 
-    // Opens a stream that outlives the connection it begins on, which the capture
-    // of a VM cuts.
+    // Opens a stream that outlives the connection it begins on, which a capture of
+    // the guest cuts.
     pub fn open(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
         let connection = self.connect(port, timeout)?;
         let deadline = connection.deadline;
@@ -273,28 +285,13 @@ impl Channel {
     }
 }
 
-// Whether a request lost its connection, which a VM that runs on from a
-// snapshot cuts.
+// Whether a request lost its connection, which a guest that runs on after a
+// capture cuts.
 pub fn was_cut(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
     )
-}
-
-// A guest can put a link to any socket of the host in its channel. This holds
-// the file itself, and a link that was opened this way takes no connection.
-struct GuestSocket(OwnedFd);
-
-impl GuestSocket {
-    fn open(path: &Path) -> io::Result<Self> {
-        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(Self(fs::open(path, flags, Mode::empty())?))
-    }
-
-    fn path(&self) -> PathBuf {
-        PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
-    }
 }
 
 // Firecracker's reply to `CONNECT`, read one byte at a time so that no

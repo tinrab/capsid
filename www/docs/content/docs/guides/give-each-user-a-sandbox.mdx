@@ -147,7 +147,7 @@ capsid durable fetch visits/room-42 /hits
 ```
 
 The first request prints `1` and the second `2`: the program continued where it was.
-This needs the Firecracker runtime.
+This needs the Firecracker runtime, or gVisor on a worker whose daemon runs as root.
 
 ## Change the class
 

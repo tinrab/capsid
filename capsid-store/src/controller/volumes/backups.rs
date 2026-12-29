@@ -141,7 +141,7 @@ pub(crate) fn find_ready(connection: &Connection, scope: Scope, id: BackupId) ->
 pub(crate) fn ensure_covered(runtime: Runtime) -> Result<()> {
     if runtime == Runtime::Docker {
         return Err(StoreError::invalid(
-            "backups cover Firecracker volumes; Docker manages its own volumes",
+            "Docker manages its own volumes, so backups don't cover them",
         ));
     }
     Ok(())

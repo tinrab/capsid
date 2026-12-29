@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive long-lived sandboxes from the Python SDK in real Firecracker guests.
+"""Drive long-lived sandboxes from the Python SDK.
 
 The suite imports `capsid.Sandbox` from `sdk/python` and runs it against a
 disposable daemon: commands that share files and a working directory, separate
@@ -8,7 +8,7 @@ processes, file copies, more commands than the guest retains, reattaching by
 name, a lifetime that stops a forgotten sandbox, forks of a running one, and
 connections that lose nothing while it is captured three times.
 With `--cluster`, sandboxes also fork onto the other worker, and move there and
-back.
+back. `--runtime gvisor` hides /dev/kvm from the daemon, and takes root.
 """
 
 import base64
@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
@@ -29,7 +30,7 @@ from acceptance_suite import suite
 from cli_session import CliSession, vm_directory
 from cluster_fixture import Cluster
 from guest_images import holds_text
-from host_prerequisites import jailed
+from host_prerequisites import jailed, runtime
 from node_observer import NodeObserver
 
 import capsid
@@ -50,13 +51,13 @@ SERVER_PROBE = (
 )
 
 
-def restore_inode(root: Path, sandbox: capsid.Sandbox) -> int:
-    """The inode of the memory file a sandbox's VM maps."""
-    return (
-        (vm_directory(root, sandbox.inspect()["attempt"]) / "restore-memory")
-        .stat()
-        .st_ino
-    )
+def loaded_memory(root: Path, sandbox: capsid.Sandbox) -> Path:
+    """Where the memory lies that a restored sandbox started from. A VM maps it,
+    and gVisor reads it, after which it goes."""
+    record = sandbox.inspect()
+    if record["spec"]["runtime"] == "gvisor":
+        return root / "attempts" / record["attempt"] / "gvisor/restored/pages.img"
+    return vm_directory(root, record["attempt"]) / "restore-memory"
 
 
 def userfaultfd() -> bool:
@@ -83,11 +84,15 @@ Server(("", 7000), State).serve_forever()
 """
 
 # Holds what a copy of its process must not keep: a page marked with
-# MADV_WIPEONFORK, as a random generator does, and an open connection.
+# MADV_WIPEONFORK, as a random generator does, and an open connection. gVisor
+# refuses the mark, so that a program knows that nobody wipes the page.
 HOLD = """import mmap, pathlib, socket
 page = mmap.mmap(-1, 4096, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-page.madvise(18)
-page[0] = 1
+try:
+    page.madvise(18)
+    page[0] = 1
+except OSError:
+    pass
 connection = socket.create_connection(("db", 7000))
 connection.recv(100)
 held = pathlib.Path("/root/held")
@@ -336,9 +341,13 @@ def moves_with_a_volume(report, cli, nodes, image):
     box.exec("sh", "-c", f'setsid python3 -c "{COUNT}" >/dev/null 2>&1 &', check=True)
     counts = []
 
-    # The file is empty for a moment at each write.
+    # The file is empty for a moment at each write, and not there before the first.
     def count():
-        number = wait_until(lambda: box.fs.read("/work/count"), description="a count")
+        number = wait_until(
+            lambda: box.fs.read("/work/count"),
+            ignored=(capsid.NotFound,),
+            description="a count",
+        )
         counts.append(int(number))
         return counts[-1]
 
@@ -381,7 +390,8 @@ def cluster(report, session, cli, args):
     cluster = Cluster(report, session, 2, cpus=None)
     report.defer(session.remove_everything)
     session.start()
-    session.command("pull", image, timeout=900)
+    # No worker says yet what it runs.
+    session.command("pull", "--runtime", args.runtime, image, timeout=900)
     options = {"arguments": ["--guest-assets", args.assets]}
     nodes = cluster.up(drain_controller=True, **options)
     controller, first, second = [
@@ -680,44 +690,52 @@ def seals_checkpoints(report, session, box):
         and not holds_text(session.root / "checkpoints" / saved.id, marker),
     )
     copy = session.root / "opened" / saved.id
+    kept = copy / ("memory" if session.kvm else "pages.img")
     report.check(
         "a capture keeps its plaintext as the checkpoint's opened copy",
-        (copy / "memory").exists() and (copy / "private.ext4").exists(),
+        kept.exists() and (copy / "private.ext4").exists(),
     )
     [opened] = saved.fork(1)
     report.check(
         "a fork opens the sealed checkpoint with the guest's memory and disk",
         opened.fs.read("/root/marker").decode() == marker,
     )
-    report.check(
-        "a fork maps the opened copy of the checkpoint",
-        restore_inode(session.root, opened) == (copy / "memory").stat().st_ino,
-    )
+
+    # gVisor reads the memory of each fork into pages of its own.
+    def shares(fork):
+        loaded = loaded_memory(session.root, fork)
+        return loaded.samefile(kept) if session.kvm else not loaded.exists()
+
+    report.check("a fork maps the opened copy of the checkpoint", shares(opened))
     # As if the sweep had removed the idle copy: the next fork opens it again.
     shutil.rmtree(copy)
     [again] = saved.fork(1)
     report.check(
         "a fork with no opened copy opens the sealed checkpoint once more",
         again.fs.read("/root/marker").decode() == marker
-        and restore_inode(session.root, again) == (copy / "memory").stat().st_ino,
+        and kept.exists()
+        and shares(again),
     )
-    # Without an opened copy, a restore serves its memory from the sealed
-    # file when the host has a userfaultfd, and opens a copy otherwise.
+    # Without an opened copy, a VM's memory is served from the sealed file when
+    # the host has a userfaultfd, and from a copy otherwise. gVisor's is opened
+    # for the restore alone.
     holder.kill()
     box.stop()
+    session.stop_daemon()
     shutil.rmtree(copy)
+    session.start()
     saved.restore()
-    memory = vm_directory(session.root, box.inspect()["attempt"]) / "restore-memory"
+    memory = loaded_memory(session.root, box)
     restored = box.fs.read("/root/marker").decode() == marker and ticking(box)
-    if userfaultfd():
-        report.check(
-            "a restore with no opened copy serves its memory from the sealed file",
-            restored and not memory.exists() and not copy.exists(),
-        )
-    else:
+    if session.kvm and not userfaultfd():
         report.check(
             "a host without a userfaultfd restores from an opened copy",
             restored and memory.exists() and copy.exists(),
+        )
+    else:
+        report.check(
+            "a restarted daemon restores with no opened copy and leaves no plaintext of the memory",
+            restored and not memory.exists() and not copy.exists(),
         )
     saved.remove()
     report.check(
@@ -819,7 +837,6 @@ def forks_with_a_volume(report, session, cli, image):
         workdir="/root",
         cli=cli,
         name="stored",
-        runtime="firecracker",
         volumes={"/work": "work"},
         datasets={"/in": "inputs"},
         network="forked",
@@ -843,10 +860,20 @@ def forks_with_a_volume(report, session, cli, image):
     wait_until(lambda: held(stored) == "holding", 60, 1, description="the connection")
     saved = stored.checkpoint()
     copies = saved.fork(2)
+    seen = [
+        wait_until(
+            lambda copy=copy: (text := held(copy)) != "holding" and text,
+            30,
+            0.2,
+            description="the end of the connection in a copy",
+        )
+        for copy in copies
+    ]
+    report["held"] = seen
+    ended = "0 ConnectionAbortedError" if session.kvm else "0 b''"
     report.check(
         "a program sees in a copy that its page was wiped and its connection ended",
-        [held(copy) for copy in copies] == ["0 ConnectionAbortedError"] * 2
-        and held(stored) == "holding",
+        seen == [ended] * 2 and held(stored) == "holding",
     )
     report.check(
         "a fork has its source's volume and reads its dataset",
@@ -931,9 +958,18 @@ def single(report, session, cli, args):
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
-    with suite(args, image=args.image) as report:
-        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+    args = suite_parser(
+        __doc__, "capsid", "assets", "image", "cluster", "runtime"
+    ).parse_args()
+    requires = partial(runtime, args.runtime)
+    with suite(args, requires=requires, image=args.image) as report:
+        session = CliSession(
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            kvm=args.runtime != "gvisor",
+        )
         cli = capsid.Cli(binary=str(session.capsid), socket=str(session.socket_path))
         run = cluster if args.cluster else single
         run(report, session, cli, args)

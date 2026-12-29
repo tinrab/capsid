@@ -33,10 +33,6 @@ pub const CONTAINERS_DIRECTORY: &str = "/var/lib/containers";
 
 pub const BOOT_FILE: &str = "boot.json";
 
-// An agent that is being saved has no socket in the channel directory, and makes
-// one again once the host put this file there.
-pub const RELISTEN_FILE: &str = "relisten";
-
 const MAX_CONFIG_BYTES: usize = bytes_usize(4 * KIB);
 
 named_enum! {
@@ -125,10 +121,13 @@ impl BootConfig {
     }
 }
 
+// Where the agent of a guest without vsock dials to take the host's connections on
+// `port`.
 pub fn guest_socket(channel: &Path, port: u32) -> PathBuf {
     channel.join(format!("g{port}"))
 }
 
+// Where the host takes the guest's connections on `port`.
 pub fn host_socket(channel: &Path, port: u32) -> PathBuf {
     channel.join(format!("h{port}"))
 }

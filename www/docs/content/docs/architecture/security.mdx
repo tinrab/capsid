@@ -206,8 +206,8 @@ What a running sandbox uses is plain on its worker.
 | Private disks of sandboxes, also of sleeping ones        | Their worker                              | No                 |                                       |
 | Checkpoints, saves, and exports                          | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
 | Opened copies of checkpoints                             | Workers that restore or fork one          | No                 |                                       |
-| Setup snapshots of Firecracker                           | Their worker                              | Yes                | The host's, in memory until a restart |
-| Setup snapshots of gVisor                                | Their worker                              | No                 |                                       |
+| Setup snapshots                                          | Their worker                              | Yes                | The host's, in memory until a restart |
+| Setup snapshots of gVisor on a worker without root       | Their worker                              | No                 |                                       |
 | Ledgers                                                  | Up to three workers                       | Yes                | Its own, sealed by the project's      |
 | Databases of durables                                    | Up to three workers                       | No                 |                                       |
 | Objects of buckets                                       | Up to three workers                       | No                 |                                       |
@@ -266,10 +266,12 @@ A file also holds a hash of all its pieces under the checkpoint's key, so a piec
 To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints#opened-copies) of it: plain files with its memory, CPU state, and disk.
 A checkpoint that you asked for leaves such a copy behind on the worker that captured it.
 The copy stays for 10 minutes after the last sandbox that uses it stops, unless the checkpoint is removed first or the worker needs the space.
-While a sandbox is captured, its memory is written unencrypted to the host's memory, or to the disk if the host has less than twice the guest's memory available.
-A restore on a host with a userfaultfd decrypts memory straight into the VM if there is no opened copy, so then only the disk and the CPU state are written unencrypted.
+While a VM is captured, its memory is written unencrypted to the host's memory, or to the disk if the host has less than twice the guest's memory available.
+The memory of a gVisor sandbox is always written to the disk, and deleted once it's encrypted.
+A restore of a VM on a host with a userfaultfd decrypts memory straight into the VM if there is no opened copy, so then only the disk and the CPU state are written unencrypted.
+A restore of a gVisor sandbox writes the memory to the disk too, and deletes it once the sandbox answers.
 
-A setup snapshot of a Firecracker VM holds what the application's setup read.
+A setup snapshot holds what the application's setup read.
 Its key is in the host's `/dev/shm`, and a restart of the host loses the key.
 `capsid doctor` checks that `/dev/shm` is a tmpfs; without one, a host keeps no such snapshots.
 A snapshot of a guest that has booted and waits for its launch is not encrypted, because it holds nothing of the launch.

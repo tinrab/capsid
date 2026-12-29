@@ -96,6 +96,8 @@ def start_worker(
     argv = ["nsenter", f"--net={namespace}"] if namespace else []
     if cpus:
         argv += ["taskset", "-c", ",".join(map(str, cpus))]
+    if not session.kvm:
+        argv += session.without_kvm()
     argv += [str(session.capsid), "worker", "--state-dir", str(root)]
     if cpus:
         argv += ["--cpu-overcommit", "1"]

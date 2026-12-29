@@ -15,7 +15,7 @@ You can also do every step by hand, with the commands below.
 - For the agent, a [connection over MCP](/docs/guides/connect-an-agent-over-mcp), here to the project `coding-agent`.
   To run only the commands below, leave out `--project coding-agent`.
 - At least one worker with 4 GiB of memory and 10 GiB of disk free.
-  Forks need a worker with KVM.
+  Without KVM, forks need a worker whose daemon runs as root.
 
 You don't need Blender on any machine, and it needs no network in its sandbox.
 Capsid pulls an image with Blender 5.3.1 the first time, which takes several minutes.

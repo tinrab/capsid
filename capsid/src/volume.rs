@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::{
     cli::{ConfirmArgs, RequestArgs, TargetArgs, WaitArgs},
     output::{Output, Table, or_dash},
-    wait,
+    runtime, wait,
 };
 
 const VOLUME_TIMEOUT: Duration = Duration::from_secs(200);
@@ -82,10 +82,9 @@ pub(crate) struct CreateArgs {
 
     #[arg(
         long,
-        default_value = "firecracker",
-        help = "The runtime of the instances that mount it"
+        help = "The runtime of the instances that mount it; firecracker by default, or gvisor if no worker has KVM"
     )]
-    runtime: Runtime,
+    runtime: Option<Runtime>,
 
     #[command(flatten)]
     wait: WaitArgs,
@@ -296,7 +295,7 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()>
             uid: args.uid,
             gid: args.gid,
             filesystem: args.filesystem,
-            runtime: args.runtime,
+            runtime: runtime::choose(client, args.runtime, false).await?,
         },
     };
     spec.validate()?;

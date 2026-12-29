@@ -40,7 +40,7 @@ use crate::{
     instance::shell,
     output::{Output, Table, or_dash},
     project::{PURGE_TIMEOUT, purged},
-    tree,
+    runtime, tree,
     workload::{follow, single},
 };
 
@@ -160,7 +160,7 @@ pub(crate) async fn up(
     let lock = found.lock()?;
     let target = target(client, args.name.map(|name| name.to_string())).await?;
     ensure_project(client, found, &target).await?;
-    let runtime = found.runtime(args.gpu.is_some());
+    let runtime = found.runtime(&target.client, args.gpu.is_some()).await?;
     let image = build::build(&target.client, found, &lock, runtime, output).await?;
     let version = tree::take(&target.client, &found.tree()?, output).await?;
     // Forks below mount the instance's snapshots.
@@ -222,9 +222,14 @@ async fn deploy_services(
     tagged: &Labels,
     output: Output,
 ) -> Result<Vec<String>> {
+    let usual = runtime::choose(&target.client, None, false).await?;
     let mut services = Vec::new();
     for name in found.file.services.keys() {
         let mut spec = found.file.service(name)?;
+        if !found.file.names_runtime(name) {
+            spec.template.launch.runtime = usual;
+        }
+
         spec.template.launch.tags = tagged.clone();
         if let Some(wiring) = wiring {
             spec.template.launch.private_network = Some(wiring.of_service(name.as_str())?);

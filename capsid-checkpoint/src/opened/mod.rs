@@ -10,12 +10,15 @@ use capsid_core::{IgnoreNotFound, Scratch, files};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, secret::SealingKey};
 use capsid_model::{CheckpointId, RuntimeMode, checkpoint::Manifest, time::BootId};
-use capsid_runtime::firecracker::{
-    PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
-};
+use capsid_runtime::firecracker::PRIVATE_DISK;
 use capsid_transfer::open_file;
 
-use crate::{keys, ledger, manifest::names};
+use crate::{
+    keys,
+    layout::{Layout, every_memory_file},
+    ledger,
+    manifest::names,
+};
 
 // How long an opened copy that no sandbox maps is kept for the next restore
 // or fork, such as the forks that follow a capture.
@@ -23,9 +26,6 @@ pub const IDLE_TTL: Duration = Duration::from_mins(10);
 
 // The boot of the host that made the copies, beside them.
 const BOOT: &str = "boot";
-
-// The files a VM maps; a link from a VM directory is a use of the copy.
-const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
 
 // The plaintext of `checkpoint` on this host, which restores link.
 pub fn directory(root: &StateRoot, checkpoint: CheckpointId) -> PathBuf {
@@ -100,7 +100,7 @@ pub(crate) fn ensure(
 }
 
 // Opens the sealed files `names` of `checkpoint` in the directory `sealed`
-// into `stage`, which must not exist, for VMs to map.
+// into `stage`, which must not exist, for sandboxes to start from.
 pub fn open<N: AsRef<str>>(
     sealed: &Path,
     stage: &Path,
@@ -125,8 +125,11 @@ pub fn open<N: AsRef<str>>(
 // Firecracker maps the files privately and needs them unchanged for as long
 // as a VM runs; a jailed one reads them as nobody.
 fn protect(stage: &Path, mode: RuntimeMode) -> Result<()> {
-    for name in MAPPED {
-        let path = stage.join(name);
+    for path in every_memory_file().map(|name| stage.join(name)) {
+        if !path.try_exists()? {
+            continue;
+        }
+
         if mode == RuntimeMode::Jailed {
             capsid_host::chown_nobody(&path)?;
         }
@@ -191,22 +194,15 @@ fn publish(stage: &Path, target: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-// Links the memory and machine state of `copy` into `vm` as a restore's files,
-// and clones its disk to `disk`. The caller holds the lock on the copy.
-pub fn link(copy: &Path, vm: &Path, disk: &Path, mode: RuntimeMode) -> Result<()> {
-    for (name, restore) in [
-        (SNAPSHOT_MEMORY, RESTORE_MEMORY),
-        (SNAPSHOT_MACHINE, RESTORE_MACHINE),
-    ] {
-        fs::remove_file(vm.join(restore)).ignore_not_found()?;
-        fs::hard_link(copy.join(name), vm.join(restore))?;
+// Links the memory and the state in `copy` to where a restore loads them from, and
+// clones its disk to `disk`. The caller holds the lock on the copy.
+pub fn link(copy: &Path, layout: &Layout, disk: &Path) -> Result<()> {
+    layout.create()?;
+    for (name, target) in &layout.loaded {
+        fs::remove_file(target).ignore_not_found()?;
+        fs::hard_link(copy.join(name), target)?;
     }
-    clone_disk(
-        &copy.join(PRIVATE_DISK),
-        disk,
-        None,
-        mode == RuntimeMode::Jailed,
-    )
+    clone_disk(&copy.join(PRIVATE_DISK), disk, None, layout.nobody)
 }
 
 // Clones a captured disk to `disk`, so that a crash leaves the whole clone or
@@ -310,10 +306,10 @@ fn being_sealed(root: &StateRoot, checkpoint: CheckpointId) -> Result<bool> {
     Ok(sealed.try_exists()? && !sealed.join(MANIFEST).try_exists()?)
 }
 
-// Whether no VM has linked the copy's files for `idle`: a link or an unlink
-// changes a file's change time, and every VM that maps a file links it.
+// Whether no sandbox has linked the copy's files for `idle`: a link or an unlink
+// changes a file's change time, and every sandbox that loads a file links it.
 pub fn unused_for(copy: &Path, idle: Duration) -> Result<bool> {
-    for name in MAPPED {
+    for name in every_memory_file() {
         let Some(metadata) = fs::symlink_metadata(copy.join(name)).ignore_not_found()? else {
             continue;
         };

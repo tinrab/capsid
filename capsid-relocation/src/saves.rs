@@ -1,6 +1,6 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::Instance;
 use capsid_protocol::reason;
 
@@ -30,10 +30,6 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
 
 fn save(context: &mut Context<'_>, instance: &Instance) -> Result<()> {
     let candidates = moves::capturing_candidates(context, instance)?;
-    if candidates.is_empty() {
-        return Err(Error::conflict(moves::NOWHERE));
-    }
-
     let node = standby::choose(context, instance, &candidates)?;
     Ok(context.store.take_save(instance.id, node, context.wall)?)
 }

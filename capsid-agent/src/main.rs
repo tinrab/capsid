@@ -28,7 +28,7 @@ mod wakefulness;
 mod workspaces;
 
 use std::{
-    process::{ExitCode, id},
+    process::{Command, ExitCode, id},
     sync::Arc,
     thread,
 };
@@ -39,13 +39,15 @@ use capsid_protocol::boot::{Network, Platform};
 use clap::{Parser, Subcommand};
 use rustix::{
     fs::sync,
-    process::{Resource, getrlimit, setrlimit},
+    process::{Pid, Resource, Signal, WaitOptions, getrlimit, kill_process, setrlimit, waitpid},
 };
 
 use crate::{
     agent::Agent, control::Control, identity::ApplicationRoot, process::kill_all,
     wakefulness::Wakefulness,
 };
+
+const SELF: &str = "/proc/self/exe";
 
 #[derive(Parser)]
 #[command(name = "capsid-agent", about = "Guest init and application supervisor")]
@@ -61,6 +63,9 @@ enum Mode {
 
     #[command(hide = true)]
     Hold,
+
+    #[command(hide = true)]
+    Stopped,
 
     #[command(hide = true)]
     WorkspaceClient(workspaces::ClientArguments),
@@ -114,6 +119,15 @@ fn hold() -> ! {
     }
 }
 
+// Leaves a stopped process behind, as a capture does.
+fn stopped() -> Result<()> {
+    let child = Command::new(SELF).arg("hold").spawn()?;
+    let pid = Pid::from_child(&child);
+    kill_process(pid, Signal::STOP)?;
+    waitpid(Some(pid), WaitOptions::UNTRACED)?;
+    Ok(())
+}
+
 // Each stream that the agent carries holds several descriptors, and the kernel
 // starts PID 1 with a soft limit too low for the streams it admits.
 fn raise_file_limit() -> Result<()> {
@@ -142,6 +156,7 @@ fn main() -> ExitCode {
             boot::load().map(|boot| println!("{}", boot.network)),
         ),
         Some(Mode::Hold) => hold(),
+        Some(Mode::Stopped) => report("no process was stopped", stopped()),
         Some(Mode::WorkspaceClient(arguments)) => report(
             "workspace client failed",
             workspaces::run_client(&arguments),

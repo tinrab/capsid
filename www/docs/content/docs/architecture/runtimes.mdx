@@ -15,7 +15,7 @@ Firecracker gives it a kernel of its own, gVisor puts a second kernel in front o
 
 For a sandbox that names no runtime, the commands that start one, the MCP tools, and the SDKs ask the controller which runtimes the project can have now.
 They take gVisor if that has it and not Firecracker, and never fall back to the other two, which share the host's kernel.
-Manifests, pools, and functions always mean `firecracker` when they name none, so the same file means the same on every cluster.
+[These always mean `firecracker`](#where-firecracker-is-the-default) when they name none, so the same file means the same on every cluster.
 
 [The security model](/docs/architecture/security) says which of them to use for code you don't trust.
 
@@ -102,6 +102,9 @@ If a program sizes itself by that file, tell it its limit another way.
 
 A program in a gVisor sandbox has the capabilities that Docker gives a container, apart from the one for raw packets.
 
+The guest agent in the sandbox opens the connections to the host itself, through a directory that the sandbox can only read.
+A Unix socket that your program makes stays inside gVisor, and nothing on the host can connect to it.
+
 ### GPUs under gVisor
 
 For a sandbox with a GPU, the launcher adds the GPU's device files and the driver's libraries, and turns on gVisor's `nvproxy`.
@@ -141,17 +144,30 @@ If no worker offers it, a run that asks for it waits and says why.
 The supervisor prepares, starts, waits for, and kills an instance in the same way for every runtime, and everything else happens through the guest agent.
 Some features still need a particular runtime:
 
-| Feature                                | `firecracker` | `gvisor`           | `docker` | `host` |
-| -------------------------------------- | ------------- | ------------------ | -------- | ------ |
-| Checkpoints, forks, sleep, and standby | yes           | no                 | no       | no     |
-| Shared workspaces                      | yes           | no                 | no       | no     |
-| GPUs                                   | no            | yes                | yes      | no     |
-| Volumes                                | yes           | on a jailed worker | yes      | no     |
-| Reading datasets                       | yes           | yes                | yes      | no     |
-| Writing new dataset versions           | yes           | yes                | no       | no     |
-| Egress policies and private networks   | yes           | yes                | yes      | no     |
-| Containers in the sandbox              | yes           | yes                | no       | no     |
-| More than 32 vCPUs                     | no            | yes                | yes      | yes    |
+| Feature                                         | `firecracker` | `gvisor`           | `docker` | `host` |
+| ----------------------------------------------- | ------------- | ------------------ | -------- | ------ |
+| Checkpoints, forks, and sleep                   | yes           | on a jailed worker | no       | no     |
+| Moves with the memory, and `standby = "asleep"` | yes           | on a jailed worker | no       | no     |
+| `standby = "always"`                            | yes           | no                 | no       | no     |
+| `page_cache` and `track_changes`                | yes           | no                 | no       | no     |
+| Shared workspaces                               | yes           | no                 | no       | no     |
+| GPUs                                            | no            | yes                | yes      | no     |
+| Volumes                                         | yes           | on a jailed worker | yes      | no     |
+| Reading datasets                                | yes           | yes                | yes      | no     |
+| Writing new dataset versions                    | yes           | yes                | no       | no     |
+| Egress policies and private networks            | yes           | yes                | yes      | no     |
+| Containers in the sandbox                       | yes           | yes                | no       | no     |
+| More than 32 vCPUs                              | no            | yes                | yes      | yes    |
+
+A gVisor sandbox with a GPU can't be saved, so none of the first four rows apply to it.
+
+### Where Firecracker is the default
+
+These use `firecracker` unless you name a runtime:
+
+- [manifests](/docs/reference/manifest) and pools;
+- [functions](/docs/reference/function), except those that the Python SDK deploys, which ask the controller as a sandbox does;
+- [scripts](/docs/reference/script), whose hosts take `capsid script host --runtime gvisor`.
 
 ## Containers in a sandbox
 
@@ -162,7 +178,7 @@ A sandbox started with `--containers`, or with [`containers = true`](/docs/refer
 - The control groups are mounted at `/sys/fs/cgroup`, version 2 in a VM and version 1 in gVisor, which has no other.
 - `/var/lib/containers` is a filesystem of its own on the sandbox's disk, since an overlay can't lie on another overlay.
   In a VM, it outlives a restart of the sandbox.
-  In gVisor, it starts empty.
+  In gVisor, it starts empty, and its files are part of a checkpoint's memory.
 - In gVisor, programs keep `CAP_SYS_ADMIN`, the right to mount.
   In a VM, root has it anyway.
 

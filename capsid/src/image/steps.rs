@@ -25,6 +25,7 @@ use crate::{
     image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
     instance::{create, exec, shell},
     output::Output,
+    runtime,
 };
 
 const MAX_STEPS_FILE_BYTES: u64 = 256 * KIB;
@@ -52,10 +53,9 @@ pub(crate) struct BuildStepsArgs {
 
     #[arg(
         long,
-        default_value = "firecracker",
-        help = "The runtime to prepare the images for"
+        help = "The runtime to prepare the images for; firecracker by default, or gvisor if no worker has KVM"
     )]
-    runtime: Runtime,
+    runtime: Option<Runtime>,
 }
 
 #[derive(Serialize)]
@@ -115,14 +115,15 @@ pub(crate) async fn build_steps(
         .parent()
         .ok_or_else(|| Error::invalid("the steps' file has no directory"))?
         .to_owned();
-    let base = pulled(client, &args.base, args.runtime, output).await?;
+    let runtime = runtime::choose(client, args.runtime, false).await?;
+    let base = pulled(client, &args.base, runtime, output).await?;
     let chain = Chain {
         source: args.base,
         previous: base.hex().to_owned(),
         steps: &steps.steps,
         directory: &directory,
         file: &args.steps,
-        runtime: args.runtime,
+        runtime,
     };
     let built = build(client, chain, output).await?;
     output.line(&built, &built.image)?;

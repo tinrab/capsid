@@ -1,4 +1,4 @@
-pub(crate) mod gvisor;
+mod gvisor;
 
 use std::{
     collections::BTreeMap,
@@ -8,14 +8,15 @@ use std::{
     os::unix::fs::{DirBuilderExt as _, PermissionsExt},
     path::{Path, PathBuf},
     result,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{
-    self as checkpoint, Gate, compatibility,
+    self as checkpoint, Gate, Layout, Source, compatibility,
     keys::{self, host_key},
-    opened, restore,
+    opened,
+    restore::{self, Memory},
 };
 use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
@@ -32,18 +33,14 @@ use capsid_protocol::{
     checkpoint::{Action, Notice},
 };
 use capsid_runtime::{
-    BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
-    firecracker::{
-        PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
-        SnapshotType,
-    },
+    BootFiles, DiskSource, Purpose, RuntimeConfig, firecracker::PRIVATE_DISK, gvisor::Gvisor,
     host::remove_root,
 };
 use capsid_transfer::{MANIFEST, open_file};
 use serde::{Deserialize, Serialize};
 
 // Bumped when what a snapshot contains, or how a clone uses it, changes.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 // Snapshots take at most one part in this many of the disk that nothing else
 // uses.
@@ -56,8 +53,6 @@ const IDLE_TTL: Duration = Duration::from_hours(1);
 
 // The same for one that was taken after an application's setup.
 const SETUP_IDLE_TTL: Duration = Duration::from_hours(24);
-
-const STAGE: &str = "snapshot-stage";
 
 // Held while the opened copy is made, linked, or removed.
 const OPENING: &str = "opening.lock";
@@ -127,31 +122,23 @@ pub(crate) struct Manifest {
     // Snapshots are a cache that is never synced to disk; a host boot ends them.
     host_boot_id: BootId,
 
-    // Of a VM; the key names the programs of a gVisor sandbox.
-    compatibility: Option<Compatibility>,
+    compatibility: Compatibility,
 
-    // In the channel directory of a gVisor sandbox.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    sockets: Vec<String>,
-
-    // The digest of the host key that sealed a VM's snapshot after its setup,
-    // which holds what the setup read. A booted guest's holds nothing of its
-    // launch and stays plain.
+    // The digest of the host key that sealed a snapshot after its setup, which holds
+    // what the setup read. A booted guest's holds nothing of its launch and stays
+    // plain, and so does what a host without root keeps of a gVisor sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_key: Option<ContentDigest>,
 
-    memory_bytes: u64,
-
-    machine_bytes: u64,
-
-    disk_bytes: u64,
+    // Their sizes by name.
+    files: BTreeMap<String, u64>,
 }
 
 impl Manifest {
     fn stored_bytes(&self) -> u64 {
-        self.memory_bytes
-            .saturating_add(self.machine_bytes)
-            .saturating_add(self.disk_bytes)
+        self.files
+            .values()
+            .fold(0, |sum: u64, bytes| sum.saturating_add(*bytes))
     }
 
     fn idle(&self) -> Duration {
@@ -187,9 +174,8 @@ pub(crate) struct Restore {
 
     pub(crate) after_setup: bool,
 
-    pub(crate) sockets: Vec<String>,
-
-    // Keeps the files that a gVisor sandbox loads; a VM has links of its own.
+    // Keeps a snapshot that the sandbox reads where it is; others have links of
+    // their own.
     hold: Option<FileLock>,
 }
 
@@ -252,9 +238,9 @@ impl<'a> Programs<'a> {
         }
     }
 
-    pub(crate) fn gvisor(config: &'a SupervisorConfig, programs: &'a ContentDigest) -> Self {
+    pub(crate) fn gvisor(config: &'a SupervisorConfig, settings: &'a Gvisor) -> Self {
         Self {
-            run: vec![programs],
+            run: vec![&settings.runsc_digest, &settings.agent_digest],
             application: &config.spec.image,
         }
     }
@@ -339,27 +325,22 @@ fn read_manifest(state: &StateRoot, key: &ContentDigest) -> Result<Option<Manife
     Ok(manifest.filter(|manifest| manifest.schema_version == versions::STATE_RECORD))
 }
 
-// Links the snapshot's memory and machine state into the VM root and clones its
-// disk to the instance's private disk. None means the attempt boots instead,
-// and captures the snapshot once its guest is ready.
+// Puts the snapshot where the attempt's runtime loads it from and clones its disk to
+// the instance's private disk. None means the attempt boots instead, and captures the
+// snapshot once its guest is ready.
 pub(crate) fn claim(
     state: &StateRoot,
     config: &SupervisorConfig,
     plan: &mut Plan,
-    vm: &Path,
     disk: &Path,
 ) -> Result<Option<Restore>> {
     let Some(manifest) = read_manifest(state, &plan.key)? else {
         plan.capture = true;
         return Ok(None);
     };
-    let host = match &config.runtime {
-        RuntimeConfig::Firecracker(settings) => Some(compatibility(&settings.firecracker)?),
-        _ => None,
-    };
     if manifest.key != plan.key
         || manifest.host_boot_id != capsid_host::boot_id()?
-        || manifest.compatibility != host
+        || manifest.compatibility != compatibility(&config.runtime)?
     {
         discard(state, &plan.key)?;
         plan.capture = true;
@@ -376,54 +357,24 @@ pub(crate) fn claim(
         }
     };
     let source = directory(state, &plan.key);
-    let mut hold = None;
-    let result = (|| {
-        if host.is_none() {
-            hold = capsid_host::try_lock_file_shared(&source.join(LOCK))?;
-            // Who has the lock alone removes the snapshot, and the manifest first.
-            if hold.is_none() || read_manifest(state, &plan.key)?.is_none() {
-                return Err(Error::not_found("the snapshot is being removed"));
+    let layout = Layout::of(state, config)?;
+    let claimed = if gvisor::shares(config) {
+        gvisor::share(state, config, &source).map(Some)
+    } else {
+        link(&source, &manifest, key.as_ref(), &layout, disk, config.mode).map(|()| None)
+    };
+    let hold = match claimed {
+        Ok(hold) => hold,
+        Err(error) => {
+            layout.discard_loaded()?;
+            // A sweep may have removed the snapshot after its manifest was read.
+            if error.is_not_found() {
+                plan.capture = true;
+                return Ok(None);
             }
-            return gvisor::claim(state, config, &source, &manifest, disk);
+            return Err(error);
         }
-
-        for (name, size) in [
-            (SNAPSHOT_MEMORY, manifest.memory_bytes),
-            (SNAPSHOT_MACHINE, manifest.machine_bytes),
-            (PRIVATE_DISK, manifest.disk_bytes),
-        ] {
-            if open_file(&source.join(name))?.metadata()?.len() != size {
-                return Err(Error::corrupt("snapshot file size does not match"));
-            }
-        }
-
-        // Clones of a sealed snapshot share one opened copy of it, as clones
-        // of a plain one share the snapshot's own files.
-        let (plain, _opening) = match &key {
-            None => (source.clone(), None),
-            Some(key) => {
-                let (opened, lock) = open_once(&source, &manifest, key, config.mode)?;
-                (opened, Some(lock))
-            }
-        };
-        opened::link(&plain, vm, disk, config.mode)
-    })();
-    if let Err(error) = result {
-        if host.is_none() {
-            gvisor::unclaim(state, config)?;
-        } else {
-            for name in [RESTORE_MEMORY, RESTORE_MACHINE] {
-                fs::remove_file(vm.join(name)).ignore_not_found()?;
-            }
-        }
-
-        // A sweep may have removed the snapshot after its manifest was read.
-        if error.is_not_found() {
-            plan.capture = true;
-            return Ok(None);
-        }
-        return Err(error);
-    }
+    };
 
     // The manifest's modification time records the last restore for the sweep.
     if let Some(manifest) = File::open(source.join(MANIFEST)).ignore_not_found()? {
@@ -435,35 +386,39 @@ pub(crate) fn claim(
         source_attempt: manifest.source_attempt,
         key: plan.key.clone(),
         after_setup: plan.after_setup,
-        sockets: manifest.sockets,
         hold,
     }))
 }
 
-fn open_once(
+// Clones of a sealed snapshot share one opened copy of it, as clones of a plain one
+// share the snapshot's own files.
+fn link(
     source: &Path,
     manifest: &Manifest,
-    key: &SealingKey,
+    key: Option<&SealingKey>,
+    layout: &Layout,
+    disk: &Path,
     mode: RuntimeMode,
-) -> Result<(PathBuf, FileLock)> {
-    let opened = source.join(OPENED);
-    let lock = capsid_host::lock_file(&source.join(OPENING))?;
-    if opened.try_exists()? {
-        return Ok((opened, lock));
+) -> Result<()> {
+    for (name, size) in &manifest.files {
+        if open_file(&source.join(name))?.metadata()?.len() != *size {
+            return Err(Error::corrupt("snapshot file size does not match"));
+        }
     }
 
-    let staging = source.join(format!(".{OPENED}"));
-    capsid_host::remove_tree(&staging)?;
-    opened::open(
-        source,
-        &staging,
-        manifest.checkpoint,
-        &[SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK],
-        key,
-        mode,
-    )?;
-    capsid_host::rename_durable(&staging, &opened)?;
-    Ok((opened, lock))
+    let Some(key) = key else {
+        return opened::link(source, layout, disk);
+    };
+    let opened = source.join(OPENED);
+    let _lock = capsid_host::lock_file(&source.join(OPENING))?;
+    if !opened.try_exists()? {
+        let staging = source.join(format!(".{OPENED}"));
+        capsid_host::remove_tree(&staging)?;
+        let names: Vec<_> = manifest.files.keys().collect();
+        opened::open(source, &staging, manifest.checkpoint, &names, key, mode)?;
+        capsid_host::rename_durable(&staging, &opened)?;
+    }
+    opened::link(&opened, layout, disk)
 }
 
 // Removes a snapshot's opened copy that no clone has linked for a while.
@@ -501,7 +456,6 @@ fn opening(state: &StateRoot, manifest: &Manifest) -> Result<Opening> {
 pub(crate) fn resume(
     state: &StateRoot,
     config: &SupervisorConfig,
-    vm: &Path,
     restore: &Restore,
     gate: &Gate,
 ) -> Result<()> {
@@ -511,32 +465,20 @@ pub(crate) fn resume(
         source_attempt: restore.source_attempt,
         fills: Vec::new(),
     };
-    if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
-        return restore::rebind(
-            config,
-            &Channel::of(state, &config.launch()),
-            &source,
-            Instant::now() + restore::LOAD_TIMEOUT,
-            gate,
-        );
-    }
-
-    restore::resume(config, vm, &source, false, gate)
+    restore::load(state, config, &source, Memory::Placed, gate)?;
+    Ok(())
 }
 
-// Captures a booted guest that waits for its launch. The guest stops its tasks,
-// the VM pauses for the memory snapshot and the disk clone, and then continues
-// to its own launch. An error after the guest was released leaves the attempt
-// usable; Err(Fatal) means the guest could not be released.
+// Captures a booted guest that waits for its launch, or an application after its
+// setup. The guest stops its tasks, its runtime saves it, and it goes on. An error
+// after that leaves the attempt usable; Err(Fatal) means the guest could not be
+// released.
 pub(crate) fn capture(
-    state: &StateRoot,
-    config: &SupervisorConfig,
-    process: &mut Process,
+    source: &mut Source<'_>,
     plan: &Plan,
-    vm: &Path,
     disk: &Path,
-    gate: &Gate,
 ) -> result::Result<bool, Failure> {
+    let (state, config) = (source.root, source.config);
     let snapshots = state.snapshots();
     files::private_directory(&snapshots).map_err(|error| Failure::Skipped(error.into()))?;
     let published = directory(state, &plan.key);
@@ -549,101 +491,22 @@ pub(crate) fn capture(
     }
 
     let staging = Scratch::new(staging);
-    let result = (|| {
-        if published.try_exists()? {
-            return Ok(false);
-        }
-
-        let resources = &config.spec.resources;
-        let most = mib(u64::from(resources.memory_mib))
-            .saturating_add(mib(u64::from(resources.writable_mib)));
-        make_room(state, most, capsid_host::available_disk_bytes(&snapshots)?)?;
-        if matches!(config.runtime, RuntimeConfig::Gvisor(_)) {
-            let manifest =
-                gvisor::freeze(state, config, plan, process, disk, staging.path(), gate)?;
-            capsid_host::atomic_json(&staging.path().join(MANIFEST), &manifest)?;
-            return Ok(true);
-        }
-
-        let firecracker = &config
-            .runtime
-            .firecracker()
-            .map_err(Error::from)?
-            .firecracker;
-        let compatibility = compatibility(firecracker)?;
-        let key = if plan.after_setup {
-            Some(host_key(state)?.ok_or_else(|| {
-                Error::unsupported("this host has no key in memory to seal setup snapshots")
-            })?)
-        } else {
-            None
-        };
-        let stage = vm.join(STAGE);
-        fs::remove_dir_all(&stage).ignore_not_found()?;
-        files::private_directory(&stage).map_err(Error::from)?;
-        if config.mode == RuntimeMode::Jailed {
-            capsid_host::chown_nobody(&stage)?;
-        }
-
-        let directory = staging.path();
-        let checkpoint = freeze(config, vm, disk, directory, key.as_ref(), gate)?;
-        for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE] {
-            // The VMM wrote them, so they may be anything.
-            open_file(&stage.join(name))?;
-            match &key {
-                Some(key) => {
-                    keys::seal(
-                        key,
-                        keys::binding(checkpoint, name)?,
-                        &stage.join(name),
-                        &directory.join(name),
-                        None,
-                    )?;
-                    fs::remove_file(stage.join(name))?;
-                }
-                None => fs::rename(stage.join(name), directory.join(name))?,
-            }
-        }
-
-        fs::remove_dir(&stage)?;
-        for name in [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK] {
-            fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o400))?;
-            // A VMM reads a plain snapshot's files where they are.
-            if key.is_none() && config.mode == RuntimeMode::Jailed {
-                capsid_host::chown_nobody(&directory.join(name))?;
-            }
-        }
-
-        let bytes = |name: &str| Ok::<_, Error>(fs::metadata(directory.join(name))?.len());
-        let manifest = Manifest {
-            schema_version: versions::STATE_RECORD,
-            key: plan.key.clone(),
-            checkpoint,
-            source_attempt: config.attempt,
-            after_setup: plan.after_setup,
-            host_boot_id: capsid_host::boot_id()?,
-            compatibility: Some(compatibility),
-            sockets: Vec::new(),
-            host_key: key.as_ref().map(|key| ContentDigest::of(key.expose())),
-            memory_bytes: bytes(SNAPSHOT_MEMORY)?,
-            machine_bytes: bytes(SNAPSHOT_MACHINE)?,
-            disk_bytes: bytes(PRIVATE_DISK)?,
-        };
-        capsid_host::atomic_json(&directory.join(MANIFEST), &manifest)?;
-        Ok(true)
-    })();
-    match result {
-        Ok(true) => {
-            staging.persist(&published)?;
-            Ok(true)
-        }
-        Ok(false) => Ok(false),
-        Err(failure) => {
-            // The capture failure is what the attempt reports.
-            let _ = fs::remove_dir_all(vm.join(STAGE));
-            Err(failure)
-        }
+    if published.try_exists()? {
+        return Ok(false);
     }
+
+    let resources = &config.spec.resources;
+    let most =
+        mib(u64::from(resources.memory_mib)).saturating_add(mib(u64::from(resources.writable_mib)));
+    make_room(state, most, capsid_host::available_disk_bytes(&snapshots)?)?;
+    let stage = source.create_stage()?;
+    let manifest = save(source, plan, &stage, disk, staging.path());
+    let cleared = checkpoint::discard_stage(state, config);
+    let manifest = manifest?;
+    cleared?;
+    capsid_host::atomic_json(&staging.path().join(MANIFEST), &manifest)?;
+    staging.persist(&published)?;
+    Ok(true)
 }
 
 pub(crate) enum Failure {
@@ -666,53 +529,107 @@ impl From<io::Error> for Failure {
     }
 }
 
-// Leaves the memory and machine state in the VM's stage, and the disk in
-// `staging`.
-fn freeze(
-    config: &SupervisorConfig,
-    vm: &Path,
+// Saves the guest into `staging` by way of `stage`, and lets it go on.
+fn save(
+    source: &mut Source<'_>,
+    plan: &Plan,
+    stage: &Path,
     disk: &Path,
     staging: &Path,
-    key: Option<&SealingKey>,
-    gate: &Gate,
-) -> result::Result<CheckpointId, Failure> {
+) -> result::Result<Manifest, Failure> {
+    let (state, config) = (source.root, source.config);
+    let shares = gvisor::shares(config);
+    let key = if plan.after_setup && !shares {
+        Some(host_key(state)?.ok_or_else(|| {
+            Error::unsupported("this host has no key in memory to seal setup snapshots")
+        })?)
+    } else {
+        None
+    };
     let checkpoint = CheckpointId::new();
-    let mut prepared = false;
-    let frozen = (|| {
+    let saved = (|| {
         let prepare = Action::Prepare {
             checkpoint,
             notice: Some(Notice::Plain),
             flush: false,
             drop_cache: false,
         };
-        let status = checkpoint::guest(config, &Channel::in_directory(vm), prepare, gate)?;
-        prepared = true;
-        checkpoint::confirm_quiesced(config, &status, checkpoint)?;
-        checkpoint::pause_and_snapshot(vm, STAGE, SnapshotType::Full, gate)?;
-        // The disk must be copied while the VCPUs are paused so that it matches
-        // the memory snapshot's page cache.
-        let target = staging.join(PRIVATE_DISK);
-        match key {
-            Some(key) => {
-                let binding = keys::binding(checkpoint, PRIVATE_DISK)?;
-                keys::seal(key, binding, disk, &target, None)?;
-            }
-            None => {
-                capsid_host::clone_private(disk, &target, None)?;
+        let saved = source.save(stage, checkpoint, prepare)?;
+        // The disk matches the memory only while the guest stands still.
+        if !shares {
+            let target = staging.join(PRIVATE_DISK);
+            match &key {
+                Some(key) => {
+                    let binding = keys::binding(checkpoint, PRIVATE_DISK)?;
+                    keys::seal(key, binding, disk, &target, None)?;
+                }
+                None => {
+                    capsid_host::clone_private(disk, &target, None)?;
+                }
             }
         }
-        Ok(checkpoint)
+        Ok(saved)
     })();
-    // A failed Prepare may still have left a barrier that refuses the launch.
-    let release = match checkpoint::release(config, vm, checkpoint, false, gate) {
-        // A Prepare the guest refused left no barrier to cancel.
-        Err(_) if !prepared => Ok(()),
-        released => released,
+    // A failed save may still have left a barrier that refuses the launch.
+    source.release(checkpoint, false).map_err(Failure::Fatal)?;
+    let saved = saved.map_err(Failure::Skipped)?;
+
+    let files = if shares {
+        gvisor::keep(state, config, stage, staging)?
+    } else {
+        keep(checkpoint, saved.files, key.as_ref(), staging, config.mode)?
     };
-    if let Err(error) = release {
-        return Err(Failure::Fatal(error));
+    Ok(Manifest {
+        schema_version: versions::STATE_RECORD,
+        key: plan.key.clone(),
+        checkpoint,
+        source_attempt: config.attempt,
+        after_setup: plan.after_setup,
+        host_boot_id: capsid_host::boot_id()?,
+        compatibility: compatibility(&config.runtime)?,
+        host_key: key.as_ref().map(|key| ContentDigest::of(key.expose())),
+        files,
+    })
+}
+
+// Moves the saved files to the disk in `staging`, sealed if there is a key, and returns
+// the sizes of all.
+fn keep(
+    checkpoint: CheckpointId,
+    saved: Vec<(PathBuf, String)>,
+    key: Option<&SealingKey>,
+    staging: &Path,
+    mode: RuntimeMode,
+) -> Result<BTreeMap<String, u64>> {
+    let mut names = vec![PRIVATE_DISK.to_owned()];
+    for (file, name) in saved {
+        // The runtime wrote them, so they may be anything.
+        open_file(&file)?;
+        let target = staging.join(&name);
+        match key {
+            Some(key) => {
+                keys::seal(key, keys::binding(checkpoint, &name)?, &file, &target, None)?;
+            }
+            None => fs::rename(file, target)?,
+        }
+
+        names.push(name);
     }
-    frozen.map_err(Failure::Skipped)
+
+    names
+        .into_iter()
+        .map(|name| {
+            let path = staging.join(&name);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
+            // A VMM reads a plain snapshot's files where they are.
+            if key.is_none() && mode == RuntimeMode::Jailed {
+                capsid_host::chown_nobody(&path)?;
+            }
+
+            let bytes = fs::metadata(path)?.len();
+            Ok((name, bytes))
+        })
+        .collect()
 }
 
 // Removes the least recently restored snapshots until one more of this size fits.

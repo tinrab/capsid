@@ -319,7 +319,7 @@ Each request moves up to 1 MiB, so another program can see a larger file while i
 ## Checkpoints
 
 A `Checkpoint` has the memory, processes, and files of a sandbox at one moment.
-Only Firecracker sandboxes have [checkpoints](/docs/concepts/checkpoints).
+[What it needs](/docs/concepts/checkpoints#what-it-needs) says which sandboxes can have one.
 `client.checkpoint(id)` returns one by its ID, and `client.checkpoints()` yields the record of each one in the project.
 
 | Name                         | Meaning                                                                                                                                                                                                                                                            |

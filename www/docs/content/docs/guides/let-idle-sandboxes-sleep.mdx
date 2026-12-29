@@ -4,13 +4,14 @@ description: Make a Capsid sandbox give its memory back after it sits idle, and 
 ---
 
 A sandbox holds all its memory on its [worker](/docs/concepts/clusters#roles), the host that runs it, even while it only waits for an agent's next tool call.
-With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops its VM.
+With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops it.
 The next command wakes it, and its programs continue where they were.
 
 ## Before you start
 
 You need a host with 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints) on its disk.
-For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that have the same CPU model, kernel, and Firecracker version.
+The sandbox runs in Firecracker, or in gVisor if the host's daemon runs as root.
+For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that [match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match).
 For the part on memory that others need, you need a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host).
 
 ## Start a sandbox that sleeps

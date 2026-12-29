@@ -1,21 +1,22 @@
 use std::{env::consts::ARCH, fs, path::Path};
 
-use capsid_artifact::image::PreparedImage;
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
-    checkpoint::{self, Artifact, Compatibility, Manifest, PageCache},
+    checkpoint::{self, Artifact, Attached, Compatibility, Manifest, PageCache, Programs},
     versions,
 };
 use capsid_protocol::ContentDigest;
 use capsid_runtime::{
-    Purpose,
-    firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY, volume_disk},
+    Purpose, RuntimeConfig,
+    firecracker::{PRIVATE_DISK, volume_disk},
 };
 use capsid_transfer::inspect_artifact;
 use serde::{Deserialize, Serialize};
+
+use crate::{firecracker, layout::memory_files};
 
 // The lines of /proc/cpuinfo that decide whether a snapshot runs on a host.
 const CPU_FIELDS: [&str; 10] = [
@@ -89,13 +90,12 @@ pub fn verify_manifest(
     manifest: &Manifest,
     directory: &Path,
     root: &StateRoot,
-    firecracker: &Path,
+    runtime: &RuntimeConfig,
 ) -> Result<()> {
-    if manifest.version != versions::CHECKPOINT
-        || manifest.compatibility != compatibility(firecracker)?
+    if manifest.version != versions::CHECKPOINT || manifest.compatibility != compatibility(runtime)?
     {
         return Err(Error::invalid(
-            "checkpoint format, host, or VMM is incompatible",
+            "checkpoint format, host, or runtime is incompatible",
         ));
     }
 
@@ -107,28 +107,25 @@ pub fn verify_manifest(
         }
     }
 
-    // Opening the prepared image verifies its files.
-    let prepared = PreparedImage::open(root, &manifest.spec.image)?;
-    for (prepared, captured) in [
-        (&prepared.kernel, &manifest.kernel),
-        (&prepared.runtime, &manifest.runtime),
-        (&prepared.application, &manifest.application),
-    ] {
-        if prepared.digest != captured.digest || prepared.size_bytes != captured.size_bytes {
-            return Err(Error::corrupt(
-                "the checkpoint was captured from another prepared image",
-            ));
-        }
+    // What a gVisor sandbox reads of its image comes from the worker's unpacked copy.
+    if matches!(manifest.attached, Attached::Firecracker { .. })
+        && manifest.attached != firecracker::attached(root, &manifest.spec.image)?
+    {
+        return Err(Error::corrupt(
+            "the checkpoint was captured from another prepared image",
+        ));
     }
     Ok(())
 }
 
-// The names of a checkpoint's files: the memory, the machine state, the private
-// disk, then each volume.
+// The names of a checkpoint's files: the memory, the state, the private disk, then
+// each volume.
 pub(crate) fn names(manifest: &Manifest) -> impl Iterator<Item = String> {
-    [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE, PRIVATE_DISK]
+    memory_files(&manifest.attached)
+        .iter()
+        .copied()
+        .chain([PRIVATE_DISK])
         .map(str::to_owned)
-        .into_iter()
         .chain((0..volume_count(manifest)).map(volume_disk))
 }
 
@@ -147,13 +144,7 @@ pub fn files(manifest: &Manifest) -> Vec<(String, &Artifact)> {
     let Some(sealed) = &manifest.sealed else {
         return Vec::new();
     };
-    names(manifest)
-        .zip(
-            [&sealed.memory, &sealed.machine_state, &sealed.private_disk]
-                .into_iter()
-                .chain(&sealed.volumes),
-        )
-        .collect()
+    names(manifest).zip(sealed.files()).collect()
 }
 
 pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
@@ -171,10 +162,31 @@ pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
         ));
     }
 
+    if matches!(&config.runtime, RuntimeConfig::Gvisor(settings) if !settings.saves) {
+        return Err(Error::unsupported(
+            "this host's gVisor can't save and restore a sandbox; `capsid doctor` says why",
+        ));
+    }
     Ok(())
 }
 
-pub fn compatibility(firecracker: &Path) -> Result<Compatibility> {
+// What a host has to have in common with this one to restore what `runtime` saves
+// here.
+pub fn compatibility(runtime: &RuntimeConfig) -> Result<Compatibility> {
+    let programs = match runtime {
+        RuntimeConfig::Firecracker(settings) => Programs::Firecracker {
+            host_kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
+                .trim()
+                .into(),
+            vmm: inspect_artifact(&settings.firecracker)?,
+        },
+        RuntimeConfig::Gvisor(settings) => settings.programs(),
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
+            return Err(Error::unsupported(
+                "only Firecracker and gVisor can save a sandbox",
+            ));
+        }
+    };
     let cpu = fs::read_to_string("/proc/cpuinfo")?;
     let cpu: String = cpu
         .lines()
@@ -183,10 +195,7 @@ pub fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         .join("\n");
     Ok(Compatibility {
         architecture: ARCH.into(),
-        kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
-            .trim()
-            .into(),
         cpu_digest: ContentDigest::of(cpu.as_bytes()),
-        firecracker: inspect_artifact(firecracker)?,
+        programs,
     })
 }

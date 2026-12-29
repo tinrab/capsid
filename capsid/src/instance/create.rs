@@ -86,7 +86,7 @@ pub(crate) struct RunArgs {
     #[arg(
         long,
         conflicts_with_all = ["node", "detach"],
-        help = "Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, confined unless this is root, or with --runtime host as an unisolated process of this user"
+        help = "Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, or in gVisor if the machine has no KVM, or with --runtime host as an unisolated process of this user"
     )]
     pub(crate) local: bool,
 
@@ -436,7 +436,7 @@ pub(crate) struct RunArgs {
         value_name = "KINDS[:COUNT]",
         help = "A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds"
     )]
-    gpu: Option<gpu::Request>,
+    pub(crate) gpu: Option<gpu::Request>,
 
     #[arg(
         long,
@@ -455,7 +455,7 @@ pub(crate) struct RunArgs {
 
     #[arg(
         long,
-        help = "`firecracker` by default, or `gvisor` with --gpu or if no worker has KVM; --local also takes `gvisor` and `host`"
+        help = "`firecracker` by default, or `gvisor` with --gpu or if no worker has KVM; --local also takes `host`"
     )]
     pub(crate) runtime: Option<Runtime>,
 

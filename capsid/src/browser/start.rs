@@ -287,12 +287,11 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     };
     launch.private_network = args.network.attachment();
     launch.checkpoint = args.checkpoint.settings();
-    let sleeps = runtime == Runtime::Firecracker;
-    let usual_reserve = sleeps.then_some(RESERVE_MIB.min(args.memory_mib));
+    let usual_reserve = RESERVE_MIB.min(args.memory_mib);
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
-        memory_reserve_mib: args.memory_reserve_mib.or(usual_reserve),
+        memory_reserve_mib: args.memory_reserve_mib.or(Some(usual_reserve)),
         writable_mib: args.writable_mib,
         ..Resources::default()
     };
@@ -346,7 +345,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     }
 
     let run = RunSpec {
-        sleep_after_ms: sleeps.then(|| millis(args.sleep_after)),
+        sleep_after_ms: Some(millis(args.sleep_after)),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

@@ -69,16 +69,20 @@ track_changes = true
 
 ## What can sleep
 
-A sandbox can sleep, and have a standby, if it runs in Firecracker and stands alone or is a service's one replica.
-These can't:
+A sandbox can sleep, and have a standby, if it stands alone or is a service's one replica.
+It runs in Firecracker, or in gVisor on a worker that runs as root.
+On another worker, a gVisor sandbox with these fields stays awake, and `sleep_error` says why.
 
-- a sandbox with a GPU, since Firecracker takes none;
+These can't sleep:
+
+- a sandbox with a GPU;
 - one that a pool or a job started;
 - one started with `--rm`;
 - one with [shared workspaces](/docs/guides/share-a-directory-between-sandboxes), or with database credentials that Capsid issues;
 - one that writes a new version of a [dataset](/docs/concepts/datasets).
 
 One pinned to a worker with `--node` can sleep, but it can't have a standby.
+`standby = "always"` needs the `firecracker` runtime.
 
 Volumes sleep with the sandbox.
 If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
@@ -124,13 +128,14 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
   If no worker has room by then, or a large volume is still being copied, it fails with the reason, the sandbox stays asleep, and the next call tries again.
 - A request through a route waits for up to the edge's `--wait-timeout`, and a private call for a minute.
 - The sandbox wakes on the worker where it slept.
-  If that one is draining or has no room, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker with the same CPU model and wakes there.
+  If that one is draining or has no room, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker that [matches](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match) and wakes there.
   One pinned with `--node` waits for its worker.
 - A wake counts against the project's [quota](/docs/reference/profiles#quota) as a start does.
   Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
 - A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes.
-  Its clock is set again, and its kernel gets fresh random bytes.
-- Connections to other machines that were open when it fell asleep end, and the program gets an error from them.
+  Its clock is right again, and its kernel gives other random bytes than before.
+- Connections to other machines that were open when it fell asleep end.
+  In a VM, the program gets an error from them, and in gVisor the end of the stream.
 - If the saved memory can't be restored, the sandbox boots afresh with the files it had, and `sleep_error` says why.
 
 ### Published ports
@@ -156,7 +161,8 @@ A service has no such gap, because its published ports aren't the replica's own.
 ## The standby of a sleeping sandbox
 
 Capsid copies the sandbox's checkpoint and volumes to a second worker once it has slept for a minute.
-The second worker needs the same CPU model, kernel, and Firecracker version.
+The second worker needs the same CPU model.
+For a VM, it also needs the same kernel and Firecracker version, and for a gVisor sandbox the same releases of gVisor and Capsid.
 If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a label, such as `zone`, Capsid prefers a worker with another value of it.
 
 - When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby.

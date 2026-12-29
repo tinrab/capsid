@@ -146,7 +146,7 @@ A failure raises its category's exception, such as `capsid.NotFound`.
 ## Checkpoints
 
 A `Checkpoint` has the memory, processes, and files of a sandbox at one moment.
-Only Firecracker sandboxes have [checkpoints](/docs/concepts/checkpoints).
+[What it needs](/docs/concepts/checkpoints#what-it-needs) says which sandboxes can have one.
 
 ```python
 with Sandbox.create("docker.io/library/python:3.13-slim") as box:

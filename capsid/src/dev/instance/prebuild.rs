@@ -177,7 +177,7 @@ pub(crate) async fn prebuild(
     output: Output,
 ) -> Result<ExitCode> {
     let lock = found.lock()?;
-    let runtime = found.runtime(false);
+    let runtime = found.runtime(client, false).await?;
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let project = whoami.project.ok_or_else(no_project)?;
     let image = build::build(client, found, &lock, runtime, output).await?;

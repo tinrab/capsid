@@ -17,7 +17,7 @@ capsid-core.workspace = true
 capsid-file.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true
-rustix = { workspace = true, features = ["fs", "event"] }
+rustix = { workspace = true, features = ["event", "fs", "net"] }
 serde_json.workspace = true
 socket2.workspace = true
 thiserror.workspace = true

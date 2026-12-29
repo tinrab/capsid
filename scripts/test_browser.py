@@ -116,9 +116,12 @@ class Screen:
         data, self.received = self.received[:length], self.received[length:]
         return data
 
+    def point(self, x, y, buttons):
+        self.socket.send(struct.pack("!BBHH", 5, buttons, round(x), round(y)))
+
     def click(self, x, y):
         for buttons in (0, 1, 0):
-            self.socket.send(struct.pack("!BBHH", 5, buttons, round(x), round(y)))
+            self.point(x, y, buttons)
 
     def type(self, text):
         for key in [*map(ord, text), RETURN_KEY]:
@@ -174,9 +177,9 @@ def playwright(report, browser):
     )
 
 
-def screens(report, session, edge, browser, sleeps):
+def screens(report, session, edge, browser):
     """What a program draws shows on the screen, and a person's typing arrives
-    in the program, through the edge and from sleep, if the browser `sleeps`."""
+    in the program, through the edge and from sleep."""
     shot = report.directory / "screen.png"
     session.command("screen", browser.name, "--shot", shot)
     size, color = pixels(shot.read_bytes())
@@ -201,11 +204,10 @@ def screens(report, session, edge, browser, sleeps):
             client.close()
 
     session.wait(lambda: answered() == 401, 30)
-    if sleeps:
-        session.command("sleep", browser.name)
-        session.wait(
-            lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
-        )
+    session.command("sleep", browser.name)
+    session.wait(
+        lambda: session.inspect(browser.name)["observed"]["kind"] == "stopped", 90
+    )
     state = session.inspect(browser.name)["observed"]["kind"]
     refused = refusal(Screen, edge, f"/{browser.name}")
     report.check(
@@ -286,7 +288,8 @@ def links(report, session, edge, api, browser, other):
 
     watched = Screen(edge, view)
     middle = [side // 2 for side in watched.size]
-    watched.click(*middle)
+    # The edge hangs up at once, so nothing may follow.
+    watched.point(*middle, buttons=1)
     ended = ending(watched.socket)
     untouched = browser.run(clicks).value
     used = Screen(edge, control)
@@ -615,7 +618,6 @@ def agent(report, session, edge):
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "runtime", image=BROWSER_IMAGE)
     args = parser.parse_args()
-    sleeps = args.runtime == "firecracker"
     reenter_namespace()
     with suite(
         args,
@@ -653,13 +655,11 @@ def main():
         secret = {"PASSWORD": "shop-password@localhost"}
         with start("one", profile="ana", secrets=secret, record=True) as first:
             playwright(report, first)
-            screens(report, session, edge, first, sleeps)
-            if sleeps:
-                copies(report, first)
+            screens(report, session, edge, first)
+            copies(report, first)
             with start("viewer") as viewer:
                 links(report, session, edge, api, first, viewer)
-                if sleeps:
-                    recording(report, session, first, viewer)
+                recording(report, session, first, viewer)
         with start("two", profile="ana", secrets=secret) as browser:
             report["kept"] = title(browser)
             report.check(

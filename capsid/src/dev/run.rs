@@ -92,7 +92,7 @@ async fn start(client: &Client, found: &Found, args: &RunArgs, output: Output) -
 
 async fn launch(client: &Client, found: &Found, args: &RunArgs, output: Output) -> Result<Launch> {
     let lock = found.lock()?;
-    let runtime = found.runtime(args.gpu.is_some());
+    let runtime = found.runtime(client, args.gpu.is_some()).await?;
     let image = build::build(client, found, &lock, runtime, output).await?;
     let mut launch = found.launch(image, &lock, runtime, args.gpu.clone());
     launch.egress = args.egress;

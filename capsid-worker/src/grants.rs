@@ -14,10 +14,10 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateRoot, systemd::Units};
-use capsid_model::{AttemptId, load::Shortage, time::UnixMillis};
+use capsid_model::{AttemptId, InstanceSpec, Runtime, load::Shortage, time::UnixMillis};
 use capsid_placement::reservation::Reservations;
 
-use crate::budget::HostBudget;
+use crate::{admission::reserved_memory, budget::HostBudget};
 
 // A guest fills some hundred MiB in this time, so it rarely reaches what it has
 // while there is more.
@@ -61,12 +61,32 @@ pub(crate) struct GrantRoom {
     pub(crate) relief_mib: u64,
 }
 
+// What an attempt asks of the host.
+#[derive(Clone, Copy)]
+pub(crate) struct Claim {
+    pub(crate) needed: Reservations,
+
+    // Whether its guest has a page cache of its own, which it can drop.
+    page_cache: bool,
+}
+
+impl Claim {
+    pub(crate) fn of(spec: &InstanceSpec) -> Result<Self> {
+        Ok(Self {
+            needed: reserved_memory(spec)?,
+            page_cache: spec.runtime == Runtime::Firecracker,
+        })
+    }
+}
+
 // The memory of an attempt that reserved less than its size, with what runs
 // beside its guest.
 pub(crate) struct Grant {
     reserved_mib: u64,
 
     size_mib: u64,
+
+    page_cache: bool,
 
     pub(crate) granted_mib: u64,
 
@@ -105,12 +125,14 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
-    fn new(memory: Reservations, granted_mib: u64) -> Self {
-        let size_mib = memory.memory_mib.saturating_add(memory.burst_mib);
+    fn new(claim: Claim, granted_mib: u64) -> Self {
+        let reserved_mib = claim.needed.memory_mib;
+        let size_mib = reserved_mib.saturating_add(claim.needed.burst_mib);
         Self {
-            reserved_mib: memory.memory_mib,
+            reserved_mib,
             size_mib,
-            granted_mib: granted_mib.clamp(memory.memory_mib, size_mib),
+            page_cache: claim.page_cache,
+            granted_mib: granted_mib.clamp(reserved_mib, size_mib),
             used_mib: 0,
             swapped_mib: 0,
             stalled_since: None,
@@ -127,18 +149,18 @@ impl Grant {
     }
 
     // For an attempt that starts with `filled_mib` more than it reserved.
-    pub(crate) fn starting(memory: Reservations, filled_mib: u64) -> Self {
+    pub(crate) fn starting(claim: Claim, filled_mib: u64) -> Self {
         Self {
             fills_until: (filled_mib > 0).then(|| Instant::now() + FILL_GRACE),
-            ..Self::new(memory, memory.memory_mib.saturating_add(filled_mib))
+            ..Self::new(claim, claim.needed.memory_mib.saturating_add(filled_mib))
         }
     }
 
     // For an attempt that an earlier daemon started, which has what its unit
     // may take.
-    pub(crate) fn found(units: &Units, attempt: AttemptId, memory: Reservations) -> Result<Self> {
+    pub(crate) fn found(units: &Units, attempt: AttemptId, claim: Claim) -> Result<Self> {
         let granted = units.granted_memory_mib(attempt).ignore_not_found()?;
-        Ok(Self::new(memory, granted.unwrap_or(memory.memory_mib)))
+        Ok(Self::new(claim, granted.unwrap_or(claim.needed.memory_mib)))
     }
 
     pub(crate) fn beyond_mib(&self) -> u64 {
@@ -234,7 +256,8 @@ impl Grant {
 
     // Whether its page cache may be worth something to others.
     fn has_cache(&self) -> bool {
-        self.live
+        self.page_cache
+            && self.live
             && self.leaves_with_mib.is_none()
             && self.stalled_since.is_none()
             && self.taken_mib() >= MIN_CACHE_MIB
@@ -444,10 +467,13 @@ mod tests {
             used_mib: used,
             live: true,
             ..Grant::new(
-                Reservations {
-                    memory_mib: reserved,
-                    burst_mib: size - reserved,
-                    disk_bytes: 0,
+                Claim {
+                    needed: Reservations {
+                        memory_mib: reserved,
+                        burst_mib: size - reserved,
+                        disk_bytes: 0,
+                    },
+                    page_cache: true,
                 },
                 granted,
             )

@@ -560,7 +560,7 @@ fn mounts(
     });
     [
         bind(&docker.agent, CONTAINER_AGENT, true),
-        bind(channel, CONTAINER_CHANNEL, false),
+        bind(channel, CONTAINER_CHANNEL, true),
         Mount {
             target: Some(CONTAINER_DATA.to_owned()),
             typ: Some(MountType::VOLUME),

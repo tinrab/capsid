@@ -1,6 +1,6 @@
 use std::{
     io,
-    os::fd::OwnedFd,
+    os::fd::{AsFd as _, OwnedFd},
     sync::Arc,
     thread::{self, JoinHandle},
 };
@@ -8,24 +8,37 @@ use std::{
 use capsid_core::{ErrorReport, diagnostic, thread::JoinExt as _};
 use capsid_protocol::forwarding::MAX_CONNECTIONS;
 use capsid_relay::{Connections, Handshake, StopFlag, Streams, WORKER_STACK_BYTES};
+use rustix::{
+    event::{EventfdFlags, eventfd},
+    io::write,
+};
 
-use crate::{ACCEPT_INTERVAL, Acceptor, Error, Result, transport::Listener};
+use crate::{
+    Acceptor, Error, Result,
+    transport::{Listener, Wait},
+};
 
 pub struct Server {
     name: &'static str,
 
     stop: StopFlag,
 
+    // Can be read once `stop` is set, which ends the wait for a connection.
+    stopped: OwnedFd,
+
     worker: Option<JoinHandle<()>>,
 }
 
 impl Server {
-    pub fn start<H>(listener: Listener, name: &'static str, handler: H) -> Result<Self>
+    pub fn start<H>(mut listener: Listener, name: &'static str, handler: H) -> Result<Self>
     where
         H: Fn(Handshake, StopFlag) -> Result<()> + Send + Sync + 'static,
     {
         let stop = StopFlag::default();
         let stopping = stop.clone();
+        let stopped =
+            eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io::Error::from)?;
+        let end = stopped.try_clone()?;
         let handler = Arc::new(handler);
         let worker = thread::Builder::new()
             .name(name.into())
@@ -39,7 +52,15 @@ impl Server {
                 let mut connections = Connections::new(2 * MAX_CONNECTIONS);
                 let streams = Streams::new(MAX_CONNECTIONS);
                 while !stopping.is_stopped() {
-                    let served = serve_next(name, &listener, &mut connections, &streams, &handler);
+                    let wait = Wait::Until(end.as_fd());
+                    let served = serve_next(
+                        name,
+                        &mut listener,
+                        wait,
+                        &mut connections,
+                        &streams,
+                        &handler,
+                    );
                     acceptor.admit(served);
                 }
 
@@ -49,12 +70,14 @@ impl Server {
         Ok(Self {
             name,
             stop,
+            stopped,
             worker: Some(worker),
         })
     }
 
     pub fn stop(&self) {
         self.stop.stop();
+        let _ = write(&self.stopped, &1_u64.to_ne_bytes());
     }
 
     pub fn check(&mut self) -> Result<()> {
@@ -85,7 +108,8 @@ impl Drop for Server {
 // Accepts one connection, if one comes in time, and serves its stream in a job.
 fn serve_next<H>(
     name: &'static str,
-    listener: &Listener,
+    listener: &mut Listener,
+    wait: Wait<'_>,
     connections: &mut Connections,
     streams: &Streams,
     handler: &Arc<H>,
@@ -93,7 +117,7 @@ fn serve_next<H>(
 where
     H: Fn(Handshake, StopFlag) -> Result<()> + Send + Sync + 'static,
 {
-    let Some(connection) = listener.accept_within(ACCEPT_INTERVAL)? else {
+    let Some(connection) = listener.accept(wait)? else {
         return Ok(None);
     };
     let wire = connection.socket()?;

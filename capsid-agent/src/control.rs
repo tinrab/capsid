@@ -2,17 +2,23 @@ use std::time::Duration;
 
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_guest::{
-    ACCEPT_INTERVAL, Acceptor, Result,
-    transport::{Stream, Transport},
+    Acceptor, Result,
+    transport::{Stream, Transport, Wait},
 };
 use capsid_protocol::{
-    GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, Versioned, boot::BootConfig,
-    checkpoint::Action, console, decode_frame, ports, read_frame_body, write_frame,
+    GuestRequest, GuestResponse, GuestResult, VERSION, Versioned, boot::BootConfig, console,
+    decode_frame, ports, read_frame_body, write_frame,
 };
 
 use crate::{agent::Agent, copy, forwarding::Forwarding, sessions};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+// How often the agent looks after its programs, and how often while they need
+// nothing. In a gVisor sandbox each time costs a lot.
+const TICK_INTERVAL: Duration = Duration::from_millis(10);
+
+const REST_INTERVAL: Duration = Duration::from_millis(100);
 
 struct Attachments {
     forwarding: Forwarding,
@@ -81,20 +87,25 @@ impl<'a> Control<'a> {
         let mut listener = self.transport.listen(ports::GUEST)?;
         println!("{} version={VERSION}", console::AGENT_READY);
         let mut acceptor = Acceptor::new("guest control");
-        let mut relistened = false;
-        while !self.agent.tick()? {
+        loop {
+            let interval = if self.agent.at_rest() {
+                REST_INTERVAL
+            } else {
+                TICK_INTERVAL
+            };
+            let stream = acceptor.admit(listener.accept(Wait::Within(interval)));
+            // The answer to a request counts what ended until now.
+            let over = self.agent.tick()?;
             self.update()?;
-            if let Some(mut stream) = acceptor.admit(listener.accept_within(ACCEPT_INTERVAL))
+            if let Some(mut stream) = stream
                 && let Err(error) = self.respond(&mut stream)
             {
                 diagnostic::warning!("guest request failed: {}", error.report());
             }
 
-            if self.agent.is_quiesced() && !relistened {
-                listener = self.transport.relisten(listener, ports::GUEST)?;
+            if over {
+                break;
             }
-
-            relistened = self.agent.is_quiesced();
         }
 
         self.attachments = None;
@@ -131,7 +142,6 @@ impl<'a> Control<'a> {
         }
 
         let request: GuestRequest = decode_frame(&body)?;
-        self.prepare_checkpoint(&request)?;
         let attempt = self.agent.attempt();
         let result = self.agent.handle(request);
         // What was attached to the source of a capture doesn't belong to the
@@ -153,29 +163,6 @@ impl<'a> Control<'a> {
                 result,
             },
         )?;
-        Ok(())
-    }
-
-    // Attachments hold guest sockets open. Where those can't be saved, they must
-    // close before a checkpoint quiesces, and open when its barrier is released.
-    fn prepare_checkpoint(&mut self, request: &GuestRequest) -> Result<()> {
-        if self.transport.outlives_capture() || request.attempt_id != self.agent.attempt() {
-            return Ok(());
-        }
-
-        match &request.action {
-            GuestAction::Checkpoint {
-                action: Action::Prepare { .. },
-                ..
-            } => self.attachments = None,
-            GuestAction::Checkpoint {
-                action: Action::Resume { .. } | Action::Cancel { .. },
-                ..
-            } if self.attachments.is_none() => {
-                self.attachments = Some(Attachments::start(self.boot, self.transport, self.agent)?);
-            }
-            _ => {}
-        }
         Ok(())
     }
 }

@@ -62,7 +62,7 @@ def main():
             return [
                 instance
                 for instance in session.json("ps")
-                if instance["name"].startswith("build-")
+                if instance["spec"]["name"].startswith("build-")
                 and instance["observed"]["kind"] != "removed"
             ]
 

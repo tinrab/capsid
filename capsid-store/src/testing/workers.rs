@@ -3,7 +3,10 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
-    checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, SealedFiles, State},
+    checkpoint::{
+        Artifact, Attached, Checkpoint, Compatibility, Manifest, Modified, Programs, SealedFiles,
+        State,
+    },
     execution::{Command, Observation, Receipt},
     time::{BootId, UnixMillis},
     volume,
@@ -16,9 +19,11 @@ use crate::ControllerStore;
 pub fn compatibility() -> Compatibility {
     Compatibility {
         architecture: "x86_64".into(),
-        kernel: "6.1".into(),
         cpu_digest: ContentDigest::of(b"cpu"),
-        firecracker: artifact(),
+        programs: Programs::Firecracker {
+            host_kernel: "6.1".into(),
+            vmm: artifact(),
+        },
     }
 }
 
@@ -42,13 +47,15 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
         source_attempt: record.source_attempt,
         spec,
         compatibility: compatibility(),
-        kernel: artifact(),
-        runtime: artifact(),
-        application: artifact(),
+        attached: Attached::Firecracker {
+            kernel: artifact(),
+            runtime_disk: artifact(),
+            application: artifact(),
+        },
         sealed: Some(SealedFiles {
             memory: artifact(),
             used_memory_bytes: 0,
-            machine_state: artifact(),
+            state: vec![artifact()],
             private_disk: artifact(),
             volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
         }),

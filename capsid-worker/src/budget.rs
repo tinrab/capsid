@@ -21,7 +21,7 @@ use capsid_p2p::MemoryReservation;
 use capsid_placement::reservation::{Reservations, Room};
 use tokio::sync::watch;
 
-use crate::grants::{self, Grant, GrantRoom};
+use crate::grants::{self, Claim, Grant, GrantRoom};
 
 // A worker tries again to start an attempt that found no room within this.
 const REFUSED_TTL: Duration = Duration::from_secs(5);
@@ -192,16 +192,16 @@ impl HostBudget {
     // that has none yet.
     pub(crate) fn track_grants(
         &self,
-        bursting: &BTreeMap<AttemptId, Reservations>,
-        found: impl Fn(AttemptId, Reservations) -> Result<Grant>,
+        bursting: &BTreeMap<AttemptId, Claim>,
+        found: impl Fn(AttemptId, Claim) -> Result<Grant>,
     ) -> Result<()> {
         let mut shares = sync::lock(&self.shares);
         shares
             .grants
             .retain(|attempt, _| bursting.contains_key(attempt));
-        for (attempt, memory) in bursting {
+        for (attempt, claim) in bursting {
             if !shares.grants.contains_key(attempt) {
-                shares.grants.insert(*attempt, found(*attempt, *memory)?);
+                shares.grants.insert(*attempt, found(*attempt, *claim)?);
             }
         }
         Ok(())
@@ -293,9 +293,10 @@ impl HostBudget {
         &self,
         attempt: AttemptId,
         held: Reservations,
-        needed: Reservations,
+        claim: Claim,
         filled_mib: u64,
     ) -> Result<()> {
+        let needed = claim.needed;
         let mut shares = sync::lock(&self.shares);
         let admitted = self.admit_beside(&mut shares, Share::Worker, held, needed, filled_mib);
         match &admitted {
@@ -304,7 +305,7 @@ impl HostBudget {
                 if filled_mib > 0 {
                     shares
                         .grants
-                        .insert(attempt, Grant::starting(needed, filled_mib));
+                        .insert(attempt, Grant::starting(claim, filled_mib));
                 }
             }
             Err(error) if error.pending() == Some(PendingReason::MemoryCapacity) => {

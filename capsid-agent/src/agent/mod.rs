@@ -16,7 +16,7 @@ use capsid_protocol::{
     Probe, ProcessSettings,
     boot::{BootConfig, Purpose},
     check,
-    checkpoint::{Phase as BarrierPhase, Status},
+    checkpoint::Status,
     claim,
     identity::Delivery,
     lifecycle::Phase,
@@ -312,13 +312,6 @@ impl Agent {
             self.continued = true;
         }
         Ok(self.state_result())
-    }
-
-    // Every process but the agent is stopped, and the host may save the guest.
-    pub(crate) fn is_quiesced(&self) -> bool {
-        self.checkpoint
-            .as_ref()
-            .is_some_and(|barrier| barrier.status().phase == BarrierPhase::Quiesced)
     }
 
     pub(crate) fn is_checkpointing(&self) -> bool {
@@ -619,6 +612,15 @@ impl Agent {
             Exit::Retained { until } => now >= until,
             Exit::Acknowledged => true,
         })
+    }
+
+    // Whether the application runs and nothing else goes on, so nothing is lost if the
+    // next tick comes later.
+    pub(crate) fn at_rest(&self) -> bool {
+        self.main.running().is_some()
+            && self.stop_deadline.is_none()
+            && self.checkpoint.is_none()
+            && !self.commands.values().any(|record| record.session.active())
     }
 
     fn reap(&mut self) -> Result<()> {

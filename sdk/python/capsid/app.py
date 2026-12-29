@@ -94,6 +94,7 @@ class App:
         self._run: str | None = None
         # What each image is called once it is built for a runtime.
         self._images: dict[tuple[Image, str], str] = {}
+        self._usual_runtime = "firecracker"
 
     @property
     def cli(self) -> Cli:
@@ -121,7 +122,8 @@ class App:
 
         `gpu` takes kinds in the order of preference, and a number:
         `"a100-40gb,a100-80gb"`, `"h100-80gb:2"`, or `"any"`. The sandbox then
-        runs under gVisor, unless `runtime` says otherwise.
+        runs under gVisor, unless `runtime` says otherwise, and so does one without
+        a GPU where the project can have gVisor but not Firecracker.
 
         An attempt at a call takes at most `timeout` seconds (300), and a call
         that failed runs again up to `retries` times (0). A lost worker costs no
@@ -431,7 +433,7 @@ class App:
             **{
                 **copied,
                 "image": Image(image) if isinstance(image, str) else image,
-                "runtime": runtime or ("gvisor" if given.get("gpu") else "firecracker"),
+                "runtime": runtime or ("gvisor" if given.get("gpu") else None),
             }
         )
 
@@ -468,8 +470,18 @@ class App:
             )
         if roots:
             self._code = self._push(roots.pop())
-        for image, runtime in dict.fromkeys(item.options.source for item in declared):
+        if any(item.options.runtime is None for item in declared):
+            # As `capsid run` picks it.
+            runtimes = request(self.cli.client(), "GET", "/runtimes")
+            only_gvisor = "gvisor" in runtimes and "firecracker" not in runtimes
+            self._usual_runtime = "gvisor" if only_gvisor else "firecracker"
+        for image, runtime in dict.fromkeys(self._source(item) for item in declared):
             self._images[image, runtime] = build(image, runtime, self.cli)
+
+    def _source(self, declared) -> tuple[Image, str]:
+        """The image of its sandboxes, and the runtime that it is built for."""
+        options = declared.options
+        return options.image, options.runtime or self._usual_runtime
 
     def _push(self, root):
         import tempfile
@@ -486,6 +498,7 @@ class App:
         from capsid import bundle
 
         options = declared.options
+        source = self._source(declared)
         _, reference = bundle.reference(declared.function)
         environment = {
             **(options.env or {}),
@@ -505,7 +518,7 @@ class App:
             | set(self.other_durables)
         )
         launch = {
-            "image": self._images[options.source],
+            "image": self._images[source],
             "argv": RUNNER,
             "working_directory": CODE,
             "environment": environment,
@@ -513,7 +526,7 @@ class App:
             "functions": sorted(callable_names),
             "durables": durables,
             "egress": options.egress,
-            "runtime": options.runtime,
+            "runtime": source[1],
             "resources": {
                 "vcpus": options.cpus,
                 "memory_mib": options.memory_mib,

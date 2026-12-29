@@ -63,7 +63,7 @@ pub enum Blocker {
     },
 
     // A sleeping sandbox that no other worker could take: its memory needs the
-    // same CPU, kernel, and Firecracker.
+    // same CPU and the same programs.
     Asleep {
         instance: InstanceId,
     },

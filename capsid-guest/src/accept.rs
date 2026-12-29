@@ -2,8 +2,6 @@ use std::{io, thread, time::Duration};
 
 use capsid_core::{ErrorReport, diagnostic::Repeated};
 
-pub const ACCEPT_INTERVAL: Duration = Duration::from_millis(10);
-
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 // Keeps a service accepting after a failed accept, such as one that ran out

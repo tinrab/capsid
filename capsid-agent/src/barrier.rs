@@ -1,4 +1,7 @@
-use std::process;
+use std::{
+    process,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use capsid_core::{IgnoreNotFound, procfs};
 use capsid_guest::{Error, Result};
@@ -19,6 +22,9 @@ pub(crate) struct Barrier {
 
     // Whether the guest's programs were told of the capture.
     announced: bool,
+
+    // When its programs stopped.
+    quiesced_at: SystemTime,
 }
 
 impl Barrier {
@@ -40,6 +46,7 @@ impl Barrier {
                 free_mib: None,
             },
             pause: Pause::default(),
+            quiesced_at: UNIX_EPOCH,
         }
     }
 
@@ -53,6 +60,11 @@ impl Barrier {
 
     pub(crate) fn announced(&self) -> bool {
         self.announced
+    }
+
+    // How long the programs have stood still at `now`, by the host's clock.
+    pub(crate) fn missed(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.quiesced_at.duration_since(UNIX_EPOCH).unwrap_or(now))
     }
 
     pub(crate) fn bind(&mut self, checkpoint: CheckpointId, attempt: AttemptId) -> Result<()> {
@@ -87,6 +99,7 @@ impl Barrier {
             ));
         }
 
+        self.quiesced_at = SystemTime::now();
         self.status.phase = Phase::Quiesced;
         Ok(())
     }

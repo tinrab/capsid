@@ -101,8 +101,7 @@ pub enum LifecycleEventKind {
 
     Woke {
         // How long the sandbox was captured, by the host's clock.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        slept_ms: Option<u64>,
+        slept_ms: u64,
     },
 
     Forked,
@@ -115,8 +114,7 @@ pub enum LifecycleEventKind {
     Restored {
         // How long before the restore the save was taken, which is what the
         // sandbox did since and no longer knows.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        lost_ms: Option<u64>,
+        lost_ms: u64,
     },
 
     // The host will stop the sandbox once a program answers `POST

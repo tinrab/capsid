@@ -49,7 +49,7 @@ use capsid_placement::{
     node::{Capability, Capacity, DEFAULT_CPU_OVERCOMMIT, Report, Scheduling},
     reservation::SUPERVISOR_MEMORY_MIB,
 };
-use capsid_runtime::{Drivers, gpu::Options};
+use capsid_runtime::{Drivers, RuntimeConfig, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
 use rustix::process;
 use tokio::sync::watch;
@@ -204,7 +204,7 @@ pub struct Worker {
 
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.
-    compatibility: OnceLock<Option<Compatibility>>,
+    compatibility: OnceLock<Vec<Compatibility>>,
 
     cpu_overcommit: NonZeroU8,
 
@@ -302,11 +302,18 @@ impl Worker {
         capabilities
     }
 
-    fn restore_compatibility(&self) -> Option<Compatibility> {
+    fn restore_compatibility(&self) -> Vec<Compatibility> {
         self.compatibility
             .get_or_init(|| {
-                let runtime = self.drivers.runtime(Runtime::Firecracker).ok()?;
-                checkpoint::compatibility(&runtime.firecracker().ok()?.firecracker).ok()
+                [Runtime::Firecracker, Runtime::Gvisor]
+                    .into_iter()
+                    .filter_map(|runtime| self.drivers.runtime(runtime).ok())
+                    .filter(|runtime| match runtime {
+                        RuntimeConfig::Gvisor(settings) => settings.saves,
+                        _ => true,
+                    })
+                    .filter_map(|runtime| checkpoint::compatibility(&runtime).ok())
+                    .collect()
             })
             .clone()
     }

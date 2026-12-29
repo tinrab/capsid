@@ -1,26 +1,30 @@
 mod bundle;
 mod launcher;
+mod trial;
 
 use std::{
-    fs,
+    collections::BTreeMap,
+    fs::{self, File},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-use capsid_core::files;
-use capsid_host::StateRoot;
-use capsid_model::{InstanceId, RuntimeMode};
+use capsid_core::{ErrorReport as _, diagnostic, files};
+use capsid_host::{StateRoot, net::bind_std_socket_for};
+use capsid_model::{InstanceId, RuntimeMode, checkpoint::Programs};
 use capsid_protocol::{
     ContentDigest,
-    boot::{BOOT_FILE, Network, Platform},
+    boot::{BOOT_FILE, Network, Platform, host_socket},
+    ports,
 };
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::launcher::SAVE_REQUEST;
-pub use self::launcher::{Saved, init, launch, save};
+pub(crate) use self::launcher::{SAVE_REQUEST, THAW_REQUEST};
+pub use self::launcher::{SaveResult, init, launch, save};
 use crate::{
     Error, LaunchSpec, Result, boot_config,
     gpu::{self, Assignment},
+    guest_user,
     host::Host,
     reset_channel,
 };
@@ -28,6 +32,22 @@ use crate::{
 const PROGRAM: &str = "runsc";
 
 const CONTAINER: &str = "sandbox";
+
+// Beside `runsc`: the programs that it starts, and what Nix puts a script in
+// front of.
+const PROGRAMS: &str = "gvisor-bin";
+
+const WRAPPED: &str = ".runsc-wrapped";
+
+// The files that `runsc` saves a sandbox in: its memory, its kernel, and where in
+// the memory each page belongs.
+pub const PAGES: &str = "pages.img";
+
+pub const KERNEL: &str = "checkpoint.img";
+
+pub const PAGE_INDEX: &str = "pages_meta.img";
+
+pub const STATE_FILES: [&str; 3] = [PAGES, KERNEL, PAGE_INDEX];
 
 // What every program that uses a GPU opens besides the GPU itself.
 pub const CONTROL_NODES: [&str; 3] = ["/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools"];
@@ -40,11 +60,52 @@ pub struct Gvisor {
     pub runsc: PathBuf,
 
     pub agent: PathBuf,
+
+    // What they were when the daemon started; what one sandbox saved, only the
+    // same programs restore.
+    pub runsc_digest: ContentDigest,
+
+    pub agent_digest: ContentDigest,
+
+    // Whether checkpoints of its sandboxes work here.
+    pub saves: bool,
 }
 
 impl Gvisor {
     pub fn locate() -> Option<PathBuf> {
         capsid_host::find_executable(PROGRAM)
+    }
+
+    // Finds out what this host's gVisor can do, in `trial`, which it empties.
+    pub fn create(runsc: PathBuf, agent: PathBuf, mode: RuntimeMode, trial: &Path) -> Result<Self> {
+        let saves = mode == RuntimeMode::Jailed
+            && Self::try_saving(&runsc, &agent, trial)
+                .inspect_err(|error| {
+                    diagnostic::warning!(
+                        "sandboxes in gVisor can't sleep or have checkpoints here: {}",
+                        error.report()
+                    );
+                })
+                .is_ok();
+        Ok(Self {
+            runsc_digest: programs_digest(&runsc)?,
+            agent_digest: ContentDigest::read(&mut File::open(&agent)?)?,
+            runsc,
+            agent,
+            saves,
+        })
+    }
+
+    // Saves and restores a tiny sandbox, which takes root.
+    pub fn try_saving(runsc: &Path, agent: &Path, trial: &Path) -> Result<()> {
+        trial::try_saving(runsc, agent, trial)
+    }
+
+    pub fn programs(&self) -> Programs {
+        Programs::Gvisor {
+            runsc: self.runsc_digest.clone(),
+            agent: self.agent_digest.clone(),
+        }
     }
 
     // Whether this host can start sandboxes, and the version it would use.
@@ -67,6 +128,24 @@ impl Gvisor {
                 Error::unsupported(format!("{} does not report a version", runsc.display()))
             })
     }
+}
+
+// By content, since not every build of `runsc` tells its version.
+fn programs_digest(runsc: &Path) -> Result<ContentDigest> {
+    let runsc = fs::canonicalize(runsc)?;
+    let mut programs = capsid_host::sorted_entries(&runsc.with_file_name(PROGRAMS))?;
+    programs.push(runsc.with_file_name(WRAPPED));
+    programs.push(runsc);
+    let mut digests = BTreeMap::new();
+    for program in programs {
+        if program.is_file()
+            && let Some(name) = program.file_name()
+        {
+            let digest = ContentDigest::read(&mut File::open(&program)?)?;
+            digests.insert(name.to_string_lossy().into_owned(), digest);
+        }
+    }
+    Ok(ContentDigest::of(&serde_json::to_vec(&digests)?))
 }
 
 // Where a sandbox's own files are kept between its attempts.
@@ -254,7 +333,7 @@ impl Sandbox {
         self.store().join(format!("dataset-{index}"))
     }
 
-    // Where `runsc` writes the sandbox's state when it is saved.
+    // Where the sandbox's state goes when it is saved.
     pub fn saved(&self) -> PathBuf {
         self.directory.join("saved")
     }
@@ -316,6 +395,12 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> R
     capsid_host::atomic_json(
         &channel.join(BOOT_FILE),
         &boot_config(launch, Platform::Gvisor)?,
+    )?;
+    // A restore looks for every file that the sandbox knew, and the worker listens
+    // here only once the sandbox runs.
+    bind_std_socket_for(
+        &host_socket(&channel, ports::GUEST_API),
+        guest_user(launch.mode),
     )?;
     let sandbox = Sandbox::of(state, launch, gvisor);
     if sandbox.gpus.is_some()

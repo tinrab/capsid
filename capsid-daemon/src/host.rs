@@ -107,7 +107,7 @@ impl RuntimeOptions {
             }),
             None => None,
         };
-        let gvisor = gvisor(self.runsc, loaded.as_ref(), mode)?;
+        let gvisor = gvisor(self.runsc, loaded.as_ref(), mode, &root)?;
         let host_runtime = if self.allow_host_runtime {
             Some(HostRuntime {
                 agent: assets_for("--allow-host-runtime", loaded.as_ref())?
@@ -173,6 +173,7 @@ fn gvisor(
     named: Option<PathBuf>,
     assets: Option<&GuestAssets>,
     mode: RuntimeMode,
+    root: &StateRoot,
 ) -> Result<Option<Gvisor>> {
     let required = named.is_some();
     let Some(runsc) = named.or_else(Gvisor::locate) else {
@@ -184,10 +185,12 @@ fn gvisor(
 
     let assets = assets_for("--runsc", assets)?;
     match Gvisor::probe(&runsc, mode) {
-        Ok(_) => Ok(Some(Gvisor {
+        Ok(_) => Ok(Some(Gvisor::create(
             runsc,
-            agent: assets.agent.clone(),
-        })),
+            assets.agent.clone(),
+            mode,
+            &root.gvisor_trial(),
+        )?)),
         Err(error) if required => Err(error.into()),
         Err(error) => {
             diagnostic::warning!("the gvisor runtime is unavailable: {}", error.report());

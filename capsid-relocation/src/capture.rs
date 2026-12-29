@@ -316,11 +316,6 @@ fn verified_manifest(root: &StateRoot, record: &Checkpoint, directory: &Path) ->
         ));
     }
 
-    verify_manifest(
-        &manifest,
-        directory,
-        root,
-        &config.runtime.firecracker()?.firecracker,
-    )?;
+    verify_manifest(&manifest, directory, root, &config.runtime)?;
     Ok(manifest)
 }

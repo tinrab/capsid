@@ -320,6 +320,15 @@ export type Checkpoint = {
   volumes?: VolumeSpec[];
 };
 
+export type CheckpointAttached = {
+  application: Artifact;
+  kernel: Artifact;
+  runtime: "firecracker";
+  runtime_disk: Artifact;
+} | {
+  runtime: "gvisor";
+};
+
 export type CheckpointCreateRequest = {
   instance: string;
   keep_running?: boolean;
@@ -331,6 +340,16 @@ export type CheckpointCreateRequest = {
 export type CheckpointId = string;
 
 export type CheckpointPhase = "preparing" | "quiesced" | "bound" | "running";
+
+export type CheckpointPrograms = {
+  host_kernel: string;
+  runtime: "firecracker";
+  vmm: Artifact;
+} | {
+  agent: string;
+  runsc: string;
+  runtime: "gvisor";
+};
 
 export type CheckpointSettings = {
   page_cache?: PageCache;
@@ -436,8 +455,7 @@ export type CommandStatus = {
 export type Compatibility = {
   architecture: string;
   cpu_digest: string;
-  firecracker: Artifact;
-  kernel: string;
+  programs: CheckpointPrograms;
 };
 
 export type Completion = {
@@ -1395,7 +1413,7 @@ export type LifecycleEvent = {
 } | {
   sequence: number;
   kind: "woke";
-  slept_ms?: number | null;
+  slept_ms: number;
 } | {
   sequence: number;
   kind: "forked";
@@ -1405,7 +1423,7 @@ export type LifecycleEvent = {
 } | {
   sequence: number;
   kind: "restored";
-  lost_ms?: number | null;
+  lost_ms: number;
 } | {
   sequence: number;
   deadline_at: number;
@@ -1453,15 +1471,13 @@ export type LiveLink = {
 };
 
 export type Manifest = {
-  application: Artifact;
+  attached: CheckpointAttached;
   compatibility: Compatibility;
   id: CheckpointId;
   instance: InstanceId;
-  kernel: Artifact;
   left_volumes?: Modified[];
   mode: RuntimeMode;
   project: ProjectId;
-  runtime: Artifact;
   sealed?: SealedFiles | null;
   source_attempt: AttemptId;
   spec: InstanceSpec;
@@ -2383,9 +2399,9 @@ export type ScriptDelivery = {
 export type ScriptId = string;
 
 export type SealedFiles = {
-  machine_state: Artifact;
   memory: Artifact;
   private_disk: Artifact;
+  state: Artifact[];
   used_memory_bytes: number;
   volumes?: Artifact[];
 };

@@ -12,7 +12,7 @@ You also add packages, and a build step that runs once instead of in every run.
   The host itself works too.
 - `git`, and a repository.
   The steps use a small Node.js project that you make first, but they work for any language.
-- A host with KVM, and 2 vCPUs, 5 GiB of memory, and 20 GiB of disk free on it.
+- A host with KVM, or with [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root, and 2 vCPUs, 5 GiB of memory, and 20 GiB of disk free on it.
 
 ## Make a small project
 
@@ -117,7 +117,6 @@ capsid dev run -- jq .name package.json
 ```
 
 `capsid dev lock` runs Nix in a sandbox to find the packages, which takes a few minutes the first time.
-This sandbox is always a Firecracker VM, so it needs a host with KVM.
 You don't need Nix on your machine or on the host.
 
 ## Install dependencies once

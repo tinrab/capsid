@@ -23,7 +23,9 @@ The same program runs in a VM, in gVisor, in a Docker container, and in the host
 An instance without network access still answers `capsid exec`, because the host and the guest have a channel of their own.
 In a VM the channel is **vsock**, a kind of socket that connects a VM to its host and to nothing else.
 On the host's side, it's a Unix socket that only Capsid can open.
-In the other runtimes, a Unix socket in a shared directory does the same job.
+In the other runtimes, Unix sockets in a directory of the instance do the same job.
+The host listens there, and the agent connects from inside and keeps a connection waiting for each port.
+The guest can only read that directory.
 
 Control messages, terminal sessions, file copies, and forwarded connections each have a port of their own.
 A large `capsid cp` therefore doesn't delay a stop request.
@@ -43,7 +45,7 @@ The other runtimes use the agent from the host's guest assets directly.
 
 ### Streams that resume
 
-When Firecracker captures a VM, every vsock connection into it breaks.
+When Firecracker or gVisor captures a sandbox, every connection between the host and the agent breaks.
 Without a remedy, a sandbox that is [saved while it runs](/docs/guides/survive-the-loss-of-a-host) would lose its terminals and WebSockets every few minutes.
 So forwarded connections, terminal sessions, copies, and requests to the guest API are streams that can continue on another connection.
 
@@ -55,10 +57,9 @@ When the connection breaks, the side that opened the stream connects again and n
 Both sides say how much they have passed on, and send the rest.
 An idle stream notices within a second that its connection is gone.
 
-A stream ends when its VM ends, or after 30 seconds without a connection.
-In a VM restored from a checkpoint, the agent closes all streams, because the programs at the other end were connected to the original VM.
-
-Only vsock streams can resume, so under gVisor they end when a [function snapshot](/docs/architecture/checkpoints#function-snapshots) is taken.
+A stream ends when its sandbox ends, or after 30 seconds without a connection.
+A capture that pauses a gVisor sandbox for longer than that therefore ends its streams, such as one that has to copy large disks.
+In a sandbox restored from a checkpoint, the agent closes all streams, because the programs at the other end were connected to the original.
 
 ## The guest API
 

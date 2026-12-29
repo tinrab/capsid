@@ -1,33 +1,27 @@
 use std::{
-    fs,
     io::{self, Read, Write},
     os::{
         fd::{AsFd, BorrowedFd},
-        unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
-        },
+        unix::net::UnixStream,
     },
     path::PathBuf,
     thread,
     time::Duration,
 };
 
-use capsid_core::IgnoreNotFound;
-use capsid_protocol::boot::{
-    CONTAINER_CHANNEL, Platform, RELISTEN_FILE, guest_socket, host_socket,
-};
+use capsid_protocol::boot::{CONTAINER_CHANNEL, Platform, guest_socket, host_socket};
 use capsid_relay::Handshake;
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
     io::Errno,
+    net::{RecvFlags, recv},
 };
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
 use crate::files::not_ready;
 
-const RELISTEN_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const REDIAL_DELAY: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone)]
 pub enum Transport {
@@ -47,42 +41,19 @@ impl Transport {
     }
 
     pub fn listen(&self, port: u32) -> io::Result<Listener> {
-        let listener = match self {
+        match self {
             Self::Vsock => {
-                Listener::Vsock(VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?)
+                let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?;
+                // Accepting polls first; a nonblocking listener keeps a lost race
+                // with another acceptor from blocking the caller.
+                listener.set_nonblocking(true)?;
+                Ok(Listener::Vsock(listener))
             }
-            Self::Unix(directory) => {
-                let path = guest_socket(directory, port);
-                fs::remove_file(&path).ignore_not_found()?;
-                let listener = UnixListener::bind(&path)?;
-                // The host connects as its own user; its private channel
-                // directory, not the socket mode, keeps other host users out.
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o666))?;
-                Listener::Unix(listener)
-            }
-        };
-        // Accepting polls first; a nonblocking listener keeps a lost race
-        // with another acceptor from blocking the caller.
-        listener.set_nonblocking()?;
-        Ok(listener)
-    }
-
-    // Gives up a listener while the host saves the guest, and returns another one
-    // afterwards, in the source as well as in a copy. gVisor can't save a socket
-    // that is bound in a directory of the host.
-    pub fn relisten(&self, listener: Listener, port: u32) -> io::Result<Listener> {
-        let Self::Unix(directory) = self else {
-            return Ok(listener);
-        };
-        let ready = directory.join(RELISTEN_FILE);
-        drop(listener);
-        fs::remove_file(guest_socket(directory, port)).ignore_not_found()?;
-        while !ready.try_exists()? {
-            thread::sleep(RELISTEN_POLL_INTERVAL);
+            Self::Unix(directory) => Ok(Listener::Unix(Line {
+                switchboard: guest_socket(directory, port),
+                waiting: None,
+            })),
         }
-
-        fs::remove_file(&ready)?;
-        self.listen(port)
     }
 
     // Opens a stream to the host that outlives the connection it begins on.
@@ -90,12 +61,6 @@ impl Transport {
         let transport = self.clone();
         let connect = move || transport.connect(port)?.socket();
         capsid_relay::open(connect()?, connect)
-    }
-
-    // Whether a stream goes on after the host has saved the guest. gVisor can't
-    // save one at all.
-    pub fn outlives_capture(&self) -> bool {
-        matches!(self, Self::Vsock)
     }
 
     fn connect(&self, port: u32) -> io::Result<Stream> {
@@ -113,45 +78,87 @@ impl Transport {
 
 pub enum Listener {
     Vsock(VsockListener),
-    Unix(UnixListener),
+    Unix(Line),
+}
+
+// When a listener stops waiting for a connection.
+#[derive(Clone, Copy)]
+pub enum Wait<'a> {
+    Within(Duration),
+
+    // Once this can be read.
+    Until(BorrowedFd<'a>),
+}
+
+impl Wait<'_> {
+    // Whether `socket` can be read before that.
+    fn readable(self, socket: &impl AsFd) -> io::Result<bool> {
+        let mut sockets = vec![PollFd::new(socket, PollFlags::IN)];
+        let timeout = match self {
+            Self::Within(timeout) => Some(
+                Timespec::try_from(timeout)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+            ),
+            Self::Until(end) => {
+                sockets.push(PollFd::from_borrowed_fd(end, PollFlags::IN));
+                None
+            }
+        };
+        match event::poll(&mut sockets, timeout.as_ref()) {
+            Ok(_) => Ok(sockets
+                .first()
+                .is_some_and(|socket| !socket.revents().is_empty())),
+            Err(Errno::INTR) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 impl Listener {
-    fn set_nonblocking(&self) -> io::Result<()> {
+    pub fn accept(&mut self, wait: Wait<'_>) -> io::Result<Option<Stream>> {
         match self {
-            Self::Vsock(listener) => listener.set_nonblocking(true),
-            Self::Unix(listener) => listener.set_nonblocking(true),
-        }
-    }
+            Self::Vsock(listener) => {
+                if !wait.readable(listener)? {
+                    return Ok(None);
+                }
 
-    pub fn accept_within(&self, timeout: Duration) -> io::Result<Option<Stream>> {
-        let mut descriptor = [PollFd::new(self, PollFlags::IN)];
-        let timeout = Timespec::try_from(timeout)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        match event::poll(&mut descriptor, Some(&timeout)) {
-            Ok(0) | Err(Errno::INTR) => return Ok(None),
-            Ok(_) => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        let accepted = match self {
-            Self::Vsock(listener) => listener.accept().map(|(stream, _)| Stream::Vsock(stream)),
-            Self::Unix(listener) => listener.accept().map(|(stream, _)| Stream::Unix(stream)),
-        };
-        match accepted {
-            Ok(stream) => Ok(Some(stream)),
-            Err(error) if not_ready(&error) => Ok(None),
-            Err(error) => Err(error),
+                match listener.accept() {
+                    Ok((stream, _)) => Ok(Some(Stream::Vsock(stream))),
+                    Err(error) if not_ready(&error) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+            Self::Unix(line) => Ok(line.accept(wait)?.map(Stream::Unix)),
         }
     }
 }
 
-impl AsFd for Listener {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        match self {
-            Self::Vsock(listener) => listener.as_fd(),
-            Self::Unix(listener) => listener.as_fd(),
+// How a guest without vsock listens: it dials the host's switchboard, and the host
+// speaks first on the connection once it has a caller for it.
+pub struct Line {
+    switchboard: PathBuf,
+
+    waiting: Option<UnixStream>,
+}
+
+impl Line {
+    fn accept(&mut self, wait: Wait<'_>) -> io::Result<Option<UnixStream>> {
+        let stream = match self.waiting.take() {
+            Some(stream) => stream,
+            None => UnixStream::connect(&self.switchboard)?,
+        };
+        if !wait.readable(&stream)? {
+            self.waiting = Some(stream);
+            return Ok(None);
         }
+
+        let (_, received) = recv(&stream, &mut [0], RecvFlags::PEEK)?;
+        if received == 0 {
+            // The guest was saved, which cuts its connections, or nobody takes it.
+            thread::sleep(REDIAL_DELAY);
+            return Ok(None);
+        }
+        Ok(Some(stream))
     }
 }
 

@@ -92,7 +92,7 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
                 Some(MountType::BIND),
                 Some("/state/channel".into()),
                 "/.capsid/channel".into(),
-                false
+                true
             ),
             (Some(MountType::VOLUME), None, "/.capsid/data".into(), false),
         ]

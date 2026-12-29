@@ -7,8 +7,9 @@ to stay, calls it by name from other programs, changes its code while a call
 runs, and removes it. Last, classes hold state between calls, stream what
 they yield, and answer over a route. `--packages` also commits an image with pip
 packages installed, which needs public egress and so root; run it in the test VM.
-`--runtime` picks the runtime of the classes. A durable class of an app keeps a
-count per key in its storage, which survives its sandbox stopping, and a
+`--runtime` picks the runtime of the classes; with `gvisor`, which needs root, the
+daemon finds no KVM, and the rest runs under gVisor too. A durable class of an app
+keeps a count per key in its storage, which survives its sandbox stopping, and a
 function calls it.
 
 `--cluster` starts three controllers and two workers instead, and maps over
@@ -590,6 +591,7 @@ def check_deployed(report, session, project, args):
 
     broken = {
         "name": "broken",
+        "runtime": args.runtime,
         "image": args.image,
         "argv": ["/bin/false"],
         "egress": "none",
@@ -821,14 +823,15 @@ def single(report, args):
         report.state(),
         report.directory,
         args.assets,
+        kvm=args.runtime != "gvisor",
         daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
     report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
     report.defer(session.remove_everything)
     session.start()
-    for runtime in {"firecracker", args.runtime}:
-        session.command("pull", "--runtime", runtime, args.image, timeout=900)
+    for selected in ((), ("--runtime", args.runtime)):
+        session.command("pull", *selected, args.image, timeout=900)
     files = {"tasks.py": TASKS, "main.py": MAIN, "data.txt": "one"}
     project = SdkProject(report, session, args.image, files)
     if args.packages:

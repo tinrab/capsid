@@ -1,6 +1,9 @@
 use std::{
     borrow::Cow,
-    env::consts::{ARCH, OS},
+    env::{
+        self,
+        consts::{ARCH, OS},
+    },
     error::Error,
     fs,
     io::Read,
@@ -374,12 +377,30 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
             .map_err(failed("gVisor")),
         "Put a working runsc on PATH or name it with --runsc; without root it also needs unprivileged user namespaces.",
     ));
+    if works
+        && mode == RuntimeMode::Jailed
+        && let Some(assets) = &options.guest_assets
+    {
+        report.checks.push(Check::from_result(
+            "gvisor_checkpoints",
+            try_saving(&runsc, assets),
+            "Install a newer release of gVisor. With this one sandboxes run, but they can't sleep or have checkpoints.",
+        ));
+    }
+
     report.checks.push(Check::from_result(
         "memory_maps",
         memory_maps(),
         "Set vm.max_map_count to 1048576, for example in /etc/sysctl.d; gVisor maps the memory of a large model in many pieces.",
     ));
     works
+}
+
+fn try_saving(runsc: &Path, assets: &Path) -> Result<String, ProbeError> {
+    let assets = preparation::guest_assets(assets).map_err(failed("guest asset bundle"))?;
+    let trial = env::temp_dir().join(format!("capsid-doctor-{}", process::getpid()));
+    Gvisor::try_saving(runsc, &assets.agent, &trial).map_err(failed("gVisor"))?;
+    Ok("saved a sandbox and restored it".to_owned())
 }
 
 fn memory_maps() -> Result<String, ProbeError> {

@@ -144,7 +144,7 @@ Then it prints the HTML of the page.
 
 ## What differs from a root daemon
 
-- gVisor sandboxes can't mount volumes, and nothing limits the size of the files that they write.
+- gVisor sandboxes can't mount volumes, sleep, or have checkpoints, and nothing limits the size of the files that they write.
   VMs have neither restriction.
 - The daemon can't listen on ports below 1024, unless you lower `net.ipv4.ip_unprivileged_port_start`.
 - `capsid install`, `capsid cluster up`, and upgrades with them are for root daemons.

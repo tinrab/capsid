@@ -3,7 +3,7 @@ title: Run a browser for an agent
 description: Start Chromium in a Capsid sandbox, drive it with Playwright code or browser-use, sign in on its screen, and copy it with the sign-in.
 ---
 
-In this guide, you start a browser in a VM of its own and drive it from code.
+In this guide, you start a browser in a sandbox of its own and drive it from code.
 You sign in to a site yourself on the browser's screen, so that the agent never sees the password.
 Then you copy the browser, and each copy is signed in too.
 
@@ -11,7 +11,7 @@ If you only need the text of many pages, [a swarm of headless browsers](/docs/gu
 
 ## Before you start
 
-- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that runs Firecracker.
+- The `capsid` command, [connected to a host](/docs/guides/use-capsid-from-another-machine) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
 - 25 GiB of free disk on the host, and 6 GiB of memory for a browser and two copies of it.
 - For the part with browser-use, Python 3.12 or later with `venv` on your machine and an API key for a model.
 

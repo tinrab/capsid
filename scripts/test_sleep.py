@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put idle Firecracker sandboxes to sleep and wake them on use.
+"""Put idle sandboxes to sleep and wake them on use.
 
 The suite runs a sandbox with `--sleep-after 1m` against a disposable daemon:
 it sleeps after a minute with nothing attached, `ps` shows it sleeping, and
@@ -15,12 +15,16 @@ worker is full wakes on the other one with its memory, its files, and its
 volume, and a call to its published port follows it to a worker it moved to
 asleep. A sandbox with a standby outlives its worker: killed, it wakes on the
 other one.
+
+`--runtime gvisor` hides /dev/kvm from the daemon, as on many rented servers, and
+takes root.
 """
 
 import json
 import subprocess
 import time
 import urllib.request
+from functools import partial
 
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch, unused_port
@@ -28,6 +32,7 @@ from acceptance_process import stop, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
+from host_prerequisites import runtime
 from service_programs import CHURN, WATCH
 
 NAME = "napper"
@@ -268,8 +273,12 @@ def standby(report, session, image, workers):
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
-    with suite(args, image=args.image) as report:
+    args = suite_parser(
+        __doc__, "capsid", "assets", "image", "cluster", "runtime"
+    ).parse_args()
+    missing = partial(runtime, args.runtime)
+    with suite(args, requires=missing, image=args.image) as report:
+        kvm = args.runtime != "gvisor"
         root = report.state()
         session = CliSession(
             args.capsid,
@@ -277,11 +286,13 @@ def main():
             report.directory,
             args.assets,
             worker=not args.cluster,
+            kvm=kvm,
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.command("pull", args.image, timeout=900)
+        # A cluster has no worker yet that says what it runs.
+        session.command("pull", "--runtime", args.runtime, args.image, timeout=900)
         if args.cluster:
             cluster(report, session, args.image)
             report.succeed()
@@ -327,7 +338,7 @@ def main():
             NAME,
             "--sleep-after",
             "1m",
-            "--track-changes",
+            *(["--track-changes"] if kvm else []),
             "-w",
             "/root",
             args.image,

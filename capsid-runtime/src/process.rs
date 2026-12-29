@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, Result, docker, gvisor::SAVE_REQUEST};
+use crate::{
+    Error, Result, docker,
+    gvisor::{SAVE_REQUEST, THAW_REQUEST},
+};
 
 // How long a launcher may take to end its sandbox and unmount its disks.
 const LAUNCHER_EXIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -53,13 +56,22 @@ impl Process {
         }
     }
 
-    // Asks a gVisor attempt's launcher to save its sandbox.
+    // Asks a gVisor attempt's launcher to save its sandbox, whose disks then stand
+    // still until it is asked to thaw them.
     pub fn save(&mut self) -> Result<()> {
+        self.ask_launcher(&SAVE_REQUEST)
+    }
+
+    pub fn thaw(&mut self) -> Result<()> {
+        self.ask_launcher(&THAW_REQUEST)
+    }
+
+    fn ask_launcher(&mut self, request: &[u8]) -> Result<()> {
         match self {
             Self::Launcher(Launcher {
                 lifeline: Some(lifeline),
                 ..
-            }) => Ok(lifeline.write_all(&SAVE_REQUEST)?),
+            }) => Ok(lifeline.write_all(request)?),
             _ => Err(Error::unsupported("this runtime has no launcher")),
         }
     }

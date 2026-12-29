@@ -32,7 +32,7 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) enum Command {
     #[command(
         subcommand,
-        about = "Checkpoints of Firecracker sandboxes: their memory and disks, to resume from later or to copy"
+        about = "Checkpoints of sandboxes: their memory and disks, to resume from later or to copy"
     )]
     Checkpoint(CheckpointCommand),
 

@@ -1,14 +1,13 @@
 use std::{
     fs,
     ops::ControlFlow,
-    path::Path,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, keys};
 use capsid_checkpoint::{
-    self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Staged,
+    self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Source, Staged,
     ledger::Reservation,
 };
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, thread::JoinExt as _};
@@ -32,9 +31,7 @@ use capsid_protocol::{
     reason,
 };
 use capsid_publication::TcpPorts;
-use capsid_runtime::{
-    Channel, Exit, Process, RuntimeConfig, check_channel, firecracker::CHECKPOINT_STAGE, label,
-};
+use capsid_runtime::{Channel, Exit, Process, label};
 use capsid_transfer::MANIFEST;
 use rustix::process::Signal;
 
@@ -64,7 +61,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
+// The longer nothing changes in a sandbox, the less often its state is asked for: at
+// most after this share of that time, so that a short run still ends at once.
+const STATE_SHARE: u32 = 10;
+
+const MAX_STATE_INTERVAL: Duration = Duration::from_millis(500);
 
 const LOG_GRACE: Duration = Duration::from_millis(200);
 
@@ -118,8 +119,6 @@ struct Sealing {
 pub(crate) struct Monitor<'a, 'b> {
     attempt: &'a mut Attempt<'b>,
 
-    root: &'a Path,
-
     child: &'a mut Process,
 
     publications: &'a mut TcpPorts,
@@ -153,9 +152,12 @@ pub(crate) struct Monitor<'a, 'b> {
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
 
-    channel_checked: Instant,
-
     activity_checked: Instant,
+
+    state_asked: Instant,
+
+    // When the guest's state or its output last did.
+    changed: Instant,
 
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
@@ -171,7 +173,6 @@ pub(crate) struct Monitor<'a, 'b> {
 impl<'a, 'b> Monitor<'a, 'b> {
     pub(crate) fn new(
         attempt: &'a mut Attempt<'b>,
-        root: &'a Path,
         child: &'a mut Process,
         publications: &'a mut TcpPorts,
         network: Option<&'a mut NetworkLease>,
@@ -187,7 +188,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .is_some_and(|clone| clone.after_setup);
         Self {
             attempt,
-            root,
             child,
             publications,
             network,
@@ -210,8 +210,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             launched: false,
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
-            channel_checked: Instant::now(),
             activity_checked: Instant::now(),
+            state_asked: Instant::now(),
+            changed: Instant::now(),
             handover_told: false,
             faulted: None,
             gate,
@@ -291,13 +292,6 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.isolate()?;
-        if !matches!(self.attempt.config.runtime, RuntimeConfig::Firecracker(_))
-            && self.channel_checked.elapsed() >= CHANNEL_INTERVAL
-        {
-            self.channel_checked = Instant::now();
-            check_channel(self.attempt.state, self.attempt.config.instance)?;
-        }
-
         self.publications.check()?;
         if !matches!(
             self.observed(),
@@ -346,8 +340,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 .is_ok();
         }
 
-        if let Ok(GuestResult::State { state }) =
-            self.request(limit, label::STATUS, GuestAction::Status)
+        if let Some(state) = self.guest_state(limit)
             && self.observe_guest(state, limit)?.is_break()
         {
             return Ok(ControlFlow::Break(()));
@@ -370,6 +363,22 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    // Asks the guest for its state, if it is time to.
+    fn guest_state(&mut self, limit: Option<Instant>) -> Option<GuestState> {
+        let settled =
+            self.launched && self.deadlines.stop.is_none() && self.deadlines.terminal.is_none();
+        let interval = (self.changed.elapsed() / STATE_SHARE).min(MAX_STATE_INTERVAL);
+        if settled && self.state_asked.elapsed() < interval {
+            return None;
+        }
+
+        self.state_asked = Instant::now();
+        match self.request(limit, label::STATUS, GuestAction::Status) {
+            Ok(GuestResult::State { state }) => Some(state),
+            _ => None,
+        }
     }
 
     fn lifetime_expired(&self) -> bool {
@@ -585,7 +594,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         // A checkpoint that does not fit leaves the sandbox as it is.
-        let reserved = match checkpoint::reserve(state, self.attempt.config, self.root, &intent) {
+        let reserved = match checkpoint::reserve(state, self.attempt.config, &intent) {
             Ok(reserved) => reserved,
             Err(error) => {
                 self.record_failure(failure(&intent, &error, true))?;
@@ -601,16 +610,14 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let config = self.attempt.config;
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
-        let vmm = capsid_host::process_identity(self.child.id())?;
         let baseline = self.attempt.baseline.take();
-        let staged =
-            match checkpoint::stage(state, config, self.root, vmm, &intent, baseline, self.gate) {
-                Ok(staged) => staged,
-                Err(error) => {
-                    self.capture_failed(&intent, error)?;
-                    return Ok(ControlFlow::Continue(()));
-                }
-            };
+        let staged = match checkpoint::stage(&mut self.source(), &intent, baseline) {
+            Ok(staged) => staged,
+            Err(error) => {
+                self.capture_failed(&intent, error)?;
+                return Ok(ControlFlow::Continue(()));
+            }
+        };
         if intent.keep_running {
             self.sealing = Some(self.seal(intent, staged, reserved)?);
             return Ok(ControlFlow::Continue(()));
@@ -624,9 +631,22 @@ impl<'a, 'b> Monitor<'a, 'b> {
         fault::point(state, "session_after_publish", id)?;
         self.child.kill()?;
         self.child.wait()?;
+        if intent.purpose.in_place() {
+            checkpoint::settle_volumes(state, config, intent.id)?;
+        }
+
         fault::point(state, "session_after_runtime_exit", id)?;
         self.observe(ObservedState::Stopped { outcome: None });
         Ok(ControlFlow::Break(()))
+    }
+
+    fn source(&mut self) -> Source<'_> {
+        Source {
+            root: self.attempt.state,
+            config: self.attempt.config,
+            process: self.child,
+            gate: self.gate,
+        }
     }
 
     // Seals what was captured beside the sandbox, which goes on and may be
@@ -657,7 +677,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;
         checkpoint::discard(state, intent.id)?;
-        self.discard_stage()?;
+        checkpoint::discard_stage(state, self.attempt.config)?;
         self.record_failure(failure(&intent, &error, true))
     }
 
@@ -680,8 +700,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let config = self.attempt.config;
         keys::discard(state, config.attempt)?;
         let published = state.checkpoint(intent.id).join(MANIFEST).try_exists()?;
-        let resumed =
-            !published && checkpoint::cancel_capture(config, self.root, intent, self.gate).is_ok();
+        let resumed = !published && self.source().cancel(intent.id).is_ok();
         if !published {
             checkpoint::discard(state, intent.id)?;
         }
@@ -691,17 +710,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Err(error);
         }
 
-        self.discard_stage()?;
+        checkpoint::discard_stage(state, config)?;
         if !intent.keep_running {
             *self.publications = TcpPorts::bind(config.host_ports())?;
             self.publications
                 .start(self.channel.clone(), config.attempt)?;
         }
-        Ok(())
-    }
-
-    fn discard_stage(&self) -> Result<()> {
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
         Ok(())
     }
 
@@ -941,31 +955,36 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         plan.capture = false;
         let disk = state.instance(config.instance).private_disk();
-        let used =
-            match snapshot::capture(state, config, self.child, plan, self.root, &disk, self.gate) {
-                Ok(true) => Use::Captured {
-                    key: plan.key().clone(),
-                },
-                Ok(false) => return Ok(ControlFlow::Continue(())),
-                Err(Failure::Skipped(error)) => Use::CaptureFailed {
-                    reason: reason::of(&error),
-                },
-                Err(Failure::Fatal(error)) => {
-                    let reason = reason::truncate(&format!("snapshot capture: {}", error.report()));
-                    startup::snapshot(
-                        directory,
-                        config.attempt,
-                        Use::CaptureFailed {
-                            reason: reason.clone(),
-                        },
-                    )?;
-                    return self.kill(ObservedState::Failed {
-                        category: None,
-                        stage,
-                        reason,
-                    });
-                }
-            };
+        let mut source = Source {
+            root: state,
+            config,
+            process: self.child,
+            gate: self.gate,
+        };
+        let used = match snapshot::capture(&mut source, plan, &disk) {
+            Ok(true) => Use::Captured {
+                key: plan.key().clone(),
+            },
+            Ok(false) => return Ok(ControlFlow::Continue(())),
+            Err(Failure::Skipped(error)) => Use::CaptureFailed {
+                reason: reason::of(&error),
+            },
+            Err(Failure::Fatal(error)) => {
+                let reason = reason::truncate(&format!("snapshot capture: {}", error.report()));
+                startup::snapshot(
+                    directory,
+                    config.attempt,
+                    Use::CaptureFailed {
+                        reason: reason.clone(),
+                    },
+                )?;
+                return self.kill(ObservedState::Failed {
+                    category: None,
+                    stage,
+                    reason,
+                });
+            }
+        };
         startup::snapshot(directory, config.attempt, used)?;
         Ok(ControlFlow::Continue(()))
     }
@@ -1089,12 +1108,14 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 &self.logs,
             )?;
             self.persisted_log_end = Some(self.logs.end);
+            self.changed = Instant::now();
         }
 
         if self.attempt.status.snapshot != self.persisted_snapshot {
             self.attempt.status.publish(self.publications)?;
             self.persisted_snapshot
                 .clone_from(&self.attempt.status.snapshot);
+            self.changed = Instant::now();
         }
         Ok(())
     }

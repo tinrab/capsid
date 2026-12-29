@@ -11,13 +11,13 @@ use capsid_model::{
     access::Whoami,
     api::{ALL_PROJECTS, route},
     certificate::AcmeAccount,
-    checkpoint::Checkpoint,
+    checkpoint::{Checkpoint, Programs},
     cluster::{MarkRequest, Marks, Role},
     cluster_file::{ClusterFile, Host},
     edge::{Access, AllowEdge, Limits, PutRouteRequest, Route, RouteSpec, Target},
+    release::Release,
 };
 use capsid_placement::node::Ingress;
-use capsid_protocol::ContentDigest;
 use serde::Serialize;
 
 use crate::{cluster_up::host::Remote, wait};
@@ -194,7 +194,7 @@ pub(crate) async fn configure(file: &ClusterFile, leader: &Client, edges: &[Node
     Ok(())
 }
 
-// The memory that only the Firecracker of the release before can restore.
+// The memory that only the release before can restore.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct Stranded {
     // Names of sandboxes that sleep in a checkpoint of it.
@@ -203,7 +203,7 @@ pub(crate) struct Stranded {
     pub(crate) checkpoints: Vec<CheckpointId>,
 }
 
-pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Result<Stranded> {
+pub(crate) async fn stranded(leader: &Client, release: &Release) -> Result<Stranded> {
     let every = leader.clone().in_project(Some(ALL_PROJECTS.to_owned()));
     let checkpoints: Vec<Checkpoint> = every.list(route::CHECKPOINTS).await?;
     let checkpoints: Vec<CheckpointId> = checkpoints
@@ -212,7 +212,7 @@ pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Re
             checkpoint
                 .manifest
                 .as_ref()
-                .is_some_and(|manifest| manifest.compatibility.firecracker.digest != *firecracker)
+                .is_some_and(|manifest| !restores(release, &manifest.compatibility.programs))
         })
         .map(|checkpoint| checkpoint.id)
         .collect();
@@ -232,6 +232,16 @@ pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Re
         sandboxes,
         checkpoints,
     })
+}
+
+// Whether the release brings the program that has to be the same. A host's gVisor isn't
+// part of a release.
+fn restores(release: &Release, programs: &Programs) -> bool {
+    let program = match programs {
+        Programs::Firecracker { vmm, .. } => &vmm.digest,
+        Programs::Gvisor { agent, .. } => agent,
+    };
+    release.files.values().any(|file| file.digest == *program)
 }
 
 pub(crate) async fn nodes(leader: &Client) -> Result<Vec<Node>> {

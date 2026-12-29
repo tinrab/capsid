@@ -18,7 +18,7 @@ use crate::{
 
 pub(crate) const CONFIG_FILE: &str = "config.json";
 
-const OCI_VERSION: &str = "1.1.0";
+pub(crate) const OCI_VERSION: &str = "1.1.0";
 
 // `runsc` forwards the driver's calls for these uses only.
 const GPU_ENVIRONMENT: [&str; 1] = ["NVIDIA_DRIVER_CAPABILITIES=compute,utility"];
@@ -136,7 +136,7 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
                 .collect::<Vec<_>>(),
         }),
         bind(&sandbox.agent, CONTAINER_AGENT, true),
-        bind(&sandbox.channel, CONTAINER_CHANNEL, false),
+        bind(&sandbox.channel, CONTAINER_CHANNEL, true),
         bind(&sandbox.data(), CONTAINER_DATA, false),
         // What the sandbox changed, which `capsid commit` reads.
         bind(&sandbox.upper(), CONTAINER_UPPER, true),

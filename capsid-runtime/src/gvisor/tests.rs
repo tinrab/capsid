@@ -1,7 +1,9 @@
+use std::{fs, os::unix::fs::symlink};
+
 use capsid_core::testing::Result;
 use capsid_protocol::boot::Network;
 
-use super::{Sandbox, Volume, Writable, bundle, launcher};
+use super::{PROGRAM, PROGRAMS, Sandbox, Volume, Writable, bundle, launcher, programs_digest};
 
 fn sandbox(network: Network) -> Sandbox {
     Sandbox {
@@ -50,7 +52,7 @@ fn test_a_sandbox_sees_only_its_own_directories_and_runs_the_agent() -> Result {
         binds,
         [
             ("/assets/capsid-agent", "/.capsid/agent", "ro"),
-            ("/state/instances/one/channel", "/.capsid/channel", "rw"),
+            ("/state/instances/one/channel", "/.capsid/channel", "ro"),
             (
                 "/state/attempts/one/gvisor/disk/data",
                 "/.capsid/data",
@@ -90,5 +92,23 @@ fn test_only_a_networked_sandbox_joins_the_launchers_network() -> Result {
         joined(Network::Private)?,
         ("--network=sandbox".to_owned(), true)
     );
+    Ok(())
+}
+
+#[test]
+fn test_another_program_beside_runsc_makes_another_digest() -> Result {
+    let directory = tempfile::tempdir()?;
+    let runsc = directory.path().join(PROGRAM);
+    let programs = directory.path().join(PROGRAMS);
+    fs::create_dir(&programs)?;
+    fs::write(&runsc, b"runsc")?;
+    fs::write(programs.join("gvisor-sentry"), b"sentry")?;
+    let link = directory.path().join("link");
+    symlink(&runsc, &link)?;
+    let digest = programs_digest(&link)?;
+    assert_eq!(programs_digest(&runsc)?, digest);
+
+    fs::write(programs.join("gvisor-sentry"), b"another sentry")?;
+    assert_ne!(programs_digest(&runsc)?, digest);
     Ok(())
 }

@@ -22,18 +22,21 @@ and the service it calls wakes for the call. The box's port has a URL that
 shares a secret and a `db` service, and the box reads the one and calls the
 other.
 
-Nix packages need the network and are not covered here. Requires KVM.
+Nix packages need the network and are not covered here. With `--runtime gvisor`,
+which needs root, the daemon finds no KVM.
 """
 
 import http.client
 import os
 import signal
 import subprocess
+from functools import partial
 
 from acceptance_arguments import suite_parser
 from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
+from host_prerequisites import runtime
 from node_observer import NodeObserver
 
 FILE = """[environment]
@@ -69,14 +72,15 @@ FILES = 20
 
 
 def main():
-    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args) as report:
+    args = suite_parser(__doc__, "capsid", "assets", "layout", "runtime").parse_args()
+    with suite(args, requires=partial(runtime, args.runtime)) as report:
         edge = unused_port()
         session = CliSession(
             args.capsid,
             report.state(),
             report.directory,
             args.assets,
+            kvm=args.runtime != "gvisor",
             daemon_args=(
                 *("--api-listen", free_endpoint()),
                 *("--seal-file", seal_key(args.capsid, report.root / "seal.key")),
@@ -89,7 +93,7 @@ def main():
         session.start()
         # Tokens reach the network API, which a cluster names.
         session.initialize_cluster()
-        session.import_image(args.layout, "base", runtime="firecracker")
+        session.import_image(args.layout, "base")
         # The service runs the same image from the instance's project.
         session.command("image", "share", "base", "--with", "subtree")
 

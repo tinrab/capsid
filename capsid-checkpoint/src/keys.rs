@@ -6,10 +6,13 @@ use capsid_host::{
     secret::{Earlier, FileBinding, KeyDirectory, SealedHeader, SealingKey, open_file, seal_file},
 };
 use capsid_model::CheckpointId;
-use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
+use capsid_runtime::{
+    firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY},
+    gvisor::{KERNEL, PAGE_INDEX, PAGES},
+};
 
 // The binding of the first volume's file; the others follow it.
-const VOLUMES: u8 = 4;
+const VOLUMES: u8 = 5;
 
 // The host's key for snapshots taken after an application's setup, which
 // the worker makes on start and a host boot ends with the snapshots.
@@ -32,9 +35,10 @@ pub fn host_key(root: &StateRoot) -> Result<Option<SealingKey>> {
 // swapped within a checkpoint or between checkpoints.
 pub fn binding(checkpoint: CheckpointId, file: &str) -> Result<FileBinding> {
     let file = match file {
-        SNAPSHOT_MEMORY => 1,
-        SNAPSHOT_MACHINE => 2,
-        PRIVATE_DISK => 3,
+        SNAPSHOT_MEMORY | PAGES => 1,
+        SNAPSHOT_MACHINE | KERNEL => 2,
+        PAGE_INDEX => 3,
+        PRIVATE_DISK => 4,
         _ => file
             .strip_prefix("volume-")
             .and_then(|file| file.strip_suffix(".ext4"))

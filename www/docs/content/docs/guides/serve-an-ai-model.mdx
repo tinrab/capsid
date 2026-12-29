@@ -204,7 +204,7 @@ class Chat:
 Connections don't survive in a copy, so open them in a function with `after_snapshot=True`.
 
 Capsid moves the GPU's memory into the sandbox before it saves the copy, so `memory_mib` has to be large enough for both.
-The NVIDIA driver has to support this, and gVisor has to be [version 20261026 or later](/docs/reference/function#snapshots).
+The NVIDIA driver has to support this.
 If it doesn't work, `capsid logs function/llm-chat` says so, and sandboxes start without a copy.
 
 ## Offer several sizes

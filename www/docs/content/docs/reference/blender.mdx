@@ -115,7 +115,7 @@ With a file, it copies the file to `/work` and opens it, and otherwise Blender h
 - The command exits with status 1 if the code failed.
 - The sandbox sleeps after 10 minutes without code, or as `--sleep-after` says, and the next code wakes it.
   You can [checkpoint and fork](/docs/guides/checkpoint-and-fork) it with everything that is open.
-  Under gVisor, none of this works, and it stays awake.
+  With a GPU, it can do neither, and stays awake.
 
 ### Views
 

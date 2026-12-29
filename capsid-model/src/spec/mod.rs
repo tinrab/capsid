@@ -460,7 +460,7 @@ impl<N> Shared<'_, N> {
             && self.checkpoint != checkpoint::Settings::default()
         {
             return Err(Error::invalid(
-                "checkpoint settings are for a Firecracker sandbox",
+                "track_changes and page_cache are for the checkpoints of a Firecracker sandbox",
             ));
         }
 
@@ -667,6 +667,7 @@ impl Validate for RunSpec {
             auto_remove: self.auto_remove,
             workspaces: !launch.workspaces.is_empty(),
             credentials: !launch.secrets.credentials.is_empty(),
+            gpu: launch.resources.gpu.is_some(),
             pinned: launch.placement.node.is_some(),
         }
         .check(&launch.resources, self.sleep_after_ms, self.standby)?;
@@ -685,6 +686,8 @@ struct Sleeper {
     workspaces: bool,
 
     credentials: bool,
+
+    gpu: bool,
 
     pinned: bool,
 }
@@ -707,8 +710,14 @@ impl Sleeper {
             validate_sleep_after(after)?;
         }
 
-        let refused = if self.runtime != Runtime::Firecracker {
-            Some("only a Firecracker sandbox can sleep, have a standby, or reserve less memory")
+        let refused = if !self.runtime.saves() {
+            Some(
+                "only a sandbox in Firecracker or gVisor can sleep, have a standby, or reserve less memory",
+            )
+        } else if self.runtime != Runtime::Firecracker && standby == Standby::Always {
+            Some("only a sandbox in Firecracker can have a standby while it runs")
+        } else if self.gpu {
+            Some("a sandbox with a GPU can't sleep, have a standby, or reserve less memory")
         } else if self.auto_remove {
             Some(
                 "a sandbox removed when it stops can't sleep, have a standby, or reserve less memory",
@@ -981,6 +990,7 @@ impl Validate for InstanceSpec {
             auto_remove: self.auto_remove,
             workspaces: !self.workspaces.is_empty(),
             credentials: !self.secrets.credentials.is_empty(),
+            gpu: self.resources.gpu.is_some(),
             pinned: self.placement.node.is_some(),
         }
         .check(&self.resources, self.sleep_after_ms, self.standby)?;

@@ -116,7 +116,7 @@ pub struct Environment {
     #[serde(default = "default_working_directory")]
     pub working_directory: String,
 
-    // Firecracker, or gVisor for a run with a GPU, when not set.
+    // The usual one when not set, as for `capsid run`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
 
@@ -286,6 +286,12 @@ impl File {
             .get(name)
             .and_then(|table| table.get(SLEEP_AFTER)?.as_integer())
             .is_some_and(|after| after == NEVER_SLEEP.cast_signed())
+    }
+
+    pub fn names_runtime(&self, name: &Name) -> bool {
+        self.services
+            .get(name)
+            .is_some_and(|table| table.contains_key("runtime"))
     }
 
     // A service's manifest, as `capsid deploy` takes it.

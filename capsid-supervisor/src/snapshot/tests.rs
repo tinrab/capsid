@@ -9,7 +9,7 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId,
-    checkpoint::{Artifact, Compatibility},
+    checkpoint::{Compatibility, Programs},
     versions,
 };
 use capsid_protocol::{CheckpointId, ContentDigest};
@@ -25,20 +25,16 @@ fn manifest(bytes: u64) -> Result<Manifest> {
         source_attempt: AttemptId::new(),
         after_setup: false,
         host_boot_id: capsid_host::boot_id()?,
-        compatibility: Some(Compatibility {
+        compatibility: Compatibility {
             architecture: String::new(),
-            kernel: String::new(),
             cpu_digest: ContentDigest::of(b"cpu"),
-            firecracker: Artifact {
-                size_bytes: 0,
-                digest: ContentDigest::of(b"vmm"),
+            programs: Programs::Gvisor {
+                runsc: ContentDigest::of(b"runsc"),
+                agent: ContentDigest::of(b"agent"),
             },
-        }),
-        sockets: Vec::new(),
-        memory_bytes: bytes,
-        machine_bytes: 0,
-        disk_bytes: 0,
+        },
         host_key: None,
+        files: [("saved".to_owned(), bytes)].into(),
     })
 }
 

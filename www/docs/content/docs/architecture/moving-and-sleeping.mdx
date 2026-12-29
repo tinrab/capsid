@@ -71,7 +71,7 @@ A sandbox sleeps if you gave it `--sleep-after`, and a replica of a service if i
 3. When a sandbox has been idle for long enough, the leader records a checkpoint and the stop that takes it.
 4. The supervisor asks the guest once more.
    If the guest has been busy since, the sandbox stays awake, and its idle time starts again.
-5. The supervisor closes the published ports, takes the checkpoint in place, and stops the VM.
+5. The supervisor closes the published ports, takes the checkpoint in place, and stops the sandbox.
 
 If the checkpoint fails, the sandbox stays awake too, and Capsid records the reason.
 

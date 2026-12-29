@@ -1480,6 +1480,48 @@
       ],
       "type": "object"
     },
+    "CheckpointAttached": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "application": {
+              "$ref": "#/$defs/Artifact"
+            },
+            "kernel": {
+              "$ref": "#/$defs/Artifact"
+            },
+            "runtime": {
+              "const": "firecracker",
+              "type": "string"
+            },
+            "runtime_disk": {
+              "$ref": "#/$defs/Artifact"
+            }
+          },
+          "required": [
+            "runtime",
+            "kernel",
+            "runtime_disk",
+            "application"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "runtime": {
+              "const": "gvisor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "runtime"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CheckpointCreateRequest": {
       "additionalProperties": false,
       "properties": {
@@ -1527,6 +1569,52 @@
         "running"
       ],
       "type": "string"
+    },
+    "CheckpointPrograms": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "host_kernel": {
+              "type": "string"
+            },
+            "runtime": {
+              "const": "firecracker",
+              "type": "string"
+            },
+            "vmm": {
+              "$ref": "#/$defs/Artifact"
+            }
+          },
+          "required": [
+            "runtime",
+            "host_kernel",
+            "vmm"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "runsc": {
+              "type": "string"
+            },
+            "runtime": {
+              "const": "gvisor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "runtime",
+            "runsc",
+            "agent"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CheckpointSettings": {
       "additionalProperties": false,
@@ -2060,18 +2148,14 @@
         "cpu_digest": {
           "type": "string"
         },
-        "firecracker": {
-          "$ref": "#/$defs/Artifact"
-        },
-        "kernel": {
-          "type": "string"
+        "programs": {
+          "$ref": "#/$defs/CheckpointPrograms"
         }
       },
       "required": [
         "architecture",
-        "kernel",
         "cpu_digest",
-        "firecracker"
+        "programs"
       ],
       "type": "object"
     },
@@ -6882,14 +6966,12 @@
             "slept_ms": {
               "format": "uint64",
               "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "integer"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "slept_ms"
           ],
           "type": "object"
         },
@@ -6926,14 +7008,12 @@
             "lost_ms": {
               "format": "uint64",
               "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "integer"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "lost_ms"
           ],
           "type": "object"
         },
@@ -7145,8 +7225,8 @@
     "Manifest": {
       "additionalProperties": false,
       "properties": {
-        "application": {
-          "$ref": "#/$defs/Artifact"
+        "attached": {
+          "$ref": "#/$defs/CheckpointAttached"
         },
         "compatibility": {
           "$ref": "#/$defs/Compatibility"
@@ -7156,9 +7236,6 @@
         },
         "instance": {
           "$ref": "#/$defs/InstanceId"
-        },
-        "kernel": {
-          "$ref": "#/$defs/Artifact"
         },
         "left_volumes": {
           "items": {
@@ -7171,9 +7248,6 @@
         },
         "project": {
           "$ref": "#/$defs/ProjectId"
-        },
-        "runtime": {
-          "$ref": "#/$defs/Artifact"
         },
         "sealed": {
           "anyOf": [
@@ -7206,9 +7280,7 @@
         "source_attempt",
         "spec",
         "compatibility",
-        "kernel",
-        "runtime",
-        "application"
+        "attached"
       ],
       "type": "object"
     },
@@ -11642,14 +11714,17 @@
     "SealedFiles": {
       "additionalProperties": false,
       "properties": {
-        "machine_state": {
-          "$ref": "#/$defs/Artifact"
-        },
         "memory": {
           "$ref": "#/$defs/Artifact"
         },
         "private_disk": {
           "$ref": "#/$defs/Artifact"
+        },
+        "state": {
+          "items": {
+            "$ref": "#/$defs/Artifact"
+          },
+          "type": "array"
         },
         "used_memory_bytes": {
           "format": "uint64",
@@ -11666,7 +11741,7 @@
       "required": [
         "memory",
         "used_memory_bytes",
-        "machine_state",
+        "state",
         "private_disk"
       ],
       "type": "object"

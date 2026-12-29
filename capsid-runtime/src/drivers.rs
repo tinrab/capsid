@@ -74,7 +74,7 @@ impl Drivers {
                 assets
                     .ok_or_else(|| {
                         Error::invalid(
-                            "the firecracker runtime needs a guest asset bundle; start the daemon with --guest-assets",
+                            "sandboxes need a guest asset bundle; start the daemon with --guest-assets",
                         )
                     })
                     .and_then(|assets| Firecracker::locate(assets.guest.clone(), mode)),

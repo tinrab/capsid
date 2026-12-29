@@ -27,5 +27,5 @@ pub use relay::{
 };
 pub use socket::{
     bind_owned_socket, bind_socket_for, bind_std_socket_for, bind_unserved_socket,
-    configure_socket, peer_closed,
+    configure_socket, peer_closed, receive_descriptor, send_descriptor,
 };
