@@ -26,7 +26,7 @@ The worker gets nothing more to run, and Capsid moves what it has:
 | Service replicas                 | Another one starts elsewhere, then the old one stops                                     |
 | Sandboxes, replicas with volumes | They pause, move with their memory and volumes, and continue there                       |
 | Sleeping sandboxes               | They move asleep                                                                         |
-| Jobs                             | They finish                                                                              |
+| Jobs                             | They finish, and later runs start on another worker with an empty disk                   |
 | System workloads                 | They stay                                                                                |
 | Objects of buckets               | Other workers copy them until there are three copies, or as many as other workers        |
 | A shared address of edges        | The edge gives it up, and its connections [end one by one](#edges-with-a-shared-address) |
@@ -69,7 +69,7 @@ instance 6a362c48-3f30-413a-9c2e-ff438b86b832 requires operator action
 | `instance … requires operator action`   | It's stopped, too big for a checkpoint, or its move failed. `capsid moves` shows why. Move it with `capsid move`, or remove it |
 | `instance … is pinned to this worker`   | It was started with `--node`. `capsid move --node OTHER INSTANCE` moves it and pins it there                                   |
 | `sandbox … sleeps here`                 | No other worker can restore its memory. `capsid moves` shows what differs, and `capsid stop` discards the memory               |
-| `completed or uncertain job instance …` | Read its logs and remove it                                                                                                    |
+| `completed or uncertain job instance …` | It has a volume here, or nobody knows how it ended. Read its logs and remove it                                                |
 | `volume … remains on this node`         | It couldn't be copied. Remove it if you don't need it, or make room on another worker                                          |
 | `service …, instance …: …`              | The reason follows, for example that no other worker has room                                                                  |
 | `objects of buckets … no other worker`  | Add a worker that others can [reach](/docs/guides/add-workers), or stop the host if you don't need the objects                 |

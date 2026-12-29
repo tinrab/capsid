@@ -335,7 +335,7 @@ pub(crate) fn get_launched(
 
 pub(crate) fn publisher(connection: &Connection, request: RequestId) -> Result<Option<WorkloadId>> {
     Ok(get_launched(connection, request)?
-        .and_then(|workload| workload.managed_publications().then_some(workload.id)))
+        .and_then(|workload| workload.job.is_none().then_some(workload.id)))
 }
 
 pub(crate) fn launch_allowed(connection: &Connection, request: RequestId) -> Result<bool> {

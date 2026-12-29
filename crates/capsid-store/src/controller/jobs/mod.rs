@@ -536,17 +536,21 @@ impl ControllerStore {
             ..Default::default()
         });
         let current = find(&tx, id)?;
-        let finished = matches!(current.state, State::Finished { .. });
+        // A run that nobody can tell the end of is over for the next one.
+        let over = matches!(
+            current.state,
+            State::Finished { .. } | State::Unknown { .. }
+        );
         if let Some(slot) = schedule.due(state.last_slot, now) {
             state.last_slot = slot;
-            if finished || settings.concurrency != Concurrency::Skip {
+            if over || settings.concurrency != Concurrency::Skip {
                 state.pending = true;
             } else {
                 state.skipped += 1;
             }
         }
 
-        if state.pending && finished {
+        if state.pending && over {
             match retry_instance(&tx, &workload, &current) {
                 Ok(instance) => {
                     start_next(&tx, &mut workload, &current, &instance, now)?;

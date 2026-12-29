@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lose a worker for good and bring its sandbox, service, and job back on another."""
+"""Drain a worker with a scheduled job, then lose the other for good and bring its sandbox, service, and job back."""
 
 import json
 
@@ -35,6 +35,15 @@ def main():
 
         def workload(name):
             return session.json("workload", "inspect", name)
+
+        def moved_run(name, node):
+            current = workload(name)
+            instance = current["instance"]
+            return (
+                instance
+                and instance["worker"] == node
+                and current["job"]["state"]["kind"] == "finished"
+            )
 
         def shell(target, command):
             return session.command(
@@ -148,6 +157,21 @@ def main():
         report.check(
             "a worker runs a sandbox and a service with volumes that have backups, and a job"
         )
+
+        # A schedule whose first run is on the second worker goes on without it.
+        cluster.label(1, "clock=yes")
+        clock = definition(
+            "clock", "job", "echo tick", '[job]\nschedule = "*/5 * * * * *"\n'
+        )
+        clock.write_text(clock.read_text().replace('pool = "compute"', 'clock = "yes"'))
+        session.command("deploy", clock)
+        assert workload("clock")["instance"]["worker"] == nodes[1]
+        cluster.label(0, "clock=yes")
+        session.command("cluster", "drain", nodes[1], "--timeout", "120s")
+        session.wait(lambda: moved_run("clock", nodes[0]), timeout=120)
+        session.command("cluster", "resume", nodes[1])
+        session.command("workload", "rm", "clock")
+        report.check("a drain moves the next run of a schedule to another worker")
 
         originals = {
             name: session.json("volume", "inspect", name)["volume"]["id"]

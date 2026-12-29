@@ -202,15 +202,6 @@ fn redeclare(connection: &Connection, mut workload: Workload, spec: &Spec) -> Re
         )?
     };
     let current = find_revision(connection, workload.revision)?;
-    if workload.desired_replicas != replicas
-        && !workload.managed_publications()
-        && !current.spec.launch.published_ports.is_empty()
-    {
-        return Err(StoreError::conflict(
-            "job publications are owned by each run; remove and redeploy to scale",
-        ));
-    }
-
     if current.spec != spec.template {
         autoscale_queue::supersede(connection, workload.id, "template updated")?;
         validate_template_change(

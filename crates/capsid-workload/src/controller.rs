@@ -52,7 +52,7 @@ pub fn inspect(
         ),
         _ => (None, None, None),
     };
-    let publication = if publishes(&workload, &revision) && workload.state != Lifecycle::Removed {
+    let publication = if publishes(&revision) && workload.state != Lifecycle::Removed {
         Some(publishers::inspect(root, store, workload.id)?)
     } else {
         None
@@ -400,9 +400,7 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     }
 
     let revision = context.store.find_workload_revision(current.revision)?;
-    if !publishes(&current, &revision)
-        || publishers::stopped(context.root, context.store, current.id)?
-    {
+    if !publishes(&revision) || publishers::stopped(context.root, context.store, current.id)? {
         context
             .store
             .finish_workload_removal(current.id, context.wall)?;
@@ -497,8 +495,7 @@ fn launch_blocker(
         )));
     }
 
-    if publishes(workload, revision)
-        && !publishers::inspect(context.root, context.store, workload.id)?.bound
+    if publishes(revision) && !publishers::inspect(context.root, context.store, workload.id)?.bound
     {
         return Ok(Some(
             "waiting for a bound publisher with the required routing capabilities".to_owned(),
@@ -596,7 +593,7 @@ fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> 
     }
 
     let revision = context.store.find_workload_revision(replica.revision)?;
-    let publication = if publishes(workload, &revision) {
+    let publication = if publishes(&revision) {
         let ids: Vec<_> = instances.iter().map(|instance| instance.id).collect();
         let Some(publication) =
             publishers::withdrawn(context.root, context.store, workload.id, &ids)?

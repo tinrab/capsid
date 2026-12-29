@@ -52,8 +52,10 @@ Deploying it also runs the job once immediately, so you see whether it works.
 - If a run is still in progress when the next one is due, Capsid skips the next one.
   `concurrency` can queue it instead, or replace the run in progress.
 - If several runs were due while no controller was running, Capsid runs the job once for all of them.
-- Every run uses the same instance, so files stay from one run to the next.
-  If you remove the instance, the job can't run until you remove and deploy it again.
+- Runs use the same instance, so files stay from one run to the next as long as its worker does.
+  If that worker is lost or drained, the next run starts in a new instance on another worker, with an empty disk.
+  Keep what has to last in a [bucket](/docs/concepts/buckets).
+- If you remove the instance, the job can't run until you remove and deploy it again.
 
 `capsid workload runs report` lists the runs.
 `capsid workload inspect report` shows the ID of the instance, and `capsid logs` prints its output.

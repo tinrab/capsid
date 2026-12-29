@@ -88,16 +88,6 @@ pub(crate) fn configure(
         }
         return Ok(false);
     };
-    if matches!(
-        policy.source,
-        Source::Connections { .. } | Source::Http { .. }
-    ) && !workload.managed_publications()
-    {
-        return Err(StoreError::conflict(
-            "autoscaling requires service-owned publications",
-        ));
-    }
-
     if old.as_ref().is_some_and(|old| old.policy == *policy) {
         return Ok(false);
     }

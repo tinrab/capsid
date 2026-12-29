@@ -100,12 +100,6 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if !workload.managed_publications() && !current.launch.published_ports.is_empty() {
-        return Err(StoreError::conflict(
-            "job publications are owned by each run; remove and redeploy to update them",
-        ));
-    }
-
     check_exclusive(count, next)?;
     // The replicas' volumes already have the old size.
     if next.volumes.iter().any(|(name, claim)| {
