@@ -1,7 +1,7 @@
 [package]
 name = "capsid-screen"
 description = "The screens of Capsid sandboxes: a VNC client for pictures and input, and the page that shows one in a browser."
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -1,0 +1,18 @@
+<html lang='en'>
+    <head>
+        <meta charset='utf-8' />
+        <title>Licenses of the Rust crates in Capsid</title>
+    </head>
+    <body>
+        <h1>Licenses of the Rust crates in Capsid</h1>
+        {{#each licenses}}
+            <h2>{{name}}</h2>
+            <ul>
+                {{#each used_by}}
+                    <li>{{crate.name}} {{crate.version}}</li>
+                {{/each}}
+            </ul>
+            <pre>{{text}}</pre>
+        {{/each}}
+    </body>
+</html>

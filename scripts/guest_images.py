@@ -72,8 +72,15 @@ def trusted_formatter():
     return Path(selected).resolve()
 
 
+def rust_sysroot():
+    """The directory of the Rust toolchain that builds this repository."""
+    command = ["rustc", "--print", "sysroot"]
+    return Path(subprocess.check_output(command, cwd=REPO, text=True).strip())
+
+
 def build_guest_packages(packages, examples=(), jobs=2):
-    """Build with the host Rust toolchain without embedding checkout/cache paths."""
+    """Build with the host's Rust toolchain. No path of this machine gets into
+    the programs, so the same sources give the same programs everywhere."""
     target_dir = (REPO / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = (
@@ -83,6 +90,7 @@ def build_guest_packages(packages, examples=(), jobs=2):
     )
     flags += [
         f"--remap-path-prefix={cargo_home}=/cargo",
+        f"--remap-path-prefix={rust_sysroot()}=/rust",
         f"--remap-path-prefix={REPO}=/capsid",
         f"--remap-path-prefix={target_dir}=/capsid/target",
     ]
@@ -173,29 +181,6 @@ def guest_tree(root, directories, programs, applets=()):
         (root / name).chmod(0o755)
     for name in applets:
         (root / "bin" / name).symlink_to("busybox")
-
-
-def closure(*packages):
-    """The Nix store paths that `packages` need at run time, themselves included."""
-    return sorted(
-        subprocess.run(
-            ["nix-store", "--query", "--requisites", *map(str, packages)],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        ).stdout.split()
-    )
-
-
-def copy_closure(root, *packages):
-    """Copy the closure of `packages` into the tree at `root`."""
-    for source in closure(*packages):
-        destination = root / source.lstrip("/")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, destination, symlinks=True)
-        for directory, _, _ in os.walk(destination):
-            Path(directory).chmod(0o755)
 
 
 def encode(value):

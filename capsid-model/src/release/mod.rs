@@ -193,7 +193,7 @@ pub struct Release {
 
 impl Release {
     pub fn archive_name(version: &str) -> String {
-        format!("capsid-{version}-{ARCHITECTURE}-linux.tar.zst")
+        format!("capsid-{version}-{ARCHITECTURE}-linux.tar.gz")
     }
 }
 

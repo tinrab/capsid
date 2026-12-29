@@ -13,7 +13,7 @@ A **controller** decides what runs where, and a **worker** runs the sandboxes, a
 - You need hosts that meet the [requirements](/docs/installation#requirements).
   They don't need Capsid yet.
 - You need `ssh` from your machine to each host with a key, as root or as a user whose `sudo` asks for no password.
-- You need a [release](/docs/installation#get-a-release), and `capsid` in the same version on your machine.
+- You need the archive `capsid-VERSION-x86_64-linux.tar.gz` of a [release](/docs/installation#download-a-release) on your machine, and [the `capsid` command](/docs/installation#install-only-the-command) of the same release.
 
 `cluster up` changes no firewall, so open these ports:
 
@@ -71,7 +71,7 @@ If a host can't run Capsid or belongs to another cluster, the command names it w
 ## Install and start the cluster
 
 ```sh
-capsid cluster up cluster.toml --release capsid-VERSION-x86_64-linux.tar.zst
+capsid cluster up cluster.toml --release capsid-VERSION-x86_64-linux.tar.gz
 ```
 
 It says what it does on each host, prints the same table, and ends with:
@@ -154,11 +154,11 @@ Your context then uses `https://capsid.example.com`, which works once the DNS re
 
 ## Upgrade the cluster
 
-Get the next release, and use its own `capsid`:
+Download the next release, and install its `capsid` command:
 
 ```sh
-capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.zst --plan
-capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.zst
+capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.gz --plan
+capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.gz
 ```
 
 Every host gets the release first.

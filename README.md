@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-text-light.svg">
     <source media="(prefers-color-scheme: light)" srcset="./assets/logo-text-dark.svg">
-    <img height="200" src="./assets/logo-text.svg" alt="Capsid">
+    <img height="200" src="./assets/logo-text-dark.svg" alt="Capsid">
   </picture>
 </p>
 
@@ -28,22 +28,13 @@ Projects nest, each with its own quotas and permissions, so you can build a plat
 
 ## Install
 
-You need x86-64 Linux 6.1 or later with KVM and systemd.
-There are no published releases yet, so build one with [Rust](https://rustup.rs/) and [Nix](https://nixos.org/download/):
+On a server with x86-64 Linux 6.1 or later, KVM, and systemd:
 
 ```sh
-git clone https://github.com/tinrab/capsid
-cd capsid
-rustup target add x86_64-unknown-linux-musl
-nix develop --command just release
+curl -fsSL https://capsid.rabzelj.com/install.sh | sudo sh
 ```
 
-Install it on the server:
-
-```sh
-tar --zstd -xf dist/capsid-VERSION-x86_64-linux.tar.zst
-sudo capsid-VERSION/bin/capsid install
-```
+Without `sudo`, this installs only the `capsid` command, for working with servers from your own machine.
 
 ## Usage
 
@@ -109,5 +100,5 @@ role = "worker"
 This installs Capsid on every host over SSH and joins them:
 
 ```sh
-capsid cluster up cluster.toml --release dist/capsid-VERSION-x86_64-linux.tar.zst
+capsid cluster up cluster.toml --release capsid-VERSION-x86_64-linux.tar.gz
 ```

@@ -1,7 +1,7 @@
 [package]
 name = "capsid"
 description = "Universal workload orchestrator."
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
@@ -47,12 +47,12 @@ capsid-recovery.workspace = true
 capsid-screen.workspace = true
 capsid-task.workspace = true
 clap.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 ignore.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
-ruzstd.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

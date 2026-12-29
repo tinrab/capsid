@@ -11,7 +11,7 @@ use capsid_model::release::{
     ReleaseFile,
 };
 use capsid_protocol::ContentDigest;
-use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+use flate2::{Compression, write::GzEncoder};
 use tempfile::TempDir;
 
 use crate::{
@@ -56,13 +56,13 @@ fn unpacked(root: &Path) -> Result<Release> {
     Ok(release)
 }
 
-// The release in `root` as `release.py` packs it: a zstd tar whose entries sit
-// under `capsid-VERSION/`.
+// The release in `root` as `release.py` packs it: a compressed tar whose
+// entries sit under `capsid-VERSION/`.
 fn archive(root: &Path) -> Result<Vec<u8>> {
-    let mut builder = tar::Builder::new(Vec::new());
+    let encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
     builder.append_dir_all(format!("capsid-{VERSION}"), root)?;
-    let tar = builder.into_inner()?;
-    Ok(compress_to_vec(tar.as_slice(), CompressionLevel::Fastest))
+    Ok(builder.into_inner()?.finish()?)
 }
 
 #[test]

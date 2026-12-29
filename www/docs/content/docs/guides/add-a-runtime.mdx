@@ -20,6 +20,16 @@ gVisor runs a sandbox on a kernel of its own, in user space, so it suits code th
 It's also the runtime for [GPUs](/docs/guides/give-a-sandbox-a-gpu).
 It doesn't need Docker.
 
+Capsid doesn't come with gVisor, so you install it, and you update it when it has a fix.
+
+<Callout type="warn">
+
+Don't use a release from `release-20261019.0` until `release-20261130.0`.
+Bugs in them let an image become root on the host, and `capsid doctor` and `capsid install` refuse them.
+Builds from nixpkgs don't say which release they are, so check those yourself.
+
+</Callout>
+
 Install gVisor's `runsc` in a directory on the daemon's `PATH`, such as `/usr/local/bin`:
 
 ```sh
@@ -29,6 +39,7 @@ sha512sum -c gvisor.tar.zstd.sha512
 sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
 ```
 
+Unpacking needs the `zstd` program.
 The archive also has a directory `gvisor-bin` with programs that `runsc` starts, which has to stay beside it.
 
 The daemon looks for `runsc` when it starts, so restart it:
@@ -52,7 +63,7 @@ The daemon then refuses to start if that program doesn't work.
 
 A sandbox that [sleeps](/docs/guides/let-idle-sandboxes-sleep) or moves with its memory needs the same release of gVisor afterwards.
 Put the same one on every worker of a cluster.
-After an update of `runsc`, restart the daemon.
+After an update of `runsc`, restart the daemon and your sandboxes in gVisor, since those that run keep the old one.
 Sandboxes that slept during the update lose their memory, and boot from their files.
 
 ### Hosts without KVM

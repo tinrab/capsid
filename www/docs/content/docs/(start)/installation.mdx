@@ -1,12 +1,12 @@
 ---
 title: Installation
-description: Install a Capsid release on a Linux host, check the host, upgrade it, and remove Capsid again.
+description: Install Capsid on a Linux host, or only its command on your machine, then check the host, upgrade it, and remove Capsid again.
 icon: Download
 ---
 
 On each host, a service called the **daemon** runs your sandboxes, and you talk to it with the `capsid` command.
-A **release** is one archive with both of them, Firecracker, and what every VM boots.
-`capsid install` puts a release on the host and starts the daemon.
+A **release** has both of them, Firecracker, and what every VM boots.
+gVisor and Docker aren't in it: if you want them, [you add them to the host](/docs/guides/add-a-runtime) and keep them up to date.
 
 ## Requirements
 
@@ -19,39 +19,24 @@ A **release** is one archive with both of them, Firecracker, and what every VM b
 - On distributions other than Debian and Ubuntu, these programs: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
   On Debian and Ubuntu, `capsid install` installs the packages they're in.
 
-## Get a release
-
-Releases aren't published yet, so you build one from a checkout.
-You need Rust from [rustup](https://rustup.rs/), and [Nix](https://nixos.org/download/) with flakes:
-
-```sh
-git clone https://github.com/tinrab/capsid
-cd capsid
-rustup target add x86_64-unknown-linux-musl
-nix develop
-just release
-```
-
-This writes `dist/capsid-VERSION-x86_64-linux.tar.zst` and `dist/SHA256SUMS`, where `VERSION` is the release's version.
-
-To [manage a host from your machine](/docs/guides/use-capsid-from-another-machine), you only need the command there:
-
-```sh
-cargo install capsid --version 0.1.0-alpha.5 --locked
-```
-
 ## Install
 
-Copy the archive to the host.
-Unpack it, which needs the `zstd` program, and run its `capsid install`:
+On the host, run:
 
 ```sh
-tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst
-sudo capsid-VERSION/bin/capsid install
+curl -fsSL https://capsid.rabzelj.com/install.sh | sudo sh
 ```
 
 ```txt
+Downloading https://github.com/tinrab/capsid/releases/download/vVERSION/capsid-VERSION-x86_64-linux.tar.gz
 Capsid VERSION runs as capsid.service
+```
+
+The script downloads the newest release from GitHub, compares its SHA-256, and runs its `capsid install`.
+Options for `capsid install` go after `sh -s --`:
+
+```sh
+curl -fsSL https://capsid.rabzelj.com/install.sh | sudo sh -s -- --api-listen 203.0.113.10:7443
 ```
 
 If the host lacks something, the command stops before it starts the daemon and names what's missing.
@@ -80,6 +65,18 @@ The other pages leave out the `sudo`.
 To pass flags to the daemon, or to change them later, see [Change the daemon's flags](/docs/guides/change-the-daemons-flags).
 Sandboxes run in Firecracker unless you ask for something else, and [Add gVisor or Docker to a host](/docs/guides/add-a-runtime) shows how to offer the other runtimes.
 
+## Install only the command
+
+To [manage a host from your machine](/docs/guides/use-capsid-from-another-machine), you need only the `capsid` command there.
+Run the same script without `sudo`:
+
+```sh
+curl -fsSL https://capsid.rabzelj.com/install.sh | sh
+```
+
+It puts `capsid` in `~/.local/bin`, for x86-64 Linux.
+Run it again to get the newest release.
+
 ## Check the host
 
 ```sh
@@ -92,15 +89,53 @@ It has to be the same on all hosts of a cluster.
 
 ## Upgrade
 
-Unpack the next release on the host, and run its `capsid install` with `--upgrade`:
-
 ```sh
-sudo capsid-VERSION/bin/capsid install --upgrade
+curl -fsSL https://capsid.rabzelj.com/install.sh | sudo sh -s -- --upgrade
 ```
 
-The daemon restarts on that release with the flags it had, and sandboxes keep running.
+The daemon restarts on the newest release with the flags it had, and sandboxes keep running.
 If the two releases store or send data in different formats, `capsid install` refuses the upgrade.
 [Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-the-cluster) says what happens to images, checkpoints, and sleeping sandboxes, and how to upgrade several hosts.
+
+## Download a release
+
+You can also download the files from the [releases on GitHub](https://github.com/tinrab/capsid/releases), for example to install an older version or a host without internet access.
+
+| File                                         | What it is                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `capsid-VERSION-x86_64-linux.tar.gz`         | The release for a host                                                                                |
+| `capsid-command-VERSION-x86_64-linux.tar.gz` | Only the `capsid` command                                                                             |
+| `capsid-VERSION-sources.tar.gz`              | The source of Capsid, and of the programs that come with it, such as the kernel, BusyBox, and `sshfs` |
+| `install.sh`                                 | The script for this release                                                                           |
+| `SHA256SUMS`                                 | The SHA-256 of each file                                                                              |
+
+Compare the files that you downloaded with `SHA256SUMS`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+GitHub also signs a statement for each file about the commit and the workflow that built it.
+Check it with [GitHub's command](https://cli.github.com/):
+
+```sh
+gh attestation verify capsid-VERSION-x86_64-linux.tar.gz --repo tinrab/capsid
+```
+
+Then unpack the release on the host and install it:
+
+```sh
+tar -xzf capsid-VERSION-x86_64-linux.tar.gz
+sudo capsid-VERSION/bin/capsid install
+```
+
+The licenses of everything in a release are in its folder `share/licenses`.
+
+If your hosts can't reach GitHub, put the files on a server of yours, and name it when you run that release's script:
+
+```sh
+sudo CAPSID_DOWNLOAD_URL=https://mirror.example.com/capsid sh install.sh
+```
 
 ## Remove Capsid
 
@@ -127,4 +162,5 @@ sudo capsid uninstall --purge --yes
 
 - [Run your first VM](/docs/quickstart)
 - [Set up a cluster](/docs/guides/set-up-a-cluster)
+- [Build a release yourself](/docs/architecture/code-map#build-a-release)
 - [Flags of `capsid install`](/docs/reference/cli/host#capsid-install)

@@ -1,0 +1,93 @@
+#!/bin/sh
+# Installs Capsid @VERSION@ on x86-64 Linux.
+#
+# As root, it sets this server up with `capsid install`, which gets the options
+# after `sh -s --`. As anyone else, it puts the `capsid` command, for working
+# with servers from here, in ~/.local/bin.
+#
+# https://capsid.rabzelj.com/docs/installation
+
+set -eu
+
+version='@VERSION@'
+release_sha256='@RELEASE_SHA256@'
+command_sha256='@COMMAND_SHA256@'
+releases=https://github.com/tinrab/capsid/releases/download
+url=${CAPSID_DOWNLOAD_URL:-$releases/v$version}
+
+fail() {
+    echo "install.sh: $*" >&2
+    exit 1
+}
+
+fetch() {
+    if command -v curl >/dev/null; then
+        curl --fail --silent --show-error --location --output "$2" "$1"
+    elif command -v wget >/dev/null; then
+        wget --quiet --output-document "$2" "$1"
+    else
+        fail "curl or wget is needed"
+    fi
+}
+
+# Downloads one of the release's archives and unpacks it in the directory
+# $scratch, which is gone again when the script ends.
+unpack() {
+    archive=$1-x86_64-linux.tar.gz
+    echo "Downloading $url/$archive"
+    fetch "$url/$archive" "$scratch/$archive" || fail "the download failed"
+    found=$(sha256sum "$scratch/$archive" | cut -d ' ' -f 1)
+    [ "$found" = "$2" ] || fail "$archive has the wrong SHA-256, $found"
+    tar -xzf "$scratch/$archive" -C "$scratch"
+}
+
+make_scratch() {
+    scratch=$(mktemp -d "$1/.capsid-install.XXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    trap 'exit 1' HUP INT TERM
+}
+
+install_server() {
+    make_scratch /var/tmp
+    unpack "capsid-$version" "$release_sha256"
+    "$scratch/capsid-$version/bin/capsid" install "$@" </dev/null
+}
+
+install_command() {
+    [ $# -eq 0 ] || fail "only root can use the options of \`capsid install\`: $*"
+    bin=$HOME/.local/bin
+    licenses=$HOME/.local/share/licenses
+    if [ -e "$bin/capsid" ]; then
+        case $("$bin/capsid" version </dev/null 2>/dev/null) in
+            "capsid "*) ;;
+            *) fail "$bin/capsid is another program; move it away first" ;;
+        esac
+    fi
+    mkdir -p "$bin" "$licenses"
+    make_scratch "$bin"
+    unpack "capsid-command-$version" "$command_sha256"
+    rm -rf "$licenses/capsid"
+    mv "$scratch/capsid-command-$version/share/licenses" "$licenses/capsid"
+    mv -f "$scratch/capsid-command-$version/bin/capsid" "$bin/capsid"
+    echo "Installed capsid $version in $bin, for working with servers from here."
+    echo "To run sandboxes on this machine, run this script as root."
+    case :$PATH: in
+        *":$bin:"*) ;;
+        *) echo "Add $bin to your PATH." ;;
+    esac
+}
+
+main() {
+    [ "$(uname -s) $(uname -m)" = "Linux x86_64" ] ||
+        fail "Capsid runs on x86-64 Linux, and this is $(uname -s) $(uname -m)"
+    for program in tar gzip sha256sum; do
+        command -v "$program" >/dev/null || fail "$program is needed"
+    done
+    if [ "$(id -u)" -eq 0 ]; then
+        install_server "$@"
+    else
+        install_command "$@"
+    fi
+}
+
+main "$@"

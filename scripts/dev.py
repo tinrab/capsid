@@ -40,6 +40,7 @@ def main():
         commands += [
             [sys.executable, "scripts/check_docs.py"],
             [*ruff(), "check", "--no-cache"],
+            ["shellcheck", "scripts/install.sh.in", "scripts/try_release.sh"],
         ]
     for command in commands:
         subprocess.run(command, cwd=REPO, check=True)

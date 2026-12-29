@@ -14,7 +14,6 @@ from pathlib import Path
 from guest_images import (
     REPO,
     build_guest_packages,
-    copy_closure,
     guest_tree,
     make_disk,
     oci_archive,
@@ -59,7 +58,7 @@ def main():
     parser.add_argument(
         "--sshfs",
         action="store_true",
-        help="put sshfs and its closure in the application disk",
+        help="put sshfs in the application disk",
     )
     parser.add_argument(
         "--image",
@@ -74,28 +73,27 @@ def main():
     package = ["capsid-workspace"]
     binaries = build_guest_packages(package)
     build_guest_packages(package, examples=["workspace-probe"])
+    programs = {
+        "bin/busybox": os.environ["CAPSID_GUEST_BUSYBOX"],
+        "app/hello": REPO / "guest/hello",
+        "bin/sftp-server": sftp_server(),
+        "bin/workspace-probe": binaries / "examples/workspace-probe",
+        "bin/capsid-workspace": binaries / "capsid-workspace",
+    }
+    if args.sshfs:
+        programs["bin/sshfs"] = os.environ["CAPSID_GUEST_SSHFS"]
     tree = output / "tree"
     guest_tree(
         tree,
         "bin app dev proc sys tmp state etc".split(),
-        {
-            "bin/busybox": os.environ["CAPSID_GUEST_BUSYBOX"],
-            "app/hello": REPO / "guest/hello",
-            "bin/sftp-server": sftp_server(),
-            "bin/workspace-probe": binaries / "examples/workspace-probe",
-            "bin/capsid-workspace": binaries / "capsid-workspace",
-        },
+        programs,
         ("sh", "echo", "sleep", "mkdir", "cat", "touch"),
     )
     (tree / "etc/passwd").write_text(
         "root:x:0:0:root:/:/bin/sh\nnobody:x:65534:65534:nobody:/data:/bin/false\n"
     )
     (tree / "etc/group").write_text("root:x:0:\nnogroup:x:65534:\n")
-    if args.sshfs:
-        sshfs = Path(os.environ["CAPSID_GUEST_SSHFS"])
-        copy_closure(tree, sshfs)
-        (tree / "bin/sshfs").symlink_to(sshfs / "bin/sshfs")
-    make_disk(output / "application.ext4", tree, size_mib=256 if args.sshfs else 32)
+    make_disk(output / "application.ext4", tree)
     if args.image:
         image_archive(tree, output)
     shutil.rmtree(tree)
