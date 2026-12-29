@@ -95,6 +95,8 @@ If every holder of a blob is lost, the object's row is still there, but its byte
 
 If most of the holders of a put are out of reach, the put fails, and no row is written.
 
+`capsid bucket inspect` has the number of such objects as `unreadable`, and so does the metric [`capsid_unreadable_objects`](/docs/reference/metrics#projects).
+They can be read again when one of the holders comes back.
 ## How space is freed
 
 When no object names a blob, the leader forgets its holders.

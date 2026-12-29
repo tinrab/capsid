@@ -186,6 +186,12 @@ fn project_families(text: &mut Text, projects: &[ProjectMeasures]) {
         |project| each(&of(project), "kind", &project.gpus),
     );
     text.gauges(
+        "capsid_unreadable_objects",
+        "Objects of a project's buckets whose bytes no online worker has.",
+        projects,
+        |project| vec![(of(project), project.unreadable_objects.to_string())],
+    );
+    text.gauges(
         "capsid_project_suspended",
         "Whether a project is suspended.",
         projects,

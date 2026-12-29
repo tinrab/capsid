@@ -37,12 +37,13 @@ capsid_function_call_seconds_bucket{project="acme/shop",function="embed",le="0.5
 
 These have the label `project`, the project's path, such as `acme/shop`.
 
-| Metric                     | Type    | Other labels   | Meaning                                                                                                 |
-| -------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------- |
-| `capsid_instances`         | gauge   | `state`        | Instances of the project                                                                                |
-| `capsid_gpus_held`         | gauge   | `kind`         | GPUs that its instances have                                                                            |
-| `capsid_project_suspended` | gauge   |                | 1 if the project is suspended, else 0                                                                   |
-| `capsid_usage_total`       | counter | `meter`, `gpu` | What the project has used, in the unit of the [meter](/docs/concepts/usage-and-budgets#what-is-counted) |
+| Metric                      | Type    | Other labels   | Meaning                                                                                                 |
+| --------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `capsid_instances`          | gauge   | `state`        | Instances of the project                                                                                |
+| `capsid_gpus_held`          | gauge   | `kind`         | GPUs that its instances have                                                                            |
+| `capsid_unreadable_objects` | gauge   |                | Objects of its buckets whose bytes no online worker has                                                 |
+| `capsid_project_suspended`  | gauge   |                | 1 if the project is suspended, else 0                                                                   |
+| `capsid_usage_total`        | counter | `meter`, `gpu` | What the project has used, in the unit of the [meter](/docs/concepts/usage-and-budgets#what-is-counted) |
 
 Only the meter `gpu_seconds` has the label `gpu`.
 

@@ -44,9 +44,14 @@ const PUT_WANTED: &str = "
 const MARK_HELD: &str =
     "UPDATE blob_holders SET held = 1 WHERE project = ?1 AND digest = ?2 AND node = ?3";
 
+// The copies that `?1` is to make of blobs that can be read now.
 const LIST_WANTED_COPIES: &str = "
-    SELECT project, digest, bytes FROM blob_holders
-    WHERE node = ?1 AND held = 0
+    SELECT project, digest, bytes FROM blob_holders wanted
+    WHERE node = ?1 AND held = 0 AND EXISTS (
+        SELECT 1 FROM blob_holders source
+        JOIN blob_workers w ON w.node = source.node
+        WHERE source.project = wanted.project AND source.digest = wanted.digest
+            AND source.held = 1)
     ORDER BY project, digest
     LIMIT ?2";
 
@@ -64,6 +69,7 @@ const LIST_SHORT_BLOBS: &str = "
     SELECT project, digest, MAX(bytes) FROM blob_holders
     GROUP BY project, digest
     HAVING SUM(node IN (SELECT value FROM json_each(?1))) < ?2
+        AND SUM(held = 1 AND node IN (SELECT node FROM blob_workers)) > 0
     LIMIT ?3";
 
 // Blobs that `?2` live workers hold, with rows on workers that aren't live.
@@ -188,7 +194,7 @@ impl ControllerStore {
         wanted
             .into_iter()
             .map(|(project, digest, bytes)| {
-                let sources = held_by(&self.connection, project, &digest)?;
+                let sources = self.blob_sources(project, &digest)?;
                 Ok(BlobCopy {
                     project,
                     digest,

@@ -12,7 +12,9 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::{ControllerStore, durables, edge, functions, instances, ledgers, projects},
+    controller::{
+        ControllerStore, buckets, durables, edge, functions, instances, ledgers, projects,
+    },
     scope::{Scope, in_scope},
 };
 
@@ -126,6 +128,9 @@ pub struct ProjectMeasures {
 
     // Held now, by kind.
     pub gpus: BTreeMap<String, u64>,
+
+    // Objects of its buckets whose bytes no live worker holds.
+    pub unreadable_objects: u64,
 
     // Thousandths since the project began.
     pub usage: Vec<(Meter, Option<String>, u64)>,
@@ -313,6 +318,12 @@ impl ControllerStore {
         for instance in instances::list_live(&tx, scope)? {
             if let Some(measures) = by_project.get_mut(&instance.project) {
                 instances_of(measures, &instance);
+            }
+        }
+
+        for (project, objects) in buckets::unreadable(&tx)? {
+            if let Some(measures) = by_project.get_mut(&project) {
+                measures.unreadable_objects = objects;
             }
         }
 
