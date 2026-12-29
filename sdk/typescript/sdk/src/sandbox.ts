@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
-import { Busy, Conflict, failure, Internal, InvalidInput, NotFound, TimedOut } from './errors.ts';
+import {
+  Busy,
+  Conflict,
+  failure,
+  Internal,
+  InvalidInput,
+  NotFound,
+  QuotaExceeded,
+  TimedOut,
+} from './errors.ts';
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
@@ -49,9 +58,24 @@ const FORK_INTERVAL = 1;
 const POLL_INTERVAL = 0.2;
 
 // How long an attach waits for the command's earlier attachment to let go.
-const ATTACH_TIMEOUT = 5;
+const DETACH_TIMEOUT = 5;
+
+// How long an attach waits for a session to be free. The command runs and
+// keeps its output meanwhile, so a caller that gave up at once and tried again
+// would run it twice.
+const SESSION_TIMEOUT = 60;
 
 const ATTACH_INTERVAL = 0.05;
+
+const MAX_ATTACH_INTERVAL = 1;
+
+// How long an attach that failed with `error` is tried again.
+function attachPatience(error: unknown): number {
+  if (error instanceof Conflict) {
+    return DETACH_TIMEOUT;
+  }
+  return error instanceof Busy || error instanceof QuotaExceeded ? SESSION_TIMEOUT : 0;
+}
 
 // How long one read of a followed log waits for output.
 const LOG_WAIT = 2;
@@ -266,7 +290,8 @@ export class Process {
   // Attaches to the command, with its output from `offset`.
   async attach(options: { offset?: number } = {}): Promise<Session> {
     const offset = options.offset ?? 0;
-    const end = deadline(ATTACH_TIMEOUT);
+    const started = Date.now();
+    let interval = ATTACH_INTERVAL;
     while (true) {
       try {
         const { socket, head } = await this.transport.upgrade(
@@ -276,11 +301,11 @@ export class Process {
         );
         return new Session(socket, head, offset);
       } catch (error) {
-        // The command's last attachment may not have let go yet.
-        if (!(error instanceof Conflict) || Date.now() > end) {
+        if (Date.now() >= started + attachPatience(error) * 1000) {
           throw error;
         }
-        await sleep(ATTACH_INTERVAL);
+        await sleep(interval);
+        interval = Math.min(interval * 2, MAX_ATTACH_INTERVAL);
       }
     }
   }
