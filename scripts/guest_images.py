@@ -73,9 +73,17 @@ def trusted_formatter():
 
 
 def build_guest_packages(packages, examples=(), jobs=2):
-    """Build with the host Rust toolchain without embedding checkout/cache paths."""
+    """Build with the host's Rust toolchain. No path of this machine gets into the
+    programs, so the same sources give the same programs everywhere."""
     target_dir = (REPO / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    sysroot = subprocess.run(
+        ["rustc", "--print", "sysroot"],
+        cwd=REPO,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
     flags = (
         os.environ["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         if os.environ.get("CARGO_ENCODED_RUSTFLAGS")
@@ -83,6 +91,7 @@ def build_guest_packages(packages, examples=(), jobs=2):
     )
     flags += [
         f"--remap-path-prefix={cargo_home}=/cargo",
+        f"--remap-path-prefix={sysroot}=/rust",
         f"--remap-path-prefix={REPO}=/capsid",
         f"--remap-path-prefix={target_dir}=/capsid/target",
     ]
