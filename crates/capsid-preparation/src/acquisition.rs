@@ -4,7 +4,7 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image_catalog::PullJournal;
 use capsid_model::{
-    PreparationId, ProjectId, PullPolicy, RequestId, Runtime,
+    IMAGE_ALIAS, PreparationId, ProjectId, PullPolicy, RegistryReference, RequestId, Runtime,
     image::{
         AssetImage, Availability, Preparation, PreparedRecord, State,
         pull::{PullOperation, PullRequest, State as PullState},
@@ -50,6 +50,7 @@ pub fn select(
     let entry = match images.lookup(lineage, image, Some(runtime)) {
         Ok(entry) => entry,
         Err(error) if error.is_not_found() => {
+            check_runtimes(images, lineage, image, runtime)?;
             if pull_policy == PullPolicy::Never {
                 return Err(Error::not_found(
                     "image is not cached and pull policy is never; use capsid pull or --pull missing",
@@ -69,6 +70,34 @@ pub fn select(
         Progress::Ready(image) => Selection::Ready { preparation, image },
         Progress::Waiting(_) => Selection::Pending(RunSource::Preparation { preparation }),
     })
+}
+
+// Refuses a name of the project's own that has an image for other runtimes
+// only, which would otherwise be looked up at a registry.
+fn check_runtimes(
+    images: &Controller,
+    lineage: &Lineage,
+    image: &str,
+    runtime: Runtime,
+) -> Result<()> {
+    if IMAGE_ALIAS.validate(image).is_err() {
+        return Ok(());
+    }
+
+    let made: Vec<String> = images
+        .list(Some(lineage))?
+        .into_iter()
+        .filter(|entry| entry.name == image)
+        .map(|entry| entry.preparation.request.runtime.to_string())
+        .collect();
+    if made.is_empty() {
+        return Ok(());
+    }
+    Err(Error::conflict(format!(
+        "image {image} was made for {}, not for {runtime}; build or import it with --runtime {runtime}, or write the whole name, such as {}, to pull another image",
+        made.join(" and "),
+        image.parse::<RegistryReference>()?
+    )))
 }
 
 // Where the image of a project's script host comes from: the preparation of
