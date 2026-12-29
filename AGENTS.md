@@ -30,7 +30,7 @@ Run Python through `uv`; the justfile does this for every script.
 | Format Rust and Python                                                                                    | `just format` (`just format-check` only checks)                                   |
 | Type-check every target and feature                                                                       | `just check`                                                                      |
 | Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                        |
-| Workspace tests, then the tests of the Python SDK                                                         | `just test` (a filter runs only matching Rust tests)                              |
+| Workspace tests, then the tests of the Python SDK and of `install.sh`                                     | `just test` (a filter runs only matching Rust tests)                              |
 | Build the binaries                                                                                        | `just build`                                                                      |
 | Build a release in `dist/VERSION/`                                                                        | `just release` (`--sources` adds the archive of sources)                          |
 | Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                      |
@@ -42,7 +42,7 @@ Run Python through `uv`; the justfile does this for every script.
 | The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file and the style of the documentation's pages (`scripts/check_docs.py`), Ruff, and shellcheck on `scripts/install.sh.in`, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file and the style of the documentation's pages (`scripts/check_docs.py`), Ruff, and shellcheck on `scripts/install.sh.in` and `scripts/try_release.sh`, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -292,7 +292,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
   A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid-cluster/src/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
-  `just test` also runs `scripts/test_sdk.py`, which needs neither.
+  `just test` also runs `scripts/test_sdk.py` and `scripts/test_install_script.py`, which need neither.
 - Fewer tests are better.
   Write one when its failure would mean lost data, a hole between tenants, guests, and host, two owners of one thing, or a main feature that doesn't work, and when no other test would fail for the same mistake.
   Don't test single fields, limits, formats, messages, derives, libraries, or that something removed is still gone.

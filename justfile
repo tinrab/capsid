@@ -73,7 +73,7 @@ publish-npm *args:
     pnpm --filter "./sdk/typescript/*" build
     pnpm --filter "./sdk/typescript/*" publish --access public "$@"
 
-# Run workspace tests, then the tests of the Python SDK, which need no VM.
+# Run workspace tests, then those of the Python SDK and of install.sh, which need no VM.
 # A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
 test *args:

@@ -2,8 +2,8 @@
 # Installs Capsid @VERSION@ on x86-64 Linux.
 #
 # As root, it sets this server up with `capsid install`, which gets the options
-# after `sh -s --`. As anyone else, it puts the `capsid` command, for working with
-# servers from here, in ~/.local/bin.
+# after `sh -s --`. As anyone else, it puts the `capsid` command, for working
+# with servers from here, in ~/.local/bin.
 #
 # https://capsid.rabzelj.com/docs/installation
 

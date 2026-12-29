@@ -21,7 +21,7 @@ from pathlib import Path
 
 import scratch
 from build_builder import TOOLS
-from guest_images import build_guest_packages, digest
+from guest_images import build_guest_packages, digest, rust_sysroot
 from repository import REPO
 
 ARCHITECTURE = "x86_64"
@@ -49,14 +49,13 @@ The sources of these programs are in `capsid-{version}-sources.tar.gz`, beside t
 """
 
 
-def archive_name(version):
-    return f"capsid-{version}-{ARCHITECTURE}-linux.tar.gz"
+def archive_name(top):
+    """The file that holds the directory `top`, such as `capsid-VERSION`."""
+    return f"{top}-{ARCHITECTURE}-linux.tar.gz"
 
 
 def output(*command):
-    return subprocess.run(
-        command, cwd=REPO, check=True, stdout=subprocess.PIPE, text=True
-    ).stdout.strip()
+    return subprocess.check_output(command, cwd=REPO, text=True).strip()
 
 
 def nix_build(package):
@@ -77,8 +76,8 @@ def write_licenses(directory, version):
         copy(source, directory / source.name)
     copy(REPO / "LICENSE", directory / "capsid.txt")
     copy(REPO / "capsid-screen/src/viewer.licenses.txt", directory / "novnc.txt")
-    sysroot = Path(output("rustc", "--print", "sysroot"))
-    copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", directory / "rust.html")
+    rust = rust_sysroot() / "share/doc/rust/COPYRIGHT-library.html"
+    copy(rust, directory / "rust.html")
     crates = directory / "crates.html"
     # Offline, `cargo about` asks no other service about a license, and needs
     # the crates of every platform.
@@ -165,12 +164,8 @@ def pack_sources(destination, top, temporary):
     --add-fixed` needs."""
     checkout = temporary / "checkout"
     checkout.mkdir()
-    archive = subprocess.Popen(
-        ["git", "archive", "HEAD"], cwd=REPO, stdout=subprocess.PIPE
-    )
-    subprocess.run(["tar", "-x", "-C", checkout], stdin=archive.stdout, check=True)
-    if archive.wait() != 0:
-        raise SystemExit("git archive failed")
+    archive = subprocess.check_output(["git", "archive", "HEAD"], cwd=REPO)
+    subprocess.run(["tar", "-x", "-C", checkout], input=archive, check=True)
     third_party = nix_build("third-party-sources")
     entries = {
         f"{top}/{link.relative_to(third_party)}": link.resolve(strict=True)
@@ -247,10 +242,11 @@ def main():
 
         files = temporary / version
         files.mkdir()
-        archive = files / archive_name(version)
-        pack(archive, {f"capsid-{version}": root})
+        top = f"capsid-{version}"
+        archive = files / archive_name(top)
+        pack(archive, {top: root})
         top = f"capsid-command-{version}"
-        command = files / f"{top}-{ARCHITECTURE}-linux.tar.gz"
+        command = files / archive_name(top)
         parts = ["bin/capsid", *(f"share/licenses/{name}" for name in COMMAND_LICENSES)]
         pack(command, {f"{top}/{part}": root / part for part in parts})
         if args.sources:

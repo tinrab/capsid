@@ -107,13 +107,17 @@ def pid(host, unit):
     return host.ssh(f"systemctl show -p MainPID --value {unit}").stdout.strip()
 
 
+def built_release(version):
+    return REPO / "dist" / version / archive_name(f"capsid-{version}")
+
+
 def main():
     version = workspace_version()
     next_version = f"{version}.next"
     parser = suite_parser(
         __doc__,
-        release=REPO / "dist" / version / archive_name(version),
-        next_release=REPO / "dist" / next_version / archive_name(next_version),
+        release=built_release(version),
+        next_release=built_release(next_version),
     )
     args = parser.parse_args()
 

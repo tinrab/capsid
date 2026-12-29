@@ -15,7 +15,7 @@ You need:
 - a [cluster](/docs/guides/set-up-a-cluster) whose workers were installed with `--ingress-endpoint`, as `capsid cluster up` does;
 - another Linux host with systemd that runs nothing of Capsid, here `10.0.0.30`, for the proxy.
   It needs no KVM;
-- the release archive that the cluster runs.
+- the archive of the `capsid` command, `capsid-command-VERSION-x86_64-linux.tar.gz`, from the [release](/docs/installation#download-a-release) that the cluster runs.
 
 The proxy's host has to reach port 7000 of each controller and port 7001 of each worker.
 
@@ -46,7 +46,7 @@ The address `127.0.0.1` keeps the port on the leader's host closed to others.
 
 ## Enroll the proxy
 
-On the leader, write an enrollment file for the proxy, and copy it to the proxy's host with the archive of the `capsid` command, a file of each [release](/docs/installation#download-a-release):
+On the leader, write an enrollment file for the proxy, and copy it to the proxy's host with the archive of the command:
 
 ```sh
 sudo capsid cluster token --role proxy --output /root/proxy.json

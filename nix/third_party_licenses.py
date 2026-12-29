@@ -16,9 +16,9 @@ def is_license(path):
     path = PurePosixPath(path)
     if path.suffix.lower() in CODE:
         return False
-    return bool(
-        NAME.match(path.name) or any(DIRECTORY.fullmatch(name) for name in path.parts)
-    )
+    if NAME.match(path.name):
+        return True
+    return any(DIRECTORY.fullmatch(name) for name in path.parts)
 
 
 def unpacked(source):
@@ -74,7 +74,8 @@ def collect(parts):
 
 
 def main():
-    programs, output = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
+    programs = json.loads(Path(sys.argv[1]).read_text())
+    output = Path(sys.argv[2])
     output.mkdir()
     for program, parts in programs.items():
         (output / f"{program}.txt").write_text(collect(parts))

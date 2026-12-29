@@ -1,7 +1,8 @@
 name: Release
 
 # Builds a release and tries it on a fresh machine. With `publish`, it then
-# publishes the files that were tried, which makes the tag. AGENTS.md has the steps.
+# publishes the files that were tried, which makes the tag. AGENTS.md has the
+# steps.
 on:
     workflow_dispatch:
         inputs:

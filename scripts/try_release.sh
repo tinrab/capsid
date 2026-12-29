@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Installs the release in DIRECTORY with its own install.sh, uses it, and removes
-# it again: scripts/try_release.sh DIRECTORY
+# Installs the release in DIRECTORY with its own install.sh, uses it, and
+# removes it again: scripts/try_release.sh DIRECTORY
 #
-# It changes the machine it runs on, so it is for one that is thrown away, such as
-# a runner of GitHub's.
+# It changes the machine it runs on, so it is for one that is thrown away, such
+# as a runner of GitHub's.
 
 set -euxo pipefail
 

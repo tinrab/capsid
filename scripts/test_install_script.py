@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Install the `capsid` command with `install.sh` from a web server on loopback, as a
-user without root and into a home of its own."""
+"""Install the `capsid` command with `install.sh` from a web server on loopback,
+as a user without root and into a home of its own."""
 
 import functools
 import http.server
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 import scratch
-from release import ARCHITECTURE, install_script, pack
+from release import archive_name, install_script, pack
 
 VERSION = "1.2.3"
 TOP = f"capsid-command-{VERSION}"
@@ -36,7 +36,7 @@ class InstallScriptTest(unittest.TestCase):
         program.chmod(0o755)
         license_text = self.root / "capsid.txt"
         license_text.write_text("a license\n")
-        self.archive = self.files / f"{TOP}-{ARCHITECTURE}-linux.tar.gz"
+        self.archive = self.files / archive_name(TOP)
         entries = {
             f"{TOP}/bin/capsid": program,
             f"{TOP}/share/licenses/capsid.txt": license_text,

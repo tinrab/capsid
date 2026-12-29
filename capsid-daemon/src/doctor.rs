@@ -384,15 +384,13 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
     let Some(runsc) = options.runsc.clone().or_else(Gvisor::locate) else {
         return false;
     };
-    let probed = Gvisor::probe(&runsc, mode);
-    let works = probed.is_ok();
-    report.checks.push(Check::from_result(
-        "gvisor",
-        probed
-            .map_err(failed("gVisor"))
-            .and_then(|version| gvisor_release(&version, &runsc)),
-        GVISOR_REMEDY,
-    ));
+    let release = Gvisor::probe(&runsc, mode)
+        .map_err(failed("gVisor"))
+        .and_then(|version| gvisor_release(&version, &runsc));
+    let works = release.is_ok();
+    report
+        .checks
+        .push(Check::from_result("gvisor", release, GVISOR_REMEDY));
     if works
         && mode == RuntimeMode::Jailed
         && let Some(assets) = &options.guest_assets

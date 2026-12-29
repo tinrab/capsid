@@ -21,32 +21,40 @@ const APPLE_ICON_SIZE = 180;
 // iOS rounds the corners of the whole square, so the mark keeps a margin.
 const APPLE_LOGO_SIZE = 140;
 
-const dark = await fs.readFile(path.join(ASSETS, 'logo-dark.svg'), 'utf8');
+const readLogo = async (name: string) =>
+  (await fs.readFile(path.join(ASSETS, name), 'utf8')).trim();
 
-const light = await fs.readFile(path.join(ASSETS, 'logo-light.svg'), 'utf8');
-
-const square = (size: number, content: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}">${content}</svg>\n`;
+const square = (size: number, ...content: string[]) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}">${content.join('')}</svg>\n`;
 
 const withAttributes = (svg: string, attributes: string) =>
-  svg.trim().replace('<svg', `<svg ${attributes}`);
+  svg.replace('<svg', `<svg ${attributes}`);
 
-// It follows the browser's color scheme: the dark logo on a light background,
-// and the light one on a dark background.
+const dark = await readLogo('logo-dark.svg');
+const light = await readLogo('logo-light.svg');
+
+// Follows the browser's color scheme: the dark logo on a light background, and
+// the light one on a dark background.
 const favicon = square(
   ICON_SIZE,
-  `<style>.light{display:none}@media (prefers-color-scheme:dark){.dark{display:none}.light{display:inline}}</style>${withAttributes(dark, 'class="dark"')}${withAttributes(light, 'class="light"')}`,
+  '<style>.light{display:none}@media (prefers-color-scheme:dark){.dark{display:none}.light{display:inline}}</style>',
+  withAttributes(dark, 'class="dark"'),
+  withAttributes(light, 'class="light"'),
 );
 
 const inset = (APPLE_ICON_SIZE - APPLE_LOGO_SIZE) / 2;
 const appleSource = square(
   APPLE_ICON_SIZE,
-  `<rect width="100%" height="100%" fill="${PAPER}"/>${withAttributes(dark, `x="${inset}" y="${inset}" width="${APPLE_LOGO_SIZE}" height="${APPLE_LOGO_SIZE}"`)}`,
+  `<rect width="100%" height="100%" fill="${PAPER}"/>`,
+  withAttributes(
+    dark,
+    `x="${inset}" y="${inset}" width="${APPLE_LOGO_SIZE}" height="${APPLE_LOGO_SIZE}"`,
+  ),
 );
 
 const only = { android: false, appleStartup: false, windows: false, yandex: false };
 
-const icons = await favicons(Buffer.from(square(ICON_SIZE, dark.trim())), {
+const icons = await favicons(Buffer.from(square(ICON_SIZE, dark)), {
   icons: { ...only, appleIcon: false, favicons: ['favicon.ico'] },
 });
 const apple = await favicons(Buffer.from(appleSource), {

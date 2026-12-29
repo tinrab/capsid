@@ -39,9 +39,9 @@
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-gnu.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-musl.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
         ];
-        # The one kernel every Firecracker guest boots. Its configuration is that
-        # of Firecracker's CI kernel 6.1.188, with CONFIG_QFMT_V2 for the quotas of
-        # workspaces and CONFIG_DM_CRYPT for encrypted volumes.
+        # The one kernel every Firecracker guest boots. Its configuration is
+        # that of Firecracker's CI kernel 6.1.188, with CONFIG_QFMT_V2 for the
+        # quotas of workspaces and CONFIG_DM_CRYPT for encrypted volumes.
         guestKernel = pkgs.gcc14Stdenv.mkDerivation {
           pname = "capsid-guest-kernel";
           version = "6.1.188";
