@@ -26,7 +26,10 @@ capsid pull docker.io/library/python:3.13-slim
 ```
 
 An instance keeps the exact image it was created with, even if the tag points to another one later.
-A workload does too, until you deploy it again.
+A new instance uses the image that the tag had when somebody last pulled it, and `capsid pull` gets the current one.
+
+A workload keeps its image too, and deploying the same file again changes nothing.
+To update it, give the new image a tag of its own, or name it by digest, and change the file.
 
 The kernel and the guest agent of a VM come from Capsid.
 An image can't bring its own.
