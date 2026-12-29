@@ -106,12 +106,8 @@ async function driver() {
   }
 }
 
-// Runs the code of a file, which it removes, or of its standard input.
-async function run(timeout, file) {
-  const code = file === undefined ? await text(process.stdin) : readFileSync(file, 'utf8');
-  if (file !== undefined) {
-    rmSync(file);
-  }
+// Has the driver run the code, and answers with at most `limit` bytes.
+async function evaluate(code, timeout, limit) {
   const socket = await driver();
   // The driver can't let go of code that runs, so it is killed and starts again.
   let killed;
@@ -124,7 +120,6 @@ async function run(timeout, file) {
     timeout + GRACE_MS,
   );
   process.once('SIGTERM', () => kill('the code was cancelled'));
-  const limit = file === undefined ? MAX_ANSWER_BYTES : MAX_KEPT_BYTES;
   socket.end(JSON.stringify({ code, timeout, limit }));
   const answer = await text(socket).catch(() => '');
   clearTimeout(stuck);
@@ -132,6 +127,16 @@ async function run(timeout, file) {
     throw new Error(`${killed ?? 'the process that ran the code ended'}; \`state\` is empty again`);
   }
   return JSON.parse(answer);
+}
+
+// Runs the code of a file, which it removes, or of its standard input.
+async function run(timeout, file) {
+  if (file === undefined) {
+    return evaluate(await text(process.stdin), timeout, MAX_ANSWER_BYTES);
+  }
+  const code = readFileSync(file, 'utf8');
+  rmSync(file);
+  return evaluate(code, timeout, MAX_KEPT_BYTES);
 }
 
 function belongs(frame, host) {
@@ -165,6 +170,9 @@ async function fill(name, selector) {
   if (host === undefined) {
     throw new Error(`the browser has no secret ${name}`);
   }
+  // Nothing can connect to a page with an open dialog, which the driver closes
+  // before it runs any code.
+  const { log } = await evaluate('', FILL_TIMEOUT_MS, MAX_ANSWER_BYTES);
   const browser = await connect({ noDefaults: true });
   const page = await front(browser);
   // The element belongs to its document, so a page that navigates away
@@ -174,7 +182,7 @@ async function fill(name, selector) {
     throw new Error(`${name} is only for https://${host}, and the field is on ${frame.url()}`);
   }
   await element.fill(values(name).typed, { timeout: FILL_TIMEOUT_MS });
-  return { value: null, log: [], url: frame.url(), title: await page.title() };
+  return { value: null, log, url: frame.url(), title: await page.title() };
 }
 
 // Lines that fit the window, which doesn't wrap them itself.

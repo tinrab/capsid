@@ -72,6 +72,16 @@ capsid browser run reader --code 'return page.locator("body").ariaSnapshot();'
 `--screenshot page.png` also writes a picture of the screen.
 [The reference](/docs/reference/browser#code) lists what else the code can use.
 
+If a page asks something with `confirm` or `prompt` while your code runs, the answer is no, and `log` has the question.
+To say yes, listen for it before the click:
+
+```sh
+capsid browser run reader --code '
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+'
+```
+
 What a page downloads is in `/home/browser/Downloads`, and `capsid cp reader:/home/browser/Downloads .` copies it to your machine.
 
 ## Connect browser-use

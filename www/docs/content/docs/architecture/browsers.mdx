@@ -63,9 +63,10 @@ The client waits 5 seconds longer than the code may take, then kills the driver,
 ## How a secret is typed
 
 The driver runs code that a model wrote, so it must not have the secrets.
-They are [files that only root can read](/docs/concepts/secrets-and-identity), and `capsid browser fill` doesn't involve the driver.
+They are [files that only root can read](/docs/concepts/secrets-and-identity), and `capsid browser fill` doesn't give them to the driver.
 
 The client, which runs as root, connects to Chromium itself and finds the field.
+Before that, it has the driver dismiss any open dialog, since nothing can connect to a page that waits for an answer.
 It checks that the field's frame is on the host that the secret is for, over HTTPS, and then types the value into that element.
 An element belongs to its document: if the page goes elsewhere between the check and the typing, the element is gone and nothing gets the value.
 

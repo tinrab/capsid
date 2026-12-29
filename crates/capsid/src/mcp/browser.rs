@@ -77,7 +77,7 @@ impl Tools {
 
     #[tool(
         title = "Run code in a browser",
-        description = "Run Playwright code in a browser. Look first with `return page.locator('body').ariaSnapshot()`, act by role and name, then look again; several steps that need no look fit in one call. Returns the code's `value`, what it logged, `error` if it threw, and the page's URL and title, all in at most 48 KiB. Tabs, pages, and `state` stay between calls. To cancel code ends its process, which empties `state`.",
+        description = "Run Playwright code in a browser. Look first with `return page.locator('body').ariaSnapshot()`, act by role and name, then look again; several steps that need no look fit in one call. A dialog of the page is dismissed and logged, unless the code answers it with `page.once('dialog', (dialog) => dialog.accept())`. Returns the code's `value`, what it logged, `error` if it threw, and the page's URL and title, all in at most 48 KiB. Tabs, pages, and `state` stay between calls. To cancel code ends its process, which empties `state`.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
