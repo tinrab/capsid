@@ -1,15 +1,10 @@
 name: Release
 
-# Builds a release and tries it on a fresh machine. With `publish`, it then
-# publishes the files that were tried, which makes the tag. AGENTS.md has the
-# steps.
+# Builds the release of a tag and tries it on a fresh machine. It then waits for
+# approval, and publishes the files that were tried. AGENTS.md has the steps.
 on:
-    workflow_dispatch:
-        inputs:
-            publish:
-                description: Publish the release
-                type: boolean
-                default: false
+    push:
+        tags: ["v*"]
 
 permissions: {}
 
@@ -25,6 +20,7 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 330
         permissions:
+            actions: read
             contents: read
         outputs:
             version: ${{ steps.version.outputs.version }}
@@ -42,17 +38,23 @@ jobs:
                   echo "version=$version" >> "$GITHUB_OUTPUT"
 
             - name: Refuse what can't be published
-              if: inputs.publish
               env:
+                  GH_TOKEN: ${{ github.token }}
                   VERSION: ${{ steps.version.outputs.version }}
               run: |
                   refuse() { echo "::error::$*"; exit 1; }
+                  test "$GITHUB_REF_NAME" = "v$VERSION" ||
+                    refuse "the tag of this version is v$VERSION, not $GITHUB_REF_NAME"
                   git merge-base --is-ancestor HEAD origin/main ||
                     refuse "this commit isn't on main"
-                  ! git rev-parse --quiet --verify "refs/tags/v$VERSION" ||
+                  ! gh release view "v$VERSION" ||
                     refuse "$VERSION is published; every release needs a new version"
                   test -s "releases/$VERSION.md" ||
                     refuse "releases/$VERSION.md has the notes of the release, and is missing"
+                  # GitHub makes a missing environment itself, without reviewers.
+                  gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+                    --jq '.protection_rules[].type' | grep -qx required_reviewers ||
+                    refuse "the environment 'release' needs a required reviewer"
 
             - name: Make room for the build
               run: |
@@ -116,7 +118,7 @@ jobs:
     # It runs nothing from the repository or the release, since it may write.
     publish:
         needs: [build, try]
-        if: inputs.publish
+        environment: release
         runs-on: ubuntu-24.04
         timeout-minutes: 30
         permissions:
@@ -152,6 +154,6 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   VERSION: ${{ needs.build.outputs.version }}
               run: |
-                  gh release create "v$VERSION" files/* --draft --target "$GITHUB_SHA" \
+                  gh release create "v$VERSION" files/* --draft --verify-tag \
                     --title "Capsid $VERSION" --notes-file "releases/$VERSION.md"
                   gh release edit "v$VERSION" --draft=false --latest

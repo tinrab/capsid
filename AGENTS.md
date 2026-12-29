@@ -308,8 +308,11 @@ Never change a published release: a broken one gets a new version.
 Publish only when the user asks for it.
 
 1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge both to `main`.
-2. Start the workflow without `publish`, which builds the release and tries it on a fresh runner: `gh workflow run release.yml`.
-3. Start it with `publish`, which does the same and then publishes what it tried and makes the tag `vVERSION`: `gh workflow run release.yml -f publish=true`.
+2. Tag that commit and push the tag, which starts the workflow: `git tag vVERSION`, then `git push origin vVERSION`.
+   It builds the release and tries it on a fresh runner.
+   If that fails, nothing is published: delete the tag, merge a fix, and tag again.
+3. Approve the run on its page within seven days, while GitHub keeps the files, and it publishes what it tried.
+   The repository's environment `release` names who may approve, and the workflow refuses to run without a required reviewer there.
 4. Deploy the documentation with `pnpm deploy:production` if its pages changed.
 
 A program that joins the guest images needs an entry in `nix/third-party.nix`, with every library that is linked into it, and a crate with another license needs a decision about `about.toml`.
