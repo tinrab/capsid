@@ -115,7 +115,7 @@ With `--sources`, it also writes the archive with the sources, which takes a che
 The same commit gives the same files on every machine, so you can build a published release yourself and compare its `SHA256SUMS`.
 
 `scripts/release.py` packs the files, and stops if a crate has a license that `about.toml` doesn't allow, or if `nix/third-party.nix` has no licenses for a program in the guest images.
-The workflow in `.github/workflows/release.yml` builds the published releases with the same command, installs them on a fresh machine, and publishes them.
+The workflow in `.github/workflows/release.yml` runs for each tag that starts with `v`: it builds the release with the same command, installs it on a fresh machine, and publishes it once a maintainer approves.
 
 ## Rules for changes
 
