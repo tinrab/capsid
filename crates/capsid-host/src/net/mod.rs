@@ -22,8 +22,8 @@ pub use http::{
 };
 pub use http_rules::{Policy, serve_rules_framed};
 pub use relay::{
-    Activity, IDLE_TIMEOUT, RELAY_BUFFER_BYTES, SESSION_TTL, Tracked, copy, relay, relay_held,
-    relay_until_eof, relay_with_drain,
+    Activity, RELAY_BUFFER_BYTES, SESSION_TTL, Tracked, copy, relay, relay_held, relay_until_eof,
+    relay_with_drain,
 };
 pub use socket::{
     bind_owned_socket, bind_socket_for, bind_std_socket_for, bind_unserved_socket,

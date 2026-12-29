@@ -75,6 +75,7 @@ A call goes through if all of these hold:
 4. The caller's [egress](#egress-of-the-two-sides) is at least that of the instance.
 
 Each connection goes to one of the instances that meet all this.
+It closes once nothing was sent on it for an hour.
 If none is running but the service can wake or start one, the call waits for it for up to a minute.
 
 ### Egress of the two sides

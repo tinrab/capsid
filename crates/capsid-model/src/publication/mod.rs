@@ -6,6 +6,7 @@ use std::{
 
 use capsid_core::{
     range,
+    silence::MAX_SILENCE_MS,
     units::{HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -23,9 +24,6 @@ pub const SAMPLE_MAX_AGE_MS: u64 = 5 * SECOND_MS;
 
 // The most connections a published service may ask for, and the default for TCP.
 const MAX_SERVICE_CONNECTIONS: u32 = 1024;
-
-// Every hop on the way to a replica closes a connection that is silent for longer.
-const MAX_IDLE_MS: u64 = 5 * MINUTE_MS;
 
 // What everyone who accepts connections for a service does with one that has
 // no replica to go to.
@@ -73,7 +71,7 @@ impl Default for Tcp {
     fn default() -> Self {
         Self {
             max_connections: MAX_SERVICE_CONNECTIONS,
-            idle_timeout_ms: MAX_IDLE_MS,
+            idle_timeout_ms: 5 * MINUTE_MS,
             max_waiting: 32,
             activation_timeout_ms: MINUTE_MS,
         }
@@ -90,7 +88,7 @@ impl Validate for Tcp {
         range::check(
             "idle_timeout_ms",
             self.idle_timeout_ms,
-            SECOND_MS..=MAX_IDLE_MS,
+            SECOND_MS..=MAX_SILENCE_MS,
         )?;
         range::check("max_waiting", self.max_waiting, 1..=MAX_SERVICE_CONNECTIONS)?;
         range::check(

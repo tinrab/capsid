@@ -18,6 +18,7 @@ mod report;
 pub mod retry;
 mod schema;
 mod scratch;
+pub mod silence;
 mod sql;
 pub mod sync;
 pub mod testing;

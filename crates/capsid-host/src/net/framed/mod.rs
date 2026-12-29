@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::silence::RELAY_IDLE_TIMEOUT;
 use capsid_protocol::forwarding::{
     DATA_HEADER_BYTES, MAX_DATA_BYTES, RECEIPT, data_header, data_length, verify_receipt,
 };
@@ -18,7 +19,7 @@ use tokio::{
 
 use crate::{
     error::{Error, Result},
-    net::{Activity, IDLE_TIMEOUT, Tracked, copy},
+    net::{Activity, Tracked, copy},
 };
 
 // A byte stream carried as the guest forwarding protocol's data frames: each
@@ -199,7 +200,7 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
-    relay_framed_within(raw, framed, IDLE_TIMEOUT).await
+    relay_framed_within(raw, framed, RELAY_IDLE_TIMEOUT).await
 }
 
 // The same, for a connection that may be silent for `idle`.

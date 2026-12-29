@@ -151,7 +151,7 @@ curl -s http://127.0.0.1:8081 | grep title
 - A connection to a published port waits for at most a minute, and 32 can wait at once.
   A request to a route waits for at most its `--wait-timeout`, 5 minutes by default.
 - An open connection keeps the service running until it has been silent for 5 minutes.
-  Set `idle_timeout_ms` under `[tcp]` to close silent connections earlier.
+  Set `idle_timeout_ms` under `[tcp]` to close silent connections earlier or later, up to an hour.
   You can't change `[tcp]` later, so set it before the first deploy.
 - A UDP packet doesn't start a replica.
 - In a cluster, a connection also waits while the controllers elect a leader.

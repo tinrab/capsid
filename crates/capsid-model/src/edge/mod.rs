@@ -13,6 +13,7 @@ use std::{
 
 use capsid_core::{
     is_default, named_enum, range,
+    silence::MAX_SILENCE_MS,
     units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -189,7 +190,11 @@ impl Validate for Limits {
         range::check("max_concurrency", self.max_concurrency, 1..=MAX_CONCURRENCY)?;
         range::check("max_waiting", self.max_waiting, 0..=MAX_WAITING)?;
         range::check("wait_timeout_ms", self.wait_timeout_ms, SECOND_MS..=HOUR_MS)?;
-        range::check("idle_timeout_ms", self.idle_timeout_ms, SECOND_MS..=HOUR_MS)?;
+        range::check(
+            "idle_timeout_ms",
+            self.idle_timeout_ms,
+            SECOND_MS..=MAX_SILENCE_MS,
+        )?;
         if let Some(timeout) = self.request_timeout_ms {
             range::check("request_timeout_ms", timeout, SECOND_MS..=DAY_MS)?;
         }
