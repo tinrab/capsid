@@ -27,8 +27,8 @@ export class Room {
   async fetch(request) {
     const url = new URL(request.url);
     const name = url.searchParams.get('name') ?? 'anonymous';
-    // The edge names the API key that let the request in, as `key=NAME`.
-    const caller = request.headers.get('capsid-caller')?.replace(/^key=/, '') ?? 'public';
+    // The edge names the API key that let the request in, as `key/NAME`.
+    const caller = request.headers.get('capsid-caller') ?? 'public';
 
     if (request.headers.get('upgrade') === 'websocket') {
       const { response } = this.ctx.sockets.accept(request, {

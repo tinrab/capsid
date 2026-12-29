@@ -84,7 +84,13 @@ async fn reach(
                 {
                     Ok(stream) => {
                         let mut parts = request.parts.clone();
-                        durables::address(&mut parts.headers, call.class, &key, Sender::Cluster)?;
+                        let caller = context.caller();
+                        durables::address(
+                            &mut parts.headers,
+                            call.class,
+                            &key,
+                            Sender::Caller(&caller),
+                        )?;
                         let request = Request::from_parts(parts, Body::from(request.body.clone()));
                         return durables::received(durables::send(stream, request).await?);
                     }
@@ -153,7 +159,8 @@ async fn forward(
 ) -> Result<Response> {
     let instance = &context.attempt.instance;
     let Prepared { mut parts, body } = request;
-    durables::address(&mut parts.headers, class, &key, Sender::Cluster)?;
+    let caller = context.caller();
+    durables::address(&mut parts.headers, class, &key, Sender::Caller(&caller))?;
 
     let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {

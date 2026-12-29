@@ -57,6 +57,19 @@ The next event creates a new instance, which finds the same storage.
 Every handler can return a promise.
 Callers can't call the first five by name.
 
+The `capsid-caller` header of a request names its sender.
+Capsid removes such a header that the sender set itself.
+
+| `capsid-caller`        | Sender                                                                  |
+| ---------------------- | ----------------------------------------------------------------------- |
+| `script/NAME`          | A script of the project                                                 |
+| `instance/NAME`        | A sandbox of the project                                                |
+| `token/NAME`           | An API token                                                            |
+| `person/PROVIDER/NAME` | A person who [signed in](/docs/reference/oidc)                          |
+| `key/NAME`             | An API key of a [route](/docs/reference/route#durables)                 |
+| `root`                 | A user of the controller's host who runs `capsid` there without a token |
+| None                   | Anyone else, through a route that lets in everyone                      |
+
 ## Turns
 
 A **turn** is the code an object runs until it waits for something outside, such as a `fetch` or a timer.

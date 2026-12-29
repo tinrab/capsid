@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::{self, Body, Bytes},
     extract::{Path, Query, Request},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header, request},
+    http::{HeaderValue, Method, StatusCode, header, request},
     response::Response,
     routing::{any, get, post},
 };
@@ -17,8 +17,8 @@ use capsid_model::{
     access::ObjectKind,
     api::route,
     durable::{
-        ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
-        Inspected, Inspection, Removed, SHARD_TIMEOUT, Shard, StoredKey,
+        ClassRequest, DELETE_HEADER, Durable, DurableClass, INSPECT_HEADER, Inspected, Inspection,
+        Removed, SHARD_TIMEOUT, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -35,9 +35,6 @@ use crate::{
 // How often an activation checks whether its sandbox became ready, and a
 // request to a script durable whether its shard has an owner.
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-// What the headers that clients send the API start with.
-const API_HEADER_PREFIX: &str = "x-capsid-";
 
 async fn create_class(
     state: ApiState,
@@ -180,7 +177,8 @@ async fn fetch(
         .path
         .parse()
         .map_err(|error| Error::invalid("invalid durable request path").with_source(error))?;
-    remove_api_headers(&mut parts.headers);
+    parts.headers.remove(header::AUTHORIZATION);
+    parts.headers.remove(header::HOST);
     let found = find_class(&state, &class).await?;
     let response = if found.spec.is_script() {
         script_fetch(&state, &class, &key, parts, body, None).await?
@@ -188,24 +186,6 @@ async fn fetch(
         sandbox_fetch(&state, &found, class, key, parts, body).await?
     };
     durables::received(response)
-}
-
-// The credentials and the API's own headers stay here; a durable's own
-// headers are set or removed on the way.
-fn remove_api_headers(headers: &mut HeaderMap) {
-    let own: Vec<HeaderName> = headers
-        .keys()
-        .filter(|name| {
-            *name == header::AUTHORIZATION
-                || *name == header::HOST
-                || name.as_str().starts_with(API_HEADER_PREFIX)
-                    && !name.as_str().starts_with(HEADER_PREFIX)
-        })
-        .cloned()
-        .collect();
-    for name in own {
-        headers.remove(name);
-    }
 }
 
 // Sends the request to the class port of the key's sandbox, which starts for
@@ -222,7 +202,8 @@ async fn sandbox_fetch(
         .spec
         .port
         .ok_or_else(|| Error::corrupt(format!("image class {} has no port", found.spec.name)))?;
-    durables::address(&mut parts.headers, found.id, &key, Sender::Cluster)?;
+    let caller = state.caller()?.principal.caller();
+    durables::address(&mut parts.headers, found.id, &key, Sender::Caller(&caller))?;
     let Json(inspection) = activate(state.clone(), Path((class, key))).await?;
     let instance = inspection
         .instance
@@ -249,6 +230,7 @@ async fn script_fetch(
     body: Bytes,
     marker: Option<&'static str>,
 ) -> Result<HyperResponse<Incoming>> {
+    let caller = state.caller()?.principal.caller();
     let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {
         let control::Owned { class: id, owner } = state
@@ -267,7 +249,7 @@ async fn script_fetch(
                     .await;
                 match opened {
                     Ok(stream) => {
-                        durables::address(&mut parts.headers, id, key, Sender::Cluster)?;
+                        durables::address(&mut parts.headers, id, key, Sender::Caller(&caller))?;
                         if let Some(marker) = marker {
                             parts.headers.insert(marker, HeaderValue::from_static("1"));
                         }
@@ -395,32 +377,4 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Durable).act(),
             any(fetch),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use capsid_model::{api::PROJECT_HEADER, durable::METHOD_HEADER};
-
-    use super::*;
-
-    #[test]
-    fn test_a_fetch_keeps_only_the_durables_headers() {
-        let mut headers = HeaderMap::new();
-        for (name, value) in [
-            ("authorization", "Bearer secret"),
-            ("host", "api.example"),
-            (PROJECT_HEADER, "acme"),
-            (METHOD_HEADER, "join"),
-            ("x-room", "lobby"),
-        ] {
-            headers.insert(
-                HeaderName::from_static(name),
-                HeaderValue::from_static(value),
-            );
-        }
-        remove_api_headers(&mut headers);
-        let mut kept: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
-        kept.sort_unstable();
-        assert_eq!(kept, [METHOD_HEADER, "x-room"]);
-    }
 }

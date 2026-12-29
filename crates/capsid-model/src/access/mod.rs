@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use capsid_core::{is_default, named_enum, range, units::DAY_MS};
+use percent_encoding::{CONTROLS, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -919,6 +920,8 @@ pub enum Principal {
     Guest {
         instance: InstanceId,
 
+        name: String,
+
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workload: Option<WorkloadId>,
     },
@@ -956,19 +959,36 @@ pub enum Principal {
     },
 }
 
+impl Principal {
+    // How `capsid-caller` names it to a program that it calls.
+    pub fn caller(&self) -> String {
+        let named =
+            |kind: &str, name: &str| format!("{kind}/{}", utf8_percent_encode(name, CONTROLS));
+        match self {
+            Self::Root => "root".to_owned(),
+            Self::Token { name, .. } => named("token", name),
+            Self::Guest { name, .. } => named("instance", name),
+            Self::Script { name, .. } => named("script", name),
+            Self::Ssh {
+                name, principal, ..
+            } => named("ssh", &format!("{name}/{principal}")),
+            Self::Person {
+                provider_name,
+                name,
+                ..
+            } => named("person", &format!("{provider_name}/{name}")),
+            Self::ApiKey { name, .. } => named("key", name),
+            Self::Route { .. } => "public".to_owned(),
+        }
+    }
+}
+
 impl fmt::Display for Principal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Root => formatter.write_str("root"),
             Self::Token { id, name } => write!(formatter, "token {name} ({id})"),
-            Self::Guest {
-                instance,
-                workload: None,
-            } => write!(formatter, "instance {instance}"),
-            Self::Guest {
-                instance,
-                workload: Some(workload),
-            } => write!(formatter, "instance {instance} of workload {workload}"),
+            Self::Guest { instance, name, .. } => write!(formatter, "instance {name} ({instance})"),
             Self::Script { id, name } => write!(formatter, "script {name} ({id})"),
             Self::Ssh {
                 name, principal, ..

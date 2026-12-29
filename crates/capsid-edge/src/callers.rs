@@ -15,13 +15,6 @@ use crate::refusal::Refusal;
 
 const SCHEME: &str = "bearer ";
 
-pub(crate) struct Caller {
-    // What the replica is told.
-    pub header: String,
-
-    pub principal: Principal,
-}
-
 // Who makes the requests of a route, and how often.
 #[derive(Default)]
 pub(crate) struct Callers(Buckets<ApiKeyId>);
@@ -36,7 +29,7 @@ impl Callers {
         route: &TableRoute,
         headers: &mut HeaderMap,
         now: UnixMillis,
-    ) -> Result<Option<Caller>, Refusal> {
+    ) -> Result<Option<Principal>, Refusal> {
         let caller = match bearer(headers) {
             Some(secret) if secret.starts_with(KEY_PREFIX) => {
                 Some(self.key(table, route, &secret, now)?)
@@ -60,7 +53,7 @@ impl Callers {
         route: &TableRoute,
         secret: &str,
         now: UnixMillis,
-    ) -> Result<Caller, Refusal> {
+    ) -> Result<Principal, Refusal> {
         let digest = ContentDigest::of(secret.as_bytes());
         let key = table
             .keys
@@ -79,12 +72,9 @@ impl Callers {
         {
             return Err(Refusal::Rate);
         }
-        Ok(Caller {
-            header: format!("key={}", key.name),
-            principal: Principal::ApiKey {
-                id: key.id,
-                name: key.name.to_string(),
-            },
+        Ok(Principal::ApiKey {
+            id: key.id,
+            name: key.name.to_string(),
         })
     }
 
@@ -108,18 +98,16 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 }
 
 // A sandbox of the route's project, with a token made for this host.
-fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> Option<Caller> {
+fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> Option<Principal> {
     let audience = format!("https://{}", route.host);
     let expected = Expected {
         issuer: None,
         audience: Some(&audience),
     };
     let claims = verify_token(token, &table.identity, &expected, now).ok()?;
-    (claims.capsid.project == route.project).then(|| Caller {
-        header: format!("instance={}", claims.capsid.instance_name),
-        principal: Principal::Guest {
-            instance: claims.capsid.instance,
-            workload: None,
-        },
+    (claims.capsid.project == route.project).then(|| Principal::Guest {
+        instance: claims.capsid.instance,
+        name: claims.capsid.instance_name.to_string(),
+        workload: None,
     })
 }

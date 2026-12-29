@@ -303,7 +303,7 @@ where
         Err(error) => return Ok(write_frame(&mut stream, &Answer::unopened(&error)).await?),
     };
     write_frame(&mut stream, &Answer::Open).await?;
-    proxy(stream, held, class, key, Sender::Cluster).await
+    proxy(stream, held, class, key, Sender::Worker).await
 }
 
 fn refused(status: StatusCode, message: &str) -> Reply {
@@ -328,7 +328,7 @@ pub(crate) async fn proxy<S>(
     guest: Attachment,
     class: DurableClassId,
     key: String,
-    sender: Sender,
+    sender: Sender<'static>,
 ) -> Result<()>
 where
     S: Stream + 'static,
@@ -361,7 +361,7 @@ where
 async fn forward(
     guest: Attachment,
     (class, key): &(DurableClassId, String),
-    sender: Sender,
+    sender: Sender<'_>,
     mut request: Request<Incoming>,
 ) -> Result<Reply> {
     let switch = Switch::take(&mut request);

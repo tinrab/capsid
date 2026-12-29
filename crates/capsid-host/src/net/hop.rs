@@ -34,6 +34,8 @@ const FRAMING: [&str; 5] = [
     "upgrade",
 ];
 
+const RESERVED_PREFIXES: [&str; 2] = ["capsid-", "x-capsid-"];
+
 pub fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
     headers
         .get(header::UPGRADE)
@@ -87,6 +89,27 @@ fn names_upgrade(name: &str) -> bool {
 
 pub fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
+}
+
+// Removes the headers that only Capsid writes, except those in `kept`: the ones
+// that name a caller, and those that pick a script or a durable on a script
+// host.
+pub fn strip_reserved(headers: &mut HeaderMap, kept: &[&str]) {
+    let reserved: Vec<HeaderName> = headers
+        .keys()
+        .filter(|name| {
+            // Some servers read `capsid_caller` as `capsid-caller`.
+            let read = name.as_str().replace('_', "-");
+            RESERVED_PREFIXES
+                .iter()
+                .any(|prefix| read.starts_with(prefix))
+                && !kept.contains(&name.as_str())
+        })
+        .cloned()
+        .collect();
+    for name in reserved {
+        headers.remove(name);
+    }
 }
 
 // Removes the hop-by-hop fields and every field that `Connection` nominates.

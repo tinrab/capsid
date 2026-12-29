@@ -45,12 +45,7 @@ use crate::{
 
 pub(crate) const MAX_HEADER_BYTES: usize = bytes_usize(32 * KIB);
 
-// Headers that only Capsid writes.
-const RESERVED_PREFIX: &str = "capsid-";
-
-// Headers that pick a script or a durable on a script host, which only Capsid
-// writes too.
-const HOST_PREFIX: &str = "x-capsid-";
+const REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 
 const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
@@ -205,7 +200,7 @@ async fn handle(
         let called = Called {
             route,
             function,
-            caller: caller.map_or_else(anyone, |caller| caller.principal),
+            caller: caller.unwrap_or_else(anyone),
             path: &path,
             clock,
         };
@@ -234,8 +229,7 @@ async fn handle(
         .parse::<Uri>()
         .map_err(Refusal::invalid)?;
     parts.version = Version::HTTP_11;
-    let caller = caller.as_ref().map(|caller| caller.header.as_str());
-    prepare(&mut parts.headers, &host, client, caller)?;
+    prepare(&mut parts.headers, &host, client, caller.as_ref())?;
     if let Destination::Replicas {
         script: Some(script),
         ..
@@ -416,23 +410,12 @@ fn prepare(
     headers: &mut HeaderMap,
     host: &str,
     client: Client,
-    caller: Option<&str>,
+    caller: Option<&Principal>,
 ) -> Result<(), Refusal> {
     hop::strip(headers).map_err(Refusal::invalid)?;
     headers.remove(header::EXPECT);
     headers.remove(FORWARDED);
-    let reserved: Vec<HeaderName> = headers
-        .keys()
-        .filter(|name| {
-            // Some servers read `capsid_caller` as `capsid-caller`.
-            let name = name.as_str().replace('_', "-");
-            name.starts_with(RESERVED_PREFIX) || name.starts_with(HOST_PREFIX)
-        })
-        .cloned()
-        .collect();
-    for name in reserved {
-        headers.remove(name);
-    }
+    hop::strip_reserved(headers, &[]);
 
     let value = |text: &str| HeaderValue::from_str(text).map_err(Refusal::invalid);
     headers.insert(header::HOST, value(host)?);
@@ -445,7 +428,7 @@ fn prepare(
         HeaderValue::from_static(if secure { "https" } else { "http" }),
     );
     if let Some(caller) = caller {
-        headers.insert(CALLER_HEADER, value(caller)?);
+        headers.insert(CALLER_HEADER, value(&caller.caller())?);
     }
     Ok(())
 }

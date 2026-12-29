@@ -166,6 +166,7 @@ async fn forward(
     let Ok(caller) = HeaderValue::from_str(&policy.caller.to_string()) else {
         return bad_request();
     };
+    hop::strip_reserved(request.headers_mut(), &[]);
     request.headers_mut().insert(CALLER_HEADER, caller);
     let mut sender = sender.lock().await;
     let sent = hop::forward_upgrade(request.map(body::passed), switch, &mut sender).await;

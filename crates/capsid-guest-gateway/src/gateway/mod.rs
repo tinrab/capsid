@@ -146,6 +146,16 @@ struct Context {
     script: OnceLock<String>,
 }
 
+impl Context {
+    // Whom `capsid-caller` names to what the guest calls.
+    fn caller(&self) -> String {
+        match self.script.get() {
+            Some(script) => format!("script/{script}"),
+            None => format!("instance/{}", self.attempt.instance.spec.name),
+        }
+    }
+}
+
 impl AttemptGateway for Gateway {
     const NAME: &'static str = "guest gateway";
 

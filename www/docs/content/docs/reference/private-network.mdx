@@ -124,7 +124,7 @@ Everyone who may call `kv` can use `/v1/`, and only the workload `ops` can use `
 - A request that no rule allows gets 403.
 - A request to an instance that doesn't answer gets 502.
 - The instance finds the caller in the `capsid-caller` header, as `workload/NAME` or `instance/NAME`.
-  Capsid replaces a header of that name that the caller sent.
+  Capsid removes every header that starts with `capsid-` or `x-capsid-` from what the caller sent.
 
 On the command line, a rule is `SERVICE:PORT [METHOD,…] PATH [CALLER,…]`, such as `--http-rule 'kv:8080 GET,PUT /v1/*'`.
 `headers` and `upgrade` need a manifest.

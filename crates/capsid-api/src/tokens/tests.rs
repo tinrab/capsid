@@ -296,6 +296,7 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
         caller.principal,
         Principal::Guest {
             instance: instance.id,
+            name: instance.spec.name.to_string(),
             workload: Some(id),
         }
     );
