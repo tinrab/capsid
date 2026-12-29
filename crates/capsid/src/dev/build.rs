@@ -1,7 +1,7 @@
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RegistryReference, Runtime,
+    IMAGE_ALIAS, RegistryReference, Runtime,
     api::route,
     dev::{LOCK, Lock},
     image::{CatalogEntry, ImageInspection, ShareRequest, steps::step_image},
@@ -26,26 +26,30 @@ pub(crate) async fn build(
     output: Output,
 ) -> Result<String> {
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+    let (reference, pin) = (&lock.image.reference, &lock.image.manifest);
     // An image the project sees under the file's name is used as it is when
     // it is still the one the lock pins; otherwise the base is pulled by the
     // pinned digest, so a tag that moved since the lock pulls nothing new.
-    let base = match ready(&catalog, &lock.image.reference, runtime) {
-        Some(manifest) if manifest == lock.image.manifest => lock.image.reference.clone(),
-        _ => pinned(&lock.image.reference, &lock.image.manifest),
+    let base = match ready(&catalog, reference, runtime) {
+        Some(manifest) if manifest == *pin => reference.clone(),
+        // No registry has the project's own image.
+        Some(manifest) if IMAGE_ALIAS.validate(reference).is_ok() => {
+            return Err(Error::precondition_failed(format!(
+                "{reference} is now {manifest}, not the {pin} that {LOCK} pins; run `capsid dev lock`"
+            )));
+        }
+        _ => {
+            let base = pinned(reference, pin);
+            pulled(client, &base, runtime, output).await?;
+            base
+        }
     };
-    let manifest = pulled(client, &base, runtime, output).await?;
-    if manifest != lock.image.manifest {
-        return Err(Error::precondition_failed(format!(
-            "{} is now {manifest}, not the {} that {LOCK} pins; run `capsid dev lock`",
-            lock.image.reference, lock.image.manifest
-        )));
-    }
 
     let mut committed = Vec::new();
     let (source, previous) = match (&lock.nix, lock.closure()) {
         (Some(locked), Some(closure)) => {
             let key = ContentDigest::of(
-                serde_json::json!([manifest.hex(), closure.hex()])
+                serde_json::json!([pin.hex(), closure.hex()])
                     .to_string()
                     .as_bytes(),
             );
@@ -69,7 +73,7 @@ pub(crate) async fn build(
             }
             (image, key.hex().to_owned())
         }
-        _ => (base, manifest.hex().to_owned()),
+        _ => (base, pin.hex().to_owned()),
     };
 
     let chain = Chain {
