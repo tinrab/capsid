@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::Broker;
+use capsid_attachment::{Broker, MAX_STREAMS, MAX_STREAMS_PER_NODE};
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
 use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, Route, WorkerProtocol};
@@ -55,14 +55,14 @@ use crate::{
 };
 
 // Connections of nodes and of other controllers.
-const MAX_CLIENTS: usize = 4096;
+const MAX_CLIENTS: usize = 2 * MAX_STREAMS;
 
 // Connections over that limit, which are only told so.
 const MAX_REFUSED: usize = 64;
 
 // A node has one connection for control and one for bulk traffic, more for a
 // moment while it replaces one, and one for each stream it opens.
-const MAX_CLIENTS_PER_NODE: usize = 512;
+const MAX_CLIENTS_PER_NODE: usize = 2 * MAX_STREAMS_PER_NODE;
 
 const MAX_REQUESTS_PER_CLIENT: u32 = 128;
 

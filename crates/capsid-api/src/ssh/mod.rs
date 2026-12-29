@@ -10,6 +10,7 @@ use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::Result;
 use capsid_host::net;
 use capsid_identity::ssh as keys;
+use capsid_model::project::MAX_SESSIONS;
 use russh::{
     MethodKind, MethodSet,
     keys::PrivateKey,
@@ -40,7 +41,7 @@ const HOST_KEY_POLL_INTERVAL: Duration = Duration::from_secs(1);
 // by its timing.
 const AUTH_REJECTION_DELAY: Duration = Duration::from_secs(1);
 
-const MAX_CONNECTIONS: usize = 256;
+const MAX_CONNECTIONS: usize = MAX_SESSIONS;
 
 // What every connection of one gateway shares.
 pub(crate) struct Gateway {

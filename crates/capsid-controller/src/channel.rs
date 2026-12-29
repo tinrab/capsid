@@ -5,12 +5,14 @@ use std::sync::{
 
 use capsid_authority::Commits;
 use capsid_error::{Error, Result};
+use capsid_model::project::MAX_SESSIONS;
 use capsid_store::Requester;
 use tokio::sync::oneshot;
 
 use crate::request::{self, Job, Reply, Request};
 
-const CONTROL_QUEUE: usize = 128;
+// Every session starts with a request.
+const CONTROL_QUEUE: usize = MAX_SESSIONS;
 
 #[derive(Clone)]
 pub struct Channel(Arc<mpsc::SyncSender<Job>>);

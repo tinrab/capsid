@@ -21,9 +21,9 @@ pub use ticket::{
 };
 
 // Open attachments, such as commands and log streams, in the whole cluster.
-pub const MAX_STREAMS: usize = 2048;
+pub const MAX_STREAMS: usize = 4096;
 
-pub const MAX_STREAMS_PER_NODE: usize = 256;
+pub const MAX_STREAMS_PER_NODE: usize = 1024;
 
 // One project leaves room on each worker for the others.
 pub const MAX_STREAMS_PER_PROJECT: usize = MAX_STREAMS_PER_NODE / 2;
@@ -36,7 +36,7 @@ pub const MAX_DATA_STREAMS_PER_NODE: usize = 64;
 
 // Draining tickets hold no capacity, so this bounds how many can wait for
 // their TLS tail at once.
-const MAX_ENTRIES: usize = 4096;
+const MAX_ENTRIES: usize = 2 * MAX_STREAMS;
 
 const PENDING_TTL: Duration = Duration::from_secs(4);
 

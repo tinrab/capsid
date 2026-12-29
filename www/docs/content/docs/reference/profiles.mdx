@@ -43,41 +43,41 @@ Without it, the profile belongs to your own project, or to the cluster if you ha
 
 The quota is how much a project and every project below it can hold together.
 
-| Option              | API name          | Default          | Limits                                            |
-| ------------------- | ----------------- | ---------------- | ------------------------------------------------- |
-| `--vcpus`           | `vcpus`           | none             | vCPUs of instances                                |
-| `--memory`          | `memory_mib`      | none             | Memory of instances                               |
-| `--gpus`            | `gpus`            | none             | GPUs, of all kinds together or of one kind        |
-| `--instances`       | `instances`       | none             | Instances, until they are removed                 |
-| `--disk`            | `disk_mib`        | none             | Volumes and writable disks                        |
-| `--snapshots`       | `snapshot_mib`    | none             | Backups and checkpoints                           |
-| `--logs`            | `log_mib`         | 64 MiB           | Logs of instances that ended                      |
-| `--sessions`        | `sessions`        | 8 on each daemon | Open terminals and other attached streams         |
-| `--networks`        | `networks`        | 16               | Private networks                                  |
-| `--routes`          | `routes`          | 512              | Routes                                            |
-| `--api-keys`        | `api_keys`        | 2,048            | API keys for routes                               |
-| `--ledgers`         | `ledgers`         | 512              | Ledgers                                           |
-| `--ledger-size`     | `ledger_mib`      | none             | What ledgers store together, with their snapshots |
-| `--buckets`         | `buckets`         | 512              | Buckets                                           |
-| `--bucket-size`     | `bucket_mib`      | none             | What buckets hold together                        |
-| `--datasets`        | `datasets`        | 512              | Datasets                                          |
-| `--dataset-size`    | `dataset_mib`     | none             | What datasets hold together                       |
-| `--secrets`         | `secrets`         | 2,048            | Named secrets                                     |
-| `--pools`           | `pools`           | 4                | Pools                                             |
-| `--functions`       | `functions`       | 128              | Functions                                         |
-| `--scripts`         | `scripts`         | 128              | Scripts                                           |
-| `--durable-classes` | `durable_classes` | 8                | Durable classes                                   |
-| `--durable-size`    | `durable_mib`     | none             | What durables store together                      |
-| `--workloads`       | `workloads`       | 512              | Workloads, without the jobs of job groups         |
-| `--job-groups`      | `job_groups`      | 16               | Job groups                                        |
-| `--workspaces`      | `workspaces`      | 64               | Workspaces                                        |
-| `--tokens`          | `tokens`          | 512              | API tokens                                        |
-| `--projects`        | `projects`        | 2,048            | Projects below this one, at all levels            |
+| Option              | API name          | Default            | Limits                                                         |
+| ------------------- | ----------------- | ------------------ | -------------------------------------------------------------- |
+| `--vcpus`           | `vcpus`           | none               | vCPUs of instances                                             |
+| `--memory`          | `memory_mib`      | none               | Memory of instances                                            |
+| `--gpus`            | `gpus`            | none               | GPUs, of all kinds together or of one kind                     |
+| `--instances`       | `instances`       | none               | Instances, until they are removed                              |
+| `--disk`            | `disk_mib`        | none               | Volumes and writable disks                                     |
+| `--snapshots`       | `snapshot_mib`    | none               | Backups and checkpoints                                        |
+| `--logs`            | `log_mib`         | 64 MiB             | Logs of instances that ended                                   |
+| `--sessions`        | `sessions`        | 512 on each daemon | Commands and terminals with a client, and connections to ports |
+| `--networks`        | `networks`        | 16                 | Private networks                                               |
+| `--routes`          | `routes`          | 512                | Routes                                                         |
+| `--api-keys`        | `api_keys`        | 2,048              | API keys for routes                                            |
+| `--ledgers`         | `ledgers`         | 512                | Ledgers                                                        |
+| `--ledger-size`     | `ledger_mib`      | none               | What ledgers store together, with their snapshots              |
+| `--buckets`         | `buckets`         | 512                | Buckets                                                        |
+| `--bucket-size`     | `bucket_mib`      | none               | What buckets hold together                                     |
+| `--datasets`        | `datasets`        | 512                | Datasets                                                       |
+| `--dataset-size`    | `dataset_mib`     | none               | What datasets hold together                                    |
+| `--secrets`         | `secrets`         | 2,048              | Named secrets                                                  |
+| `--pools`           | `pools`           | 4                  | Pools                                                          |
+| `--functions`       | `functions`       | 128                | Functions                                                      |
+| `--scripts`         | `scripts`         | 128                | Scripts                                                        |
+| `--durable-classes` | `durable_classes` | 8                  | Durable classes                                                |
+| `--durable-size`    | `durable_mib`     | none               | What durables store together                                   |
+| `--workloads`       | `workloads`       | 512                | Workloads, without the jobs of job groups                      |
+| `--job-groups`      | `job_groups`      | 16                 | Job groups                                                     |
+| `--workspaces`      | `workspaces`      | 64                 | Workspaces                                                     |
+| `--tokens`          | `tokens`          | 512                | API tokens                                                     |
+| `--projects`        | `projects`        | 2,048              | Projects below this one, at all levels                         |
 
 **Rules**
 
 - The defaults apply to a top-level project and the projects below it together, and also with the profile `unrestricted`.
-  Each is an eighth of what the whole cluster can hold, except for sessions, of which a daemon has 16.
+  Each is an eighth of what the whole cluster can hold, or for sessions, of the 4,096 that a daemon carries.
   The project named `default` can use all of it.
 - A limit above what the cluster can hold is refused.
 - `--unset NAME` removes a limit, and takes the API name.

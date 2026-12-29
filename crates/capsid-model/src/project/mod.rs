@@ -25,8 +25,8 @@ pub(crate) use self::policy::{MAX_NETWORK_MIB, validate_destinations};
 pub use self::{
     policy::{DEFAULT_NETWORK_MIB, EgressMode, Policy, PortRange},
     quota::{
-        Budget, Limit, Measure, Overrun, Period, Quota, Shortfall, Usage, parse_mib, queue_refusal,
-        queue_share,
+        Budget, Limit, MAX_COPIES, MAX_SESSIONS, Measure, Overrun, Period, Quota, Shortfall, Usage,
+        parse_mib, queue_refusal, queue_share,
     },
 };
 

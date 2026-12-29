@@ -16,8 +16,6 @@ pub const MAX_READ: usize = bytes_usize(32 * KIB);
 
 pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
-pub const MAX_ACTIVE: usize = 16;
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

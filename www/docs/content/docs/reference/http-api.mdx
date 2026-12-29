@@ -177,9 +177,9 @@ It answers most reads itself, and refuses those of images, uploads, prunes, pend
 | A piece of a dataset's file or a bucket's object | 8 MiB                                                                                            |
 | A bundle                                         | 64 MiB of files                                                                                  |
 | An uploaded file                                 | 64 GiB, in 2 minutes                                                                             |
-| Connections to `--api-listen`                    | 256 at a time; more are closed                                                                   |
-| Copies of directories through one daemon         | 2 at a time, then `busy`                                                                         |
-| Sessions and TCP connections through one daemon  | 16 at a time, then `busy`                                                                        |
+| Connections to `--api-listen`                    | 8,192 at a time; more are closed                                                                 |
+| Copies of directories                            | 64 at a time through one daemon, and 2 for each sandbox, then `busy`                             |
+| Sessions and TCP connections through one daemon  | 4,096 at a time, then `busy`                                                                     |
 | Requests in a minute                             | The [profile's](/docs/reference/profiles) rates for a project and a token, then `quota_exceeded` |
 
 ## Types and the schema
