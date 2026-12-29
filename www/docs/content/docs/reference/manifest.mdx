@@ -659,8 +659,10 @@ A deploy with another table, or without one, sets the number back to the file's 
 - A cron expression can have a field for seconds before the other five.
 - Deploying a job with a `schedule` also runs it once immediately.
 - Retries and scheduled runs start the same instance again, with the files it has.
-- If the job's worker is lost, `on_failure` starts the next attempt on another worker with an empty disk, so the program can run twice at once.
-  Without attempts left, or with a volume or a workspace that the job writes, the run is `unknown` until the worker returns or you run `capsid workload retry --allow-unknown`.
+  If its worker is lost or being drained, they start a new one on another worker, with an empty disk.
+- If the worker is lost during an attempt, `on_failure` starts the next one elsewhere, so the program can run twice at once.
+  Without attempts left, the run is `unknown` until the worker returns, the next scheduled run starts, or you run `capsid workload retry --allow-unknown`.
+- A job with a volume, a workspace that it writes, or `placement.node` stays with its worker.
 - An attempt that Capsid refused to start isn't retried if the category is `permission_denied`, `invalid_input`, `conflict`, `not_found`, or `quota_exceeded`.
 
 If the controller was stopped for several scheduled times, it starts one run for all of them.
