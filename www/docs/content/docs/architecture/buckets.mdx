@@ -44,6 +44,7 @@ The put fails if step 4 takes longer than a minute, plus one second for each 4 M
 Workers that already have the blob come first.
 The rest are picked by a hash of the project and the blob's digest, or at random if the digest isn't known yet.
 They're picked from the online workers that other hosts can reach, or from all online workers if none can be reached.
+A worker that is being drained isn't picked.
 
 A sandbox's own worker is the first holder of what the sandbox puts, so the bytes don't cross the network before they're stored once.
 
@@ -83,13 +84,15 @@ Send those to a controller that runs a worker.
 
 ## When a holder is lost
 
-A holder that the leader hasn't heard from for a minute no longer counts.
+A holder that the leader hasn't heard from for a minute no longer counts, and neither does one that is being [drained](/docs/guides/drain-or-replace-a-host).
 The leader then takes these steps:
 
 1. It picks a new holder for each blob that has fewer than three holders that count.
 2. The new holder copies the blob from one that has it, and tells the leader.
    Workers check every 2 seconds whether they have blobs to copy.
-3. When three holders that count have the blob, the leader forgets the lost one.
+3. When three holders that count have the blob, or as many as there are other workers, the leader forgets the lost or drained one.
+
+A drained worker still serves the blobs that it has, so it can hold the only copy when the drain starts.
 
 If every holder of a blob is lost, the object's row is still there, but its bytes can't be read.
 

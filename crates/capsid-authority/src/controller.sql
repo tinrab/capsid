@@ -822,9 +822,13 @@ CREATE TABLE IF NOT EXISTS blob_holders (
     held INTEGER NOT NULL,
     PRIMARY KEY(project, digest, node)
 );
-CREATE INDEX IF NOT EXISTS blob_holders_node ON blob_holders(node, held);
--- The workers that new blobs go to, as the leader last saw them.
-CREATE TABLE IF NOT EXISTS blob_workers (node TEXT PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS blob_holders_node ON blob_holders(node, held, digest);
+-- The workers whose copies of blobs can be read, as the leader last saw them,
+-- and which of them new blobs go to.
+CREATE TABLE IF NOT EXISTS blob_workers (
+    node TEXT PRIMARY KEY,
+    takes INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ledger_objects (
     ledger TEXT NOT NULL,
     snapshot INTEGER NOT NULL,

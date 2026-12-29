@@ -1,4 +1,4 @@
-mod holders;
+pub(crate) mod holders;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore,
+        buckets::holders,
         dispatch::departures,
         failure::{self, LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
         functions, jobs, ledgers, pools, relocations,
@@ -261,6 +262,16 @@ impl ControllerStore {
                         .unwrap_or_else(|| "its entries move to another worker".to_owned()),
                 });
             }
+        }
+
+        // The leader's pass over the blobs of buckets copies them to others.
+        let (blobs, bytes, movable) = holders::left_on(&self.connection, drain.node)?;
+        if blobs > 0 {
+            blockers.push(Blocker::Objects {
+                blobs,
+                bytes,
+                alone: !movable,
+            });
         }
         Ok(blockers)
     }

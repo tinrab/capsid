@@ -651,6 +651,16 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
                 format!("run request {request_id} remains assigned to this node")
             }
             Blocker::Ledger { name, reason, .. } => format!("ledger {name}: {reason}"),
+            Blocker::Objects {
+                blobs,
+                bytes,
+                alone: true,
+            } => format!(
+                "objects of buckets, {blobs} files with {bytes} bytes, are here, and no other worker can hold them"
+            ),
+            Blocker::Objects { blobs, bytes, .. } => format!(
+                "objects of buckets, {blobs} files with {bytes} bytes, are being copied to other workers"
+            ),
             Blocker::Edge {
                 address,
                 connections,

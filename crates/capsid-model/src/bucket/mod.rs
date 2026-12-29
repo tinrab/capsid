@@ -54,6 +54,10 @@ pub const NO_HOLDERS: &str = "no worker can hold the bytes of objects yet";
 // and the blobs it held get another.
 pub const BLOB_GONE_MS: u64 = 60 * SECOND_MS;
 
+// A worker reads each of its copies again once in this many hours, an equal
+// share of them every hour, and compares them with their digests.
+pub const CHECK_HOURS: u32 = 30 * 24;
+
 // A write waits this long for a majority of its blob's holders to hold it,
 // and a second more for each `MAJORITY_RATE` bytes.
 const MAJORITY_TIMEOUT: Duration = Duration::from_secs(60);

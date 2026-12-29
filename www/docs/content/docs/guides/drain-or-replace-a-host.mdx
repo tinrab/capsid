@@ -28,6 +28,7 @@ The worker gets nothing more to run, and Capsid moves what it has:
 | Sleeping sandboxes               | They move asleep                                                                         |
 | Jobs                             | They finish                                                                              |
 | System workloads                 | They stay                                                                                |
+| Objects of buckets               | Other workers copy them until there are three copies, or as many as other workers        |
 | A shared address of edges        | The edge gives it up, and its connections [end one by one](#edges-with-a-shared-address) |
 
 When everything has left, you can update or reboot the host:
@@ -71,6 +72,7 @@ instance 6a362c48-3f30-413a-9c2e-ff438b86b832 requires operator action
 | `completed or uncertain job instance …` | Read its logs and remove it                                                                                                    |
 | `volume … remains on this node`         | It couldn't be copied. Remove it if you don't need it, or make room on another worker                                          |
 | `service …, instance …: …`              | The reason follows, for example that no other worker has room                                                                  |
+| `objects of buckets … no other worker`  | Add a worker that others can [reach](/docs/guides/add-workers), or stop the host if you don't need the objects                 |
 | `shared address …`                      | No other edge has the address. Start one, or stop the host and lose the connections                                            |
 
 A drain never stops a sandbox to get done.
@@ -90,7 +92,7 @@ pool member 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88 is claimed until its lease ends
 - A replica with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) stays until it has answered its `stopping` event.
 - A ledger's replica stays while most of the ledger's other replicas don't answer.
   `capsid ledger inspect NAME` says why under `waiting`.
-- A volume or a sandbox that's still moving needs more time.
+- A volume, a sandbox, or objects of buckets that are still moving need more time.
 
 Run the drain again with a longer `--timeout`, or `capsid cluster resume NODE` to stop it.
 
