@@ -304,7 +304,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ## Releasing
 
 A release is what `.github/workflows/release.yml` built, tried, and published on GitHub, with `install.sh` for people to install it.
-Published releases can't change, so a broken one gets a new version.
+Never change a published release: a broken one gets a new version.
 Publish only when the user asks for it.
 
 1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge both to `main`.
