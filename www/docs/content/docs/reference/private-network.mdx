@@ -153,6 +153,9 @@ The import has the ports, the ordinal names, and the holder name of its source, 
   They can't provide it.
 - The `callers` of an instance apply only to its own network.
   For callers from other networks, only the [egress](#egress-of-the-two-sides) of both sides and the HTTP rules count.
+- A caller from a project below has the path of its project in front of its name, in the `callers` of HTTP rules and in `capsid-caller`.
+  A workload `web` of the project `team/ana` is `team/ana/workload/web` to a service of `team`, so it can't pass as `team`'s own `workload/web`.
+  Paths start at the service's project.
 - An imported service can't be shared again.
 - `--with none` stops the sharing.
   The import stays, and leads nowhere until you share the service again.

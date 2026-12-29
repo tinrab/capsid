@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::{
         ControllerStore, durables, faults, ledgers,
-        projects::{path_ids, quota},
+        projects::{self, path_ids, quota},
     },
     conversion::to_u16,
     named,
@@ -229,8 +229,11 @@ impl Party {
         })
     }
 
-    fn identity(&self) -> Identity {
+    // Who this is to a backend that sees its project as `project`, or to one
+    // of the same project.
+    fn identity(&self, project: Option<String>) -> Identity {
         Identity {
+            project,
             instance: self.instance.spec.name.clone(),
             workload: self.role.workload.clone(),
         }
@@ -254,7 +257,7 @@ fn refusal(
         return Some(Refusal::BroaderEgress);
     }
 
-    let admits = attachment.is_some_and(|attachment| attachment.admits(&caller.identity()));
+    let admits = attachment.is_some_and(|attachment| attachment.admits(&caller.identity(None)));
     (!admits).then_some(Refusal::NotACaller)
 }
 
@@ -624,6 +627,25 @@ impl ControllerStore {
         })
     }
 
+    // The path of the caller's project from the backend's down, or `None` if
+    // both are of one project. Importers are always below the backend.
+    fn seen_from(&self, backend: &Party, caller: &Party) -> Result<Option<String>> {
+        let (from, project) = (backend.instance.project, caller.instance.project);
+        if from == project {
+            return Ok(None);
+        }
+
+        let home = projects::find(&self.connection, from)?.path;
+        let path = projects::find(&self.connection, project)?.path;
+        projects::shown(&path, Some(&home))
+            .map(Some)
+            .ok_or_else(|| {
+                StoreError::corrupt(format!(
+                    "project {path} calls a service of {home}, which is not above it"
+                ))
+            })
+    }
+
     fn wakeable(&self, parties: &[Party]) -> Result<Vec<Wakeable>> {
         let mut wakeable: Vec<Wakeable> = parties.iter().filter_map(Party::wakeable).collect();
         for workload in self.list_workloads()? {
@@ -750,8 +772,13 @@ impl ControllerStore {
                 } else {
                     callers
                         .iter()
-                        .map(|caller| (caller.instance.id, caller.identity()))
-                        .collect()
+                        .map(|caller| {
+                            Ok((
+                                caller.instance.id,
+                                caller.identity(self.seen_from(backend, caller)?),
+                            ))
+                        })
+                        .collect::<Result<_>>()?
                 };
                 routes.serves.push(ServeRoute {
                     backend: endpoint,

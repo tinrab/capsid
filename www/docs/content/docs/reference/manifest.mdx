@@ -275,7 +275,8 @@ readiness = { kind = "file", path = "/tmp/shipping" }
 **Rules**
 
 - A service is a DNS label, and each list has no value twice.
-- `callers` needs `provide`.
+- `callers` needs `provide`, and names callers of the workload's own project.
+  Those of an HTTP rule can also be of a [project below](/docs/reference/private-network#share-with-projects-below).
 - A caller has to list the service in its own `allow` too.
 
 Each `[[private_network.http]]` entry allows some HTTP requests on a port you provide:
