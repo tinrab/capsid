@@ -1,10 +1,9 @@
 use std::{
-    collections::HashMap,
     convert::Infallible,
     fs, future,
     num::NonZeroU64,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -16,7 +15,7 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, Route, WorkerProtocol};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
+use capsid_core::{ErrorReport, IgnoreNotFound, Places, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
@@ -211,7 +210,7 @@ impl Listener {
             connection: Connection {
                 lead: Arc::new(lead),
                 uploads: Arc::default(),
-                clients: Arc::default(),
+                clients: Places::default(),
                 refusal: None,
                 root,
                 authority,
@@ -472,41 +471,6 @@ pub(crate) fn acceptor(cluster: &Info, controller: Arc<Signatory>) -> Result<Tls
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-// Counts the connections of one certificate while it lives.
-struct NodeClient {
-    clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
-
-    peer: PeerDigest,
-}
-
-impl NodeClient {
-    fn admit(connection: &Connection, peer: &PeerDigest) -> Option<Self> {
-        let mut clients = sync::lock(&connection.clients);
-        let count = clients.entry(peer.clone()).or_default();
-        if *count >= MAX_CLIENTS_PER_NODE {
-            return None;
-        }
-
-        *count += 1;
-        Some(Self {
-            clients: Arc::clone(&connection.clients),
-            peer: peer.clone(),
-        })
-    }
-}
-
-impl Drop for NodeClient {
-    fn drop(&mut self) {
-        let mut clients = sync::lock(&self.clients);
-        if let Some(count) = clients.get_mut(&self.peer) {
-            *count -= 1;
-            if *count == 0 {
-                clients.remove(&self.peer);
-            }
-        }
-    }
-}
-
 // Serves a connection until it closes, and answers whether a request took it
 // over.
 pub(crate) async fn serve_connection<T: Stream + 'static>(
@@ -529,7 +493,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         leaf.is_some_and(|value| controllers::authorize(&connection.identity, value).is_ok());
     let client = match &peer {
         Some(peer) => {
-            let client = NodeClient::admit(&connection, peer);
+            let client = connection.clients.take(peer.clone(), MAX_CLIENTS_PER_NODE);
             if client.is_none() {
                 connection.refusal = connection.refusal.or(Some(NODE_FULL));
             }

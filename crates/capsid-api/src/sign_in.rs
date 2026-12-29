@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    net::IpAddr,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 use axum::{
     Extension, Json,
@@ -12,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use capsid_core::{ErrorReport, millis, sync::lock};
+use capsid_core::{ErrorReport, Place, Places, millis};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -45,15 +41,12 @@ const MAX_SIGN_INS_PER_ADDRESS: usize = 4;
 
 const NDJSON: &str = "application/x-ndjson";
 
-// How many sign-ins each address has in flight.
-type Addresses = Arc<Mutex<HashMap<IpAddr, usize>>>;
-
 // The sign-ins in flight on this controller, by the address they came from,
 // and the providers it discovered, kept while their settings stay the same.
 pub(crate) struct SignIns {
     permits: Arc<Semaphore>,
 
-    addresses: Addresses,
+    addresses: Places<IpAddr>,
 
     providers: AsyncMutex<HashMap<OidcId, Arc<capsid_oidc::Provider>>>,
 }
@@ -62,7 +55,7 @@ impl Default for SignIns {
     fn default() -> Self {
         Self {
             permits: Arc::new(Semaphore::new(MAX_SIGN_INS)),
-            addresses: Arc::default(),
+            addresses: Places::default(),
             providers: AsyncMutex::default(),
         }
     }
@@ -72,45 +65,26 @@ impl Default for SignIns {
 pub(crate) struct Slot {
     _permit: OwnedSemaphorePermit,
 
-    address: Option<(Addresses, IpAddr)>,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some((addresses, address)) = &self.address {
-            let mut addresses = lock(addresses);
-            if let Some(count) = addresses.get_mut(address) {
-                *count -= 1;
-                if *count == 0 {
-                    addresses.remove(address);
-                }
-            }
-        }
-    }
+    _place: Option<Place<IpAddr>>,
 }
 
 impl SignIns {
     pub(crate) fn admit(&self, address: Option<IpAddr>) -> Result<Slot> {
         let permit = net::admit(&self.permits, "sign-in")?;
-        let Some(address) = address else {
-            return Ok(Slot {
-                _permit: permit,
-                address: None,
-            });
-        };
-
-        let mut addresses = lock(&self.addresses);
-        let count = addresses.entry(address).or_default();
-        if *count >= MAX_SIGN_INS_PER_ADDRESS {
-            return Err(Error::busy(format!(
-                "{address} has {MAX_SIGN_INS_PER_ADDRESS} sign-ins in flight already"
-            )));
-        }
-
-        *count += 1;
+        let place = address
+            .map(|address| {
+                self.addresses
+                    .take(address, MAX_SIGN_INS_PER_ADDRESS)
+                    .ok_or_else(|| {
+                        Error::busy(format!(
+                            "{address} has {MAX_SIGN_INS_PER_ADDRESS} sign-ins in flight already"
+                        ))
+                    })
+            })
+            .transpose()?;
         Ok(Slot {
             _permit: permit,
-            address: Some((Arc::clone(&self.addresses), address)),
+            _place: place,
         })
     }
 

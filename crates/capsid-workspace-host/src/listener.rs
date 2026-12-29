@@ -197,7 +197,6 @@ async fn accept<G: AttemptGateway>(
     host: Arc<Semaphore>,
     stop: CancellationToken,
 ) {
-    let id = attempt.instance.attempt;
     let connections = gateway.connections(&attempt.instance);
     let streams = Streams::new(connections);
     net::serve_with_permits(
@@ -206,12 +205,6 @@ async fn accept<G: AttemptGateway>(
         Arc::new(Semaphore::new(2 * connections)),
         stop,
         G::NAME,
-        || {
-            diagnostic::warning!(
-                "{} {id}: the attempt's connection limit is reached",
-                G::NAME
-            );
-        },
         move |stream| {
             let (attempt, gateway) = (Arc::clone(&attempt), Arc::clone(&gateway));
             let (streams, host) = (streams.clone(), Arc::clone(&host));

@@ -60,7 +60,7 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 // From all sandboxes of this worker; each takes up to
 // `forwarding::MAX_CONNECTIONS` of them.
-const MAX_CONNECTIONS: usize = 1024;
+const MAX_CONNECTIONS: usize = 65_536;
 
 // Half of what the reply to a worker's poll may hold, which also carries its
 // commands.

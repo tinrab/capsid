@@ -1,10 +1,15 @@
 use std::{
-    convert::Infallible, future, io, net::SocketAddr, path::PathBuf, pin::pin, sync::Arc,
+    convert::Infallible,
+    future, io,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    pin::pin,
+    sync::Arc,
     time::Duration,
 };
 
 use capsid_client::Stream;
-use capsid_core::{ErrorReport as _, diagnostic};
+use capsid_core::{ErrorReport as _, Place, Places, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, net, net::Accept};
 use capsid_identity::acme;
@@ -39,6 +44,12 @@ use crate::{
 };
 
 const MAX_CONNECTIONS: usize = 16_384;
+
+// From one address, so that one client can't take every connection.
+const MAX_CONNECTIONS_PER_ADDRESS: usize = 1024;
+
+// A provider gives one customer at least this much of an IPv6 address.
+const IPV6_PREFIX: u32 = 64;
 
 const MAX_HEADER_LIST_BYTES: u32 = 32_768;
 
@@ -153,6 +164,7 @@ impl Edge {
             listener,
             shared: shared.clone(),
         };
+        let places = Places::default();
         let task = ServiceTask::spawn("edge", move |stop| async move {
             let refreshing = refresh(Arc::clone(&context), refreshed, acme, stop.clone());
             let serving = net::serve_connections(
@@ -166,7 +178,12 @@ impl Edge {
                         tls: tls.is_some(),
                         fronted: behind_tls,
                     };
-                    accept(stream, client, tls.clone(), Arc::clone(&context))
+                    let place = enter(&places, client);
+                    let serving = accept(stream, client, tls.clone(), Arc::clone(&context));
+                    async move {
+                        let _place = place?;
+                        serving.await
+                    }
                 },
             );
             tokio::join!(serving, refreshing);
@@ -253,6 +270,28 @@ async fn refresh(
         let table = Arc::clone(&context.upstream.table().borrow());
         context.callers.forget_removed(&table);
     }
+}
+
+// A place among the connections of the client's address. All clients behind
+// another TLS server come from the address of that server.
+fn enter(places: &Places<IpAddr>, client: Client) -> Result<Option<Place<IpAddr>>> {
+    if client.fronted {
+        return Ok(None);
+    }
+
+    let customer = match client.address.to_canonical() {
+        IpAddr::V6(address) => {
+            let host = u128::MAX >> IPV6_PREFIX;
+            IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & !host))
+        }
+        address @ IpAddr::V4(_) => address,
+    };
+    let place = places.take(customer, MAX_CONNECTIONS_PER_ADDRESS);
+    place.map(Some).ok_or_else(|| {
+        Error::busy(format!(
+            "{customer} has {MAX_CONNECTIONS_PER_ADDRESS} connections open already"
+        ))
+    })
 }
 
 async fn accept(

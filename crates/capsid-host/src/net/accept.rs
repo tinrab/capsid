@@ -159,21 +159,18 @@ pub async fn serve_connections<L, F, E>(
         Arc::new(Semaphore::new(limit)),
         stop,
         context,
-        || {},
         serve,
     )
     .await;
 }
 
 // As `serve_connections`, with the connection limit shared by every listener
-// that holds the same `permits`; `rejected` runs for each connection closed
-// over the limit.
+// that holds the same `permits`.
 pub async fn serve_with_permits<L, F, E>(
     listener: L,
     permits: Arc<Semaphore>,
     stop: CancellationToken,
     context: &'static str,
-    mut rejected: impl FnMut(),
     mut serve: impl FnMut(L::Stream) -> F,
 ) where
     L: Accept,
@@ -189,7 +186,9 @@ pub async fn serve_with_permits<L, F, E>(
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             stream = acceptor.next() => {
                 let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                    rejected();
+                    errors.report(&Error::busy(
+                        "closed a new connection, since as many as may be are open",
+                    ));
                     continue;
                 };
                 connections.spawn(connection(
