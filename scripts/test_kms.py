@@ -41,7 +41,7 @@ from host_prerequisites import tools
 from repository import REPO
 
 ENCRYPTER = """
-import json, capsid
+import json, capsidpy
 orders = capsidpy.KmsKey("orders")
 sealed = orders.encrypt(b"from a sandbox", context=b"order 7")
 try:
@@ -53,7 +53,7 @@ print(json.dumps({"ciphertext": sealed, "refused": refused}))
 """
 
 DECRYPTER = """
-import json, sys, capsid
+import json, sys, capsidpy
 orders = capsidpy.KmsKey("orders")
 plain = orders.decrypt(sys.argv[1], context=b"order 7").decode()
 key = orders.data_key()
@@ -72,7 +72,7 @@ SIGNER = """export default {
 """
 
 DELIVERED = """
-import json, capsid
+import json, capsidpy
 directory = "/run/capsid/certificates/web/"
 files = {name: open(directory + name + ".pem").read()
          for name in ("certificate", "key", "bundle")}
@@ -86,7 +86,7 @@ print(json.dumps({**files, "trusted": internal.bundle(), "refused": refused}))
 """
 
 SIGN_HOST = """
-import json, sys, capsid
+import json, sys, capsidpy
 ops = capsidpy.CertificateAuthority("ops")
 certificate = ops.sign_host(sys.argv[1], ["db.internal.acme.example"])
 try:

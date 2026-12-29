@@ -39,7 +39,7 @@ MIB = 1024 * 1024
 ENDPOINT = "http://127.0.0.1:7377"
 
 WRITER = """
-import json, capsid
+import json, capsidpy
 reports = capsidpy.Bucket("reports")
 written = reports.put("sandbox/note.txt", b"from a sandbox", content_type="text/plain",
                       metadata={"writer": "sdk"})
@@ -47,7 +47,7 @@ print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets()}))
 """
 
 READER = """
-import json, capsid
+import json, capsidpy
 reports = capsidpy.Bucket("reports")
 data = reports.get("sandbox/note.txt").decode()
 try:
