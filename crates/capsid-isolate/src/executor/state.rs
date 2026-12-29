@@ -50,6 +50,8 @@ pub(crate) struct LogLine {
 pub(crate) struct State {
     pub(crate) version: ContentDigest,
 
+    pub(crate) build: ContentDigest,
+
     pub(crate) script: String,
 
     // The buckets the version binds in `env`, by binding.
@@ -112,6 +114,7 @@ impl State {
         } = links;
         Self {
             version: version.id.clone(),
+            build: version.build.clone(),
             script: version.script.to_string(),
             buckets: version.buckets.clone(),
             limits: version.limits,
@@ -419,7 +422,7 @@ pub(crate) enum Wake {
 
 // An async op that finished on the executor's event loop.
 pub(crate) struct Completion {
-    pub(crate) version: ContentDigest,
+    pub(crate) build: ContentDigest,
 
     pub(crate) promise: u32,
 

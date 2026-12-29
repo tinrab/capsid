@@ -6,7 +6,7 @@ use capsid_core::units::MINUTE_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    AttemptId, ProjectId, RequestId, ScriptId, Valid,
+    AttemptId, ProjectId, RequestId, ScriptId, SecretReference, Valid,
     access::Subject,
     bucket::Bucket,
     ca::Authority,
@@ -31,6 +31,7 @@ use crate::{
         ControllerStore, access, durables, events, functions, kinds, ledgers,
         metering::{self, Ledger, Owner},
         projects::{self, quota},
+        secrets,
     },
     named,
     receipts::{self, RequestKind},
@@ -244,6 +245,22 @@ fn find_modules(
     let encoded: String = records::value(connection, MODULES_BY_VERSION, params![script, id])?
         .ok_or_else(|| StoreError::missing(Resource::ScriptVersion, id.to_string()))?;
     records::decode(&encoded)
+}
+
+// What the build of a version is a digest of.
+#[derive(Serialize)]
+struct Build<'a> {
+    version: &'a ContentDigest,
+
+    secrets: Vec<SecretReference>,
+}
+
+fn build(connection: &Connection, project: ProjectId, version: &Version) -> Result<ContentDigest> {
+    let build = Build {
+        version: &version.id,
+        secrets: secrets::revisions(connection, project, &version.spec.secrets)?,
+    };
+    Ok(ContentDigest::of(records::encode(&build)?.as_bytes()))
 }
 
 // The live script in the project that holds version `id`.
@@ -678,6 +695,9 @@ impl ControllerStore {
             view.push(HostScript {
                 name: script.name.clone(),
                 active: script.active.clone(),
+                build: active
+                    .map(|version| build(&tx, project, version))
+                    .transpose()?,
                 crons: active.map_or_default(|version| version.spec.crons.clone()),
                 cron_slots: script.cron_slots.clone(),
                 events: active.map_or_default(|version| version.spec.events.clone()),
@@ -763,6 +783,7 @@ impl ControllerStore {
             .clone();
         env.extend(version.spec.vars.clone());
         Ok(LoadedVersion {
+            build: build(&tx, project, &version)?,
             id,
             script: script.name,
             durables: bound_classes(&tx, project, &version.spec)?,

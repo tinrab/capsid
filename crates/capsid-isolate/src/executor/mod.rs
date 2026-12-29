@@ -149,7 +149,8 @@ enum Order {
 // The executor threads. Every version of a script runs on the same one,
 // which owns their isolates and the script's objects; V8 isolates do not
 // move between threads, and an object moves between versions only within
-// its thread.
+// its thread. An isolate belongs to one build of a version, which has the
+// secrets of the time in its `env`.
 pub(crate) struct Pool {
     senders: Vec<mpsc::UnboundedSender<Order>>,
 
@@ -305,7 +306,7 @@ fn run(slot: usize, orders: mpsc::UnboundedReceiver<Order>, shared: Shared) {
 // An object's instance that its version's runtime layer drops, unless a
 // newer incarnation replaced it already.
 struct Forgotten {
-    version: ContentDigest,
+    build: ContentDigest,
 
     name: ObjectName,
 
@@ -428,11 +429,11 @@ impl Executor {
 
     // The isolate of `version`, loaded on first use.
     fn prepare(&mut self, version: &LoadedVersion) -> Result<&mut ScriptIsolate, LoadError> {
-        if !self.isolates.contains_key(&version.id) {
+        if !self.isolates.contains_key(&version.build) {
             self.make_room(version.limits.memory_mib)?;
         }
 
-        let isolate = match self.isolates.entry(version.id.clone()) {
+        let isolate = match self.isolates.entry(version.build.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let memory_mib = u64::from(version.limits.memory_mib);
@@ -494,8 +495,8 @@ impl Executor {
         }
     }
 
-    fn remove(&mut self, version: &ContentDigest) {
-        if let Some(isolate) = self.isolates.remove(version) {
+    fn remove(&mut self, build: &ContentDigest) {
+        if let Some(isolate) = self.isolates.remove(build) {
             let memory_mib = isolate
                 .with_state(|state| u64::from(state.limits.memory_mib))
                 .unwrap_or_default();
@@ -509,23 +510,23 @@ impl Executor {
         let hosting: Vec<ContentDigest> = lock(&self.objects)
             .table
             .values()
-            .map(|object| object.version.clone())
+            .map(|object| object.build.clone())
             .collect();
         let idle = self
             .isolates
             .iter()
-            .filter_map(|(version, isolate)| {
+            .filter_map(|(build, isolate)| {
                 let busy = isolate
                     .with_state(|state| !state.invocations.is_empty())
                     .unwrap_or_default()
-                    || hosting.contains(version);
-                (!busy).then_some((version.clone(), isolate.last_used))
+                    || hosting.contains(build);
+                (!busy).then_some((build.clone(), isolate.last_used))
             })
             .min_by_key(|(_, used)| *used)
-            .map(|(version, _)| version);
+            .map(|(build, _)| build);
         match idle {
-            Some(version) => {
-                self.remove(&version);
+            Some(build) => {
+                self.remove(&build);
                 true
             }
             None => false,
@@ -573,33 +574,33 @@ impl Executor {
         let Some((id, input)) = registered else {
             return;
         };
-        self.turn(&version.id, Some(id), |isolate| {
+        self.turn(&version.build, Some(id), |isolate| {
             isolate.dispatch(Some(id), kind, &meta, input);
         });
     }
 
     fn complete(&mut self, completion: Completion) {
         let Completion {
-            version,
+            build,
             promise,
             invocation,
             result,
         } = completion;
-        self.turn(&version, invocation, |isolate| {
+        self.turn(&build, invocation, |isolate| {
             isolate.settle(promise, result);
         });
     }
 
-    // Runs one turn of `version`'s isolate, if it is still loaded. It may use
+    // Runs one turn of `build`'s isolate, if it is still loaded. It may use
     // what is left of its invocation's CPU time, or a whole budget for work
     // no invocation waits on.
     fn turn(
         &mut self,
-        version: &ContentDigest,
+        build: &ContentDigest,
         invocation: Option<u32>,
         run: impl FnOnce(&ScriptIsolate),
     ) {
-        let Some(isolate) = self.isolates.get(version) else {
+        let Some(isolate) = self.isolates.get(build) else {
             return;
         };
         let remaining = isolate
@@ -618,43 +619,38 @@ impl Executor {
         run(isolate);
         let (used, breach) = turn.finish();
         let breach = breach.or_else(|| isolate.outgrown().then_some(Breach::Memory));
-        self.settle(version, invocation, used, breach);
+        self.settle(build, invocation, used, breach);
     }
 
     // Tells invocation `id` that nobody waits for its answer any more.
-    fn leave(&mut self, version: &ContentDigest, id: u32, leaving: Leaving) {
-        self.tell(version, Some(id), leaving.encode());
+    fn leave(&mut self, build: &ContentDigest, id: u32, leaving: Leaving) {
+        self.tell(build, Some(id), leaving.encode());
     }
 
     // Runs an event that nothing answers, about invocation `id` when it is
     // about one.
-    fn tell(
-        &mut self,
-        version: &ContentDigest,
-        id: Option<u32>,
-        event: serde_json::Result<Encoded>,
-    ) {
+    fn tell(&mut self, build: &ContentDigest, id: Option<u32>, event: serde_json::Result<Encoded>) {
         match event {
-            Ok(Encoded { kind, meta, .. }) => self.turn(version, id, |isolate| {
+            Ok(Encoded { kind, meta, .. }) => self.turn(build, id, |isolate| {
                 isolate.dispatch(id, kind, &meta, Input::None);
             }),
             Err(error) => diagnostic::warning!("capsid-isolate: {}", unencoded(&error)),
         }
     }
 
-    // Ends a turn of `version`'s isolate: commits or rolls back the
+    // Ends a turn of `build`'s isolate: commits or rolls back the
     // transactions it opened, applies what it reported, charges its CPU
     // time to `invocation`, and drops the isolate, with every object in it,
     // when it broke a limit.
     fn settle(
         &mut self,
-        version: &ContentDigest,
+        build: &ContentDigest,
         invocation: Option<u32>,
         used: Duration,
         breach: Option<Breach>,
     ) {
         self.finish_turn(breach.is_none());
-        if let Some(isolate) = self.isolates.get(version) {
+        if let Some(isolate) = self.isolates.get(build) {
             let broken = isolate.with_state(|state| apply(state, invocation, used, breach));
             let ended = isolate
                 .with_state(|state| mem::take(&mut state.ended))
@@ -664,8 +660,8 @@ impl Executor {
             }
 
             if let (Some(true), Some(breach)) = (broken, breach) {
-                self.break_version(version, breach);
-                self.remove(version);
+                self.break_build(build, breach);
+                self.remove(build);
             }
         }
 
@@ -678,21 +674,21 @@ impl Executor {
         let now = Instant::now();
         let mut ended = Vec::new();
         let mut left = Vec::new();
-        for (version, isolate) in &self.isolates {
+        for (build, isolate) in &self.isolates {
             isolate.with_state(|state| {
                 expire(state, now);
                 ended.append(&mut state.ended);
                 let abandoned = state.abandoned(now);
-                left.extend(abandoned.into_iter().map(|one| (version.clone(), one)));
+                left.extend(abandoned.into_iter().map(|one| (build.clone(), one)));
             });
         }
 
-        for (version, (id, outcome)) in left {
+        for (build, (id, outcome)) in left {
             let leaving = match outcome {
                 Outcome::Timeout => Leaving::TIMED_OUT,
                 _ => Leaving::CLIENT,
             };
-            self.leave(&version, id, leaving);
+            self.leave(&build, id, leaving);
         }
 
         for ended in ended {

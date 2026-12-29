@@ -70,7 +70,7 @@ impl Cause {
 
 // What a reset leaves of an object.
 struct Broken {
-    version: ContentDigest,
+    build: ContentDigest,
 
     incarnation: u64,
 
@@ -162,7 +162,7 @@ impl Executor {
                     name.clone(),
                     Object::new(
                         queued.address.clone(),
-                        queued.version.id.clone(),
+                        queued.version.build.clone(),
                         incarnation,
                     ),
                 );
@@ -545,12 +545,12 @@ impl Executor {
     }
 
     // Runs the object's waiting events, unless its input gate is closed. An
-    // event for a newer version, or a deletion, waits until the object is
+    // event for a newer build, or a deletion, waits until the object is
     // quiet and nothing runs on it, then the object moves on with a new
     // instance.
     fn pump(&mut self, name: &ObjectName) {
         loop {
-            let (version, next) = {
+            let (build, next) = {
                 let objects = lock(&self.objects);
                 let Some(object) = objects.table.get(name) else {
                     return;
@@ -562,7 +562,7 @@ impl Executor {
                 let Some(front) = object.queue.front() else {
                     return;
                 };
-                let moving = front.version.id != object.version
+                let moving = front.version.build != object.build
                     || matches!(front.event, ObjectEvent::Delete);
                 let next = if !moving {
                     Next::Run
@@ -571,11 +571,11 @@ impl Executor {
                 } else {
                     Next::Wait
                 };
-                (object.version.clone(), next)
+                (object.build.clone(), next)
             };
             let waits = match next {
                 Next::Run => false,
-                Next::Replace => self.running_on(&version, name),
+                Next::Replace => self.running_on(&build, name),
                 Next::Wait => true,
             };
             if waits {
@@ -595,11 +595,11 @@ impl Executor {
                 if let Some(incarnation) = incarnation
                     && let Some(front) = object.queue.front()
                 {
-                    let version = mem::replace(&mut object.version, front.version.id.clone());
+                    let build = mem::replace(&mut object.build, front.version.build.clone());
                     let old = mem::replace(&mut object.incarnation, incarnation);
                     object.moving = None;
                     self.forgotten.push(Forgotten {
-                        version,
+                        build,
                         name: name.clone(),
                         incarnation: old,
                     });
@@ -846,10 +846,10 @@ impl Executor {
         self.attend();
     }
 
-    // Whether an invocation of `version` still runs on the object.
-    fn running_on(&self, version: &ContentDigest, name: &ObjectName) -> bool {
+    // Whether an invocation of `build` still runs on the object.
+    fn running_on(&self, build: &ContentDigest, name: &ObjectName) -> bool {
         self.isolates
-            .get(version)
+            .get(build)
             .and_then(|isolate| {
                 isolate.with_state(|state| {
                     state
@@ -886,7 +886,7 @@ impl Executor {
         object.phase = Phase::Broken;
         object.unsent.clear();
         object.exclusive = None;
-        let version = object.version.clone();
+        let build = object.build.clone();
         let incarnation = object.incarnation;
         let address = object.address.clone();
         let queue = if object.sending.is_some() {
@@ -904,7 +904,7 @@ impl Executor {
         }
 
         Some(Broken {
-            version,
+            build,
             incarnation,
             shard: (address.class, address.shard),
             queue,
@@ -920,7 +920,7 @@ impl Executor {
             return;
         };
         let Broken {
-            version,
+            build,
             incarnation,
             shard: (class, shard),
             queue,
@@ -928,7 +928,7 @@ impl Executor {
         } = broken;
         diagnostic::warning!("capsid-isolate: {} was reset: {reason}", name.describe());
         self.meters.reset(class, shard, &name.key, &reason);
-        if let Some(isolate) = self.isolates.get(&version) {
+        if let Some(isolate) = self.isolates.get(&build) {
             isolate.with_state(|state| {
                 let running: Vec<u32> = state
                     .invocations
@@ -946,7 +946,7 @@ impl Executor {
                 }
             });
             self.forgotten.push(Forgotten {
-                version,
+                build,
                 name: name.clone(),
                 incarnation,
             });
@@ -966,21 +966,20 @@ impl Executor {
         }
     }
 
-    // Resets every object whose instance lived in `version`'s isolate, which
+    // Resets every object whose instance lived in `build`'s isolate, which
     // broke a limit; its invocations were answered already.
-    pub(crate) fn break_version(&mut self, version: &ContentDigest, breach: Breach) {
+    pub(crate) fn break_build(&mut self, build: &ContentDigest, breach: Breach) {
         let names: Vec<ObjectName> = lock(&self.objects)
             .table
             .iter()
-            .filter(|(_, object)| object.version == *version)
+            .filter(|(_, object)| object.build == *build)
             .map(|(name, _)| name.clone())
             .collect();
         for name in names {
             self.break_object(&name, &Cause::Exceeded(breach));
         }
 
-        self.forgotten
-            .retain(|forgotten| forgotten.version != *version);
+        self.forgotten.retain(|forgotten| forgotten.build != *build);
     }
 
     fn requeue(&mut self, queue: VecDeque<Queued>) {
@@ -997,11 +996,11 @@ impl Executor {
     // Drops an object's instance from its version's runtime layer.
     pub(crate) fn forget(&mut self, forgotten: &Forgotten) {
         let Forgotten {
-            version,
+            build,
             name,
             incarnation,
         } = forgotten;
-        self.tell(version, None, evict_event(name, *incarnation));
+        self.tell(build, None, evict_event(name, *incarnation));
     }
 
     // Resets objects whose exclusive section ran too long, breaks off the
@@ -1018,7 +1017,7 @@ impl Executor {
                     .moving
                     .is_some_and(|since| now.duration_since(since) >= MOVE_GRACE)
                 {
-                    moving.push((name.clone(), object.version.clone()));
+                    moving.push((name.clone(), object.build.clone()));
                 }
 
                 if object
@@ -1034,18 +1033,18 @@ impl Executor {
                     && object.quiet()
                     && now.duration_since(object.used) >= object.address.idle
                 {
-                    idle.push((name.clone(), object.version.clone()));
+                    idle.push((name.clone(), object.build.clone()));
                 }
             }
             (overdue, moving, idle)
         };
-        for (name, version) in moving {
+        for (name, build) in moving {
             let reason = Leaving::MOVED;
-            let broken = self.isolates.get(&version).and_then(|isolate| {
+            let broken = self.isolates.get(&build).and_then(|isolate| {
                 isolate.with_state(|state| state.break_answers(&name, reason.message))
             });
             for id in broken.unwrap_or_default() {
-                self.leave(&version, id, reason);
+                self.leave(&build, id, reason);
             }
         }
 
@@ -1057,15 +1056,15 @@ impl Executor {
             self.break_object(&name, &Cause::Reset(reason));
         }
 
-        for (name, version) in idle {
-            if self.running_on(&version, &name) {
+        for (name, build) in idle {
+            if self.running_on(&build, &name) {
                 continue;
             }
 
             let mut objects = lock(&self.objects);
             if let Some(object) = objects.table.remove(&name) {
                 self.forgotten.push(Forgotten {
-                    version,
+                    build,
                     name,
                     incarnation: object.incarnation,
                 });

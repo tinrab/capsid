@@ -857,6 +857,11 @@ def main():
             json.loads(named.stdout)["message"] == "Hello, you!",
         )
         report.check("a secret reaches env", fetch("hello", "/token").stdout == "true")
+        session.json("secret", "put", "script-token", input="another-value")
+        session.wait(lambda: fetch("hello", "/token").stdout == "false", timeout=30)
+        session.json("secret", "put", "script-token", input="secret-value")
+        session.wait(lambda: fetch("hello", "/token").stdout == "true", timeout=30)
+        report.check("a new value of a secret reaches env", True)
         exposed = [
             session.command("script", "logs", "hello"),
             json.dumps(session.json("script", "inspect", "hello")),

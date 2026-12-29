@@ -298,7 +298,7 @@ pub(crate) fn pending<'s>(
     Some((
         promise,
         Reporter {
-            version: state.version.clone(),
+            build: state.build.clone(),
             promise: id,
             invocation,
             wakes: state.wakes.clone(),
@@ -308,7 +308,7 @@ pub(crate) fn pending<'s>(
 
 // What a spawned op needs to settle its promise.
 pub(crate) struct Reporter {
-    version: ContentDigest,
+    build: ContentDigest,
 
     promise: u32,
 
@@ -320,7 +320,7 @@ pub(crate) struct Reporter {
 impl Reporter {
     pub(crate) fn complete(self, result: Result<Settled, FetchError>) {
         let _ = self.wakes.send(Wake::Settled(Completion {
-            version: self.version,
+            build: self.build,
             promise: self.promise,
             invocation: self.invocation,
             result,

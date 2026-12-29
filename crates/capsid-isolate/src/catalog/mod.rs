@@ -284,14 +284,22 @@ impl Catalog {
         }
     }
 
-    // Forgets the versions and cron claims that no script uses any more.
+    // Forgets the versions and cron claims that no script uses any more, and
+    // versions with secrets that changed, whose next invocation reads them
+    // again.
     fn retain(&self, scripts: &[HostScript]) {
         let used: HashSet<ContentDigest> = scripts
             .iter()
             .flat_map(|script| script.active.iter().chain(&script.validating))
             .cloned()
             .collect();
-        lock(&self.versions).retain(|id, _| used.contains(id));
+        let builds: HashMap<&ContentDigest, &ContentDigest> = scripts
+            .iter()
+            .filter_map(|script| script.active.as_ref().zip(script.build.as_ref()))
+            .collect();
+        lock(&self.versions).retain(|id, version| {
+            used.contains(id) && builds.get(id).is_none_or(|build| **build == version.build)
+        });
         lock(&self.validating).retain(|id| used.contains(id));
         lock(&self.claims).retain(|(name, index), _| {
             scripts

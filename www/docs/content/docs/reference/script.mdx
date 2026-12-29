@@ -77,7 +77,7 @@ memory_mib = 64
 - Without `modules`, Capsid deploys every module file in the folder and its subfolders.
   It skips `node_modules` and names that start with `.`.
 - `events_below` needs `events`.
-- A secret without `@REVISION` is read at its latest revision each time a host loads the version.
+- A secret without `@REVISION` always has its latest value, and one with it never changes.
 - The names in the tables are the names in `env`.
   They have letters, digits, and `_`, up to 128 bytes, and can't start with a digit or with `CAPSID_`.
 - A name can be bound once in all the tables together.
@@ -200,7 +200,8 @@ The version fails if its main module exports neither handlers nor a class, or if
 `capsid script rollback NAME` activates the latest `ready` version before the active one, and `--version N` any other `ready` one.
 A script keeps its latest 16 versions, and the active one.
 
-A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
+When a secret that a version reads at its latest revision changes, the replicas load the version again within seconds, as if it were a new one.
+Requests that started before finish with the old value.
 
 ## Registries
 

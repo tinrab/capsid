@@ -50,8 +50,10 @@ pub(crate) fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<Loaded
     }
     let mut env = BTreeMap::new();
     env.insert("GREETING".to_owned(), "hello".to_owned());
+    let id = ContentDigest::of(digest.as_bytes());
     Ok(Arc::new(LoadedVersion {
-        id: ContentDigest::of(digest.as_bytes()),
+        build: id.clone(),
+        id,
         script: "test".parse()?,
         main: "index.js".to_owned(),
         modules,

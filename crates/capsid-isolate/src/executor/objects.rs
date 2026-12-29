@@ -142,8 +142,8 @@ pub(crate) struct Exclusive {
 pub(crate) struct Object {
     pub(crate) address: Address,
 
-    // The version whose isolate holds its instance.
-    pub(crate) version: ContentDigest,
+    // The build whose isolate holds its instance.
+    pub(crate) build: ContentDigest,
 
     pub(crate) incarnation: u64,
 
@@ -384,10 +384,10 @@ impl Objects {
 }
 
 impl Object {
-    pub(crate) fn new(address: Address, version: ContentDigest, incarnation: u64) -> Self {
+    pub(crate) fn new(address: Address, build: ContentDigest, incarnation: u64) -> Self {
         Self {
             address,
-            version,
+            build,
             incarnation,
             phase: Phase::Opening,
             queue: VecDeque::new(),

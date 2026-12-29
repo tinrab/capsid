@@ -832,6 +832,10 @@ pub struct HostScript {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<ContentDigest>,
 
+    // The build of the active version that its next invocations run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<ContentDigest>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crons: Vec<String>,
 
@@ -1032,6 +1036,10 @@ pub const MAX_METERED_SCRIPTS: usize = 256;
 #[serde(deny_unknown_fields)]
 pub struct LoadedVersion {
     pub id: ContentDigest,
+
+    // A digest of the version with the revisions of the secrets in `env`, so
+    // it changes with them.
+    pub build: ContentDigest,
 
     pub script: Name,
 
