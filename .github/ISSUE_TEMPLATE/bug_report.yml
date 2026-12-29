@@ -1,0 +1,31 @@
+name: Bug report
+description: Something Capsid does wrong
+labels: [bug]
+body:
+    - type: textarea
+      id: problem
+      attributes:
+          label: What happened?
+          description: Include the commands or the manifest that show it, and what you expected instead.
+      validations:
+          required: true
+    - type: textarea
+      id: output
+      attributes:
+          label: What did it print?
+          description: Paste the errors and the log, without secrets, host names, or addresses. `journalctl -u capsid` has the daemon's log.
+          render: text
+    - type: input
+      id: version
+      attributes:
+          label: Version
+          description: What `capsid version` prints, or the commit you built.
+      validations:
+          required: true
+    - type: input
+      id: system
+      attributes:
+          label: System
+          description: Your Linux distribution and kernel, the runtime (Firecracker, gVisor, Docker, or host), and whether it's one host or a cluster.
+      validations:
+          required: true
