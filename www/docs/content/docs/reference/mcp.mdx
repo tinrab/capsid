@@ -11,15 +11,18 @@ description: The tools that capsid mcp and the API's MCP endpoint give to an age
 These options of `capsid mcp` apply to every sandbox that the tools start.
 Over HTTP they are parameters of the server's URL, such as `https://capsid.example.com/v1/mcp/coding-agent?egress=public&record=true`.
 
-| Option                        | Sets                                                                                                                                                |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--egress`, `--egress-policy` | Where the sandboxes may connect, as in [`capsid run`](/docs/reference/cli/sandboxes#capsid-run). Without any of these options, they have no network |
-| `--allow-host HOST`           | A [host](/docs/reference/egress#hosts-and-keys) that they may reach. Repeat it for several                                                          |
-| `--broker NAME=SECRET@HOST`   | An [API](/docs/reference/egress#hosts-and-keys) that they can call without having the key. Repeat it for several                                    |
-| `--secret NAME=SECRET@HOST`   | A [secret](/docs/reference/browser#secrets) that `browser_fill` can type in every browser. Repeat it for several                                    |
-| `--record`                    | [Records the screen](/docs/reference/browser#recordings) of every browser                                                                           |
+| Option                        | Sets                                                                                                                                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--egress`, `--egress-policy` | Where the sandboxes may connect, as in [`capsid run`](/docs/reference/cli/sandboxes#capsid-run). Without any of these options, they have no network       |
+| `--allow-host HOST`           | A [host](/docs/reference/egress#hosts-and-keys) that they may reach. Repeat it for several                                                                |
+| `--broker NAME=SECRET@HOST`   | An [API](/docs/reference/egress#hosts-and-keys) that they can call without having the key. Repeat it for several                                          |
+| `--secret NAME=SECRET@HOST`   | A [secret](/docs/reference/browser#secrets) that `browser_fill` can type in every browser. Repeat it for several                                          |
+| `--record`                    | [Records the screen](/docs/reference/browser#recordings) of every browser                                                                                 |
+| `--sleep-after TIME`          | How long a sandbox, a browser, or Blender is idle before it [sleeps](/docs/reference/sleep-and-standby), such as `30m`, or `never`. 10 minutes by default |
+| `--image NAME`                | The image of a sandbox that the model starts without naming one                                                                                           |
 
-No tool takes these from the model, because a page or a file that the model reads could talk it into them.
+The model can name another image.
+No tool takes any of the other settings from it, because a page or a file that the model reads could talk it into them.
 
 ## Tools
 
@@ -46,8 +49,13 @@ No tool takes these from the model, because a page or a file that the model read
 **Rules**
 
 - `sandbox_run` starts a sandbox with 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
+- Without `command`, the sandbox stays up for `sandbox_exec`, which takes a `/bin/sh` in its image.
+  With `"image_command": true`, it runs the command of the image instead, such as a server.
 - It uses Firecracker, or gVisor if no online worker has KVM.
-  In gVisor, checkpoints and forks need a worker whose daemon runs as root.
+  In gVisor, checkpoints, forks, and sleep need a worker whose daemon runs as root.
+- An idle sandbox sleeps, and the next call wakes it.
+  `sleep_after_ms` in the answer of `sandbox_run` says after how long.
+  [What a sandbox was started with](/docs/reference/sleep-and-standby#what-counts-as-idle) doesn't keep it awake, so long work belongs in `sandbox_exec`.
 - A command of `sandbox_exec` has no time limit unless `timeout_ms` sets one, so it can also be a server.
   At the limit it gets SIGTERM, and SIGKILL 10 seconds later, and the result says `timed_out`.
   While it runs, the sandbox stays awake.

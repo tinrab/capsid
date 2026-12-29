@@ -149,6 +149,7 @@ impl Call {
         line.start.egress.clone_from(&self.settings.egress);
         line.start.secrets.clone_from(&self.settings.secrets);
         line.start.record = self.settings.record;
+        line.start.sleep_after = self.settings.sleep_after;
         let request = start::prepare(&self.client, line.start, QUIET).await?;
         self.submit(&request).await?;
         self.settle(Handle::Browser(request_id), deadline).await

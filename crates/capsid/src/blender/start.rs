@@ -6,7 +6,6 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Egress, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
@@ -23,11 +22,12 @@ use crate::{
         IMAGE, OFFLINE, WORKING_DIRECTORY,
         exec::{self, Code},
     },
-    cli::{RequestArgs, parse},
+    cli::RequestArgs,
     egress::EgressArgs,
     instance::create,
     output::Output,
     runtime,
+    sleep::{self, SleepAfter},
 };
 
 // Where Blender is in `IMAGE`, which doesn't have it on its path.
@@ -47,8 +47,6 @@ const GUEST_FILES: [(&str, &str); 3] = [
 const READY_FILE: &str = "/var/lib/capsid-blender/socket";
 
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-
-const USUAL_SLEEP_DELAY: Duration = Duration::from_mins(10);
 
 #[derive(Args)]
 #[command(mut_arg("egress", |arg| arg.help(
@@ -108,10 +106,10 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
-        value_parser = parse::duration,
-        help = "Sleep after this long with no code running; 10m by default, and never under gVisor, which can't"
+        value_name = "TIME",
+        help = "Sleep after this long with no code running, or `never`; 10m by default, and never with a GPU"
     )]
-    sleep_after: Option<Duration>,
+    pub(crate) sleep_after: Option<SleepAfter>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -211,10 +209,8 @@ pub(crate) async fn prepare(
         ..Resources::default()
     };
 
-    let sleeps = runtime.saves() && launch.resources.gpu.is_none();
-    let usual_sleep = sleeps.then_some(USUAL_SLEEP_DELAY);
     let run = RunSpec {
-        sleep_after_ms: args.sleep_after.or(usual_sleep).map(millis),
+        sleep_after_ms: sleep::after_ms(args.sleep_after, &launch),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

@@ -89,6 +89,19 @@ On the host, you can see the sandbox that it started:
 capsid --project coding-agent ps
 ```
 
+## Choose an image and when sandboxes sleep
+
+The agent names an image for each sandbox, and may pick one that your project doesn't have yet.
+With `--image`, a sandbox that it starts without naming one gets yours:
+
+```json title=".mcp.json"
+"args": ["mcp", "--image", "docker.io/library/python:3.13-slim"]
+```
+
+Agents forget to remove what they start.
+A sandbox that nobody has used for 10 minutes therefore [sleeps](/docs/guides/let-idle-sandboxes-sleep): it gives back its CPU and memory, and the agent's next call wakes it with its files and programs as they were.
+`--sleep-after 1h` changes the time, and `--sleep-after never` keeps the sandboxes up.
+
 ## Give it a network and a browser
 
 The sandboxes that the tools start have no network, and the agent can't give them one.

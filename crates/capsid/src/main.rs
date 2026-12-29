@@ -70,6 +70,7 @@ mod secret;
 mod service;
 mod session;
 mod sign_in;
+mod sleep;
 mod snapshot;
 mod ssh;
 mod token;

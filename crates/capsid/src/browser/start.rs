@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{millis, units::KIB};
+use capsid_core::units::KIB;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Egress, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
@@ -25,7 +25,9 @@ use crate::{
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
-    runtime, volume,
+    runtime,
+    sleep::{self, SleepAfter},
+    volume,
 };
 
 // The driver's socket, which is there once it holds a connection to Chromium.
@@ -142,11 +144,10 @@ pub(crate) struct StartArgs {
 
     #[arg(
         long,
-        value_parser = parse::duration,
-        default_value = "10m",
-        help = "Sleep after this long with nobody connected and no code running"
+        value_name = "TIME",
+        help = "Sleep after this long with nobody connected and no code running, or `never`; 10m by default"
     )]
-    sleep_after: Duration,
+    pub(crate) sleep_after: Option<SleepAfter>,
 
     #[command(flatten)]
     checkpoint: CheckpointArgs,
@@ -338,7 +339,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     }
 
     let run = RunSpec {
-        sleep_after_ms: Some(millis(args.sleep_after)),
+        sleep_after_ms: sleep::after_ms(args.sleep_after, &launch),
         ..RunSpec::new(args.name, launch)
     };
     run.validate()?;

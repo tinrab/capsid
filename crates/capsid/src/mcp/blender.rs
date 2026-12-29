@@ -86,6 +86,7 @@ impl Call {
                 Error::invalid("the sandbox's settings are invalid").with_source(error)
             })?;
         line.start.egress.clone_from(&self.settings.egress);
+        line.start.sleep_after = self.settings.sleep_after;
         let request = start::prepare(&self.client, line.start, QUIET).await?;
         self.submit(&request).await?;
         self.settle(Handle::Blender(request_id), deadline).await

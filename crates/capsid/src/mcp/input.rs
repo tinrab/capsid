@@ -27,20 +27,28 @@ pub(crate) struct Cancel {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Run {
-    #[schemars(description = "An OCI image reference, such as docker.io/library/python:3.13-slim")]
-    pub(crate) image: String,
+    #[schemars(
+        description = "An OCI image reference, such as docker.io/library/python:3.13-slim; without one, the image that the person who set up this server chose, if they did"
+    )]
+    pub(crate) image: Option<String>,
 
     #[schemars(description = "A name for the sandbox; Capsid picks one when it's left out")]
     pub(crate) name: Option<String>,
 
     #[serde(default)]
     #[schemars(
-        description = "The program and its arguments; the image's command when empty. A sandbox to work in should run something that stays up, such as [\"sleep\", \"infinity\"]"
+        description = "The program and its arguments. Leave it out for a sandbox to work in, which then stays up for sandbox_exec. Long work belongs there too, since the sandbox sleeps while only this program works"
     )]
     pub(crate) command: Vec<String>,
 
     #[schemars(description = "Replaces the image's entrypoint")]
     pub(crate) entrypoint: Option<String>,
+
+    #[serde(default)]
+    #[schemars(
+        description = "Run what the image starts by itself, such as a server, or anything in an image without /bin/sh"
+    )]
+    pub(crate) image_command: bool,
 
     #[serde(default)]
     #[schemars(description = "Environment variables as NAME=VALUE")]

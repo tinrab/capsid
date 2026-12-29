@@ -123,10 +123,7 @@ def mcp_session(report, session, mcp):
     report.check("MCP lists its tools")
 
     wanted = {
-        "image": "base",
         "name": "agent",
-        "entrypoint": "/bin/sh",
-        "command": ["-c", "exec sleep 3600"],
         "user": "0:0",
         "memory_mib": 128,
         "writable_mib": 64,
@@ -137,6 +134,10 @@ def mcp_session(report, session, mcp):
     again = mcp.answer("sandbox_run", **wanted, request_id=request)
     assert again["id"] == started["id"], (started, again)
     report.check("MCP runs a sandbox once for a request ID")
+    report.check(
+        "MCP starts a sandbox to work in without an image or a command, and lets it sleep",
+        started["sleep_after_ms"] == 30 * 60 * 1000,
+    )
 
     echoed = mcp.answer(
         "sandbox_exec", sandbox="agent", command=["/bin/busybox", "echo", "hi"]
@@ -395,7 +396,7 @@ def main():
         )
 
         with (report.directory / "mcp.log").open("wb") as log:
-            mcp = Mcp(session, log)
+            mcp = Mcp(session, log, "--image", "base", "--sleep-after", "30m")
         report.defer(mcp.process.kill)
         mcp_session(report, session, mcp)
         mcp.close()

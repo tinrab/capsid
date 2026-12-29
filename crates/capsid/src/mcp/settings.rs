@@ -6,11 +6,12 @@ use url::form_urlencoded;
 use crate::{
     browser::start::{self, Secret},
     egress::EgressArgs,
+    sleep::SleepAfter,
 };
 
 // What whoever connects an agent decides about the sandboxes that its tools
-// start. No tool takes these from the model: a page or a file that it reads
-// could talk it into them.
+// start. The model can name another image, and no tool takes anything else of
+// these from it: a page or a file that it reads could talk it into them.
 #[derive(Clone, Default, Args)]
 pub(crate) struct Settings {
     #[command(flatten)]
@@ -36,6 +37,20 @@ pub(crate) struct Settings {
         help = "Record the screens of the browsers that the tools start into /var/lib/recordings"
     )]
     pub(crate) record: bool,
+
+    #[arg(
+        long,
+        value_name = "TIME",
+        help = "Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default"
+    )]
+    pub(crate) sleep_after: Option<SleepAfter>,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The image of a sandbox that is started without one"
+    )]
+    pub(crate) image: Option<String>,
 }
 
 #[derive(Parser)]

@@ -266,6 +266,8 @@ capsid mcp [OPTIONS]
 | `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none    |                 | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
 | `--secret NAME=SECRET@HOST`                 | none    |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several                                                                                                                                                             |
 | `--record[=BOOL]`                           | `false` | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                                                                                                                                                                                   |
+| `--sleep-after TIME`                        |         |                 | Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default                                                                                                                                                                |
+| `--image NAME`                              | none    |                 | The image of a sandbox that is started without one                                                                                                                                                                                                                 |
 
 **Rules**
 
