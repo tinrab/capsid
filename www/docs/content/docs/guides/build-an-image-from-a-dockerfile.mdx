@@ -76,7 +76,7 @@ If the client disconnects first, the sandbox stops after an hour.
 
 ## Clean up
 
-`capsid image prune --all` removes every image that nothing uses, `greeting` and all others.
+The image `greeting` stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 If you logged in to a registry only for this guide, forget the login and its password:
 
 ```sh

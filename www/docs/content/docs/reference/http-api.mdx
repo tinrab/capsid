@@ -190,7 +190,7 @@ The tables below name the types of JSON bodies.
   The npm package `@capsidjs/sdk` contains it as `schema/api.json`.
   It covers what the SDKs use.
 - A name with `::`, such as `bucket::Bucket`, isn't in the schema.
-  It's a Rust type in a module of the crate [`capsid-model`](https://github.com/tinrab/capsid/tree/main/capsid-model/src), or of the crate that the name starts with, such as `capsid_egress`.
+  It's a Rust type in a module of the crate [`capsid-model`](https://github.com/tinrab/capsid/tree/main/crates/capsid-model/src), or of the crate that the name starts with, such as `capsid_egress`.
 
 `cargo xtask api-schema` writes the schema from the same Rust types that the daemon uses.
 

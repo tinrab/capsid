@@ -7,7 +7,7 @@ In this guide, you back up what the controllers know: projects, workloads, secre
 Then you restore it, on the same host or another one.
 
 A snapshot has no volumes, images, checkpoints, datasets, or objects of buckets.
-[Backups of volumes](/docs/guides/run-postgresql#back-up-the-volume) and datasets are files on the controllers' disks, so copy the ones that you can't lose somewhere else.
+[Backups of volumes](/docs/guides/run-postgresql#back-up-the-volume) and datasets are files on the controllers' disks, and you copy those too.
 
 ## Before you start
 
@@ -65,6 +65,21 @@ With several controllers, put the file on each one.
 Only the leader can save a snapshot, so the command fails on the others.
 
 Copy `/var/backups/capsid` to another host after that, and delete files that you don't need.
+
+## Copy backups of volumes and datasets
+
+Every controller has all of them, in two directories.
+Copy these from one controller, after the snapshot, so that the copy has every file that the snapshot names:
+
+```sh
+sudo rsync -aHS /var/lib/capsid/volume-backups /var/lib/capsid/datasets operator@backup.example:capsid/
+```
+
+Leave out a directory that isn't there: Capsid creates it with the first backup or dataset.
+`-S` keeps the empty parts of a volume from taking room.
+
+Backups of Firecracker volumes are encrypted, and only a restored snapshot can open them.
+Those of gVisor volumes and the datasets are readable to whoever has the copy.
 
 ## Before you restore
 
@@ -137,6 +152,12 @@ sudo capsid-VERSION/bin/capsid cluster snapshot restore first.snapshot \
   --state-dir /var/lib/capsid --seal-file /etc/capsid/seal.key
 ```
 
+Put the backups of volumes and the datasets beside it, while no daemon runs yet:
+
+```sh
+sudo rsync -aHS --chown=root:root operator@backup.example:capsid/ /var/lib/capsid/
+```
+
 Then install Capsid with the flags that you wrote down:
 
 ```sh
@@ -150,15 +171,15 @@ Capsid VERSION runs as capsid.service
 Without a seal file, leave out `--seal-file` in the restore and pipe the shares into it, and add `--no-seal-file` to the install.
 Then [open the keyring](/docs/guides/unlock-with-key-shares#open-the-keyring-after-a-restart) with the shares.
 
-What ran on the old host is lost with its disk, including its volumes.
-So are the datasets and the backups of volumes that only the old controllers had.
-Give up the host's worker, so that Capsid starts its services elsewhere:
+What ran on the old host is lost with its disk.
+Give up the host's worker, so that Capsid starts its services elsewhere and restores its volumes from their newest backups:
 
 ```sh
 sudo capsid cluster forget NODE --yes
 ```
 
 `NODE` is the old host in `capsid cluster nodes`.
+A volume without a backup in your copy is gone, and so is a dataset that isn't in it.
 
 The controller has another ID on this host, and its certificate names it by that.
 So contexts that were made from a credentials file no longer connect: [make them again](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
