@@ -272,7 +272,7 @@ def fixtures():
         ),
         image("crawler", "examples/crawler"),
         image("batch", "examples/batch"),
-        image("browser", "capsid/src/browser/image"),
+        image("browser", "crates/capsid/src/browser/image"),
         Fixture(
             "models",
             FIXTURES / "models",

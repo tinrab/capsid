@@ -25,14 +25,20 @@ def rust_constant(path, name):
     return json.loads(re.search(rf"pub const {name}: [^=]+ = ([^;]+);", text)[1])
 
 
-STATE_RECORD_VERSION = rust_constant("capsid-model/src/versions.rs", "STATE_RECORD")
-PREPARED_IMAGE_VERSION = rust_constant("capsid-model/src/versions.rs", "PREPARED_IMAGE")
-PROTOCOL_VERSION = rust_constant("capsid-protocol/src/lib.rs", "VERSION")
-BUILDER_PROTOCOL_VERSION = rust_constant("capsid-protocol/src/builder.rs", "VERSION")
-BUILDER_BUNDLE_SCHEMA = rust_constant(
-    "capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
+STATE_RECORD_VERSION = rust_constant(
+    "crates/capsid-model/src/versions.rs", "STATE_RECORD"
 )
-BUILDER_PREPARER = rust_constant("capsid-protocol/src/builder.rs", "PREPARER")
+PREPARED_IMAGE_VERSION = rust_constant(
+    "crates/capsid-model/src/versions.rs", "PREPARED_IMAGE"
+)
+PROTOCOL_VERSION = rust_constant("crates/capsid-protocol/src/lib.rs", "VERSION")
+BUILDER_PROTOCOL_VERSION = rust_constant(
+    "crates/capsid-protocol/src/builder.rs", "VERSION"
+)
+BUILDER_BUNDLE_SCHEMA = rust_constant(
+    "crates/capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
+)
+BUILDER_PREPARER = rust_constant("crates/capsid-protocol/src/builder.rs", "PREPARER")
 
 
 # The musl target that guest programs build for.

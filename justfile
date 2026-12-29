@@ -48,7 +48,7 @@ lint fix="false" package="" features="all":
     cargo xtask api-schema --check
     if command -v pnpm >/dev/null; then
         node sdk/typescript/sdk/scripts/generate.ts --check
-        node capsid-screen/viewer/scripts/generate.ts --check
+        node crates/capsid-screen/viewer/scripts/generate.ts --check
         pnpm --silent turbo run lint typecheck format:check --output-logs=errors-only
     fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
@@ -277,7 +277,7 @@ build-batch-image output:
 
 # Build the image of `capsid browser` as an OCI layout archive with Docker buildx.
 build-browser-image output:
-    docker buildx build --output type=oci,dest={{ output }} capsid/src/browser/image
+    docker buildx build --output type=oci,dest={{ output }} crates/capsid/src/browser/image
 
 # Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
 [positional-arguments]

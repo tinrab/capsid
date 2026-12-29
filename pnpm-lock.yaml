@@ -179,7 +179,7 @@ importers:
         specifier: ^2.11.13
         version: 2.11.14
 
-  capsid-screen/viewer:
+  crates/capsid-screen/viewer:
     devDependencies:
       '@novnc/novnc':
         specifier: 1.7.0

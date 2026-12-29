@@ -15,7 +15,7 @@ from acceptance_process import process, remember, stop, wait_until
 from acceptance_suite import Blocked
 from guest_images import rust_constant
 
-API_VERSION = rust_constant("capsid-model/src/api/mod.rs", "VERSION")
+API_VERSION = rust_constant("crates/capsid-model/src/api/mod.rs", "VERSION")
 
 # The exit codes of a failure of Capsid itself, one for each category, and the
 # category each stands for.

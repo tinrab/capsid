@@ -2,153 +2,153 @@
 resolver = "3"
 
 members = [
-    "capsid",
-    "capsid-acme",
-    "capsid-agent",
-    "capsid-announce",
-    "capsid-api",
-    "capsid-artifact",
-    "capsid-attachment",
-    "capsid-attempt",
-    "capsid-authority",
-    "capsid-builder",
-    "capsid-bundle",
-    "capsid-checkpoint",
-    "capsid-client",
-    "capsid-cluster",
-    "capsid-cluster-protocol",
-    "capsid-cluster-registry",
-    "capsid-controller",
-    "capsid-core",
-    "capsid-daemon",
-    "capsid-database",
-    "capsid-dataset",
-    "capsid-disk",
-    "capsid-durable-sqlite",
-    "capsid-durable-storage",
-    "capsid-edge",
-    "capsid-egress",
-    "capsid-egress-authority",
-    "capsid-error",
-    "capsid-fault",
-    "capsid-file",
-    "capsid-guest",
-    "capsid-guest-gateway",
-    "capsid-host",
-    "capsid-identity",
-    "capsid-image",
-    "capsid-image-catalog",
-    "capsid-isolate",
-    "capsid-issuer",
-    "capsid-kms",
-    "capsid-job",
-    "capsid-membership",
-    "capsid-model",
-    "capsid-network",
-    "capsid-nix",
-    "capsid-oidc",
-    "capsid-oci-spec",
-    "capsid-p2p",
-    "capsid-placement",
-    "capsid-preparation",
-    "capsid-protocol",
-    "capsid-proxy",
-    "capsid-publication",
-    "capsid-quorum",
-    "capsid-raft",
-    "capsid-recovery",
-    "capsid-registry",
-    "capsid-relay",
-    "capsid-relocation",
-    "capsid-runtime",
-    "capsid-screen",
-    "capsid-segment-log",
-    "capsid-ledger-storage",
-    "capsid-store",
-    "capsid-supervisor",
-    "capsid-task",
-    "capsid-transfer",
-    "capsid-volume",
-    "capsid-worker",
-    "capsid-worker-journal",
-    "capsid-workload",
-    "capsid-workspace",
-    "capsid-workspace-host",
-    "xtask",
+    "crates/capsid",
+    "crates/capsid-acme",
+    "crates/capsid-agent",
+    "crates/capsid-announce",
+    "crates/capsid-api",
+    "crates/capsid-artifact",
+    "crates/capsid-attachment",
+    "crates/capsid-attempt",
+    "crates/capsid-authority",
+    "crates/capsid-builder",
+    "crates/capsid-bundle",
+    "crates/capsid-checkpoint",
+    "crates/capsid-client",
+    "crates/capsid-cluster",
+    "crates/capsid-cluster-protocol",
+    "crates/capsid-cluster-registry",
+    "crates/capsid-controller",
+    "crates/capsid-core",
+    "crates/capsid-daemon",
+    "crates/capsid-database",
+    "crates/capsid-dataset",
+    "crates/capsid-disk",
+    "crates/capsid-durable-sqlite",
+    "crates/capsid-durable-storage",
+    "crates/capsid-edge",
+    "crates/capsid-egress",
+    "crates/capsid-egress-authority",
+    "crates/capsid-error",
+    "crates/capsid-fault",
+    "crates/capsid-file",
+    "crates/capsid-guest",
+    "crates/capsid-guest-gateway",
+    "crates/capsid-host",
+    "crates/capsid-identity",
+    "crates/capsid-image",
+    "crates/capsid-image-catalog",
+    "crates/capsid-isolate",
+    "crates/capsid-issuer",
+    "crates/capsid-kms",
+    "crates/capsid-job",
+    "crates/capsid-membership",
+    "crates/capsid-model",
+    "crates/capsid-network",
+    "crates/capsid-nix",
+    "crates/capsid-oidc",
+    "crates/capsid-oci-spec",
+    "crates/capsid-p2p",
+    "crates/capsid-placement",
+    "crates/capsid-preparation",
+    "crates/capsid-protocol",
+    "crates/capsid-proxy",
+    "crates/capsid-publication",
+    "crates/capsid-quorum",
+    "crates/capsid-raft",
+    "crates/capsid-recovery",
+    "crates/capsid-registry",
+    "crates/capsid-relay",
+    "crates/capsid-relocation",
+    "crates/capsid-runtime",
+    "crates/capsid-screen",
+    "crates/capsid-segment-log",
+    "crates/capsid-ledger-storage",
+    "crates/capsid-store",
+    "crates/capsid-supervisor",
+    "crates/capsid-task",
+    "crates/capsid-transfer",
+    "crates/capsid-volume",
+    "crates/capsid-worker",
+    "crates/capsid-worker-journal",
+    "crates/capsid-workload",
+    "crates/capsid-workspace",
+    "crates/capsid-workspace-host",
+    "crates/xtask",
 ]
 
 default-members = [
-    "capsid",
-    "capsid-acme",
-    "capsid-agent",
-    "capsid-announce",
-    "capsid-api",
-    "capsid-artifact",
-    "capsid-attachment",
-    "capsid-attempt",
-    "capsid-authority",
-    "capsid-builder",
-    "capsid-bundle",
-    "capsid-checkpoint",
-    "capsid-client",
-    "capsid-cluster",
-    "capsid-cluster-protocol",
-    "capsid-cluster-registry",
-    "capsid-controller",
-    "capsid-core",
-    "capsid-daemon",
-    "capsid-database",
-    "capsid-dataset",
-    "capsid-disk",
-    "capsid-durable-sqlite",
-    "capsid-durable-storage",
-    "capsid-edge",
-    "capsid-egress",
-    "capsid-egress-authority",
-    "capsid-error",
-    "capsid-fault",
-    "capsid-file",
-    "capsid-guest",
-    "capsid-guest-gateway",
-    "capsid-host",
-    "capsid-identity",
-    "capsid-image",
-    "capsid-image-catalog",
-    "capsid-issuer",
-    "capsid-kms",
-    "capsid-job",
-    "capsid-membership",
-    "capsid-model",
-    "capsid-network",
-    "capsid-nix",
-    "capsid-oidc",
-    "capsid-oci-spec",
-    "capsid-p2p",
-    "capsid-placement",
-    "capsid-preparation",
-    "capsid-protocol",
-    "capsid-proxy",
-    "capsid-publication",
-    "capsid-quorum",
-    "capsid-raft",
-    "capsid-recovery",
-    "capsid-registry",
-    "capsid-relay",
-    "capsid-relocation",
-    "capsid-runtime",
-    "capsid-screen",
-    "capsid-segment-log",
-    "capsid-ledger-storage",
-    "capsid-store",
-    "capsid-supervisor",
-    "capsid-task",
-    "capsid-transfer",
-    "capsid-volume",
-    "capsid-worker",
-    "capsid-worker-journal",
-    "capsid-workload",
-    "capsid-workspace",
-    "capsid-workspace-host",
+    "crates/capsid",
+    "crates/capsid-acme",
+    "crates/capsid-agent",
+    "crates/capsid-announce",
+    "crates/capsid-api",
+    "crates/capsid-artifact",
+    "crates/capsid-attachment",
+    "crates/capsid-attempt",
+    "crates/capsid-authority",
+    "crates/capsid-builder",
+    "crates/capsid-bundle",
+    "crates/capsid-checkpoint",
+    "crates/capsid-client",
+    "crates/capsid-cluster",
+    "crates/capsid-cluster-protocol",
+    "crates/capsid-cluster-registry",
+    "crates/capsid-controller",
+    "crates/capsid-core",
+    "crates/capsid-daemon",
+    "crates/capsid-database",
+    "crates/capsid-dataset",
+    "crates/capsid-disk",
+    "crates/capsid-durable-sqlite",
+    "crates/capsid-durable-storage",
+    "crates/capsid-edge",
+    "crates/capsid-egress",
+    "crates/capsid-egress-authority",
+    "crates/capsid-error",
+    "crates/capsid-fault",
+    "crates/capsid-file",
+    "crates/capsid-guest",
+    "crates/capsid-guest-gateway",
+    "crates/capsid-host",
+    "crates/capsid-identity",
+    "crates/capsid-image",
+    "crates/capsid-image-catalog",
+    "crates/capsid-issuer",
+    "crates/capsid-kms",
+    "crates/capsid-job",
+    "crates/capsid-membership",
+    "crates/capsid-model",
+    "crates/capsid-network",
+    "crates/capsid-nix",
+    "crates/capsid-oidc",
+    "crates/capsid-oci-spec",
+    "crates/capsid-p2p",
+    "crates/capsid-placement",
+    "crates/capsid-preparation",
+    "crates/capsid-protocol",
+    "crates/capsid-proxy",
+    "crates/capsid-publication",
+    "crates/capsid-quorum",
+    "crates/capsid-raft",
+    "crates/capsid-recovery",
+    "crates/capsid-registry",
+    "crates/capsid-relay",
+    "crates/capsid-relocation",
+    "crates/capsid-runtime",
+    "crates/capsid-screen",
+    "crates/capsid-segment-log",
+    "crates/capsid-ledger-storage",
+    "crates/capsid-store",
+    "crates/capsid-supervisor",
+    "crates/capsid-task",
+    "crates/capsid-transfer",
+    "crates/capsid-volume",
+    "crates/capsid-worker",
+    "crates/capsid-worker-journal",
+    "crates/capsid-workload",
+    "crates/capsid-workspace",
+    "crates/capsid-workspace-host",
 ]
 
 [workspace.package]
@@ -159,73 +159,73 @@ license = "Apache-2.0"
 include = ["src/**", "/Cargo.toml", "/README.md"]
 
 [workspace.dependencies]
-capsid-acme = { version = "0.1.0-alpha.6", path = "capsid-acme" }
-capsid-announce = { version = "0.1.0-alpha.6", path = "capsid-announce" }
-capsid-api = { version = "0.1.0-alpha.6", path = "capsid-api" }
-capsid-artifact = { version = "0.1.0-alpha.6", path = "capsid-artifact" }
-capsid-attachment = { version = "0.1.0-alpha.6", path = "capsid-attachment" }
-capsid-attempt = { version = "0.1.0-alpha.6", path = "capsid-attempt" }
-capsid-authority = { version = "0.1.0-alpha.6", path = "capsid-authority" }
-capsid-bundle = { version = "0.1.0-alpha.6", path = "capsid-bundle" }
-capsid-checkpoint = { version = "0.1.0-alpha.6", path = "capsid-checkpoint" }
-capsid-client = { version = "0.1.0-alpha.6", path = "capsid-client" }
-capsid-cluster = { version = "0.1.0-alpha.6", path = "capsid-cluster" }
-capsid-cluster-protocol = { version = "0.1.0-alpha.6", path = "capsid-cluster-protocol" }
-capsid-cluster-registry = { version = "0.1.0-alpha.6", path = "capsid-cluster-registry" }
-capsid-controller = { version = "0.1.0-alpha.6", path = "capsid-controller" }
-capsid-core = { version = "0.1.0-alpha.6", path = "capsid-core" }
-capsid-daemon = { version = "0.1.0-alpha.6", path = "capsid-daemon" }
-capsid-database = { version = "0.1.0-alpha.6", path = "capsid-database" }
-capsid-dataset = { version = "0.1.0-alpha.6", path = "capsid-dataset" }
-capsid-disk = { version = "0.1.0-alpha.6", path = "capsid-disk" }
-capsid-durable-sqlite = { version = "0.1.0-alpha.6", path = "capsid-durable-sqlite" }
-capsid-durable-storage = { version = "0.1.0-alpha.6", path = "capsid-durable-storage" }
-capsid-edge = { version = "0.1.0-alpha.6", path = "capsid-edge" }
-capsid-egress = { version = "0.1.0-alpha.6", path = "capsid-egress" }
-capsid-egress-authority = { version = "0.1.0-alpha.6", path = "capsid-egress-authority" }
-capsid-error = { version = "0.1.0-alpha.6", path = "capsid-error" }
-capsid-fault = { version = "0.1.0-alpha.6", path = "capsid-fault" }
-capsid-file = { version = "0.1.0-alpha.6", path = "capsid-file" }
-capsid-guest = { version = "0.1.0-alpha.6", path = "capsid-guest" }
-capsid-guest-gateway = { version = "0.1.0-alpha.6", path = "capsid-guest-gateway" }
-capsid-host = { version = "0.1.0-alpha.6", path = "capsid-host" }
-capsid-identity = { version = "0.1.0-alpha.6", path = "capsid-identity" }
-capsid-image = { version = "0.1.0-alpha.6", path = "capsid-image" }
-capsid-image-catalog = { version = "0.1.0-alpha.6", path = "capsid-image-catalog" }
-capsid-issuer = { version = "0.1.0-alpha.6", path = "capsid-issuer" }
-capsid-job = { version = "0.1.0-alpha.6", path = "capsid-job" }
-capsid-kms = { version = "0.1.0-alpha.6", path = "capsid-kms" }
-capsid-ledger-storage = { version = "0.1.0-alpha.6", path = "capsid-ledger-storage" }
-capsid-membership = { version = "0.1.0-alpha.6", path = "capsid-membership" }
-capsid-model = { version = "0.1.0-alpha.6", path = "capsid-model" }
-capsid-network = { version = "0.1.0-alpha.6", path = "capsid-network" }
-capsid-nix = { version = "0.1.0-alpha.6", path = "capsid-nix" }
-capsid-oci-spec = { version = "0.1.0-alpha.6", path = "capsid-oci-spec", default-features = false }
-capsid-oidc = { version = "0.1.0-alpha.6", path = "capsid-oidc" }
-capsid-p2p = { version = "0.1.0-alpha.6", path = "capsid-p2p" }
-capsid-placement = { version = "0.1.0-alpha.6", path = "capsid-placement" }
-capsid-preparation = { version = "0.1.0-alpha.6", path = "capsid-preparation" }
-capsid-protocol = { version = "0.1.0-alpha.6", path = "capsid-protocol" }
-capsid-proxy = { version = "0.1.0-alpha.6", path = "capsid-proxy" }
-capsid-publication = { version = "0.1.0-alpha.6", path = "capsid-publication" }
-capsid-quorum = { version = "0.1.0-alpha.6", path = "capsid-quorum" }
-capsid-raft = { version = "0.1.0-alpha.6", path = "capsid-raft" }
-capsid-recovery = { version = "0.1.0-alpha.6", path = "capsid-recovery" }
-capsid-registry = { version = "0.1.0-alpha.6", path = "capsid-registry" }
-capsid-relay = { version = "0.1.0-alpha.6", path = "capsid-relay" }
-capsid-relocation = { version = "0.1.0-alpha.6", path = "capsid-relocation" }
-capsid-runtime = { version = "0.1.0-alpha.6", path = "capsid-runtime" }
-capsid-screen = { version = "0.1.0-alpha.6", path = "capsid-screen" }
-capsid-segment-log = { version = "0.1.0-alpha.6", path = "capsid-segment-log" }
-capsid-store = { version = "0.1.0-alpha.6", path = "capsid-store" }
-capsid-supervisor = { version = "0.1.0-alpha.6", path = "capsid-supervisor" }
-capsid-task = { version = "0.1.0-alpha.6", path = "capsid-task" }
-capsid-transfer = { version = "0.1.0-alpha.6", path = "capsid-transfer" }
-capsid-volume = { version = "0.1.0-alpha.6", path = "capsid-volume" }
-capsid-worker = { version = "0.1.0-alpha.6", path = "capsid-worker" }
-capsid-worker-journal = { version = "0.1.0-alpha.6", path = "capsid-worker-journal" }
-capsid-workload = { version = "0.1.0-alpha.6", path = "capsid-workload" }
-capsid-workspace-host = { version = "0.1.0-alpha.6", path = "capsid-workspace-host" }
+capsid-acme = { version = "0.1.0-alpha.6", path = "crates/capsid-acme" }
+capsid-announce = { version = "0.1.0-alpha.6", path = "crates/capsid-announce" }
+capsid-api = { version = "0.1.0-alpha.6", path = "crates/capsid-api" }
+capsid-artifact = { version = "0.1.0-alpha.6", path = "crates/capsid-artifact" }
+capsid-attachment = { version = "0.1.0-alpha.6", path = "crates/capsid-attachment" }
+capsid-attempt = { version = "0.1.0-alpha.6", path = "crates/capsid-attempt" }
+capsid-authority = { version = "0.1.0-alpha.6", path = "crates/capsid-authority" }
+capsid-bundle = { version = "0.1.0-alpha.6", path = "crates/capsid-bundle" }
+capsid-checkpoint = { version = "0.1.0-alpha.6", path = "crates/capsid-checkpoint" }
+capsid-client = { version = "0.1.0-alpha.6", path = "crates/capsid-client" }
+capsid-cluster = { version = "0.1.0-alpha.6", path = "crates/capsid-cluster" }
+capsid-cluster-protocol = { version = "0.1.0-alpha.6", path = "crates/capsid-cluster-protocol" }
+capsid-cluster-registry = { version = "0.1.0-alpha.6", path = "crates/capsid-cluster-registry" }
+capsid-controller = { version = "0.1.0-alpha.6", path = "crates/capsid-controller" }
+capsid-core = { version = "0.1.0-alpha.6", path = "crates/capsid-core" }
+capsid-daemon = { version = "0.1.0-alpha.6", path = "crates/capsid-daemon" }
+capsid-database = { version = "0.1.0-alpha.6", path = "crates/capsid-database" }
+capsid-dataset = { version = "0.1.0-alpha.6", path = "crates/capsid-dataset" }
+capsid-disk = { version = "0.1.0-alpha.6", path = "crates/capsid-disk" }
+capsid-durable-sqlite = { version = "0.1.0-alpha.6", path = "crates/capsid-durable-sqlite" }
+capsid-durable-storage = { version = "0.1.0-alpha.6", path = "crates/capsid-durable-storage" }
+capsid-edge = { version = "0.1.0-alpha.6", path = "crates/capsid-edge" }
+capsid-egress = { version = "0.1.0-alpha.6", path = "crates/capsid-egress" }
+capsid-egress-authority = { version = "0.1.0-alpha.6", path = "crates/capsid-egress-authority" }
+capsid-error = { version = "0.1.0-alpha.6", path = "crates/capsid-error" }
+capsid-fault = { version = "0.1.0-alpha.6", path = "crates/capsid-fault" }
+capsid-file = { version = "0.1.0-alpha.6", path = "crates/capsid-file" }
+capsid-guest = { version = "0.1.0-alpha.6", path = "crates/capsid-guest" }
+capsid-guest-gateway = { version = "0.1.0-alpha.6", path = "crates/capsid-guest-gateway" }
+capsid-host = { version = "0.1.0-alpha.6", path = "crates/capsid-host" }
+capsid-identity = { version = "0.1.0-alpha.6", path = "crates/capsid-identity" }
+capsid-image = { version = "0.1.0-alpha.6", path = "crates/capsid-image" }
+capsid-image-catalog = { version = "0.1.0-alpha.6", path = "crates/capsid-image-catalog" }
+capsid-issuer = { version = "0.1.0-alpha.6", path = "crates/capsid-issuer" }
+capsid-job = { version = "0.1.0-alpha.6", path = "crates/capsid-job" }
+capsid-kms = { version = "0.1.0-alpha.6", path = "crates/capsid-kms" }
+capsid-ledger-storage = { version = "0.1.0-alpha.6", path = "crates/capsid-ledger-storage" }
+capsid-membership = { version = "0.1.0-alpha.6", path = "crates/capsid-membership" }
+capsid-model = { version = "0.1.0-alpha.6", path = "crates/capsid-model" }
+capsid-network = { version = "0.1.0-alpha.6", path = "crates/capsid-network" }
+capsid-nix = { version = "0.1.0-alpha.6", path = "crates/capsid-nix" }
+capsid-oci-spec = { version = "0.1.0-alpha.6", path = "crates/capsid-oci-spec", default-features = false }
+capsid-oidc = { version = "0.1.0-alpha.6", path = "crates/capsid-oidc" }
+capsid-p2p = { version = "0.1.0-alpha.6", path = "crates/capsid-p2p" }
+capsid-placement = { version = "0.1.0-alpha.6", path = "crates/capsid-placement" }
+capsid-preparation = { version = "0.1.0-alpha.6", path = "crates/capsid-preparation" }
+capsid-protocol = { version = "0.1.0-alpha.6", path = "crates/capsid-protocol" }
+capsid-proxy = { version = "0.1.0-alpha.6", path = "crates/capsid-proxy" }
+capsid-publication = { version = "0.1.0-alpha.6", path = "crates/capsid-publication" }
+capsid-quorum = { version = "0.1.0-alpha.6", path = "crates/capsid-quorum" }
+capsid-raft = { version = "0.1.0-alpha.6", path = "crates/capsid-raft" }
+capsid-recovery = { version = "0.1.0-alpha.6", path = "crates/capsid-recovery" }
+capsid-registry = { version = "0.1.0-alpha.6", path = "crates/capsid-registry" }
+capsid-relay = { version = "0.1.0-alpha.6", path = "crates/capsid-relay" }
+capsid-relocation = { version = "0.1.0-alpha.6", path = "crates/capsid-relocation" }
+capsid-runtime = { version = "0.1.0-alpha.6", path = "crates/capsid-runtime" }
+capsid-screen = { version = "0.1.0-alpha.6", path = "crates/capsid-screen" }
+capsid-segment-log = { version = "0.1.0-alpha.6", path = "crates/capsid-segment-log" }
+capsid-store = { version = "0.1.0-alpha.6", path = "crates/capsid-store" }
+capsid-supervisor = { version = "0.1.0-alpha.6", path = "crates/capsid-supervisor" }
+capsid-task = { version = "0.1.0-alpha.6", path = "crates/capsid-task" }
+capsid-transfer = { version = "0.1.0-alpha.6", path = "crates/capsid-transfer" }
+capsid-volume = { version = "0.1.0-alpha.6", path = "crates/capsid-volume" }
+capsid-worker = { version = "0.1.0-alpha.6", path = "crates/capsid-worker" }
+capsid-worker-journal = { version = "0.1.0-alpha.6", path = "crates/capsid-worker-journal" }
+capsid-workload = { version = "0.1.0-alpha.6", path = "crates/capsid-workload" }
+capsid-workspace-host = { version = "0.1.0-alpha.6", path = "crates/capsid-workspace-host" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"

@@ -75,7 +75,7 @@ def write_licenses(directory, version):
     for source in sorted(nix_build("third-party-licenses").iterdir()):
         copy(source, directory / source.name)
     copy(REPO / "LICENSE", directory / "capsid.txt")
-    copy(REPO / "capsid-screen/src/viewer.licenses.txt", directory / "novnc.txt")
+    copy(REPO / "crates/capsid-screen/src/viewer.licenses.txt", directory / "novnc.txt")
     rust = rust_sysroot() / "share/doc/rust/COPYRIGHT-library.html"
     copy(rust, directory / "rust.html")
     crates = directory / "crates.html"

@@ -24,7 +24,7 @@ def execute(guest, command, *, success=True):
 
 
 def constant(source, name):
-    return rust_constant(f"capsid-protocol/src/{source}", name)
+    return rust_constant(f"crates/capsid-protocol/src/{source}", name)
 
 
 VERSION = constant("lib.rs", "VERSION")

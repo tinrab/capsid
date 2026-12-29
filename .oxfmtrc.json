@@ -1,4 +1,4 @@
 {
   "singleQuote": true,
-  "ignorePatterns": ["capsid-oci-spec/tests/**", "capsid-screen/src/viewer.html"]
+  "ignorePatterns": ["crates/capsid-oci-spec/tests/**", "crates/capsid-screen/src/viewer.html"]
 }

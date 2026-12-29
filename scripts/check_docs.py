@@ -25,7 +25,7 @@ SKIPPED = {
     "fixtures",
     "target",
     "wip",
-    "capsid-oci-spec/tests/spec",
+    "crates/capsid-oci-spec/tests/spec",
 }
 # Inline links, angle-bracket inline links (`](<...>)`), and reference definitions.
 LINK = re.compile(r"\]\(<([^>\n]+)>\)|\]\(([^\s)<]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)", re.M)

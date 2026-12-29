@@ -59,6 +59,7 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Repository layout
 
+Every crate is a directory in `crates/`, and the root `Cargo.toml` is the workspace's.
 The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
 The layers, from the bottom:
 
@@ -88,7 +89,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `release` module has `release.json`, which names a release's files by digest and the formats it reads and writes.
 - `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
-  `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its image models from the pinned sources in `capsid-oci-spec/tests/spec/`.
+  `capsid-oci-spec` derives in part from oci-spec-rs; `crates/capsid-oci-spec/tools/generate_models.py` regenerates its image models from the pinned sources in `crates/capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.
@@ -196,7 +197,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-segment-log`: a log kept on up to three workers, built on `capsid-quorum`: a replica's append-only chunk files and snapshots, encrypted with the log's cipher, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
 - `capsid-ledger-storage`: ledgers on a worker, built on `capsid-segment-log`: the replicas under `ledgers/<id>/`, opened with each ledger's key from the leader through the `LedgerKeys` trait, which `capsid-cluster` implements, and the sequencers a worker runs from its routes, claims and epochs, the window that answers retries by request ID, limits on size, batches, and rate, snapshots, and the report to the leader.
 - `capsid-network`: per-attempt network namespaces, their uplinks (a veth to the node on a jailed host, and on a confined one a user namespace of the attempt's own with `pasta` started outside it), nftables egress and protection rules, and the daemons inside them.
-  Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
+  Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `crates/capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring sandboxes, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
   `capture` and `restore` have what every runtime shares: the reservation, the disks, the keys, the seal, and the manifest.
@@ -282,7 +283,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `sdk/python`: the Python SDK, the `capsidpy` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `crates/capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
@@ -294,7 +295,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ## Tests
 
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
-  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid-cluster/src/enrolled/management/tests/`.
+  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `crates/capsid-cluster/src/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
   `just test` also runs `scripts/test_sdk.py` and `scripts/test_install_script.py`, which need neither.
 - Fewer tests are better.
@@ -370,8 +371,8 @@ An action in a workflow is named by its commit, with its version in a comment.
 
 `cargo xtask no-slop` must report nothing.
 It reads written Rust syntax without building the crates.
-Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
-`xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
+Its rules live in `crates/xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
+`crates/xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
 
 The rules include:
 
@@ -440,7 +441,7 @@ Keep these out of commits:
 - **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
   The few exceptions, such as the `pre_exec` hooks in `capsid-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
 - **One sentence per line:** write new Markdown prose with each sentence on its own line.
-- **Formats:** a change to a stored or wire format bumps its constant: in `capsid-model/src/versions.rs`, or the crate's own `VERSION`, such as the guest protocol's; a new constant also goes into `Formats` in `capsid-model/src/release` and into `capsid version`.
+- **Formats:** a change to a stored or wire format bumps its constant: in `crates/capsid-model/src/versions.rs`, or the crate's own `VERSION`, such as the guest protocol's; a new constant also goes into `Formats` in `crates/capsid-model/src/release` and into `capsid version`.
   `capsid version --json` and a release's `release.json` list them as `formats`, and `capsid cluster up` refuses to upgrade a cluster in place across a release whose formats differ, since nothing migrates old state.
 - **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo manage it.
 - **Work files:** temporary work files, notes, and todo lists go in `wip/`.

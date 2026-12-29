@@ -29,7 +29,7 @@ BOOT_ID = "/proc/sys/kernel/random/boot_id"
 
 
 def workspace_version():
-    manifest = tomllib.loads((REPO / "capsid/Cargo.toml").read_text())
+    manifest = tomllib.loads((REPO / "crates/capsid/Cargo.toml").read_text())
     return manifest["package"]["version"]
 
 
