@@ -48,8 +48,8 @@ const RESERVE_SLACK_BYTES: u64 = 2 * MIB;
 // share blocks.
 const MAX_COPIED_BYTES: u64 = GIB;
 
-// Checks that this supervisor may capture its sandbox and promises the space for
-// it, while the sandbox still runs.
+// Checks that this supervisor may capture its sandbox and promises the space
+// for it, while the sandbox still runs.
 pub fn reserve(
     root: &StateRoot,
     config: &SupervisorConfig,
@@ -101,8 +101,8 @@ pub fn reserve(
     )
 }
 
-// What a disk takes in a checkpoint, which leaves out what the sandbox never wrote.
-// It still runs, and may write a little more.
+// What a disk takes in a checkpoint, which leaves out what the sandbox never
+// wrote. It still runs, and may write a little more.
 struct DiskSpace {
     clone: u64,
 
@@ -161,8 +161,8 @@ pub struct Source<'a> {
     pub gate: &'a Gate,
 }
 
-// What a runtime wrote of its sandbox, which stands still with its disks until it
-// is released.
+// What a runtime wrote of its sandbox, which stands still with its disks until
+// it is released.
 #[derive(Default)]
 pub struct Saved {
     // The memory and the state, with their names in the checkpoint.
@@ -170,14 +170,15 @@ pub struct Saved {
 
     pub(crate) lent: Option<LentMemory>,
 
-    // What the memory file holds for pages that are as they were in the sandbox's
-    // last checkpoint, if it has only the others.
+    // What the memory file holds for pages that are as they were in the
+    // sandbox's last checkpoint, if it has only the others.
     pub(crate) unchanged: Option<Block>,
 }
 
 impl Source<'_> {
-    // Makes the directory that the runtime writes into. No barrier of the guest
-    // precedes it.
+    // Makes the directory that the runtime writes into. This comes before
+    // anything stops the guest, so `cancel` has nothing to do without the
+    // directory.
     pub fn create_stage(&self) -> Result<PathBuf> {
         let Layout { stage, nobody, .. } = Layout::of(self.root, self.config)?;
         if stage.try_exists()? {
@@ -207,8 +208,8 @@ impl Source<'_> {
         }
     }
 
-    // Lets a sandbox that `save` stopped, or left somewhere on the way there, go
-    // on.
+    // Lets a sandbox that `save` stopped, or left somewhere on the way there,
+    // go on.
     pub fn release(&mut self, checkpoint: CheckpointId, captured: bool) -> Result<()> {
         match &self.config.runtime {
             RuntimeConfig::Gvisor(_) => self.process.thaw()?,
@@ -256,7 +257,8 @@ pub struct Staged {
 // running does so from here on, and forks of a kept checkpoint can start.
 //
 // `baseline` is what the sandbox was last captured into or restored from. It
-// serves one capture, successful or not: a VMM then counts changes from a new one.
+// serves one capture, successful or not: a VMM then counts changes from a new
+// one.
 pub fn stage(
     source: &mut Source<'_>,
     intent: &CaptureIntent,
@@ -411,8 +413,8 @@ impl Staged {
     }
 }
 
-// Notes how the ended sandbox of an in-place checkpoint left its volumes. The host
-// had those of a gVisor sandbox mounted, and wrote to them once more as it
+// Notes how the ended sandbox of an in-place checkpoint left its volumes. The
+// host had those of a gVisor sandbox mounted, and wrote to them once more as it
 // unmounted them.
 pub fn settle_volumes(
     root: &StateRoot,

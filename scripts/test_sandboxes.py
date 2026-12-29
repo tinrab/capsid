@@ -961,8 +961,8 @@ def main():
     args = suite_parser(
         __doc__, "capsid", "assets", "image", "cluster", "runtime"
     ).parse_args()
-    requires = partial(runtime, args.runtime)
-    with suite(args, requires=requires, image=args.image) as report:
+    missing = partial(runtime, args.runtime)
+    with suite(args, requires=missing, image=args.image) as report:
         session = CliSession(
             args.capsid,
             report.state(),

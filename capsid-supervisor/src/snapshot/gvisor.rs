@@ -12,18 +12,18 @@ use capsid_runtime::{
 
 use crate::snapshot::LOCK;
 
-// The directory in a snapshot that `runsc` and the launcher wrote for a sandbox that
-// has no disk of its own.
+// The directory in a snapshot that `runsc` and the launcher wrote for a sandbox
+// that has no disk of its own.
 const SAVED: &str = "saved";
 
-// Whether the sandboxes of a snapshot read it where it is: the guest chose the modes
-// of the files in it, so it moves only as a whole.
+// Whether the sandboxes of a snapshot read it where it is: the guest chose the
+// modes of the files in it, so it moves only as a whole.
 pub(crate) fn shares(config: &SupervisorConfig) -> bool {
     config.mode == RuntimeMode::Confined && matches!(config.runtime, RuntimeConfig::Gvisor(_))
 }
 
-// Links the snapshot in `source` to where the launcher restores a sandbox from, and
-// returns what keeps it there.
+// Links the snapshot in `source` to where the launcher restores a sandbox from,
+// and returns what keeps it there.
 pub(crate) fn share(
     state: &StateRoot,
     config: &SupervisorConfig,
@@ -41,7 +41,8 @@ pub(crate) fn share(
     Ok(hold)
 }
 
-// Moves what was saved in `stage` to the snapshot in `staging`, and returns its size.
+// Moves what was saved in `stage` to the snapshot in `staging`, and returns its
+// size.
 pub(crate) fn keep(
     state: &StateRoot,
     config: &SupervisorConfig,

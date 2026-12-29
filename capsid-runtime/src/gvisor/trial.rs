@@ -19,9 +19,10 @@ const SCRIPT: &str = include_str!("trial.sh");
 
 const TRIAL_TIMEOUT: Duration = Duration::from_secs(30);
 
-// Finds out whether this host's gVisor can save a sandbox with a stopped process
-// and go on from what it saved, which some releases can't. It takes root.
-pub(crate) fn try_saving(runsc: &Path, agent: &Path, directory: &Path) -> Result<()> {
+// Finds out whether this host's gVisor can save a sandbox with a stopped
+// process and go on from what it saved, which some releases can't. It takes
+// root, and empties `directory`.
+pub fn try_saving(runsc: &Path, agent: &Path, directory: &Path) -> Result<()> {
     capsid_host::remove_tree(directory)?;
     let directory = Scratch::new(directory);
     let bundle = directory.path().join("bundle");

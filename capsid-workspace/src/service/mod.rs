@@ -56,8 +56,8 @@ const METADATA_DIRECTORY: &str = ".capsid";
 
 const WORKSPACES_DIRECTORY: &str = "workspaces";
 
-// How long the service waits for a session before it looks after its children and
-// the control port.
+// How long the service waits for a session before it looks after its children
+// and the control port.
 const SESSION_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(crate) struct Service {

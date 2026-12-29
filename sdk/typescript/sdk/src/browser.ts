@@ -141,7 +141,7 @@ export class Browser extends Sandbox {
     options: BrowserOptions = {},
   ): Promise<Browser> {
     const runtime =
-      options.runtime ?? options.spec?.runtime ?? (await usualRuntime(transport, false));
+      options.spec?.runtime ?? options.runtime ?? (await usualRuntime(transport, false));
     const name = options.name ?? `browser-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const secrets = Object.entries(options.secrets ?? {});
     const { windowSize, extensions = [], timezone, language, record } = options;

@@ -234,8 +234,8 @@ pub(crate) async fn stranded(leader: &Client, release: &Release) -> Result<Stran
     })
 }
 
-// Whether the release brings the program that has to be the same. A host's gVisor isn't
-// part of a release.
+// Whether the release brings the program that has to be the same. A host's
+// gVisor isn't part of a release.
 fn restores(release: &Release, programs: &Programs) -> bool {
     let program = match programs {
         Programs::Firecracker { vmm, .. } => &vmm.digest,

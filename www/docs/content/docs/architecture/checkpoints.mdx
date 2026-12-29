@@ -8,7 +8,7 @@ When Capsid restores it, the programs inside continue from the instruction they 
 The files are encrypted, and they work only on a host that matches the one where they were made.
 
 Capsid can save a Firecracker VM, and a gVisor sandbox on a worker that runs as root.
-The page describes a VM first, and [In a gVisor sandbox](#in-a-gvisor-sandbox) says what differs there.
+The next sections are about a VM, and [In a gVisor sandbox](#in-a-gvisor-sandbox) says what differs there.
 
 Capsid uses the same mechanism to start sandboxes faster, in snapshots that you don't manage.
 
@@ -174,7 +174,7 @@ A capture differs in these points:
 - A page of memory has no fixed place in the file that `runsc` writes.
   The next checkpoint shares the unchanged pieces of the disks, and seldom any of the memory.
 
-So does a restore:
+A restore differs too:
 
 - There is no page server.
   The supervisor decrypts all files before the sandbox starts, and deletes the memory and the state once the sandbox answers.

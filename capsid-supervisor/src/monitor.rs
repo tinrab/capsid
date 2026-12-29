@@ -61,8 +61,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-// The longer nothing changes in a sandbox, the less often its state is asked for: at
-// most after this share of that time, so that a short run still ends at once.
+// The longer nothing changes in a sandbox, the less often its state is asked
+// for: at most after this share of that time, so that a short run still ends at
+// once.
 const STATE_SHARE: u32 = 10;
 
 const MAX_STATE_INTERVAL: Duration = Duration::from_millis(500);

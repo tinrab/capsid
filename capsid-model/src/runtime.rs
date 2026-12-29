@@ -50,8 +50,8 @@ pub(crate) struct Demand<'a> {
 }
 
 impl Runtime {
-    // Whether it can write down the memory of a sandbox and go on from that, which
-    // sleep, checkpoints, and forks take.
+    // Whether it can write down the memory of a sandbox and go on from that,
+    // which sleep, checkpoints, and forks take.
     pub fn saves(self) -> bool {
         match self {
             Self::Firecracker | Self::Gvisor => true,

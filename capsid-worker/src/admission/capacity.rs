@@ -237,8 +237,8 @@ impl Worker {
             .admit_attempt(instance.attempt, self.holding(reserved)?, claim, filled)
     }
 
-    // What the guest needs at once beyond the memory that it reserves. The fork of
-    // a VM shares its checkpoint's, so it takes memory only as it writes.
+    // What the guest needs at once beyond the memory that it reserves. The fork
+    // of a VM shares its checkpoint's, so it takes memory only as it writes.
     fn filled_mib(&self, instance: &Instance, restore: &RestoreSource) -> Result<u64> {
         let resources = &instance.spec.resources;
         let shared = restore.fork && instance.spec.runtime == Runtime::Firecracker;

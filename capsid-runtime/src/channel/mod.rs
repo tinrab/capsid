@@ -188,8 +188,8 @@ impl Channel {
         }
     }
 
-    // Opens a stream that outlives the connection it begins on, which a capture of
-    // the guest cuts.
+    // Opens a stream that outlives the connection it begins on, which a capture
+    // of the guest cuts.
     pub fn open(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
         let connection = self.connect(port, timeout)?;
         let deadline = connection.deadline;

@@ -37,8 +37,8 @@ const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 const BLOCK_DEVICES: &str = "/sys/block";
 
-// What the supervisor writes to the lifeline to have the sandbox saved, after which
-// its disks stand still, and to have them go on.
+// What the supervisor writes to the lifeline to have the sandbox saved, after
+// which its disks stand still, and to have them go on.
 pub(crate) const SAVE_REQUEST: [u8; 1] = *b"S";
 
 pub(crate) const THAW_REQUEST: [u8; 1] = *b"T";

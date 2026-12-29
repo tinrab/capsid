@@ -23,23 +23,23 @@ use rustix::{
     process::geteuid,
 };
 
-use super::guest_user;
-use crate::{LaunchSpec, Result, RuntimeConfig};
+use crate::{LaunchSpec, Result, RuntimeConfig, guest_user};
 
 // The ports that the agent takes connections on.
 const PORTS: [u32; 4] = [ports::GUEST, ports::FORWARDING, ports::SESSION, ports::COPY];
 
-// The agent has one connection waiting on each port. Whatever else the guest opens
-// is closed again.
+// The agent has one connection waiting on each port. Whatever else the guest
+// opens is closed again.
 const MAX_WAITING: usize = 4;
 
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 // Connects callers on the host to the agent of a guest without vsock.
 //
-// The agent dials out: a socket that a guest binds in a directory of the host keeps
-// gVisor from saving it. On each port it keeps a connection that waits here, and
-// dials again once that one serves a caller, or was cut because the guest was saved.
+// The agent dials out: a socket that a guest binds in a directory of the host
+// keeps gVisor from saving it. On each port it keeps a connection that waits
+// here, and dials again once that one serves a caller, or was cut because the
+// guest was saved.
 pub struct Switchboard {
     stop: OwnedFd,
 
@@ -121,8 +121,8 @@ struct Line {
 
     waiting: VecDeque<UnixStream>,
 
-    // Whether the agent has dialed yet. Callers wait for one that has and is away
-    // for a moment, but not for one that is still starting.
+    // Whether the agent has dialed yet. Callers wait for one that has and is
+    // away for a moment, but not for one that is still starting.
     answered: bool,
 }
 
@@ -206,8 +206,8 @@ impl Board {
 }
 
 impl Caller {
-    // Connects the caller, if the agent has a connection for it, and says whether it
-    // waits on.
+    // Connects the caller, if the agent has a connection for it, and says
+    // whether it waits on.
     fn waits(&mut self, lines: &mut [Line]) -> bool {
         let port = match self.port {
             Some(_) if was_cut(&self.connection) => return false,

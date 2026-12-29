@@ -67,7 +67,8 @@ pub fn send_descriptor(socket: impl AsFd, descriptor: BorrowedFd<'_>) -> io::Res
     Ok(())
 }
 
-// Receives into `buffer`, and answers how much came and the descriptor beside it.
+// Receives into `buffer`, and answers how much came and the descriptor beside
+// it.
 pub fn receive_descriptor(
     socket: impl AsFd,
     buffer: &mut [u8],

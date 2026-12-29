@@ -54,9 +54,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-// Runs an image on this machine. A daemon of its own serves the run from a state directory
-// in the user's home, which keeps pulled and imported images between runs, and
-// stops when the run ends.
+// Runs an image on this machine. A daemon of its own serves the run from a
+// state directory in the user's home, which keeps pulled and imported images
+// between runs, and stops when the run ends.
 pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     if let Some(runtime) = args.runtime
         && !RUNTIMES.contains(&runtime)

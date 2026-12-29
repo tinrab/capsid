@@ -562,8 +562,8 @@ async fn pending(state: ApiState) -> Result<Json<Vec<Pending>>> {
     state.reply(control::ListPending).await
 }
 
-// Whoever asks starts a sandbox in one of them, so this waits for the workers of
-// a controller that has just started.
+// Whoever asks starts a sandbox in one of them, so this waits for the workers
+// of a controller that has just started.
 async fn runtimes(state: ApiState) -> Result<Json<BTreeSet<Runtime>>> {
     let offered = capsid_host::poll_until_async(WORKER_TIMEOUT, WORKER_INTERVAL, || async {
         state.call(control::Runtimes).await

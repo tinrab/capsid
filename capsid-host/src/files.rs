@@ -198,8 +198,8 @@ pub fn cloned_bytes(source: &Path, directory: &Path) -> Result<u64> {
     data_bytes(&source)
 }
 
-// The bytes a file takes on disk, with what is only allocated for it, but without
-// its holes.
+// The bytes a file takes on disk, with what is only allocated for it, but
+// without its holes.
 pub fn allocated(metadata: &Metadata) -> u64 {
     metadata.blocks().saturating_mul(BLOCK_BYTES)
 }

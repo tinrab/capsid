@@ -19,10 +19,10 @@ const VM_FILES: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
 // where it loads them. No guest can reach any of it.
 pub struct Layout {
     // The files that a restore loads, by their names in a checkpoint.
-    pub loaded: Vec<(&'static str, PathBuf)>,
+    pub(crate) loaded: Vec<(&'static str, PathBuf)>,
 
-    // Their directory, if it holds nothing else. The launcher of a gVisor sandbox
-    // restores one that has it.
+    // Their directory, if it holds nothing else. The launcher of a gVisor
+    // sandbox restores one that has it.
     restored: Option<PathBuf>,
 
     pub(crate) stage: PathBuf,
@@ -56,9 +56,7 @@ impl Layout {
                     nobody: false,
                 })
             }
-            RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Err(Error::unsupported(
-                "only Firecracker and gVisor can save a sandbox",
-            )),
+            RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Err(cannot_save()),
         }
     }
 
@@ -82,8 +80,8 @@ impl Layout {
             .map_or(Ok(()), files::private_directory)
     }
 
-    // Removes what a restore loads. A sandbox that shares a snapshot's files has a
-    // link in place of the directory, and only that goes.
+    // Removes what a restore loads. A sandbox that shares a snapshot's files
+    // has a link in place of the directory, and only that goes.
     pub fn discard_loaded(&self) -> io::Result<()> {
         if let Some(restored) = &self.restored {
             fs::remove_dir_all(restored).ignore_not_found()?;
@@ -95,6 +93,10 @@ impl Layout {
         }
         Ok(())
     }
+}
+
+pub(crate) fn cannot_save() -> Error {
+    Error::unsupported("only Firecracker and gVisor can save a sandbox")
 }
 
 // The names of a checkpoint's files for the memory and the state, the memory's

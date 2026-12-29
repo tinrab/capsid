@@ -13,7 +13,10 @@ use capsid_artifact::image::{self, PreparedImage};
 use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
 use capsid_checkpoint::{
     Baseline, Gate, LeaseWatch,
-    firecracker::{LOAD_TIMEOUT, pages::PageServer},
+    firecracker::{
+        LOAD_TIMEOUT,
+        pages::{PageServer, Pieces},
+    },
     restore,
 };
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
@@ -85,7 +88,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         snapshot: None,
         setup: None,
         clone: None,
-        memory: None,
+        served: None,
         baseline: None,
     }
     .run();
@@ -299,8 +302,8 @@ pub(crate) struct Attempt<'a> {
 
     pub clone: Option<snapshot::Restore>,
 
-    // Where a restore's memory comes from, from its preparation to its load.
-    memory: Option<restore::Memory>,
+    // The memory of a restore that a page server will give to the VM.
+    served: Option<Pieces>,
 
     // The checkpoint that the attempt was last captured into or restored from.
     pub baseline: Option<Baseline>,
@@ -524,7 +527,7 @@ impl Attempt<'_> {
     fn prepare_restore(&mut self) -> Result<()> {
         if self.config.restore.is_some() {
             let prepared = restore::prepare(self.state, self.config)?;
-            self.memory = Some(prepared.memory);
+            self.served = prepared.served;
             self.baseline = prepared.baseline;
         }
         Ok(())
@@ -746,8 +749,9 @@ impl Attempt<'_> {
         environment: Option<LaunchEnvironment>,
         gate: &Gate,
     ) -> Result<()> {
-        if let (Some(source), Some(memory)) = (&self.config.restore, self.memory.take()) {
-            launched.pages = restore::load(self.state, self.config, source, memory, gate)?;
+        if let Some(source) = &self.config.restore {
+            let served = self.served.take();
+            launched.pages = restore::load(self.state, self.config, source, served, gate)?;
         }
 
         if let Some(clone) = &mut self.clone {

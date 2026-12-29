@@ -16,8 +16,8 @@ const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
 // How soon a guest that cut a request is asked again.
 const CUT_INTERVAL: Duration = Duration::from_millis(50);
 
-// Has the guest stop its applications at the barrier of `checkpoint`, as `prepare`
-// says.
+// Has the guest stop its applications at the barrier of `checkpoint`, as
+// `prepare` says.
 pub(crate) fn begin(
     root: &StateRoot,
     config: &SupervisorConfig,
@@ -37,8 +37,8 @@ pub(crate) fn begin(
     Ok(status)
 }
 
-// Asks the guest to let its applications run on. It may just run on from what was
-// saved, and cut this connection too, so such a request is made again.
+// Asks the guest to let its applications run on. It may just run on from what
+// was saved, and cut this connection too, so such a request is made again.
 pub(crate) fn end(
     root: &StateRoot,
     config: &SupervisorConfig,

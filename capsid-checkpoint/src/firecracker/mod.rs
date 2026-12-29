@@ -48,8 +48,8 @@ const SPARE_FACTOR: u64 = 2;
 // Lets a capture write the memory into memory of the host, if it has enough to
 // spare: a snapshot would keep the guest paused for longer on the disk.
 pub(crate) struct Lending<'a> {
-    // The sandbox's last checkpoint, of which this one may leave out what is as it
-    // was.
+    // The sandbox's last checkpoint, of which this one may leave out what is as
+    // it was.
     pub(crate) baseline: Option<&'a Baseline>,
 }
 
@@ -160,8 +160,8 @@ pub(crate) fn go_on(source: &Source<'_>) -> Result<()> {
     reclaim::give_back(&Layout::of(source.root, source.config)?.directory)
 }
 
-// The sealed memory of a checkpoint for a page server; `arrivals` is the worker's
-// socket for a copy that is still arriving.
+// The sealed memory of a checkpoint for a page server; `arrivals` is the
+// worker's socket for a copy that is still arriving.
 pub(crate) fn pieces(
     sealed: &Path,
     manifest: &Manifest,
@@ -183,11 +183,11 @@ pub(crate) fn load(
     root: &StateRoot,
     config: &SupervisorConfig,
     restore: &RestoreSource,
-    pieces: Option<Pieces>,
+    served: Option<Pieces>,
     gate: &Gate,
 ) -> Result<Option<PageServer>> {
     let vm = &Layout::of(root, config)?.directory;
-    let server = pieces
+    let server = served
         .map(|pieces| PageServer::start(pieces, vm, config.mode))
         .transpose()?;
     let deadline = Instant::now() + LOAD_TIMEOUT;
@@ -221,8 +221,8 @@ pub(crate) fn load(
     Ok(server)
 }
 
-// Restores link restore-memory and restore-machine to an opened copy, and starts
-// from a boot snapshot link them to the snapshot.
+// Restores link restore-memory and restore-machine to an opened copy, and
+// starts from a boot snapshot link them to the snapshot.
 pub(crate) fn release_inputs(config: &SupervisorConfig, layout: &Layout) -> Result<()> {
     layout.discard_loaded()?;
     let vm = &layout.directory;

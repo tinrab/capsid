@@ -44,8 +44,8 @@ impl Transport {
         match self {
             Self::Vsock => {
                 let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?;
-                // Accepting polls first; a nonblocking listener keeps a lost race
-                // with another acceptor from blocking the caller.
+                // Accepting polls first; a nonblocking listener keeps a lost
+                // race with another acceptor from blocking the caller.
                 listener.set_nonblocking(true)?;
                 Ok(Listener::Vsock(listener))
             }
@@ -133,8 +133,8 @@ impl Listener {
     }
 }
 
-// How a guest without vsock listens: it dials the host's switchboard, and the host
-// speaks first on the connection once it has a caller for it.
+// How a guest without vsock listens: it dials the host's switchboard, and the
+// host speaks first on the connection once it has a caller for it.
 pub struct Line {
     switchboard: PathBuf,
 
@@ -154,7 +154,8 @@ impl Line {
 
         let (_, received) = recv(&stream, &mut [0], RecvFlags::PEEK)?;
         if received == 0 {
-            // The guest was saved, which cuts its connections, or nobody takes it.
+            // The guest was saved, which cuts its connections, or nobody takes
+            // it.
             thread::sleep(REDIAL_DELAY);
             return Ok(None);
         }

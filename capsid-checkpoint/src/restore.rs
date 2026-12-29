@@ -48,7 +48,8 @@ const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // What the host mixes into a restored guest's random pool.
 const BIND_ENTROPY_BYTES: usize = 64;
 
-// Removes what a sandbox that ended was restored from, and what a capture of it left.
+// Removes what a sandbox that ended was restored from, and what a capture of it
+// left.
 pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()> {
     match &config.runtime {
         RuntimeConfig::Firecracker(_) => {
@@ -62,19 +63,11 @@ pub fn release_inputs(root: &StateRoot, config: &SupervisorConfig) -> Result<()>
     handed::discard(root, config.attempt)
 }
 
-// Where a restore's memory comes from.
-pub enum Memory {
-    // It is whole where the runtime loads it from.
-    Placed,
-
-    // The sealed memory file, which Firecracker's page server opens piece by piece,
-    // and for a copy that is still arriving, the worker's socket to ask for them.
-    Served(Pieces),
-}
-
 // What a restore starts from.
 pub struct Prepared {
-    pub memory: Memory,
+    // The memory, if a page server gives it to the VM. Any other is whole where
+    // the runtime loads it from.
+    pub served: Option<Pieces>,
 
     // Of the sandbox's next checkpoint.
     pub baseline: Option<Baseline>,
@@ -137,27 +130,26 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> 
     verify_manifest(&manifest, &directory, root, &config.runtime)?;
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
     let layout = Layout::of(root, config)?;
-    layout.create()?;
     let disk = layout.directory.join(RESTORE_PRIVATE);
     // Forks, and every restore once a copy exists, link one opened copy, so
-    // their VMs share the pages none of them wrote. Any other VM starts on a page
-    // server and writes no plaintext memory, unless the host has no userfaultfd;
-    // so does one whose copy is still arriving, which the worker makes only on a
-    // host with one.
+    // their VMs share the pages none of them wrote. Any other VM starts on a
+    // page server and writes no plaintext memory, unless the host has no
+    // userfaultfd; so does one whose copy is still arriving, which the worker
+    // makes only on a host with one.
     let vm = matches!(config.runtime, RuntimeConfig::Firecracker(_));
     let links = restore.fork
         || copy.try_exists()?
         || vm && !userfault::available(config.mode == RuntimeMode::Jailed);
-    let memory = if links && !lazy {
+    let served = if links && !lazy {
         let copy = opened::ensure(root, &manifest, &key, &lock)?;
         opened::link(&copy, &layout, &disk)?;
         restore_volumes(root, config, &manifest, |index| {
             Ok(copy.join(volume_disk(index)))
         })?;
-        Memory::Placed
+        None
     } else {
-        let served = vm.then_some(SNAPSHOT_MEMORY);
-        open(&directory, &manifest, &key, &layout, &disk, served)?;
+        let left_out = vm.then_some(SNAPSHOT_MEMORY);
+        open(&directory, &manifest, &key, &layout, &disk, left_out)?;
         // A copy that is still arriving already holds the volumes whole.
         let opened = layout.directory.join(RESTORE_VOLUME);
         restore_volumes(root, config, &manifest, |index| {
@@ -176,9 +168,9 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> 
             let arrivals = lazy
                 .then(|| UnixStream::connect(directory.join(lazy::PIECES_SOCKET)))
                 .transpose()?;
-            Memory::Served(firecracker::pieces(&directory, &manifest, &key, arrivals)?)
+            Some(firecracker::pieces(&directory, &manifest, &key, arrivals)?)
         } else {
-            Memory::Placed
+            None
         }
     };
 
@@ -198,7 +190,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> 
     drop(lock);
     capsid_host::rename_durable(&disk, &root.instance(config.instance).private_disk())?;
     handed::forget(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
-    Ok(Prepared { memory, baseline })
+    Ok(Prepared { served, baseline })
 }
 
 // Whether the restore fills all volumes of the checkpoint or none. A fork has no
@@ -239,7 +231,7 @@ fn restore_volumes(
     Ok(())
 }
 
-// Opens the state, the memory, unless a page server serves it, and the disk from
+// Opens the disk and what the runtime loads, but for the file `left_out`, from
 // `sealed`.
 fn open(
     sealed: &Path,
@@ -247,12 +239,13 @@ fn open(
     key: &SealingKey,
     layout: &Layout,
     disk: &Path,
-    served: Option<&str>,
+    left_out: Option<&str>,
 ) -> Result<()> {
+    layout.create()?;
     let loaded = layout
         .loaded
         .iter()
-        .filter(|(name, _)| Some(*name) != served)
+        .filter(|(name, _)| Some(*name) != left_out)
         .map(|(name, target)| (*name, target.as_path()));
     for (name, target) in loaded.chain([(PRIVATE_DISK, disk)]) {
         fs::remove_file(target).ignore_not_found()?;
@@ -270,23 +263,22 @@ fn open(
     Ok(())
 }
 
-// Loads what `prepare`, or a claim of a snapshot, put in place for `restore`, binds
-// the guest to this attempt, and releases the tasks its barrier stopped. A page
-// server runs on until the memory is whole.
+// Loads what `prepare`, or a claim of a snapshot, put in place for `restore`,
+// binds the guest to this attempt, and releases the tasks its barrier stopped.
+// A page server runs on until the memory is whole.
 pub fn load(
     root: &StateRoot,
     config: &SupervisorConfig,
     restore: &RestoreSource,
-    memory: Memory,
+    served: Option<Pieces>,
     gate: &Gate,
 ) -> Result<Option<PageServer>> {
-    match (&config.runtime, memory) {
-        (RuntimeConfig::Gvisor(_), _) => {
+    match &config.runtime {
+        RuntimeConfig::Gvisor(_) => {
             gvisor::load(root, config, restore, gate)?;
             Ok(None)
         }
-        (_, Memory::Placed) => firecracker::load(root, config, restore, None, gate),
-        (_, Memory::Served(pieces)) => firecracker::load(root, config, restore, Some(pieces), gate),
+        _ => firecracker::load(root, config, restore, served, gate),
     }
 }
 

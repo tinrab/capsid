@@ -136,8 +136,8 @@ pub(crate) fn copy_candidates(
     Ok(candidates)
 }
 
-// Says what keeps each worker but `own` from taking the memory of a sandbox that
-// needs `compatibility`.
+// Says what keeps each worker but `own` from taking the memory of a sandbox
+// that needs `compatibility`.
 fn nowhere(context: &Context<'_>, own: NodeId, compatibility: &Compatibility) -> Result<Error> {
     let runtime = compatibility.programs.runtime();
     let mut obstacles = BTreeMap::<&str, usize>::new();

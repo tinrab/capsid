@@ -614,8 +614,8 @@ impl Agent {
         })
     }
 
-    // Whether the application runs and nothing else goes on, so nothing is lost if the
-    // next tick comes later.
+    // Whether the application runs and nothing else goes on, so nothing is lost
+    // if the next tick comes later.
     pub(crate) fn at_rest(&self) -> bool {
         self.main.running().is_some()
             && self.stop_deadline.is_none()

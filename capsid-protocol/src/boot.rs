@@ -27,8 +27,8 @@ pub const RUN_DIRECTORY: &str = "/run/capsid";
 
 pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
 
-// Where a sandbox that runs containers of its own keeps them: a file system that
-// is no overlay, since theirs are, on its private disk.
+// Where a sandbox that runs containers of its own keeps them: a file system
+// that is no overlay, since theirs are, on its private disk.
 pub const CONTAINERS_DIRECTORY: &str = "/var/lib/containers";
 
 pub const BOOT_FILE: &str = "boot.json";
@@ -121,8 +121,8 @@ impl BootConfig {
     }
 }
 
-// Where the agent of a guest without vsock dials to take the host's connections on
-// `port`.
+// Where the agent of a guest without vsock dials to take the host's connections
+// on `port`.
 pub fn guest_socket(channel: &Path, port: u32) -> PathBuf {
     channel.join(format!("g{port}"))
 }

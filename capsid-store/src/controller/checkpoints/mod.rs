@@ -300,8 +300,8 @@ fn check_running(instance: &Instance) -> Result<()> {
     Ok(())
 }
 
-// A standalone sandbox in any state whose memory can be saved: no owner or shared
-// workspaces.
+// A standalone sandbox in any state whose memory can be saved: no owner or
+// shared workspaces.
 pub(crate) fn check_standalone_shape(connection: &Connection, instance: &Instance) -> Result<()> {
     check_saves(instance)?;
     if workloads::get_owner(connection, instance.id)?.is_some()

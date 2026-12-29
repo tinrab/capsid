@@ -60,8 +60,7 @@ impl Request for ReserveUpload {
 }
 
 // The runtimes that the online workers offer between them, and the caller's
-// project allows.
-// None while no worker is online.
+// project allows, or none at all while no worker is online.
 pub(crate) struct Runtimes;
 
 impl Request for Runtimes {

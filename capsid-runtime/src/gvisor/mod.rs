@@ -20,7 +20,10 @@ use capsid_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::launcher::{SAVE_REQUEST, THAW_REQUEST};
-pub use self::launcher::{SaveResult, init, launch, save};
+pub use self::{
+    launcher::{SaveResult, init, launch, save},
+    trial::try_saving,
+};
 use crate::{
     Error, LaunchSpec, Result, boot_config,
     gpu::{self, Assignment},
@@ -39,8 +42,8 @@ const PROGRAMS: &str = "gvisor-bin";
 
 const WRAPPED: &str = ".runsc-wrapped";
 
-// The files that `runsc` saves a sandbox in: its memory, its kernel, and where in
-// the memory each page belongs.
+// The files that `runsc` saves a sandbox in: its memory, its kernel, and where
+// in the memory each page belongs.
 pub const PAGES: &str = "pages.img";
 
 pub const KERNEL: &str = "checkpoint.img";
@@ -79,7 +82,7 @@ impl Gvisor {
     // Finds out what this host's gVisor can do, in `trial`, which it empties.
     pub fn create(runsc: PathBuf, agent: PathBuf, mode: RuntimeMode, trial: &Path) -> Result<Self> {
         let saves = mode == RuntimeMode::Jailed
-            && Self::try_saving(&runsc, &agent, trial)
+            && try_saving(&runsc, &agent, trial)
                 .inspect_err(|error| {
                     diagnostic::warning!(
                         "sandboxes in gVisor can't sleep or have checkpoints here: {}",
@@ -94,11 +97,6 @@ impl Gvisor {
             agent,
             saves,
         })
-    }
-
-    // Saves and restores a tiny sandbox, which takes root.
-    pub fn try_saving(runsc: &Path, agent: &Path, trial: &Path) -> Result<()> {
-        trial::try_saving(runsc, agent, trial)
     }
 
     pub fn programs(&self) -> Programs {
@@ -396,8 +394,8 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>, gvisor: &Gvisor) -> R
         &channel.join(BOOT_FILE),
         &boot_config(launch, Platform::Gvisor)?,
     )?;
-    // A restore looks for every file that the sandbox knew, and the worker listens
-    // here only once the sandbox runs.
+    // A restore looks for every file that the sandbox knew, and the worker
+    // listens here only once the sandbox runs.
     bind_std_socket_for(
         &host_socket(&channel, ports::GUEST_API),
         guest_user(launch.mode),

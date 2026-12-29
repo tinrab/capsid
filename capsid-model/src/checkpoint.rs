@@ -67,8 +67,8 @@ pub struct Compatibility {
 }
 
 impl Compatibility {
-    // What a worker with `other` has that keeps it from restoring a checkpoint of
-    // one with `self`.
+    // What a worker with `other` has that keeps it from restoring a checkpoint
+    // of one with `self`.
     pub fn obstacle(&self, other: &Self) -> Option<&'static str> {
         if self.architecture != other.architecture || self.cpu_digest != other.cpu_digest {
             return Some("another CPU");

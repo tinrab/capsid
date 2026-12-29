@@ -648,8 +648,8 @@ export class Sandbox {
         writable_mib: options.writableMib ?? 1024,
       },
       runtime:
-        options.runtime ??
         options.spec?.runtime ??
+        options.runtime ??
         (await usualRuntime(transport, options.spec?.resources?.gpu != null)),
       egress: options.egress ?? 'none',
       private_network: attachment(options),

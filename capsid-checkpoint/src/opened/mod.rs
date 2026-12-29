@@ -194,23 +194,23 @@ fn publish(stage: &Path, target: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-// Links the memory and the state in `copy` to where a restore loads them from, and
-// clones its disk to `disk`. The caller holds the lock on the copy.
+// Links the memory and the state in `copy` to where a restore loads them from,
+// and clones its disk to `disk`. The caller holds the lock on the copy.
 pub fn link(copy: &Path, layout: &Layout, disk: &Path) -> Result<()> {
     layout.create()?;
     for (name, target) in &layout.loaded {
         fs::remove_file(target).ignore_not_found()?;
         fs::hard_link(copy.join(name), target)?;
     }
-    clone_disk(&copy.join(PRIVATE_DISK), disk, None, layout.nobody)
+    clone_disk(&copy.join(PRIVATE_DISK), disk, layout.nobody)
 }
 
 // Clones a captured disk to `disk`, so that a crash leaves the whole clone or
-// none. With `bytes`, a source of another size fails.
-pub fn clone_disk(source: &Path, disk: &Path, bytes: Option<u64>, nobody: bool) -> Result<()> {
+// none.
+fn clone_disk(source: &Path, disk: &Path, nobody: bool) -> Result<()> {
     let staging = Scratch::new(disk.with_extension("clone.tmp"));
     fs::remove_file(staging.path()).ignore_not_found()?;
-    let clone = capsid_host::clone_private(source, staging.path(), bytes)?;
+    let clone = capsid_host::clone_private(source, staging.path(), None)?;
     if nobody {
         capsid_host::fchown_nobody(&clone)?;
     }
@@ -306,8 +306,9 @@ fn being_sealed(root: &StateRoot, checkpoint: CheckpointId) -> Result<bool> {
     Ok(sealed.try_exists()? && !sealed.join(MANIFEST).try_exists()?)
 }
 
-// Whether no sandbox has linked the copy's files for `idle`: a link or an unlink
-// changes a file's change time, and every sandbox that loads a file links it.
+// Whether no sandbox has linked the copy's files for `idle`: a link or an
+// unlink changes a file's change time, and every sandbox that loads a file
+// links it.
 pub fn unused_for(copy: &Path, idle: Duration) -> Result<bool> {
     for name in every_memory_file() {
         let Some(metadata) = fs::symlink_metadata(copy.join(name)).ignore_not_found()? else {

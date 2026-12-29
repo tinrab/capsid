@@ -108,8 +108,8 @@ impl Report {
         self.capabilities.contains(&capability)
     }
 
-    // What it has to have in common with a worker that restores a sandbox of `runtime`
-    // which it captured, if it can.
+    // What it has to have in common with a worker that restores a sandbox of
+    // `runtime` which it captured, if it can.
     pub fn restores(&self, runtime: Runtime) -> Option<&Compatibility> {
         self.restore
             .iter()

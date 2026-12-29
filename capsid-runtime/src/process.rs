@@ -56,8 +56,8 @@ impl Process {
         }
     }
 
-    // Asks a gVisor attempt's launcher to save its sandbox, whose disks then stand
-    // still until it is asked to thaw them.
+    // Asks a gVisor attempt's launcher to save its sandbox, whose disks then
+    // stand still until it is asked to thaw them.
     pub fn save(&mut self) -> Result<()> {
         self.ask_launcher(&SAVE_REQUEST)
     }

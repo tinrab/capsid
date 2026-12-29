@@ -104,7 +104,8 @@ directory! {
         withdrawn_gpus = "withdrawn-gpus.json";
         // Images unpacked for gVisor, one directory for each prepared image.
         gvisor_images = "gvisor-images";
-        // Where the daemon finds out on start whether gVisor can save a sandbox.
+        // Where the daemon finds out on start whether gVisor can save a
+        // sandbox.
         gvisor_trial = "gvisor-trial";
         // A mark for each instance whose files were made, kept apart from them.
         stored_instances = "stored-instances";

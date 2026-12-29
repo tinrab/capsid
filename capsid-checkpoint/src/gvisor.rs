@@ -24,8 +24,8 @@ use crate::{
     restore::rebind,
 };
 
-// How long `runsc` may take to start a sandbox from its state. The memory follows
-// while the sandbox runs.
+// How long `runsc` may take to start a sandbox from its state. The memory
+// follows while the sandbox runs.
 const LOAD_TIMEOUT: Duration = Duration::from_mins(1);
 
 const SAVE_TIMEOUT: Duration = Duration::from_mins(5);

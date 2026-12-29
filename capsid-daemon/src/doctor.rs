@@ -22,7 +22,12 @@ use capsid_host::{
 use capsid_model::{RuntimeMode, versions};
 use capsid_placement::reservation::Reservations;
 use capsid_preparation::{self as preparation, pull::ACQUISITION_RESERVATION};
-use capsid_runtime::{docker::Engine, firecracker, gvisor::Gvisor, host::Host};
+use capsid_runtime::{
+    docker::Engine,
+    firecracker,
+    gvisor::{self, Gvisor},
+    host::Host,
+};
 use rustix::{
     fs::{Access, StatVfsMountFlags, access, statvfs},
     process,
@@ -399,7 +404,7 @@ fn inspect_gvisor(options: &DoctorOptions, mode: RuntimeMode, report: &mut Docto
 fn try_saving(runsc: &Path, assets: &Path) -> Result<String, ProbeError> {
     let assets = preparation::guest_assets(assets).map_err(failed("guest asset bundle"))?;
     let trial = env::temp_dir().join(format!("capsid-doctor-{}", process::getpid()));
-    Gvisor::try_saving(runsc, &assets.agent, &trial).map_err(failed("gVisor"))?;
+    gvisor::try_saving(runsc, &assets.agent, &trial).map_err(failed("gVisor"))?;
     Ok("saved a sandbox and restored it".to_owned())
 }
 

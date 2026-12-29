@@ -16,7 +16,10 @@ use capsid_runtime::{
 use capsid_transfer::inspect_artifact;
 use serde::{Deserialize, Serialize};
 
-use crate::{firecracker, layout::memory_files};
+use crate::{
+    firecracker,
+    layout::{cannot_save, memory_files},
+};
 
 // The lines of /proc/cpuinfo that decide whether a snapshot runs on a host.
 const CPU_FIELDS: [&str; 10] = [
@@ -107,7 +110,8 @@ pub fn verify_manifest(
         }
     }
 
-    // What a gVisor sandbox reads of its image comes from the worker's unpacked copy.
+    // What a gVisor sandbox reads of its image comes from the worker's unpacked
+    // copy.
     if matches!(manifest.attached, Attached::Firecracker { .. })
         && manifest.attached != firecracker::attached(root, &manifest.spec.image)?
     {
@@ -118,8 +122,8 @@ pub fn verify_manifest(
     Ok(())
 }
 
-// The names of a checkpoint's files: the memory, the state, the private disk, then
-// each volume.
+// The names of a checkpoint's files: the memory, the state, the private disk,
+// then each volume.
 pub(crate) fn names(manifest: &Manifest) -> impl Iterator<Item = String> {
     memory_files(&manifest.attached)
         .iter()
@@ -170,8 +174,8 @@ pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
     Ok(())
 }
 
-// What a host has to have in common with this one to restore what `runtime` saves
-// here.
+// What a host has to have in common with this one to restore what `runtime`
+// saves here.
 pub fn compatibility(runtime: &RuntimeConfig) -> Result<Compatibility> {
     let programs = match runtime {
         RuntimeConfig::Firecracker(settings) => Programs::Firecracker {
@@ -181,11 +185,7 @@ pub fn compatibility(runtime: &RuntimeConfig) -> Result<Compatibility> {
             vmm: inspect_artifact(&settings.firecracker)?,
         },
         RuntimeConfig::Gvisor(settings) => settings.programs(),
-        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
-            return Err(Error::unsupported(
-                "only Firecracker and gVisor can save a sandbox",
-            ));
-        }
+        RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => return Err(cannot_save()),
     };
     let cpu = fs::read_to_string("/proc/cpuinfo")?;
     let cpu: String = cpu

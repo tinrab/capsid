@@ -15,8 +15,7 @@ use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::{
     self as checkpoint, Gate, Layout, Source, compatibility,
     keys::{self, host_key},
-    opened,
-    restore::{self, Memory},
+    opened, restore,
 };
 use capsid_core::{IgnoreNotFound, Scratch, files, units::mib};
 use capsid_error::{Error, Result};
@@ -124,9 +123,10 @@ pub(crate) struct Manifest {
 
     compatibility: Compatibility,
 
-    // The digest of the host key that sealed a snapshot after its setup, which holds
-    // what the setup read. A booted guest's holds nothing of its launch and stays
-    // plain, and so does what a host without root keeps of a gVisor sandbox.
+    // The digest of the host key that sealed a snapshot after its setup, which
+    // holds what the setup read. A booted guest's holds nothing of its launch
+    // and stays plain, and so does what a host without root keeps of a gVisor
+    // sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_key: Option<ContentDigest>,
 
@@ -325,9 +325,9 @@ fn read_manifest(state: &StateRoot, key: &ContentDigest) -> Result<Option<Manife
     Ok(manifest.filter(|manifest| manifest.schema_version == versions::STATE_RECORD))
 }
 
-// Puts the snapshot where the attempt's runtime loads it from and clones its disk to
-// the instance's private disk. None means the attempt boots instead, and captures the
-// snapshot once its guest is ready.
+// Puts the snapshot where the attempt's runtime loads it from and clones its
+// disk to the instance's private disk. None means the attempt boots instead,
+// and captures the snapshot once its guest is ready.
 pub(crate) fn claim(
     state: &StateRoot,
     config: &SupervisorConfig,
@@ -367,7 +367,8 @@ pub(crate) fn claim(
         Ok(hold) => hold,
         Err(error) => {
             layout.discard_loaded()?;
-            // A sweep may have removed the snapshot after its manifest was read.
+            // A sweep may have removed the snapshot after its manifest was
+            // read.
             if error.is_not_found() {
                 plan.capture = true;
                 return Ok(None);
@@ -390,8 +391,8 @@ pub(crate) fn claim(
     }))
 }
 
-// Clones of a sealed snapshot share one opened copy of it, as clones of a plain one
-// share the snapshot's own files.
+// Clones of a sealed snapshot share one opened copy of it, as clones of a plain
+// one share the snapshot's own files.
 fn link(
     source: &Path,
     manifest: &Manifest,
@@ -465,14 +466,14 @@ pub(crate) fn resume(
         source_attempt: restore.source_attempt,
         fills: Vec::new(),
     };
-    restore::load(state, config, &source, Memory::Placed, gate)?;
+    restore::load(state, config, &source, None, gate)?;
     Ok(())
 }
 
-// Captures a booted guest that waits for its launch, or an application after its
-// setup. The guest stops its tasks, its runtime saves it, and it goes on. An error
-// after that leaves the attempt usable; Err(Fatal) means the guest could not be
-// released.
+// Captures a booted guest that waits for its launch, or an application after
+// its setup. The guest stops its tasks, its runtime saves it, and it goes on.
+// An error after that leaves the attempt usable; Err(Fatal) means the guest
+// could not be released.
 pub(crate) fn capture(
     source: &mut Source<'_>,
     plan: &Plan,
@@ -592,8 +593,8 @@ fn save(
     })
 }
 
-// Moves the saved files to the disk in `staging`, sealed if there is a key, and returns
-// the sizes of all.
+// Moves the saved files to the disk in `staging`, sealed if there is a key, and
+// returns the sizes of all.
 fn keep(
     checkpoint: CheckpointId,
     saved: Vec<(PathBuf, String)>,
