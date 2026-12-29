@@ -138,7 +138,8 @@ pub(crate) async fn serve(
 
     // The object doesn't hear of a socket that it closed itself, but does of
     // one that the host closed because its client was too slow.
-    let ended = match closing.borrow().clone() {
+    let closed_here = closing.borrow().clone();
+    let ended = match closed_here {
         Some((code, reason)) => SocketEvent::Close {
             code,
             reason,

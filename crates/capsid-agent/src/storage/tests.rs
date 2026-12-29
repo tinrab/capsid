@@ -15,6 +15,8 @@ use crate::local_api::read_head;
 
 const PAGE_SIZE: usize = 4096;
 
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+
 // The key's replicas as the worker shows them: the database the commits
 // built, page by page.
 #[derive(Default)]
@@ -282,7 +284,6 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     assert!(wait > Duration::from_secs(50) && wait <= Duration::from_secs(60));
 
     // Due, and refused twice, then taken.
-    const RETRY_DELAY: Duration = Duration::from_secs(2);
     fixture
         .storage
         .set_alarm(Some(UnixMillis::now().before(1)))?;

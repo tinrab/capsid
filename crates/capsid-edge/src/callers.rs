@@ -107,7 +107,7 @@ fn identity(table: &Table, route: &TableRoute, token: &str, now: UnixMillis) -> 
     let claims = verify_token(token, &table.identity, &expected, now).ok()?;
     (claims.capsid.project == route.project).then(|| Principal::Guest {
         instance: claims.capsid.instance,
-        name: claims.capsid.instance_name.to_string(),
+        name: claims.capsid.instance_name.clone(),
         workload: None,
     })
 }

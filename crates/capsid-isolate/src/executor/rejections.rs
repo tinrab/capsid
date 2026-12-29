@@ -2,7 +2,7 @@
 // also when a handler follows in the same turn, so they are logged only at the
 // end of the turn.
 
-use crate::executor::{modules, ops};
+use crate::executor::{modules, ops, state::State};
 
 // `callback_scope!` expands to unsafe blocks in the v8 crate, where this
 // crate's lint may not reach them, so an expectation could go unfulfilled.
@@ -38,9 +38,7 @@ pub(crate) extern "C" fn track(message: v8::PromiseRejectMessage) {
 
 // Logs the rejections that nothing handled in the turn that ends.
 pub(crate) fn log(scope: &mut v8::PinScope<'_, '_>) {
-    let unhandled = ops::state(scope)
-        .map(|state| state.unhandled())
-        .unwrap_or_default();
+    let unhandled = ops::state(scope).map_or_default(State::unhandled);
     for (reason, invocation) in unhandled {
         let reason = v8::Local::new(scope, &reason);
         let message = format!("unhandled rejection: {}", modules::describe(scope, reason));

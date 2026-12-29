@@ -224,11 +224,8 @@ fn test_a_damaged_copy_is_made_again_and_the_last_one_counts_as_unreadable() -> 
     for share in 0..CHECK_HOURS {
         let page = store.blobs_to_check(nodes[0], share, None)?;
         if let Some(last) = page.last() {
-            assert!(
-                store
-                    .blobs_to_check(nodes[0], share, Some(last))?
-                    .is_empty()
-            );
+            let next = store.blobs_to_check(nodes[0], share, Some(last))?;
+            assert_eq!(next, Vec::new());
         }
 
         due.extend(page);

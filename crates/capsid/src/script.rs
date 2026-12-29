@@ -512,34 +512,10 @@ fn read(path: &Path, request_id: RequestId, output: Output) -> Result<DeployRequ
     let mut definition: Definition = read_toml(&file)?;
     let modules = definition.modules.take();
     let spec = definition.spec()?;
-    let names = match modules {
-        Some(names) => names,
-        None => {
-            let Discovered {
-                modules,
-                mut left_out,
-            } = discover(&directory)?;
-            if !modules.contains(&spec.main)
-                && let Some(source) = left_out.iter().find(|name| compiles_to(name, &spec.main))
-            {
-                return Err(typescript(source, &spec.main));
-            }
-
-            if !left_out.is_empty() {
-                let more = left_out.len().saturating_sub(MAX_LISTED_FILES);
-                left_out.truncate(MAX_LISTED_FILES);
-                output.progress(format_args!(
-                    "left out, since they aren't modules: {}{}",
-                    left_out.join(", "),
-                    if more > 0 {
-                        format!(", and {more} more")
-                    } else {
-                        String::new()
-                    }
-                ));
-            }
-            modules
-        }
+    let names = if let Some(names) = modules {
+        names
+    } else {
+        unnamed_modules(&directory, &spec.main, output)?
     };
     let mut modules = Vec::with_capacity(names.len());
     let mut total = 0usize;
@@ -585,6 +561,35 @@ fn typescript(source: &str, module: &str) -> Error {
         "{source} is TypeScript, which a script host doesn't run; make JavaScript of it with \
          `npx esbuild {source} --bundle --format=esm --outfile={module}`, and deploy that"
     ))
+}
+
+// The modules of a script that doesn't name them, with a note about the files
+// that aren't any.
+fn unnamed_modules(directory: &Path, main: &str, output: Output) -> Result<Vec<String>> {
+    let Discovered {
+        modules,
+        mut left_out,
+    } = discover(directory)?;
+    if !modules.iter().any(|name| name == main)
+        && let Some(source) = left_out.iter().find(|name| compiles_to(name, main))
+    {
+        return Err(typescript(source, main));
+    }
+
+    if !left_out.is_empty() {
+        let more = left_out.len().saturating_sub(MAX_LISTED_FILES);
+        left_out.truncate(MAX_LISTED_FILES);
+        output.progress(format_args!(
+            "left out, since they aren't modules: {}{}",
+            left_out.join(", "),
+            if more > 0 {
+                format!(", and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    Ok(modules)
 }
 
 // The files under a script's directory, by their relative paths.
