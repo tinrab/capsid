@@ -24,6 +24,7 @@ pub fn free_address() -> io::Result<SocketAddr> {
             NEXT.store(FIRST_PORT, Ordering::Relaxed);
             continue;
         }
+
         // To listen here as a check would hand the listener to any process
         // that another test forks meanwhile, which keeps the port taken.
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
