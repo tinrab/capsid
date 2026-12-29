@@ -42,7 +42,7 @@ LICENSES_README = """\
 # Licenses
 
 Capsid is under the Apache License 2.0, which is in `capsid.txt`.
-`capsid` also contains the crates in `crates.html`, Rust's standard library, whose licenses are in `rust.html`, musl, and noVNC.
+Its programs also contain the crates in `crates.html`, Rust's standard library, whose licenses are in `rust.html`, musl, and noVNC.
 Every other file here has the licenses of one program that comes with Capsid, and of the libraries linked into it.
 
 The sources of these programs are in `capsid-{version}-sources.tar.gz`, beside the archive that this file came in, at <https://github.com/tinrab/capsid/releases/tag/v{version}>.
@@ -80,6 +80,9 @@ def write_licenses(directory, version):
     sysroot = Path(output("rustc", "--print", "sysroot"))
     copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", directory / "rust.html")
     crates = directory / "crates.html"
+    # Offline, `cargo about` asks no other service about a license, and needs
+    # the crates of every platform.
+    subprocess.run(["cargo", "fetch", "--locked"], cwd=REPO, check=True)
     subprocess.run(
         ["cargo", "about", "generate", "--workspace", "--locked", "--offline"]
         + ["--fail", "about.hbs", "--output-file", str(crates)],
