@@ -9,7 +9,7 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, SecretName,
+    Name, SecretName, Validate,
     egress::{
         EgressPolicy, PolicyReference,
         host::{self, HostPattern, Hostname},
@@ -176,8 +176,10 @@ impl Allowed {
             EgressPolicy::Restricted(reference)
         }
     }
+}
 
-    pub(crate) fn validate(&self) -> Result<()> {
+impl Validate for Allowed {
+    fn validate(&self) -> Result<()> {
         if self.is_empty() {
             return Err(Error::invalid(
                 "allowed egress names at least one host or broker",

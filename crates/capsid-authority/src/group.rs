@@ -75,8 +75,8 @@ fn leading_term(metrics: &Metrics, member: MemberId) -> Option<u64> {
 
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
-// The runtime of the consensus tasks. A store may be dropped inside another
-// runtime, also one that failed to start, where a runtime can't end by itself.
+// The runtime of the consensus tasks. A store, also one that failed to start,
+// may be dropped inside another runtime, where dropping this one would panic.
 struct Runtime(Option<runtime::Runtime>);
 
 impl Runtime {

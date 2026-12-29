@@ -990,7 +990,7 @@ impl Executor {
         }
     }
 
-    // Drops an object's instance from its version's runtime layer.
+    // Drops an object's instance from the runtime layer of its build's isolate.
     pub(crate) fn forget(&mut self, forgotten: &Forgotten) {
         let Forgotten {
             build,

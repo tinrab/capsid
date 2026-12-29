@@ -63,15 +63,6 @@ const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 const MAX_ATTACH_RETRY_DELAY: Duration = Duration::from_secs(1);
 
-// How long an attach that failed with `error` is tried again.
-fn attach_patience(error: &Error) -> Duration {
-    match error.category() {
-        Category::Conflict => DETACH_TIMEOUT,
-        Category::Busy | Category::QuotaExceeded => SESSION_TIMEOUT,
-        _ => Duration::ZERO,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Upgrade {
     Exec,
@@ -769,6 +760,15 @@ impl Client {
         self.send_buffered(&Call::new(Method::POST, path), bytes)
             .await?
             .json()
+    }
+}
+
+// How long an attach that failed with `error` is tried again.
+fn attach_patience(error: &Error) -> Duration {
+    match error.category() {
+        Category::Conflict => DETACH_TIMEOUT,
+        Category::Busy | Category::QuotaExceeded => SESSION_TIMEOUT,
+        _ => Duration::ZERO,
     }
 }
 

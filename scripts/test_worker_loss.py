@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drain a worker with a scheduled job, then lose the other for good and bring its sandbox, service, and job back."""
+"""Move a schedule off a drained worker, and bring back what ran on a lost one."""
 
 import json
 

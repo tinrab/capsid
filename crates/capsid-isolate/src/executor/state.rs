@@ -63,12 +63,7 @@ impl Log {
         }
 
         if message.len() > MAX_LOG_LINE_BYTES {
-            let mut end = MAX_LOG_LINE_BYTES;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-
-            message.truncate(end);
+            message.truncate(message.floor_char_boundary(MAX_LOG_LINE_BYTES));
             self.truncated = true;
         }
 
@@ -108,7 +103,7 @@ pub(crate) struct State {
     pub(crate) meters: Arc<Meters>,
 
     // The objects of every isolate on this executor; an object's instance
-    // lives in the isolate of the version it runs.
+    // lives in the isolate of the build it runs.
     pub(crate) objects: Arc<Mutex<Objects>>,
 
     // Where calls to objects through `env` bindings go.

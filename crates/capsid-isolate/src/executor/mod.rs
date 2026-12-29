@@ -304,8 +304,8 @@ fn run(slot: usize, orders: mpsc::UnboundedReceiver<Order>, shared: Shared) {
     LocalSet::new().block_on(&runtime, executor.serve(orders, woken));
 }
 
-// An object's instance that its version's runtime layer drops, unless a
-// newer incarnation replaced it already.
+// An object's instance to drop from the runtime layer of its build's isolate,
+// unless a newer incarnation replaced it already.
 struct Forgotten {
     build: ContentDigest,
 
@@ -336,7 +336,6 @@ struct Executor {
     // Requests that waited for an object that was reset, to run again.
     retry: VecDeque<Job>,
 
-    // Instances to drop from the runtime layer of their version's isolate.
     forgotten: Vec<Forgotten>,
 
     // Set while the executor works through the objects that need it, so a

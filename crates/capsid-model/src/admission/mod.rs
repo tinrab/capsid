@@ -260,9 +260,7 @@ pub fn bounded_reason(reason: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let mut end = line.len().min(MAX_REASON_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    line[..end].trim().to_owned()
+    line[..line.floor_char_boundary(MAX_REASON_BYTES)]
+        .trim()
+        .to_owned()
 }

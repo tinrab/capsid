@@ -60,7 +60,7 @@ const COPY_INTERVAL: Duration = Duration::from_secs(2);
 const SWEEP_INTERVAL: Duration = Duration::from_hours(1);
 
 // How often a worker looks whether another hour's share of its copies is due.
-const CHECK_INTERVAL: Duration = Duration::from_secs(60);
+const CHECK_INTERVAL: Duration = Duration::from_mins(1);
 
 // The most blobs one call asks the leader about.
 const MAX_ASKED: usize = 1_000;

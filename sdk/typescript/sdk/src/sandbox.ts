@@ -70,6 +70,9 @@ const ATTACH_INTERVAL = 0.05;
 
 const MAX_ATTACH_INTERVAL = 1;
 
+// How long one read of a followed log waits for output.
+const LOG_WAIT = 2;
+
 // How long an attach that failed with `error` is tried again.
 function attachPatience(error: unknown): number {
   if (error instanceof Conflict) {
@@ -77,9 +80,6 @@ function attachPatience(error: unknown): number {
   }
   return error instanceof Busy || error instanceof QuotaExceeded ? SESSION_TIMEOUT : 0;
 }
-
-// How long one read of a followed log waits for output.
-const LOG_WAIT = 2;
 
 // Polls `probe` until it returns a value, for at most `timeout` seconds.
 export async function until<T>(

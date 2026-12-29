@@ -7,7 +7,7 @@ pub use allowed::{Allowed, AllowedHost, BrokeredHost, CredentialHeader, MAX_BROK
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressId, Name,
+    EgressId, Name, Validate,
     error::{Error, Result},
     revision,
 };
@@ -217,8 +217,10 @@ impl Egress {
             )),
         }
     }
+}
 
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Egress {
+    fn validate(&self) -> Result<()> {
         match self {
             Self::Allow(allowed) => allowed.validate(),
             _ => Ok(()),
@@ -228,7 +230,6 @@ impl Egress {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     #[test]

@@ -8,7 +8,8 @@ use capsid_core::uuid::Builder;
 use capsid_database::{Result, records};
 use capsid_egress::access::{BrokerRoute, Definition, Entry, Policy};
 use capsid_model::{
-    Egress, EgressId, EgressPolicy, PolicyReference, ProjectId, Valid, egress::Allowed,
+    Egress, EgressId, EgressPolicy, PolicyReference, ProjectId, Valid, Validate as _,
+    egress::Allowed,
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
