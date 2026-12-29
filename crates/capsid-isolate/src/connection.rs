@@ -4,12 +4,12 @@
 
 use std::{sync::Arc, time::Duration};
 
-use capsid_core::{ErrorReport as _, sync::lock};
+use capsid_core::ErrorReport as _;
 use capsid_protocol::DurableClassId;
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use tokio::time;
+use tokio::{sync::watch, time};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -21,7 +21,7 @@ use tokio_tungstenite::{
 use crate::{
     catalog::Catalog,
     invocation::{Message, SocketEvent},
-    sockets::{Attached, CLOSE_NORMAL, MAX_MESSAGE_BYTES, Outgoing, Waiting},
+    sockets::{Attached, CLOSE_NORMAL, Closing, MAX_MESSAGE_BYTES, Outgoing, Waiting},
 };
 
 // The code a close event reports when the client closed without one, and
@@ -34,11 +34,21 @@ const ABNORMAL: u16 = 1006;
 // left.
 const WRITER_GRACE: Duration = Duration::from_secs(5);
 
+// How long a client may take to read what is queued, and to answer, after
+// the host closed its socket.
+const CLOSE_GRACE: Duration = Duration::from_secs(30);
+
 fn close_frame(code: u16, reason: String) -> Frame {
     Frame::Close(Some(CloseFrame {
         code: CloseCode::from(code),
         reason: reason.into(),
     }))
+}
+
+// Ends once a client that the host closed has had its time to answer.
+async fn given_up(mut closing: watch::Receiver<Closing>) {
+    let _ = closing.wait_for(Option::is_some).await;
+    time::sleep(CLOSE_GRACE).await;
 }
 
 // Serves socket `id` of the object `key` of `class` once the client's
@@ -65,6 +75,7 @@ pub(crate) async fn serve(
         mut outgoing,
         closing,
     } = attached;
+    let closed = closing.clone();
     let mut writer = tokio::spawn(async move {
         while let Some(Waiting { outgoing, room }) = outgoing.recv().await {
             let (frame, last) = match outgoing {
@@ -80,30 +91,22 @@ pub(crate) async fn serve(
         }
 
         // The host closed the socket, and sends why last.
-        let (code, reason) = lock(&closing)
+        let (code, reason) = closed
+            .borrow()
             .clone()
             .unwrap_or((CLOSE_NORMAL, String::new()));
         let _ = sink.send(close_frame(code, reason)).await;
     });
 
+    let given_up = given_up(closing.clone());
+    tokio::pin!(given_up);
+
     // One message at a time: the next is read once the object took the last,
-    // so a client that sends faster than its object handles waits. Once the
-    // host closed the socket, the client has a moment to answer.
-    let mut written = false;
+    // so a client that sends faster than its object handles waits.
     let ended = loop {
-        let read = if written {
-            time::timeout(WRITER_GRACE, source.next())
-                .await
-                .ok()
-                .flatten()
-        } else {
-            tokio::select! {
-                read = source.next() => read,
-                _ = &mut writer => {
-                    written = true;
-                    continue;
-                }
-            }
+        let read = tokio::select! {
+            read = source.next() => read,
+            () = &mut given_up => None,
         };
         let Some(read) = read else {
             break SocketEvent::Close {
@@ -133,14 +136,23 @@ pub(crate) async fn serve(
             .await;
     };
 
-    // Unless the host closed it first, the object learns that it closed.
+    // The object doesn't hear of a socket that it closed itself, but does of
+    // one that the host closed because its client was too slow.
+    let ended = match closing.borrow().clone() {
+        Some((code, reason)) => SocketEvent::Close {
+            code,
+            reason,
+            clean: matches!(ended, SocketEvent::Close { clean: true, .. }),
+        },
+        None => ended,
+    };
     if let Some(closed) = catalog.sockets.left(id) {
         catalog
             .socket_event(class, &key, id, Some(closed), ended)
             .await;
     }
 
-    if !written && time::timeout(WRITER_GRACE, &mut writer).await.is_err() {
+    if time::timeout(WRITER_GRACE, &mut writer).await.is_err() {
         writer.abort();
     }
 }

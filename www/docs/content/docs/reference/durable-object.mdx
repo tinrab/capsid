@@ -50,7 +50,7 @@ The next event creates a new instance, which finds the same storage.
 | `fetch(request)`                              | A request from a [route](/docs/reference/route#durables), the CLI, or a handle's `fetch`                        |
 | `alarm(info)`                                 | The object's [alarm](#alarms)                                                                                   |
 | `socketMessage(socket, data)`                 | A message on an accepted [WebSocket](#websockets): a string, or an `ArrayBuffer`                                |
-| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, or its connection ended                                                           |
+| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, its connection ended, or it read too slowly                                       |
 | `socketError(socket, error)`                  | The socket failed, such as on a message over the limit                                                          |
 | Any other method                              | A call by name from a [handle](/docs/reference/script-bindings#durables), with JSON arguments and a JSON result |
 
@@ -227,8 +227,8 @@ The object gets the messages of one socket in order, each after the handler of t
 Messages of different sockets can overlap while a handler waits.
 
 `socketClose` gets the client's code, 1005 if the client sent none, and 1006 if the connection was lost.
-It doesn't run for sockets that the object or the host closed.
-The host closes sockets with these codes:
+It also runs for a client that reads too slowly, with 1008, but not for the other sockets that the object or the host closed.
+The host closes sockets with these codes, and gives clients 30 seconds to read what still waits for them:
 
 | Code | When                                                                                        |
 | ---- | ------------------------------------------------------------------------------------------- |
