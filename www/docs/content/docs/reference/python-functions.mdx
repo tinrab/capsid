@@ -6,9 +6,9 @@ description: Declare functions, classes, durables, and endpoints that run in san
 An `App` turns functions and classes of your Python program into [functions](/docs/reference/function), [durable classes](/docs/reference/durable-class), and services that run in sandboxes.
 
 ```python title="numbers_app.py"
-import capsid
+import capsidpy
 
-app = capsid.App("numbers", image=capsid.Image().pip("numpy"))
+app = capsidpy.App("numbers", image=capsidpy.Image().pip("numpy"))
 
 
 @app.function(memory_mib=1024, timeout=60)
@@ -50,7 +50,7 @@ The durable classes with their storage, the endpoints, and their routes then sta
 
 ### The code that is uploaded
 
-The app uploads the directory that your functions are imported from, with the `capsid` package.
+The app uploads the directory that your functions are imported from, with the `capsidpy` package.
 
 - Functions and classes have to be at the top level of a module.
 - All functions of an app are imported from the same directory.
@@ -185,17 +185,17 @@ A sandbox creates one object and keeps it for all its calls.
 ```python
 @app.cls(calls_per_sandbox=4)
 class Greeter:
-    language: str = capsid.parameter(default="en")
+    language: str = capsidpy.parameter(default="en")
 
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         self.greeting = {"en": "Hello", "de": "Hallo"}[self.language]
 
-    @capsid.method
+    @capsidpy.method
     def greet(self, name):
         return f"{self.greeting}, {name}"
 
-    @capsid.exit
+    @capsidpy.exit
     def close(self):
         print("stopping")
 
@@ -203,13 +203,13 @@ class Greeter:
 Greeter(language="de").greet.remote("Ada")
 ```
 
-| In the class                         | Meaning                                                                                                           |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `capsid.parameter(default=...)`      | A value that callers set, a `str`, `int`, `float`, or `bool`. It's required without a `default`                   |
-| `@capsid.enter`                      | Runs before the first call                                                                                        |
-| `@capsid.enter(after_snapshot=True)` | Runs after the other `enter` methods. With `snapshot`, it also runs in each sandbox that starts from the snapshot |
-| `@capsid.method`                     | Can be [called](#calling-a-function) with `remote`, `stream`, `spawn`, and `map`                                  |
-| `@capsid.exit`                       | Runs before the sandbox stops, within half of `stop_grace`                                                        |
+| In the class                           | Meaning                                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `capsidpy.parameter(default=...)`      | A value that callers set, a `str`, `int`, `float`, or `bool`. It's required without a `default`                   |
+| `@capsidpy.enter`                      | Runs before the first call                                                                                        |
+| `@capsidpy.enter(after_snapshot=True)` | Runs after the other `enter` methods. With `snapshot`, it also runs in each sandbox that starts from the snapshot |
+| `@capsidpy.method`                     | Can be [called](#calling-a-function) with `remote`, `stream`, `spawn`, and `map`                                  |
+| `@capsidpy.exit`                       | Runs before the sandbox stops, within half of `stop_grace`                                                        |
 
 **Rules**
 
@@ -217,10 +217,10 @@ Greeter(language="de").greet.remote("Ada")
   `max_parameter_sets`, 8 by default and 1 to 256, says how many sets have sandboxes at the same time.
 - `@app.cls` takes the arguments of `@app.function`, except `reuse`, which is always on, `schedule`, `timezone`, and `overlap`.
 - `__init__` gets no arguments, and runs before the parameters are set.
-  Put code that needs them in a method with `@capsid.enter`.
+  Put code that needs them in a method with `@capsidpy.enter`.
 - `enter`, `exit`, and methods can be `async`.
 
-`capsid.Class.lookup(app, name, cli=None)` returns a deployed class.
+`capsidpy.Class.lookup(app, name, cli=None)` returns a deployed class.
 
 ## Images
 
@@ -229,7 +229,7 @@ Without a base, it's `python:VERSION-slim`.
 
 ```python
 image = (
-    capsid.Image("docker.io/library/python:3.13-slim")
+    capsidpy.Image("docker.io/library/python:3.13-slim")
     .apt("ffmpeg")
     .pip("pillow==11.3.0")
     .run("python3 -c 'import PIL'")
@@ -289,7 +289,7 @@ You can also make one from an ID that you kept, with `Call(id, function=None, cl
 | `done()`                 | Whether the call has ended                                                                                                                  |
 | `cancel()`               | Stops the call                                                                                                                              |
 | `logs()`                 | Returns what the call has printed                                                                                                           |
-| `send(name, value=None)` | Sends the call a message, which its [`capsid.receive(name)`](#steps-sleeps-and-messages) returns                                            |
+| `send(name, value=None)` | Sends the call a message, which its [`capsidpy.receive(name)`](#steps-sleeps-and-messages) returns                                          |
 
 **Rules**
 
@@ -307,18 +307,18 @@ A call can survive a restart of its sandbox, sleep for days, and wait for a mess
 ```python
 @app.function(retries=3)
 def order(id):
-    charged = capsid.step("charge", charge_card, id)
-    capsid.sleep(3600)
-    if capsid.receive("approval", timeout=86400):
-        capsid.step("ship", ship, id)
+    charged = capsidpy.step("charge", charge_card, id)
+    capsidpy.sleep(3600)
+    if capsidpy.receive("approval", timeout=86400):
+        capsidpy.step("ship", ship, id)
     return charged
 ```
 
-| Function                                 | Meaning                                                                                                                                                    |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid.step(name, fn, *args, **kwargs)` | Runs `fn` and records what it returns. When the call runs again, `step` returns the recorded result instead of running `fn`                                |
-| `capsid.sleep(seconds, name=None)`       | Ends the attempt, and runs the call again once the time is over                                                                                            |
-| `capsid.receive(name, timeout=None)`     | Returns the message `name`. If it hasn't arrived, the attempt ends until it does. After `timeout` seconds, 30 days by default, `receive` raises `TimedOut` |
+| Function                                   | Meaning                                                                                                                                                    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsidpy.step(name, fn, *args, **kwargs)` | Runs `fn` and records what it returns. When the call runs again, `step` returns the recorded result instead of running `fn`                                |
+| `capsidpy.sleep(seconds, name=None)`       | Ends the attempt, and runs the call again once the time is over                                                                                            |
+| `capsidpy.receive(name, timeout=None)`     | Returns the message `name`. If it hasn't arrived, the attempt ends until it does. After `timeout` seconds, 30 days by default, `receive` raises `TimedOut` |
 
 A call that runs again starts from the first line of the function.
 
@@ -382,8 +382,8 @@ When you deploy again, a key's sandbox that runs the old code gets the new code 
 `.METHOD.remote(*args)` then calls a method of the key's object, with arguments and a result that JSON can hold.
 The first call starts the key's sandbox.
 
-`capsid.Durable(class_name, key, cli=None)` reaches a key of any durable class of the project by the class's name.
-It also calls the objects of a script class, as in `capsid.Durable("rooms", "lobby").history.remote()`.
+`capsidpy.Durable(class_name, key, cli=None)` reaches a key of any durable class of the project by the class's name.
+It also calls the objects of a script class, as in `capsidpy.Durable("rooms", "lobby").history.remote()`.
 
 **Rules**
 
@@ -399,7 +399,7 @@ It also calls the objects of a script class, as in `capsid.Durable("rooms", "lob
 ### Inside the object
 
 `self.key` is the key, and `self.storage` is its `Storage`.
-`capsid.storage` is the same storage, for code outside the class.
+`capsidpy.storage` is the same storage, for code outside the class.
 
 | Method of `Storage`           | Meaning                                                                                              |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -413,7 +413,7 @@ It also calls the objects of a script class, as in `capsid.Durable("rooms", "lob
 Each call is one transaction.
 [Storage of a durable sandbox](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox) has the limits.
 
-`capsid.alarm` is the key's `Alarm`.
+`capsidpy.alarm` is the key's `Alarm`.
 When its time comes, Capsid calls the class's `alarm` method, and starts the sandbox for it if necessary.
 
 | Method of `Alarm` | Meaning                                                             |

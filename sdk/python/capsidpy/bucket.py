@@ -5,7 +5,7 @@ and write or `--bucket reports:read` to only read. An object never changes;
 a put replaces it whole. A write is acknowledged once two of the three
 workers that keep its bytes hold them.
 
-    reports = capsid.Bucket("reports")
+    reports = capsidpy.Bucket("reports")
     reports.put("2026/12/summary.json", b"{}", content_type="application/json")
     data = reports.get("2026/12/summary.json")
     for item in reports.list(prefix="2026/"):
@@ -18,9 +18,9 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
 
-from capsid.constants import BUCKET_METADATA_PREFIX
-from capsid.errors import NotFound
-from capsid.guest import Client, _client, _request_id, _segment
+from capsidpy.constants import BUCKET_METADATA_PREFIX
+from capsidpy.errors import NotFound
+from capsidpy.guest import Client, _client, _request_id, _segment
 
 
 @dataclass(frozen=True)

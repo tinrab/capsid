@@ -3,7 +3,7 @@
 A kind that says `workload = "NAME"` is reconciled by that workload's
 sandboxes, through the guest API:
 
-    import capsid
+    import capsidpy
 
     def reconcile(counter, ctx):
         if counter["removing_since"] is not None:
@@ -13,7 +13,7 @@ sandboxes, through the guest API:
         ctx.status({"ready": True, "observed_generation": counter["generation"]})
         return None
 
-    capsid.operator("counter", reconcile)
+    capsidpy.operator("counter", reconcile)
 
 One replica reconciles the kind at a time, and another takes over once it
 stops asking. `reconcile(object, ctx)` runs for each object after it changes,
@@ -30,9 +30,9 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from capsid.constants import MAX_WORK_WAIT_MS
-from capsid.errors import CapsidError, NotFound
-from capsid.guest import Client, _client, _milliseconds, _segment
+from capsidpy.constants import MAX_WORK_WAIT_MS
+from capsidpy.errors import CapsidError, NotFound
+from capsidpy.guest import Client, _client, _milliseconds, _segment
 
 # How long a failed `reconcile` waits first, and at most.
 RETRY_DELAY = 1.0

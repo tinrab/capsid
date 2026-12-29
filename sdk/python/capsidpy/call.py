@@ -10,12 +10,12 @@ import uuid
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from capsid import guest
-from capsid.constants import MAX_BATCH, MAX_BATCH_BYTES
-from capsid.errors import CapsidError, TimedOut
-from capsid.guest import in_sandbox
-from capsid.host import Cli
-from capsid.remote import _input, _outcome, _unpickle
+from capsidpy import guest
+from capsidpy.constants import MAX_BATCH, MAX_BATCH_BYTES
+from capsidpy.errors import CapsidError, TimedOut
+from capsidpy.guest import in_sandbox
+from capsidpy.host import Cli
+from capsidpy.remote import _input, _outcome, _unpickle
 
 ANSWER_WAIT = 20
 
@@ -158,11 +158,11 @@ class Call:
         _cancel(_client(self._cli), self.function, [self.id])
 
     def send(self, name: str, value: Any = None) -> None:
-        """Send the call a message, which its `capsid.receive(name)` returns.
+        """Send the call a message, which its `capsidpy.receive(name)` returns.
 
         A call holds one message of a name; a second one is refused.
         """
-        from capsid.steps import _encode
+        from capsidpy.steps import _encode
 
         body = {"call": self.id, "name": name, "value": _encode(value)}
         request(

@@ -12,12 +12,12 @@ in its own SQLite database.
 import json
 import sys
 
-import capsid
+import capsidpy
 
 SMALL = {"memory_mib": 256, "writable_mib": 512}
 
 # `durables` lets the app's sandboxes call the script's class too.
-app = capsid.App("chat", durables=["rooms"])
+app = capsidpy.App("chat", durables=["rooms"])
 
 
 @app.durable(**SMALL, storage_mib=16, idle=30)
@@ -36,7 +36,7 @@ class Digest:
 
 @app.function(**SMALL)
 def summarize(room):
-    messages = capsid.Durable("rooms", room).history.remote()
+    messages = capsidpy.Durable("rooms", room).history.remote()
     return Digest.get(room).add.remote(messages)
 
 

@@ -21,7 +21,7 @@ To drive a browser from an agent that runs elsewhere, see [Run a browser for an 
 ## Get the example
 
 ```sh
-git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
 cd capsid-source/examples/browser-agent
 ```
 
@@ -50,12 +50,11 @@ Start a sandbox from the browser's image, install the agent in it, and save it a
 ```sh
 capsid run -d --name agent-setup --egress public --memory-mib 1024 --writable-mib 4096 \
   --entrypoint sleep browser -- infinity
-capsid cp ../../sdk/python agent-setup:/tmp/sdk
 capsid cp agent.py agent-setup:/opt/agent.py
 capsid exec agent-setup -- sh -c '
   apt-get update && apt-get install -y --no-install-recommends python3-venv
   python3 -m venv /opt/agent
-  /opt/agent/bin/pip install browser-use==1.0.12 /tmp/sdk
+  /opt/agent/bin/pip install browser-use==1.0.12 capsidpy
 '
 capsid commit agent-setup browser-agent
 capsid stop agent-setup && capsid rm agent-setup

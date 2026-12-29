@@ -85,9 +85,9 @@ A program in the sandbox can follow its own sleeps and wakes, for example to rec
 With the [Python SDK](/docs/reference/python-in-a-sandbox) in the sandbox's image:
 
 ```python
-import capsid
+import capsidpy
 
-for event in capsid.lifecycle():
+for event in capsidpy.lifecycle():
     if event["kind"] == "woke":
         print("slept for", event["slept_ms"], "ms")
 ```

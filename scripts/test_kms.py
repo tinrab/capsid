@@ -42,19 +42,19 @@ from repository import REPO
 
 ENCRYPTER = """
 import json, capsid
-orders = capsid.KmsKey("orders")
+orders = capsidpy.KmsKey("orders")
 sealed = orders.encrypt(b"from a sandbox", context=b"order 7")
 try:
     orders.decrypt(sealed, context=b"order 7")
     refused = None
-except capsid.CapsidError as error:
+except capsidpy.CapsidError as error:
     refused = error.category
 print(json.dumps({"ciphertext": sealed, "refused": refused}))
 """
 
 DECRYPTER = """
 import json, sys, capsid
-orders = capsid.KmsKey("orders")
+orders = capsidpy.KmsKey("orders")
 plain = orders.decrypt(sys.argv[1], context=b"order 7").decode()
 key = orders.data_key()
 print(json.dumps({"plaintext": plain, "data_key": len(key.plaintext),
@@ -76,23 +76,23 @@ import json, capsid
 directory = "/run/capsid/certificates/web/"
 files = {name: open(directory + name + ".pem").read()
          for name in ("certificate", "key", "bundle")}
-internal = capsid.CertificateAuthority("internal")
+internal = capsidpy.CertificateAuthority("internal")
 try:
     internal.issue(["other.internal.acme.example"])
     refused = None
-except capsid.CapsidError as error:
+except capsidpy.CapsidError as error:
     refused = error.category
 print(json.dumps({**files, "trusted": internal.bundle(), "refused": refused}))
 """
 
 SIGN_HOST = """
 import json, sys, capsid
-ops = capsid.CertificateAuthority("ops")
+ops = capsidpy.CertificateAuthority("ops")
 certificate = ops.sign_host(sys.argv[1], ["db.internal.acme.example"])
 try:
     ops.sign_host(sys.argv[1], ["db.other.example"])
     refused = None
-except capsid.CapsidError as error:
+except capsidpy.CapsidError as error:
     refused = error.category
 print(json.dumps({"certificate": certificate, "refused": refused}))
 """
@@ -147,7 +147,7 @@ def sandboxes(report, session, root, args, ciphertext):
     session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     packages.mkdir()
-    shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
+    shutil.copytree(REPO / "sdk/python/capsidpy", packages / "capsidpy")
     session.command("dataset", "create", "packages")
     session.command("dataset", "put", "packages", packages)
 

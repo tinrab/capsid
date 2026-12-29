@@ -4,13 +4,13 @@ import functools
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, Any, Self
 
-from capsid import call
-from capsid.call import Call, Target
-from capsid.host import Cli
-from capsid.options import Options, Running, _deployed_name
+from capsidpy import call
+from capsidpy.call import Call, Target
+from capsidpy.host import Cli
+from capsidpy.options import Options, Running, _deployed_name
 
 if TYPE_CHECKING:
-    from capsid.app import App
+    from capsidpy.app import App
 
 
 class Remote:

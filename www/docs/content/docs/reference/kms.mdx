@@ -95,10 +95,10 @@ In a sandbox that binds the key `files`, with the `cryptography` package:
 ```python
 import os
 
-import capsid
+import capsidpy
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-files = capsid.KmsKey("files")
+files = capsidpy.KmsKey("files")
 
 
 def seal(path: str, data: bytes) -> tuple[str, bytes]:

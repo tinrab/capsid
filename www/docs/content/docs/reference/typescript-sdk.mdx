@@ -4,11 +4,9 @@ description: The client of the @capsidjs/sdk package, which controls sandboxes, 
 ---
 
 The `@capsidjs/sdk` package is a client of Capsid's API for Node.
-It isn't on npm yet, so build it in a checkout of Capsid, here in `./capsid`, and install it in your project:
 
 ```sh
-(cd capsid && pnpm install && pnpm --filter @capsidjs/sdk build)
-npm install ./capsid/sdk/typescript/sdk
+npm install @capsidjs/sdk
 ```
 
 ```ts
@@ -22,7 +20,7 @@ await sandbox.remove();
 client.close();
 ```
 
-There are three packages, with these imports:
+There are three packages on npm, with these imports:
 
 | Import                   | For                                                                               |
 | ------------------------ | --------------------------------------------------------------------------------- |
@@ -31,8 +29,6 @@ There are three packages, with these imports:
 | `@capsidjs/testing`      | [Tests without a daemon](/docs/reference/typescript-testing)                      |
 | `@capsidjs/sdk/protocol` | [Fakes that you write yourself](/docs/reference/typescript-testing#your-own-fake) |
 | `@capsidjs/script`       | [Types for scripts](/docs/reference/typescript-scripts)                           |
-
-`@capsidjs/testing` and `@capsidjs/script` are in the directories `testing` and `script` next to `sdk`, and you build and install them in the same way.
 
 The packages have only ES modules, need Node 22.18 or later, and depend on no other package.
 

@@ -3,11 +3,11 @@
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from capsid.guest import _milliseconds
-from capsid.options import BUILD_TIMEOUT, DEFAULT_IMAGE, PIP_INSTALL, _document
+from capsidpy.guest import _milliseconds
+from capsidpy.options import BUILD_TIMEOUT, DEFAULT_IMAGE, PIP_INSTALL, _document
 
 if TYPE_CHECKING:
-    from capsid.host import Cli
+    from capsidpy.host import Cli
 
 
 class Step(NamedTuple):
@@ -24,7 +24,7 @@ class Step(NamedTuple):
 class Image:
     """An image from a registry, and the steps that add to it.
 
-        image = capsid.Image("python:3.13").apt("ffmpeg").pip("torch==2.9.0")
+        image = capsidpy.Image("python:3.13").apt("ffmpeg").pip("torch==2.9.0")
 
     Each method returns a new `Image`. A step runs once for the same base image
     and the same steps before it, and apps that share them share its result.

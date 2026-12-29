@@ -1,4 +1,4 @@
-"""Run the calls of a function inside a sandbox: `python3 -m capsid.runner`.
+"""Run the calls of a function inside a sandbox: `python3 -m capsidpy.runner`.
 
 `CAPSID_FUNCTION` is the function, as `module:qualname` or `script.py:qualname`,
 and `CAPSID_PYTHON` the `major.minor` of the Python that deployed it. The runner
@@ -27,13 +27,13 @@ import threading
 import time
 from pathlib import Path
 
-from capsid import cls as classes
-from capsid import guest, remote, steps
-from capsid.constants import MAX_PAYLOAD_BYTES
-from capsid.errors import CapsidError, Conflict, NotFound
-from capsid.guest import _milliseconds
-from capsid.loop import Loop
-from capsid.steps import _plain
+from capsidpy import cls as classes
+from capsidpy import guest, remote, steps
+from capsidpy.constants import MAX_PAYLOAD_BYTES
+from capsidpy.errors import CapsidError, Conflict, NotFound
+from capsidpy.guest import _milliseconds
+from capsidpy.loop import Loop
+from capsidpy.steps import _plain
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -336,7 +336,7 @@ def _end_output(call):
 
 def _cuda(direction):
     """Move what this process has on its GPU into memory, or back."""
-    command = [sys.executable, "-m", "capsid.cuda", direction, str(os.getpid())]
+    command = [sys.executable, "-m", "capsidpy.cuda", direction, str(os.getpid())]
     done = subprocess.run(command, stderr=subprocess.PIPE, text=True, check=False)
     return done.stderr.strip() if done.returncode else None
 
@@ -478,7 +478,7 @@ class Runner:
         expected = os.environ.get("CAPSID_PYTHON", version)
         if format == "pickle" and version != expected:
             mismatch = {
-                "type": "capsid.VersionMismatch",
+                "type": "capsidpy.VersionMismatch",
                 "message": f"the app was deployed with Python {expected} and the image "
                 f"runs {version}; pickled arguments need the same minor version, so "
                 f"pick an image with Python {expected}",
@@ -726,7 +726,7 @@ def _together(runner, most):
 def main():
     if os.environ.get("CAPSID_DURABLE"):
         # A durable class serves the calls of its key until the sandbox stops.
-        from capsid import durable
+        from capsidpy import durable
 
         cls, _ = _load(os.environ["CAPSID_FUNCTION"])
         durable.serve(cls)

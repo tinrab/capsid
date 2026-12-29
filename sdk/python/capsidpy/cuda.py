@@ -1,6 +1,6 @@
 """Move what a process has on its GPU into normal memory, and back.
 
-`python3 -m capsid.cuda save PID` and `... restore PID`, with the driver's own
+`python3 -m capsidpy.cuda save PID` and `... restore PID`, with the driver's own
 interface. A sandbox can only be saved while nothing of it is on a GPU. The
 driver does this for another process only, so the runner starts this one.
 """

@@ -6,7 +6,10 @@ description: The @capsidjs/testing package, which has a fake daemon and ledgers 
 The `@capsidjs/testing` package has two fakes for the tests of code that uses the [`@capsidjs/sdk`](/docs/reference/typescript-sdk) package.
 `FakeDaemon` answers the API that `Client` uses, and `FakeLedgers` answers the ledger routes of the guest API.
 Both keep everything in memory, and start no sandboxes.
-The package isn't on npm yet, so [build and install it](/docs/reference/typescript-sdk) from a checkout of Capsid.
+
+```sh
+npm install --save-dev @capsidjs/testing
+```
 
 ```ts
 import { Client } from '@capsidjs/sdk';

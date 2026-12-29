@@ -4,8 +4,8 @@ import sys
 import warnings
 from pathlib import Path
 
-from capsid.constants import MAX_BUNDLE_BYTES, MAX_BUNDLE_ENTRIES
-from capsid.errors import InvalidInput
+from capsidpy.constants import MAX_BUNDLE_BYTES, MAX_BUNDLE_ENTRIES
+from capsidpy.errors import InvalidInput
 
 # Larger files are usually data or build output, which belong in a dataset.
 MAX_FILE_BYTES = 4 * 1024 * 1024
@@ -58,14 +58,14 @@ def stage(root, target):
         copy(source, target / relative, counted)
 
     sdk = Path(__file__).resolve().parent
-    for directory in (target / SDK, target / SDK / "capsid"):
+    for directory in (target / SDK, target / SDK / "capsidpy"):
         directory.mkdir()
         directory.chmod(0o755)
     for source in sorted(sdk.rglob("*")):
         relative = source.relative_to(sdk)
         if "__pycache__" in relative.parts:
             continue
-        copy(source, target / SDK / "capsid" / relative, counted)
+        copy(source, target / SDK / "capsidpy" / relative, counted)
     return counted.bytes
 
 

@@ -18,10 +18,10 @@ JOBS = """
 import os
 import time
 
-import capsid
+import capsidpy
 
 # The sandbox imports this module too, where neither variable is set.
-app = capsid.App("timer", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("timer", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 VERSION = "{version}"
 

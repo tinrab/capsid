@@ -1,10 +1,10 @@
 """Python functions that run in Capsid sandboxes.
 
-    import capsid
+    import capsidpy
 
-    app = capsid.App("example")
+    app = capsidpy.App("example")
 
-    @app.function(image=capsid.Image().pip("numpy==2.3.1"), memory_mib=1024)
+    @app.function(image=capsidpy.Image().pip("numpy==2.3.1"), memory_mib=1024)
     def norm(values):
         import numpy
         return float(numpy.linalg.norm(values))
@@ -15,7 +15,7 @@
 
 `app.run()` deploys the app's functions for as long as the block runs, and
 `app.deploy()` deploys them to stay, so that other programs call them through
-`capsid.Function.lookup("example", "norm")`. The cluster starts sandboxes as
+`capsidpy.Function.lookup("example", "norm")`. The cluster starts sandboxes as
 calls come, and each call gets a fresh one unless the function has `reuse=True`.
 """
 
@@ -27,18 +27,18 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, Unpack
 
-from capsid.call import request
-from capsid.cls import Class
-from capsid.constants import MAX_DURABLE_CLASS_NAME
-from capsid.dataset import mounts
-from capsid.durable import DurableClass
-from capsid.endpoint import Endpoint
-from capsid.errors import CapsidError, Conflict, NotFound
-from capsid.function import Function
-from capsid.guest import _milliseconds, _segment, in_sandbox
-from capsid.host import Cli
-from capsid.image import Image, build
-from capsid.options import (
+from capsidpy.call import request
+from capsidpy.cls import Class
+from capsidpy.constants import MAX_DURABLE_CLASS_NAME
+from capsidpy.dataset import mounts
+from capsidpy.durable import DurableClass
+from capsidpy.endpoint import Endpoint
+from capsidpy.errors import CapsidError, Conflict, NotFound
+from capsidpy.function import Function
+from capsidpy.guest import _milliseconds, _segment, in_sandbox
+from capsidpy.host import Cli
+from capsidpy.image import Image, build
+from capsidpy.options import (
     CODE,
     DEFAULT_IMAGE,
     LEASE_TTL,
@@ -184,12 +184,12 @@ class App:
     ) -> Callable[[type], Class]:
         """Declare a class whose objects live in sandboxes, such as to hold a model.
 
-        A sandbox makes one object, runs its `@capsid.enter` functions within
-        `setup_timeout` seconds, and then takes calls of its `@capsid.method`
-        functions until it is idle for too long. Every set of `capsid.parameter`
+        A sandbox makes one object, runs its `@capsidpy.enter` functions within
+        `setup_timeout` seconds, and then takes calls of its `@capsidpy.method`
+        functions until it is idle for too long. Every set of `capsidpy.parameter`
         values has sandboxes of its own, and `max_parameter_sets` have some at
         the same time. With `snapshot`, a worker saves the first sandbox after its
-        `@capsid.enter` functions. The other options are those of `function`.
+        `@capsidpy.enter` functions. The other options are those of `function`.
         """
         _known("cls", options, CallOptions)
         sandbox, running = self._called(
@@ -220,7 +220,7 @@ class App:
         starts the sandbox, which stops after `idle` seconds without one. The
         object has `self.key`, and `self.storage`, a SQLite database of up to
         `storage_mib` that outlives the sandbox and survives the loss of its
-        worker. `capsid.alarm.set(time)` has Capsid call the class's `alarm`
+        worker. `capsidpy.alarm.set(time)` has Capsid call the class's `alarm`
         method then. `name` replaces the class's name in the cluster,
         `app-class` by default. A call waits up to `ready_timeout` seconds for
         a sandbox to start. The other options are those of `function` from
@@ -417,7 +417,7 @@ class App:
         if not self._ready:
             raise RuntimeError(
                 "deploy the app first, with `with app.run():` or `app.deploy()`; "
-                "`capsid.Function.lookup` finds what another program deployed"
+                "`capsidpy.Function.lookup` finds what another program deployed"
             )
         return self._name(function)
 
@@ -455,7 +455,7 @@ class App:
 
     def _prepare(self):
         """Push the code, and make every image ready to start from."""
-        from capsid import bundle
+        from capsidpy import bundle
 
         declared = [
             *self.functions.values(),
@@ -487,7 +487,7 @@ class App:
         import tempfile
         from pathlib import Path
 
-        from capsid import bundle
+        from capsidpy import bundle
 
         with tempfile.TemporaryDirectory(prefix="capsid-bundle-") as directory:
             bundle.stage(root, Path(directory))
@@ -495,7 +495,7 @@ class App:
 
     def _launch(self, declared, environment):
         """What a sandbox of a function, an endpoint, or a durable class runs, as the API has it."""
-        from capsid import bundle
+        from capsidpy import bundle
 
         options = declared.options
         source = self._source(declared)

@@ -42,10 +42,10 @@ TASKS = """
 import os
 import time
 
-import capsid
+import capsidpy
 
 # The sandbox imports this module too, where neither variable is set.
-app = capsid.App("accept", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("accept", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 SMALL = {"image": IMAGE, "memory_mib": 256, "writable_mib": 256}
 
@@ -68,12 +68,12 @@ def size(data):
 
 @app.function(**SMALL)
 def where():
-    return {"cwd": os.getcwd(), "instance": capsid.identity()["name"]}
+    return {"cwd": os.getcwd(), "instance": capsidpy.identity()["name"]}
 
 
 @app.function(**SMALL, warm=2)
 def warm_add(left, right):
-    return {"sum": left + right, "instance": capsid.identity()["instance"]}
+    return {"sum": left + right, "instance": capsidpy.identity()["instance"]}
 
 
 @app.function(**SMALL, retries=1)
@@ -112,7 +112,7 @@ def reused(_):
 def together(number):
     started = time.monotonic()
     time.sleep(3)
-    return number, capsid.identity()["instance"], started, time.monotonic()
+    return number, capsidpy.identity()["instance"], started, time.monotonic()
 
 
 @app.function(**SMALL)
@@ -120,7 +120,7 @@ def total(sizes):
     return add.remote(sum(size.map([b"x" * count for count in sizes])), 100)
 
 
-@app.function(image=capsid.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512)
+@app.function(image=capsidpy.Image(IMAGE).pip("six==1.17.0"), memory_mib=256, writable_mib=512)
 def packaged():
     import six
 
@@ -133,7 +133,7 @@ import os
 import sys
 import time
 
-import capsid
+import capsidpy
 import tasks
 
 
@@ -162,7 +162,7 @@ if __name__ == "__main__":
     with tasks.app.run():
         seen["code"] = tasks.app._code
         call = tasks.add.spawn(2, 3)
-        seen["add"] = [call.get(), capsid.Call(call.id, cli=tasks.app.cli).get()]
+        seen["add"] = [call.get(), capsidpy.Call(call.id, cli=tasks.app.cli).get()]
         seen["logs"] = call.logs()
         try:
             tasks.fail.remote("broken input")
@@ -175,19 +175,19 @@ if __name__ == "__main__":
         seen["total"] = tasks.total.remote([1, 2, 3])
         try:
             tasks.slow.remote()
-        except capsid.TimedOut as error:
+        except capsidpy.TimedOut as error:
             seen["timeout"] = str(error)
         cancelled = tasks.slow.spawn()
         cancelled.cancel()
         try:
             cancelled.get(timeout=30)
-        except capsid.RemoteError as error:
+        except capsidpy.RemoteError as error:
             seen["cancelled"] = error.kind
         seen["warm"] = [tasks.warm_add.remote(n, n) for n in range(4)]
         crash = tasks.crash.spawn()
         try:
             crash.get()
-        except capsid.RemoteError as error:
+        except capsidpy.RemoteError as error:
             seen["crash"] = [error.kind, str(error), record(crash).get("errors")]
         seen["fresh"] = list(tasks.fresh.map(range(8)))
         seen["reused"] = list(tasks.reused.map(range(4)))
@@ -209,9 +209,9 @@ KEPT = """
 import os
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App("kept", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("kept", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 
 
@@ -234,12 +234,12 @@ import os
 import threading
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App("served", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("served", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 RUNTIME = os.environ.get("TEST_RUNTIME") or "firecracker"
-BUILT = capsid.Image(IMAGE or "base").run(
+BUILT = capsidpy.Image(IMAGE or "base").run(
     "echo one > /built", memory_mib=256, writable_mib=256, egress="none"
 ).run("echo two >> /built", memory_mib=256, writable_mib=256, egress="none")
 SMALL = dict(image=BUILT, memory_mib=256, writable_mib=256, runtime=RUNTIME)
@@ -247,59 +247,59 @@ SMALL = dict(image=BUILT, memory_mib=256, writable_mib=256, runtime=RUNTIME)
 
 @app.cls(**SMALL, calls_per_sandbox=4, max_sandboxes=4, timeout=6, stop_grace=8)
 class Model:
-    size: str = capsid.parameter(default="7b")
+    size: str = capsidpy.parameter(default="7b")
 
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         time.sleep(2)
         self.loads = 1
         print("loaded", self.size, flush=True)
 
-    @capsid.method
+    @capsidpy.method
     async def where(self, seconds=0):
         await asyncio.sleep(seconds)
-        return [self.size, capsid.identity()["instance"]]
+        return [self.size, capsidpy.identity()["instance"]]
 
-    @capsid.method
+    @capsidpy.method
     def built(self):
         return open("/built").read().split()
 
-    @capsid.method
+    @capsidpy.method
     def words(self, count, seconds=0):
         for number in range(count):
             yield f"w{number} "
             time.sleep(seconds)
 
-    @capsid.method
+    @capsidpy.method
     def blocks(self, count):
         for number in range(count):
             yield bytes([number]) * 300_000
 
-    @capsid.method
+    @capsidpy.method
     def turn(self, text):
         return text[::-1]
 
-    @capsid.method
+    @capsidpy.method
     def refuse(self):
         raise ValueError("only for the project")
 
-    @capsid.method
+    @capsidpy.method
     def stuck(self):
         while True:
             time.sleep(0.05)
 
-    @capsid.exit
+    @capsidpy.exit
     def close(self):
         print("closed", self.size, flush=True)
 
 
 @app.cls(**SMALL)
 class Broken:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         raise OSError("no weights here")
 
-    @capsid.method
+    @capsidpy.method
     def run(self):
         return 1
 
@@ -326,7 +326,7 @@ def train(text):
 
 
 # The sandbox doesn't know the runtime, and needs only the function itself.
-trained = capsid.Dataset("trained", cli=app._cli)
+trained = capsidpy.Dataset("trained", cli=app._cli)
 if RUNTIME == "gvisor":
     train = app.function(**SMALL, datasets={"/out": trained.new()})(train)
 
@@ -367,7 +367,7 @@ if __name__ == "__main__":
     beside = model.where.spawn(5)
     try:
         stuck.get()
-    except capsid.TimedOut:
+    except capsidpy.TimedOut:
         seen["timeout"] = True
     seen["beside"] = beside.get()
     seen["after"] = model.where.remote()
@@ -378,10 +378,10 @@ LOOKUP = """
 import json
 import os
 
-import capsid
+import capsidpy
 
-cli = capsid.Cli(socket=os.environ["TEST_CAPSID_SOCKET"])
-version = capsid.Function.lookup("kept", "version", cli=cli)
+cli = capsidpy.Cli(socket=os.environ["TEST_CAPSID_SOCKET"])
+version = capsidpy.Function.lookup("kept", "version", cli=cli)
 print(json.dumps(version.remote(suffix="!")))
 """
 
@@ -390,12 +390,12 @@ import json
 import os
 import time
 
-import capsid
+import capsidpy
 
-app = capsid.App(
+app = capsidpy.App(
     "swarm",
     labels={"pool": "functions"},
-    cli=capsid.Cli(credentials=os.environ.get("TEST_CREDENTIALS")),
+    cli=capsidpy.Cli(credentials=os.environ.get("TEST_CREDENTIALS")),
 )
 IMAGE = os.environ.get("TEST_IMAGE", "")
 
@@ -405,7 +405,7 @@ IMAGE = os.environ.get("TEST_IMAGE", "")
 )
 def square(number):
     time.sleep(0.5)
-    return number, number * number, capsid.identity()["instance"]
+    return number, number * number, capsidpy.identity()["instance"]
 
 
 if __name__ == "__main__":
@@ -425,9 +425,9 @@ import json
 import os
 import sys
 
-import capsid
+import capsidpy
 
-app = capsid.App("keeper", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+app = capsidpy.App("keeper", cli=capsidpy.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
 IMAGE = os.environ.get("TEST_IMAGE", "")
 SMALL = {"image": IMAGE, "memory_mib": 256, "writable_mib": 256}
 
@@ -440,7 +440,7 @@ class Counter:
     def hit(self):
         self.storage.sql("INSERT INTO hits VALUES (1)")
         [row] = self.storage.sql("SELECT count(*) AS n FROM hits")
-        return {"key": self.key, "count": row["n"], "attempt": capsid.identity()["attempt"]}
+        return {"key": self.key, "count": row["n"], "attempt": capsidpy.identity()["attempt"]}
 
 
 @app.function(**SMALL)
@@ -456,7 +456,7 @@ if __name__ == "__main__":
         seen["b"] = Counter.get("b").hit.remote()
         seen["visit"] = visit.remote("a")
     else:
-        seen = capsid.Durable("keeper-counter", "a", cli=app.cli).hit.remote()
+        seen = capsidpy.Durable("keeper-counter", "a", cli=app.cli).hit.remote()
     print(json.dumps(seen))
 """
 
@@ -526,10 +526,10 @@ def check_calls(report, seen):
     report.check(
         "a call past its timeout is stopped", "longer than 5 s" in seen["timeout"]
     )
-    report.check("a call is cancelled", seen["cancelled"] == "capsid.Cancelled")
+    report.check("a call is cancelled", seen["cancelled"] == "capsidpy.Cancelled")
     report.check(
         "a crashed call runs again in a new sandbox, then says why it failed",
-        seen["crash"][0] == "capsid.Failed" and seen["crash"][2] == 2,
+        seen["crash"][0] == "capsidpy.Failed" and seen["crash"][2] == 2,
     )
     warm = seen["warm"]
     report.check(

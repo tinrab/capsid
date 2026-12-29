@@ -4,8 +4,8 @@ import base64
 import io
 import pickle
 
-from capsid.constants import MAX_PAYLOAD_BYTES, MAX_PAYLOAD_PARTS
-from capsid.errors import TimedOut
+from capsidpy.constants import MAX_PAYLOAD_BYTES, MAX_PAYLOAD_PARTS
+from capsidpy.errors import TimedOut
 
 
 class RemoteError(Exception):
@@ -72,7 +72,7 @@ def _value(payload, fetch=None):
 def _outcome(call, outcome, fetch=None):
     """What a call returned, or the exception that says why it returned nothing."""
     if outcome is None:
-        return None, RemoteError("capsid.Expired", f"the result of {call} expired")
+        return None, RemoteError("capsidpy.Expired", f"the result of {call} expired")
     kind = outcome["kind"]
     if kind == "returned":
         return _value(outcome["value"], fetch), None
@@ -82,9 +82,9 @@ def _outcome(call, outcome, fetch=None):
         seconds = outcome["timeout_ms"] / 1000
         error = TimedOut(f"the call ran longer than {seconds:g} s")
     elif kind == "cancelled":
-        error = RemoteError("capsid.Cancelled", "the call was cancelled")
+        error = RemoteError("capsidpy.Cancelled", "the call was cancelled")
     else:
-        error = RemoteError("capsid.Failed", outcome["reason"])
+        error = RemoteError("capsidpy.Failed", outcome["reason"])
     error.add_note(f"`capsid function logs {call}` prints what the call wrote")
     return None, error
 

@@ -5,9 +5,9 @@ import socket
 import threading
 from typing import Self
 
-from capsid.constants import TCP_PROTOCOL
-from capsid.errors import CapsidError
-from capsid.guest import Client, _segment
+from capsidpy.constants import TCP_PROTOCOL
+from capsidpy.errors import CapsidError
+from capsidpy.guest import Client, _segment
 
 PIECE_BYTES = 65536
 

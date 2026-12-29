@@ -7,9 +7,9 @@ A function is code that Capsid runs for you, once for each **call**.
 You send the arguments, a sandbox does the work, and you get back what the code returned.
 
 ```python title="squares.py"
-import capsid
+import capsidpy
 
-app = capsid.App("squares")
+app = capsidpy.App("squares")
 
 
 @app.function(retries=2)
@@ -24,9 +24,9 @@ if __name__ == "__main__":
 After you run this file once, any program with the SDK can call the function by name:
 
 ```python
-import capsid
+import capsidpy
 
-square = capsid.Function.lookup("squares", "square")
+square = capsidpy.Function.lookup("squares", "square")
 print(list(square.map(range(100))))
 ```
 
@@ -64,11 +64,11 @@ In Python, you write a class for that:
 ```python
 @app.cls(gpu="any")
 class Model:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         self.model = load_model()
 
-    @capsid.method
+    @capsidpy.method
     def ask(self, question):
         return self.model(question)
 ```

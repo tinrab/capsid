@@ -3,12 +3,12 @@
 import os
 import sys
 
-import capsid
+import capsidpy
 
-app = capsid.App(
+app = capsidpy.App(
     "work",
-    image=os.environ.get("PLATFORM_IMAGE", capsid.options.DEFAULT_IMAGE),
-    cli=capsid.Cli(credentials=os.environ["CUSTOMER_CREDENTIALS"])
+    image=os.environ.get("PLATFORM_IMAGE", capsidpy.options.DEFAULT_IMAGE),
+    cli=capsidpy.Cli(credentials=os.environ["CUSTOMER_CREDENTIALS"])
     if "CUSTOMER_CREDENTIALS" in os.environ
     else None,
 )

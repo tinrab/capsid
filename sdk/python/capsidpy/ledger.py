@@ -5,7 +5,7 @@ acknowledged once a majority of them wrote it to disk. A sandbox that claims
 the ledger becomes its only writer until it releases it or another claims it;
 every later write carries the claim's epoch.
 
-    tasks = capsid.Ledger("tasks")
+    tasks = capsidpy.Ledger("tasks")
     tasks.append(b"first", b"second")
     for entry in tasks.follow():
         print(entry.index, entry.data)
@@ -20,15 +20,15 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from capsid.constants import (
+from capsidpy.constants import (
     LEDGER_ENTRIES_TYPE,
     MAX_LEDGER_WAIT_MS,
     SNAPSHOT_DIGEST_HEADER,
     SNAPSHOT_INDEX_HEADER,
     SNAPSHOT_OBJECTS_TYPE,
 )
-from capsid.errors import CapsidError, TimedOut, from_body
-from capsid.guest import (
+from capsidpy.errors import CapsidError, TimedOut, from_body
+from capsidpy.guest import (
     Client,
     _bytes,
     _client,

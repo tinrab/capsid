@@ -93,9 +93,9 @@ capsid deploy nightly.toml
 This part needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
 
 ```python title="site_report.py"
-import capsid
+import capsidpy
 
-app = capsid.App("site-report")
+app = capsidpy.App("site-report")
 
 
 @app.function(schedule="0 3 * * *", timezone="Europe/Berlin", egress="public", timeout=600, retries=2)

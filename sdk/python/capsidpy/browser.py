@@ -1,8 +1,8 @@
 """Browsers in sandboxes, which an agent drives and a person can watch.
 
-    import capsid
+    import capsidpy
 
-    with capsid.Browser.start("https://example.com") as browser:
+    with capsidpy.Browser.start("https://example.com") as browser:
         print(browser.run("return await page.title()").value)
 
 `capsid browser build` makes the image that they run.
@@ -14,11 +14,11 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, Self
 
-from capsid.errors import Conflict
-from capsid.forward import Forward
-from capsid.guest import _milliseconds
-from capsid.host import Cli, cli_failure
-from capsid.sandbox import START_TIMEOUT, Sandbox
+from capsidpy.errors import Conflict
+from capsidpy.forward import Forward
+from capsidpy.guest import _milliseconds
+from capsidpy.host import Cli, cli_failure
+from capsidpy.sandbox import START_TIMEOUT, Sandbox
 
 DEVTOOLS_PORT = 9222
 

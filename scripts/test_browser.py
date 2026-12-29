@@ -40,7 +40,7 @@ from host_prerequisites import runtime
 from local_internet import DNS, PROXY, WEB, World
 from mcp_client import Mcp
 
-import capsid
+import capsidpy
 
 SCREENS = "screens.apps.example"
 SECRET = 'hunter2 "quoted"'
@@ -275,8 +275,8 @@ def links(report, session, edge, api, browser, other):
         *("token", "create", "links"),
         *("--credentials", credentials, "--server", f"{node}={api}"),
     )
-    cli = capsid.Cli(binary=str(session.capsid), credentials=credentials)
-    made = capsid.Sandbox(cli, browser.name)
+    cli = capsidpy.Cli(binary=str(session.capsid), credentials=credentials)
+    made = capsidpy.Sandbox(cli, browser.name)
     view, control, devtools = (
         address(made.link(kind).url) for kind in ("view", "control", "devtools")
     )
@@ -352,7 +352,7 @@ def title(browser):
 def private(report, session, start, cli):
     """A browser with no way out opens an app on its private network."""
     session.command("network", "create", "shop", "--service", "web:80")
-    app = capsid.Sandbox.create(
+    app = capsidpy.Sandbox.create(
         "browser", network="shop", provide=["web:80"], egress="none", cli=cli
     )
     with app:
@@ -425,7 +425,7 @@ def secrets(report, browser):
     browser.run("await context.clearCookies(); await page.reload();")
     try:
         browser.fill("[name=password]", "PASSWORD")
-    except capsid.Conflict as error:
+    except capsidpy.Conflict as error:
         refused.append(str(error))
     left = browser.run("return page.locator('[name=password]').inputValue()").value
     # A page of the secret's host, without a server for it.
@@ -647,10 +647,10 @@ def main():
         session.start()
         session.import_image(args.image, "browser", runtime=args.runtime)
         session.command("secret", "put", "shop-password", input=SECRET)
-        cli = capsid.Cli(binary=str(args.capsid), socket=session.socket_path)
+        cli = capsidpy.Cli(binary=str(args.capsid), socket=session.socket_path)
 
         def start(name, **options):
-            return capsid.Browser.start(SHOP, name=name, cli=cli, **options)
+            return capsidpy.Browser.start(SHOP, name=name, cli=cli, **options)
 
         secret = {"PASSWORD": "shop-password@localhost"}
         with start("one", profile="ana", secrets=secret, record=True) as first:

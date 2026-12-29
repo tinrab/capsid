@@ -5,14 +5,14 @@ A sandbox issues certificates from the authorities its launch binds, with
 certificate names DNS names under the authority's domains; its key is made on
 the leader unless the request carries a CSR, whose key stays here.
 
-    internal = capsid.CertificateAuthority("internal")
+    internal = capsidpy.CertificateAuthority("internal")
     issued = internal.issue(["api.internal.acme.example"])
     open("cert.pem", "w").write(issued.certificate)
 """
 
 from dataclasses import dataclass
 
-from capsid.guest import Client, _client, _milliseconds, _segment
+from capsidpy.guest import Client, _client, _milliseconds, _segment
 
 
 @dataclass(frozen=True)

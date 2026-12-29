@@ -16,11 +16,10 @@ The agent runs in your app's server, so the key of its model never enters the sa
 - [An edge](/docs/guides/serve-routes-over-https), and 2 GiB of free memory on the host for each user whose browser is awake.
 - An API key from Anthropic, in `ANTHROPIC_API_KEY`.
 - Node 24 or newer.
-- A checkout of the repository in `./capsid`, with [the TypeScript SDK built](/docs/guides/run-untrusted-code#run-it-from-typescript).
 
 ```sh
 npm init -y && npm pkg set type=module
-npm install @anthropic-ai/sdk zod ./capsid/sdk/typescript/sdk
+npm install @anthropic-ai/sdk zod @capsidjs/sdk
 ```
 
 ## Make a route to the screens

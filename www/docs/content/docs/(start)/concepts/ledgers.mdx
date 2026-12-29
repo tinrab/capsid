@@ -15,9 +15,9 @@ capsid ledger read events
 A sandbox uses the ledgers that its launch names, such as with `capsid run --ledger events`:
 
 ```python
-import capsid
+import capsidpy
 
-events = capsid.Ledger("events")
+events = capsidpy.Ledger("events")
 events.append("second", "third")
 for entry in events.read().entries:
     print(entry.index, entry.data)

@@ -15,7 +15,7 @@ Each key gets a sandbox that runs the app's image and takes one method call at
 a time. `self.key` is the key, and `self.storage` the key's database, whose
 writes are on a majority of three workers before a call returns. The sandbox
 stops after `idle` seconds without a call, and the storage stays.
-`capsid.alarm.set(time)` asks for a call of the class's `alarm` method.
+`capsidpy.alarm.set(time)` asks for a call of the class's `alarm` method.
 """
 
 import base64
@@ -28,23 +28,23 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from capsid import guest
-from capsid.call import _client
-from capsid.constants import (
+from capsidpy import guest
+from capsidpy.call import _client
+from capsidpy.constants import (
     ALARM_DELIVERY_PATH,
     DURABLE_FAILURE_HEADER,
     DURABLE_KEY_VARIABLE,
     DURABLE_METHOD_HEADER,
 )
-from capsid.errors import Busy, NotFound, from_body
-from capsid.guest import _milliseconds, _segment, in_sandbox
-from capsid.host import Cli
-from capsid.loop import Loop
-from capsid.options import Keeping, Options
-from capsid.remote import RemoteError
+from capsidpy.errors import Busy, NotFound, from_body
+from capsidpy.guest import _milliseconds, _segment, in_sandbox
+from capsidpy.host import Cli
+from capsidpy.loop import Loop
+from capsidpy.options import Keeping, Options
+from capsidpy.remote import RemoteError
 
 if TYPE_CHECKING:
-    from capsid.app import App
+    from capsidpy.app import App
 
 READY_PATH = "/__capsid/ready"
 # The port the class file names; a test may serve on another.
@@ -176,7 +176,7 @@ class Method:
 
 
 class Durable:
-    """One key of a durable class, by the class's name: `capsid.Durable("rooms", key)`.
+    """One key of a durable class, by the class's name: `capsidpy.Durable("rooms", key)`.
 
     Inside a sandbox, its launch has to list the class in `durables`, which an
     app does for its own classes.

@@ -3,17 +3,17 @@ title: 'Python SDK: inside a sandbox'
 description: What a Python program in a sandbox can use, from its identity and result to child sandboxes, ledgers, buckets, keys, and operators.
 ---
 
-A Python program in a sandbox uses the [guest API](/docs/reference/guest-api) through functions and classes of the [`capsid` package](/docs/reference/python-sdk).
+A Python program in a sandbox uses the [guest API](/docs/reference/guest-api) through functions and classes of the [`capsidpy` package](/docs/reference/python-sdk).
 The program needs the package, but neither the `capsid` command nor a token.
 
 ```python
 import json
 
-import capsid
+import capsidpy
 
-me = capsid.identity()
+me = capsidpy.identity()
 print(me["name"], me["node"])
-capsid.result(json.dumps({"rows": 128}).encode())
+capsidpy.result(json.dumps({"rows": 128}).encode())
 ```
 
 What a sandbox can use depends on its [settings](/docs/reference/manifest#access-to-capsid-from-inside).
@@ -58,7 +58,7 @@ Without it, they share one `Client`, which connects to the sandbox's guest API.
 `path` is without `/v1`, `body` is sent as JSON, and `raw` is sent as bytes:
 
 ```python
-answer = capsid.Client().call("POST", "/secrets", body={"wait_ms": 0})
+answer = capsidpy.Client().call("POST", "/secrets", body={"wait_ms": 0})
 print(list(answer["values"]))
 ```
 
@@ -69,20 +69,20 @@ It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, 
 `follow(wait=30)` yields the service each time it changes.
 
 ```python
-import capsid
+import capsidpy
 
-database = capsid.service("database")
+database = capsidpy.service("database")
 print(database.address, database.ready)
 ```
 
 ## Child sandboxes
 
-`capsid.spawn` starts a sandbox within the sandbox's [children budget](/docs/reference/guest-api#child-sandboxes).
+`capsidpy.spawn` starts a sandbox within the sandbox's [children budget](/docs/reference/guest-api#child-sandboxes).
 
 ```python
-import capsid
+import capsidpy
 
-child = capsid.spawn("resize", "docker.io/library/alpine:3.22", ["echo", "done"])
+child = capsidpy.spawn("resize", "docker.io/library/alpine:3.22", ["echo", "done"])
 child.wait()
 print(child.logs()["text"])
 child.remove()
@@ -117,17 +117,17 @@ A `Child` has these methods.
 | `follow(replica=0, offset=0)`                                   | Yields the output as text as it arrives, forever                                                                                                                        |
 | `exec(argv, replica=0, wait=30, timeout=None, request_id=None)` | Runs a command, and returns [what it wrote](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds. The child ends it after `timeout` seconds |
 | `command(request, attempt, replica=0, offset=0, wait=30)`       | Returns what a command that `exec` started wrote from `offset`. Pass the `request_id` and `attempt` that `exec` returned                                                |
-| `result(replica=0, attempt=None)`                               | Returns the bytes that the child posted with `capsid.result`, or raises `NotFound`                                                                                      |
+| `result(replica=0, attempt=None)`                               | Returns the bytes that the child posted with `capsidpy.result`, or raises `NotFound`                                                                                    |
 | `remove(request_id=None)`                                       | Removes the child                                                                                                                                                       |
 
 ## Ledgers
 
-`capsid.Ledger(name)` is a [ledger](/docs/reference/guest-api-ledgers) of the sandbox.
+`capsidpy.Ledger(name)` is a [ledger](/docs/reference/guest-api-ledgers) of the sandbox.
 
 ```python
-import capsid
+import capsidpy
 
-ledger = capsid.Ledger("orders")
+ledger = capsidpy.Ledger("orders")
 with ledger.holding():
     ledger.append(b"first", "second")
 for entry in ledger.read().entries:
@@ -194,7 +194,7 @@ It claims the ledger when nobody holds it, so that one of several replicas write
 | `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
 | `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached                                     |
 | `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `hand_over()`                   | Releases the claim for good, and calls `capsid.handed_over()`                                                          |
+| `hand_over()`                   | Releases the claim for good, and calls `capsidpy.handed_over()`                                                        |
 
 In a `writing()` block, the state has applied every entry.
 `ReplicaWriter.append(*entries, request_id=None)` appends right after them, and `next` is the index that it uses next.
@@ -214,7 +214,7 @@ In a `writing()` block, the state has applied every entry.
 
 ### The state of a replica
 
-The state is an object with the four methods of the protocol `capsid.State`:
+The state is an object with the four methods of the protocol `capsidpy.State`:
 
 | Method              | Meaning                                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -225,17 +225,17 @@ The state is an object with the four methods of the protocol `capsid.State`:
 
 `apply` also gets the entries of claims and releases, which have no data.
 
-`capsid.SQLiteState(path)` is a state in a SQLite file.
+`capsidpy.SQLiteState(path)` is a state in a SQLite file.
 The holder runs a write as a transaction.
 The transaction is committed once the ledger has the pages that it changed.
 
 ```python
 import time
 
-import capsid
+import capsidpy
 
-state = capsid.SQLiteState("/var/lib/app/app.sqlite")
-with capsid.Replica(capsid.Ledger("app"), state) as replica:
+state = capsidpy.SQLiteState("/var/lib/app/app.sqlite")
+with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
     # Only one of the replicas gets the claim. The others wait here.
     while not replica.holding:
         time.sleep(0.1)
@@ -258,15 +258,15 @@ with capsid.Replica(capsid.Ledger("app"), state) as replica:
 
 ### Testing without Capsid
 
-The module `capsid.testing` keeps ledgers in memory, with the rules of the guest API:
+The module `capsidpy.testing` keeps ledgers in memory, with the rules of the guest API:
 
 ```python
-import capsid
-import capsid.testing
+import capsidpy
+import capsidpy.testing
 
-ledgers = capsid.testing.FakeLedgers(["orders"], seed=7)
-first = capsid.Ledger("orders", client=ledgers.client("a"))
-second = capsid.Ledger("orders", client=ledgers.client("b"))
+ledgers = capsidpy.testing.FakeLedgers(["orders"], seed=7)
+first = capsidpy.Ledger("orders", client=ledgers.client("a"))
+second = capsidpy.Ledger("orders", client=ledgers.client("b"))
 first.append(b"one")
 print(second.read().entries[0].data)
 ```
@@ -286,12 +286,12 @@ The same seed gives the same faults.
 
 ## Buckets
 
-`capsid.Bucket(name)` is a [bucket](/docs/reference/guest-api-buckets) of the sandbox.
+`capsidpy.Bucket(name)` is a [bucket](/docs/reference/guest-api-buckets) of the sandbox.
 
 ```python
-import capsid
+import capsidpy
 
-reports = capsid.Bucket("reports")
+reports = capsidpy.Bucket("reports")
 reports.put("2026/report.txt", b"all is well", content_type="text/plain")
 for found in reports.list("2026/"):
     print(found.key, found.size, reports.get(found.key))
@@ -318,7 +318,7 @@ The second one succeeds even if its condition fails by now, because the object i
 
 ## KMS keys
 
-`capsid.KmsKey(name)` is a [KMS key](/docs/reference/kms) of the sandbox.
+`capsidpy.KmsKey(name)` is a [KMS key](/docs/reference/kms) of the sandbox.
 Data and contexts are bytes, or text, which is sent as UTF-8.
 
 | Method                              | Meaning                                                                                              |
@@ -335,7 +335,7 @@ An operation that the binding doesn't allow raises `PermissionDenied`.
 
 ## Certificate authorities
 
-`capsid.CertificateAuthority(name)` is a [certificate authority](/docs/reference/ca) of the sandbox.
+`capsidpy.CertificateAuthority(name)` is a [certificate authority](/docs/reference/ca) of the sandbox.
 
 | Method                                        | Meaning                                                                                                  |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -345,11 +345,11 @@ An operation that the binding doesn't allow raises `PermissionDenied`.
 
 ## Operators
 
-`capsid.operator(kind, reconcile, workers=8, stop=None)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the sandbox's workload.
+`capsidpy.operator(kind, reconcile, workers=8, stop=None)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the sandbox's workload.
 It runs until `stop`, a `threading.Event`, is set.
 
 ```python
-import capsid
+import capsidpy
 
 
 def reconcile(counter, ctx):
@@ -361,7 +361,7 @@ def reconcile(counter, ctx):
     return None
 
 
-capsid.operator("counter", reconcile)
+capsidpy.operator("counter", reconcile)
 ```
 
 `reconcile` gets the object, with its [fields](/docs/reference/kinds#an-objects-fields), and a context.

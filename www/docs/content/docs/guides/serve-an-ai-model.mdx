@@ -16,12 +16,12 @@ Programs reach it from Python, from the shell, and over HTTP.
 ## Write the class
 
 ```python title="chat.py"
-import capsid
+import capsidpy
 
-image = capsid.Image("docker.io/library/python:3.13-slim").pip(
+image = capsidpy.Image("docker.io/library/python:3.13-slim").pip(
     "torch==2.9.0", "transformers==4.57.1"
 )
-app = capsid.App("llm", image=image)
+app = capsidpy.App("llm", image=image)
 
 
 @app.cls(
@@ -33,19 +33,19 @@ app = capsid.App("llm", image=image)
     idle=300,
 )
 class Chat:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         from transformers import pipeline
 
         self.pipe = pipeline("text-generation", model="/model", device="cuda")
 
-    @capsid.method
+    @capsidpy.method
     def answer(self, question):
         messages = [{"role": "user", "content": question}]
         result = self.pipe(messages, max_new_tokens=200)
         return result[0]["generated_text"][-1]["content"]
 
-    @capsid.method
+    @capsidpy.method
     def tell(self, question):
         from threading import Thread
 
@@ -90,9 +90,9 @@ if __name__ == "__main__":
 Any Python program can now call it:
 
 ```python
-import capsid
+import capsidpy
 
-chat = capsid.Class.lookup("llm", "Chat")()
+chat = capsidpy.Class.lookup("llm", "Chat")()
 print(chat.answer.remote("What is a virtual machine?"))
 ```
 
@@ -160,7 +160,7 @@ To check a question, change it, or keep the answers, put a [script](/docs/guides
 It binds the function `llm-chat` and the bucket `answers`, which must exist before you deploy it:
 
 ```sh
-git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
 capsid bucket create answers
 capsid script deploy capsid-source/examples/scripts/assistant
 capsid script fetch assistant / -X POST -d '{"question": "What is a virtual machine?"}'
@@ -192,11 +192,11 @@ With `snapshot=True`, a worker saves the first sandbox after `load`, with what's
 ```python
 @app.cls(gpu="any", snapshot=True)
 class Chat:
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         ...
 
-    @capsid.enter(after_snapshot=True)
+    @capsidpy.enter(after_snapshot=True)
     def connect(self):
         ...
 ```
@@ -215,9 +215,9 @@ Here the dataset `smollm-all` has a folder for each size:
 ```python
 @app.cls(gpu="any", datasets={"/models": "smollm-all"})
 class Chat:
-    size: str = capsid.parameter(default="135m")
+    size: str = capsidpy.parameter(default="135m")
 
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         from transformers import pipeline
 

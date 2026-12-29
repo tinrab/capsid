@@ -16,9 +16,9 @@ capsid run -d --name reader --bucket reports \
 Then a program in `reader` can use the bucket, without a network or credentials:
 
 ```python
-import capsid
+import capsidpy
 
-reports = capsid.Bucket("reports")
+reports = capsidpy.Bucket("reports")
 reports.put("agents/7.json", b"{}", content_type="application/json")
 for item in reports.list(prefix="agents/"):
     print(item.key, item.size, reports.get(item.key))

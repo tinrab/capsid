@@ -2,13 +2,13 @@
 
 @app.cls(gpu="a10g-24gb")
 class Model:
-    size: str = capsid.parameter(default="7b")
+    size: str = capsidpy.parameter(default="7b")
 
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         self.model = load_model(self.size)
 
-    @capsid.method
+    @capsidpy.method
     def generate(self, prompt):
         return self.model(prompt)
 
@@ -20,13 +20,13 @@ import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Self
 
-from capsid.call import Target
-from capsid.function import Declared, Remote
-from capsid.host import Cli
-from capsid.options import Options, Running
+from capsidpy.call import Target
+from capsidpy.function import Declared, Remote
+from capsidpy.host import Cli
+from capsidpy.options import Options, Running
 
 if TYPE_CHECKING:
-    from capsid.app import App
+    from capsidpy.app import App
 
 ROLE = "__capsid_role__"
 TYPES: dict[Any, Callable[[str], Any]] = {
@@ -65,7 +65,7 @@ def enter(function: Any = None, *, after_snapshot: bool = False) -> Any:
     """Runs in a new sandbox before its first call, such as to load a model.
 
     With `snapshot=True`, most sandboxes start from a copy of the first one, as
-    it was after its `enter` functions. `@capsid.enter(after_snapshot=True)` is
+    it was after its `enter` functions. `@capsidpy.enter(after_snapshot=True)` is
     for what each needs of its own, such as a connection to a database.
     """
     mark = _marks("enter_after_snapshot" if after_snapshot else "enter")
@@ -155,7 +155,7 @@ class Object:
         known = self._owner.methods
         if name.startswith("_") or (known is not None and name not in known):
             raise AttributeError(
-                f"{self._owner.__name__} has no method {name}; mark it with @capsid.method"
+                f"{self._owner.__name__} has no method {name}; mark it with @capsidpy.method"
             )
         return Method(self._owner, name, self._given)
 
@@ -182,7 +182,7 @@ class Class(Declared):
         self.keep = keep
         self.methods = members(cls, "method")
         if not self.methods:
-            raise TypeError(f"{cls.__name__} has no method with @capsid.method")
+            raise TypeError(f"{cls.__name__} has no method with @capsidpy.method")
         self.parameters = parameters(cls)
         functools.update_wrapper(self, cls, updated=())
 

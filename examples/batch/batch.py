@@ -12,7 +12,7 @@ that the model works on them together. These models are small and need no GPU.
     python3 batch.py
 """
 
-import capsid
+import capsidpy
 
 TEXTS = 1000
 TOPICS = {
@@ -22,7 +22,7 @@ TOPICS = {
     "music": "a song for violin and piano, opus {}",
 }
 
-app = capsid.App("batch", image="batch")
+app = capsidpy.App("batch", image="batch")
 
 
 @app.cls(
@@ -35,15 +35,15 @@ app = capsid.App("batch", image="batch")
     max_sandboxes=4,
 )
 class Embedder:
-    model: str = capsid.parameter(default="small")
+    model: str = capsidpy.parameter(default="small")
 
-    @capsid.enter
+    @capsidpy.enter
     def load(self):
         from model2vec import StaticModel
 
         self.static = StaticModel.from_pretrained(f"/models/{self.model}")
 
-    @capsid.method
+    @capsidpy.method
     def embed(self, texts):
         """One vector for each text. `batch` is why this gets a list."""
         vectors = self.static.encode(texts, normalize=True)

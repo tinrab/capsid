@@ -5,7 +5,7 @@ operation or `--kms orders:encrypt` for only what reveals nothing: encrypt,
 rewrap, data keys, verify, and the public key. The key never leaves the
 leader; each call is one operation there, on at most 64 KiB.
 
-    orders = capsid.KmsKey("orders")
+    orders = capsidpy.KmsKey("orders")
     sealed = orders.encrypt(b"card on file", context=b"order 7")
     assert orders.decrypt(sealed, context=b"order 7") == b"card on file"
 """
@@ -14,7 +14,7 @@ import base64
 from dataclasses import dataclass
 from typing import Any
 
-from capsid.guest import Client, _bytes, _client, _segment
+from capsidpy.guest import Client, _bytes, _client, _segment
 
 Data = bytes | str
 

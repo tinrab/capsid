@@ -2,10 +2,10 @@
 
     @app.function()
     def order(id):
-        charged = capsid.step("charge", charge_card, id)
-        capsid.sleep(3600)
-        if capsid.receive("approval", timeout=86400):
-            capsid.step("ship", ship, id)
+        charged = capsidpy.step("charge", charge_card, id)
+        capsidpy.sleep(3600)
+        if capsidpy.receive("approval", timeout=86400):
+            capsidpy.step("ship", ship, id)
         return charged
 
 A call that sleeps or waits for a message leaves its sandbox, and runs again
@@ -22,10 +22,10 @@ import pickle
 from collections.abc import Callable
 from typing import Any
 
-from capsid import remote
-from capsid.constants import MAX_SLEEP_MS, MAX_STEP_BYTES
-from capsid.errors import TimedOut
-from capsid.guest import _milliseconds, _segment
+from capsidpy import remote
+from capsidpy.constants import MAX_SLEEP_MS, MAX_STEP_BYTES
+from capsidpy.errors import TimedOut
+from capsidpy.guest import _milliseconds, _segment
 
 MAX_SLEEP = MAX_SLEEP_MS / 1000
 
@@ -58,7 +58,7 @@ def _current() -> _Attempt:
 
 
 def _ask(method: str, path: str, body: Any = None) -> Any:
-    from capsid import runner
+    from capsidpy import runner
 
     return runner._request(path, body, runner.REPORT_TIMEOUT, method=method)
 
@@ -112,7 +112,9 @@ def step(name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         return _decode(recorded)
     value = fn(*args, **kwargs)
     if hasattr(value, "__await__"):
-        raise TypeError("capsid.step runs a plain function; run a coroutine inside one")
+        raise TypeError(
+            "capsidpy.step runs a plain function; run a coroutine inside one"
+        )
     encoded = _encode(value)
     _ask("PUT", path, encoded)
     return value

@@ -3,8 +3,7 @@
 # that agents.py uses. The API key is read from stdin into a managed secret;
 # it never reaches a sandbox. The daemon needs --secret-key-file.
 #
-#   just build-ledger-image ledger-examples.tar
-#   capsid image import --name ledger-examples ledger-examples.tar
+#   capsid build . -t ledger-examples --egress public
 #   ./anthropic.sh < api-key.txt
 #   capsid ledger create tasks; capsid ledger create answers
 #   capsid deploy agents.toml --egress-policy brokered:agents

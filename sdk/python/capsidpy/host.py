@@ -14,11 +14,11 @@ import os
 import threading
 from typing import Any, ClassVar
 
-from capsid.errors import CapsidError, Internal, TimedOut, from_body
-from capsid.guest import API, Client, in_sandbox
+from capsidpy.errors import CapsidError, Internal, TimedOut, from_body
+from capsidpy.guest import API, Client, in_sandbox
 
 # `subprocess` and `shutil` are imported where they are used: sandboxes import
-# this module through `capsid.app` and never run the CLI.
+# this module through `capsidpy.app` and never run the CLI.
 
 
 def cli_failure(stderr: str, status: int) -> CapsidError:

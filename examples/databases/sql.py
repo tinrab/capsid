@@ -23,7 +23,7 @@ import os
 import sqlite3
 import threading
 
-import capsid
+import capsidpy
 
 PORT = 8080
 LEDGER = os.environ.get("SQL_LEDGER", "sql")
@@ -34,9 +34,9 @@ SNAPSHOT_EVERY = int(os.environ.get("SQL_SNAPSHOT_EVERY", "1000"))
 FORWARDED = "x-sql-forwarded"
 
 os.makedirs(DATA, exist_ok=True)
-state = capsid.SQLiteState(os.path.join(DATA, "app.sqlite"))
-replica = capsid.Replica(
-    capsid.Ledger(LEDGER), state, snapshot_every=SNAPSHOT_EVERY
+state = capsidpy.SQLiteState(os.path.join(DATA, "app.sqlite"))
+replica = capsidpy.Replica(
+    capsidpy.Ledger(LEDGER), state, snapshot_every=SNAPSHOT_EVERY
 ).start()
 # A replica is ready once it holds every write acknowledged before it began.
 ready = threading.Event()
@@ -91,9 +91,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for sql, parameters in request["statements"]:
                     write.execute(sql, parameters)
             return self.reply(200, {"index": write.index})
-        except capsid.NotHolder:
+        except capsidpy.NotHolder:
             pass
-        except capsid.UnknownOutcome as error:
+        except capsidpy.UnknownOutcome as error:
             return self.reply(504, {"failure": "timed_out", "reason": error.reason})
         except sqlite3.Error as error:
             return self.reply(400, {"failure": "invalid_input", "reason": str(error)})

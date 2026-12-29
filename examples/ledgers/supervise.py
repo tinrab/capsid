@@ -9,15 +9,15 @@ import sys
 import time
 import uuid
 
-import capsid
+import capsidpy
 
 TICKER = "import time\nfor tick in range(100000):\n    print('tick', tick, flush=True)\n    time.sleep(0.2)\n"
 
 
 def main():
     image = sys.argv[1]
-    me = capsid.identity()
-    child = capsid.spawn(
+    me = capsidpy.identity()
+    child = capsidpy.spawn(
         "ticker",
         image=image,
         kind="service",
@@ -32,7 +32,7 @@ def main():
             raise TimeoutError(f"no output from the running child: {output!r}")
         try:
             page = child.logs(offset=offset, wait=5)
-        except capsid.CapsidError as error:
+        except capsidpy.CapsidError as error:
             # The replica may not have started yet.
             if error.category not in ("not_found", "conflict"):
                 raise

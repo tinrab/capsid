@@ -4,7 +4,7 @@ A replica follows one ledger and applies its entries to a state. One replica
 at a time holds the ledger's claim and appends; when it stops, hands over, or
 crashes, another claims the ledger and continues from the same index.
 
-    replica = capsid.Replica(capsid.Ledger("kv"), state)
+    replica = capsidpy.Replica(capsidpy.Ledger("kv"), state)
     with replica:
         index = replica.propose(b'{"key": "a", "value": "1"}')
         replica.wait_for(index)
@@ -21,7 +21,7 @@ how it stores its data:
                        with no data
     snapshot()         the state's bytes, or a list of bucket objects, as of
                        `applied()`
-    restore(snapshot)  replaces the state with a `capsid.Snapshot`
+    restore(snapshot)  replaces the state with a `capsidpy.Snapshot`
 """
 
 import contextlib
@@ -32,9 +32,9 @@ import time
 from collections.abc import Iterator
 from typing import Any, Protocol
 
-from capsid.errors import CapsidError, Conflict, TimedOut
-from capsid.guest import Client, _client, handed_over, identity, lifecycle
-from capsid.ledger import MAX_WAIT, Appended, Entry, Ledger, Snapshot, Tail
+from capsidpy.errors import CapsidError, Conflict, TimedOut
+from capsidpy.guest import Client, _client, handed_over, identity, lifecycle
+from capsidpy.ledger import MAX_WAIT, Appended, Entry, Ledger, Snapshot, Tail
 
 # The events after which a replica checks that it still holds its claim.
 RECHECK = ("restored", "forked", "woke")

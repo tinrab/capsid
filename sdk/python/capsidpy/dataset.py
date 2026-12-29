@@ -3,14 +3,14 @@
 import os
 from typing import Any
 
-from capsid.errors import NotFound
-from capsid.host import Cli
+from capsidpy.errors import NotFound
+from capsidpy.host import Cli
 
 
 class Dataset:
     """A dataset of the project, at its newest version unless `version` names one.
 
-    `datasets={"/models": capsid.Dataset("weights")}` mounts it in the sandboxes
+    `datasets={"/models": capsidpy.Dataset("weights")}` mounts it in the sandboxes
     of a function, which keeps the version that was the newest at the deploy.
     """
 

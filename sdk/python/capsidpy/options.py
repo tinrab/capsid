@@ -8,8 +8,8 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 if TYPE_CHECKING:
-    from capsid.dataset import Dataset
-    from capsid.image import Image
+    from capsidpy.dataset import Dataset
+    from capsidpy.image import Image
 
 # The sandbox imports this module too, whenever the caller's module creates
 # its `App`, and each standard module costs several times more there than on
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 DEFAULT_IMAGE = f"docker.io/library/python:{PYTHON}-slim"
 CODE = "/srv/capsid"
-RUNNER = ["python3", "-m", "capsid.runner"]
+RUNNER = ["python3", "-m", "capsidpy.runner"]
 
 ANSWER_INTERVAL = 0.2
 ANSWER_TIMEOUT = 30

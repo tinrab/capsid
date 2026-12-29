@@ -1,4 +1,4 @@
-"""A SQLite database as the state of a `capsid.Replica`, replicated page by page.
+"""A SQLite database as the state of a `capsidpy.Replica`, replicated page by page.
 
 The holder runs each transaction in WAL mode, reads the pages it changed from
 the write-ahead log, and appends them as one entry; the transaction counts
@@ -7,8 +7,8 @@ entry's pages into its own copy of the file. Pages replay the same way on
 every replica, where statements would not: `random()`, the time, and query
 plans differ.
 
-    state = capsid.SQLiteState("/data/app.sqlite")
-    with capsid.Replica(capsid.Ledger("app"), state) as replica:
+    state = capsidpy.SQLiteState("/data/app.sqlite")
+    with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
         with state.transaction(replica) as write:
             write.execute("INSERT INTO t VALUES (?)", (1,))
         index = write.index
@@ -29,9 +29,9 @@ import zlib
 from collections.abc import Iterator
 from typing import Any
 
-from capsid.errors import InvalidInput
-from capsid.ledger import Entry, Snapshot, decode_frames, encode_frames
-from capsid.replica import Replica
+from capsidpy.errors import InvalidInput
+from capsidpy.ledger import Entry, Snapshot, decode_frames, encode_frames
+from capsidpy.replica import Replica
 
 # SQLite's write-ahead log (https://sqlite.org/fileformat.html, "The WAL File
 # Format"): a 32-byte header, then frames of a 24-byte header and one page.
@@ -156,7 +156,7 @@ class SQLiteState:
     @contextlib.contextmanager
     def transaction(self, replica: Replica) -> Iterator["Transaction"]:
         """A write transaction on the holder; it commits when the ledger holds
-        its pages, and raises `capsid.NotHolder` on another replica. After
+        its pages, and raises `capsidpy.NotHolder` on another replica. After
         the block, its `index` is the entry's, which a client passes back to
         read its write from any replica.
 

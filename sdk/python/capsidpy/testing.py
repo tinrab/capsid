@@ -3,9 +3,9 @@
 `FakeLedgers` answers the guest API's ledger routes as Capsid does, for
 several sandboxes at once, each through its own client:
 
-    ledgers = capsid.testing.FakeLedgers(["kv"], seed=7)
-    a = capsid.Ledger("kv", client=ledgers.client("a"))
-    b = capsid.Ledger("kv", client=ledgers.client("b"))
+    ledgers = capsidpy.testing.FakeLedgers(["kv"], seed=7)
+    a = capsidpy.Ledger("kv", client=ledgers.client("a"))
+    b = capsidpy.Ledger("kv", client=ledgers.client("b"))
 
 With a `seed`, it also does what only a moving ledger does, at random but
 the same way for the same seed: it answers a write 503 before taking it,
@@ -24,15 +24,15 @@ import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from capsid.constants import (
+from capsidpy.constants import (
     LEDGER_ENTRIES_TYPE,
     REQUEST_HEADER,
     SNAPSHOT_DIGEST_HEADER,
     SNAPSHOT_INDEX_HEADER,
     SNAPSHOT_OBJECTS_TYPE,
 )
-from capsid.guest import Client
-from capsid.ledger import decode_frames, encode_frames
+from capsidpy.guest import Client
+from capsidpy.ledger import decode_frames, encode_frames
 
 # The writer of the claims and releases that take a claim away.
 OPERATOR = {"kind": "operator"}

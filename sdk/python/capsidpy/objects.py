@@ -3,7 +3,7 @@
 A kind's script reconciles its objects: it reads each object's `spec` and
 writes its `status`.
 
-    databases = capsid.objects("postgres")
+    databases = capsidpy.objects("postgres")
     databases.apply("main", {"version": "17"})
     print(databases.get("main").get("status"))
     for event in databases.watch():
@@ -14,8 +14,8 @@ import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from capsid.guest import _milliseconds, _segment
-from capsid.host import Cli
+from capsidpy.guest import _milliseconds, _segment
+from capsidpy.host import Cli
 
 # How many seconds one read of the events waits for the next.
 WATCH_WAIT = 10.0

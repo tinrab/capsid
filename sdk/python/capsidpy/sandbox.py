@@ -2,7 +2,7 @@
 
 A `Sandbox` is one Capsid instance whose main process only waits, so commands
 run in it one after another, or side by side, and share its files. Every
-operation runs the `capsid` command line, as `capsid.App` does.
+operation runs the `capsid` command line, as `capsidpy.App` does.
 """
 
 import base64
@@ -17,12 +17,12 @@ import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal, Self
 
-from capsid.constants import MAX_FILE_PIECE_BYTES
-from capsid.dataset import Dataset
-from capsid.errors import CapsidError, Internal, NotFound, TimedOut
-from capsid.forward import Forward
-from capsid.guest import _milliseconds, _segment
-from capsid.host import Cli, cli_failure
+from capsidpy.constants import MAX_FILE_PIECE_BYTES
+from capsidpy.dataset import Dataset
+from capsidpy.errors import CapsidError, Internal, NotFound, TimedOut
+from capsidpy.forward import Forward
+from capsidpy.guest import _milliseconds, _segment
+from capsidpy.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
 IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"

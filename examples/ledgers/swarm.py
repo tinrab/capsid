@@ -18,8 +18,8 @@ import sys
 import time
 import uuid
 
-import capsid
-from capsid import Ledger
+import capsidpy
+from capsidpy import Ledger
 
 NAMESPACE = uuid.UUID("5b0b8e64-6f4e-4f39-9a8e-6b3c1f2d7a10")
 
@@ -93,7 +93,7 @@ def fetch_length(url):
 def start_workers(image, count):
     """Start the worker service as this sandbox's child, once even across retries."""
     offline = os.environ.get("SWARM_OFFLINE")
-    return capsid.spawn(
+    return capsidpy.spawn(
         "workers",
         image=image,
         kind="service",
@@ -103,7 +103,7 @@ def start_workers(image, count):
         egress="none" if offline else "public",
         resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         ledgers={"tasks": "read", "claims": "append", "results": "append"},
-        request_id=uuid.uuid5(NAMESPACE, f"workers-{capsid.identity()['instance']}"),
+        request_id=uuid.uuid5(NAMESPACE, f"workers-{capsidpy.identity()['instance']}"),
     )
 
 

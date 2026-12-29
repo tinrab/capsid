@@ -6,9 +6,9 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from capsid.errors import CapsidError
-from capsid.guest import _milliseconds
-from capsid.options import (
+from capsidpy.errors import CapsidError
+from capsidpy.guest import _milliseconds
+from capsidpy.options import (
     ANSWER_INTERVAL,
     ANSWER_TIMEOUT,
     DEPLOY_TIMEOUT,
@@ -20,7 +20,7 @@ from capsid.options import (
 )
 
 if TYPE_CHECKING:
-    from capsid.app import App
+    from capsidpy.app import App
 
 # Nothing is at the address yet, or the edge knows of no replica yet.
 NOT_YET = (404, 503)

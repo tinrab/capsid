@@ -4,22 +4,22 @@ It uses only the standard library. The Capsid process running the sandbox
 attaches its identity to every call, so no credentials or cluster addresses
 are needed.
 
-    import capsid
+    import capsidpy
 
-    me = capsid.identity()
-    jwt = capsid.token("sts.amazonaws.com")  # verifiable outside Capsid
-    tasks = capsid.Ledger("tasks")
+    me = capsidpy.identity()
+    jwt = capsidpy.token("sts.amazonaws.com")  # verifiable outside Capsid
+    tasks = capsidpy.Ledger("tasks")
     tasks.append(b"https://example.com")
-    worker = capsid.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
+    worker = capsidpy.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
-    model = capsid.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
-    db = capsid.service("db")  # db.ready, db.ordinals; db.follow() for changes
-    for event in capsid.events(["workload"]):  # with `events = ["workload"]`
+    model = capsidpy.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
+    db = capsidpy.service("db")  # db.ready, db.ordinals; db.follow() for changes
+    for event in capsidpy.events(["workload"]):  # with `events = ["workload"]`
         print(event["name"], event["state"])
-    capsid.hold(600)  # keep the sandbox awake for ten minutes
-    for event in capsid.lifecycle():  # sleeping, woke, forked
+    capsidpy.hold(600)  # keep the sandbox awake for ten minutes
+    for event in capsidpy.lifecycle():  # sleeping, woke, forked
         print(event["kind"])
-    capsid.result(b"done")  # read on the host with `capsid result <instance>`
+    capsidpy.result(b"done")  # read on the host with `capsid result <instance>`
 """
 
 import base64
@@ -34,8 +34,8 @@ import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from capsid.constants import GUEST_SOCKET, REQUEST_HEADER
-from capsid.errors import Internal, NotFound, from_body
+from capsidpy.constants import GUEST_SOCKET, REQUEST_HEADER
+from capsidpy.errors import Internal, NotFound, from_body
 
 LOOPBACK = ("127.0.0.1", 7377)
 VERSION = "/v1"
@@ -570,7 +570,7 @@ class Child:
                 return child
 
     def result(self, replica: int = 0, attempt: str | None = None) -> bytes:
-        """The bytes a job child posted with `capsid.result()`, read in chunks."""
+        """The bytes a job child posted with `capsidpy.result()`, read in chunks."""
         data = b""
         while True:
             query: dict[str, Any] = {"replica": replica, "offset": len(data)}

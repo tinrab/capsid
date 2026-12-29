@@ -6,7 +6,7 @@ becomes the class of its category:
 
     try:
         sandbox.fs.read("/etc/missing")
-    except capsid.NotFound:
+    except capsidpy.NotFound:
         ...
 """
 

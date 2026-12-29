@@ -66,13 +66,6 @@ check:
 build *args:
     cargo build --workspace --locked "$@"
 
-# Build the TypeScript packages and publish them to npm under @capsidjs; needs `npm login` with rights to the scope.
-[positional-arguments]
-publish-npm *args:
-    pnpm install --frozen-lockfile
-    pnpm --filter "./sdk/typescript/*" build
-    pnpm --filter "./sdk/typescript/*" publish --access public "$@"
-
 # Run workspace tests, then those of the Python SDK and of install.sh, which need no VM.
 # A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
@@ -265,11 +258,11 @@ test-placement *args:
 test-ha *args:
     {{ python }} scripts/test_ha.py "$@"
 
-# Build the guest protocol examples as an OCI layout archive with Docker buildx.
+# Build the guest protocol examples, with the SDK of the checkout, as an OCI layout archive with Docker buildx.
 build-ledger-image output:
-    docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/ledgers
+    docker buildx build --build-context python=sdk/python --output type=oci,dest={{ output }} examples/ledgers
 
-# Build the database examples, with both SDKs, as an OCI layout archive with Docker buildx.
+# Build the database examples, with both SDKs of the checkout, as an OCI layout archive with Docker buildx.
 build-database-image output:
     pnpm --filter @capsidjs/sdk build
     docker buildx build --build-context python=sdk/python --build-context typescript=sdk/typescript/sdk --output type=oci,dest={{ output }} examples/databases

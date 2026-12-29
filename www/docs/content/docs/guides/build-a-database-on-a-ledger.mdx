@@ -14,17 +14,15 @@ You write through one replica, read from another, and then crash the one that wr
 
 - A cluster with [three workers](/docs/guides/add-workers) or more, so that the databases survive the loss of one.
   The steps also work on a single host, but the databases don't survive its loss.
-- 6 vCPUs and 2 GiB of memory free.
-- On the machine where you run `capsid`: `git`, `jq`, `bash`, Node.js 22.18 or later, [pnpm](https://pnpm.io/installation) 12, and [Docker](https://docs.docker.com/engine/install/) with Buildx.
-  Docker only builds the image.
+- 6 vCPUs and 2 GiB of memory free, and while [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) makes the image, 4 GiB of memory and 20 GiB of disk.
+- On the machine where you run `capsid`: `git`, `jq`, and `bash`.
 
 The programs are in the repository.
 Run the commands of this guide in its directory, in `bash`:
 
 ```sh
-git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
 cd capsid-source
-pnpm install
 ```
 
 ## How a replica works
@@ -46,8 +44,8 @@ For `sql`, the Python SDK has the state, `SQLiteState`.
 This is how the program writes, shortened from `examples/databases/sql.py`:
 
 ```python title="sql.py"
-state = capsid.SQLiteState(os.path.join(DATA, "app.sqlite"))
-replica = capsid.Replica(capsid.Ledger("sql"), state).start()
+state = capsidpy.SQLiteState(os.path.join(DATA, "app.sqlite"))
+replica = capsidpy.Replica(capsidpy.Ledger("sql"), state).start()
 
 with state.transaction(replica) as write:
     for sql, parameters in request["statements"]:
@@ -76,16 +74,10 @@ Only the holder can write, so the other replicas forward the writes they get.
 ## Build the image
 
 The image has Python, Node.js, both SDKs, and the two programs.
-Docker's own builder may not be able to write the file that Capsid imports, so make one that can:
+`capsid build` makes it in a sandbox, which needs a network for the base images and the packages:
 
 ```sh
-pnpm --filter @capsidjs/sdk build
-docker buildx create --name capsid-oci --driver docker-container
-docker buildx build --builder capsid-oci \
-  --build-context python=sdk/python \
-  --build-context typescript=sdk/typescript/sdk \
-  --output type=oci,dest=databases.tar examples/databases
-capsid image import --name database-examples databases.tar
+capsid build examples/databases -t database-examples --egress public
 ```
 
 ## Deploy the two services
@@ -209,16 +201,16 @@ With `ledger = "sql"`, Capsid stops the holder last, so an update of all replica
 
 ## Test without Capsid
 
-Both SDKs have ledgers that exist only in a test's memory: `capsid.testing.FakeLedgers` in Python, and `FakeLedgers` in `@capsidjs/testing`.
+Both SDKs have ledgers that exist only in a test's memory: `capsidpy.testing.FakeLedgers` in Python, and `FakeLedgers` in `@capsidjs/testing`.
 With a seed, they fail in the ways that a cluster does: they answer 503 and 504, take the claim away, and trim to a snapshot.
 The same seed gives the same failures:
 
 ```python
-import capsid.testing
+import capsidpy.testing
 
-ledgers = capsid.testing.FakeLedgers(["sql"], seed=7)
-state = capsid.SQLiteState("a.sqlite")
-replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state).start()
+ledgers = capsidpy.testing.FakeLedgers(["sql"], seed=7)
+state = capsidpy.SQLiteState("a.sqlite")
+replica = capsidpy.Replica(capsidpy.Ledger("sql", client=ledgers.client("a")), state).start()
 ```
 
 ## Limits of the examples
@@ -240,7 +232,6 @@ capsid workload rm sql
 capsid ledger rm kv --yes
 capsid ledger rm sql --yes
 capsid network rm store
-docker buildx rm capsid-oci
 ```
 
 Then delete the `capsid-source` directory.
