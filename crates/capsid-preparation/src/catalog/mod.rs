@@ -141,10 +141,12 @@ impl Controller {
             manifest: None,
             runtime,
         };
+        let name = (image == AssetImage::Build).then(|| request.clone());
         let job = self.import_inner(request, None, project)?;
-        if image == AssetImage::Build {
-            self.catalog
-                .put_name(project, image.name(), runtime, job.id)?;
+        if let Some(request) = name {
+            let transaction = self.catalog.transaction()?;
+            claim_name(&transaction, project, &request, &job)?;
+            transaction.commit()?;
         }
         Ok(job)
     }
@@ -164,7 +166,7 @@ impl Controller {
         self.import_inner(request, None, project)
     }
 
-    // A local import binds its name in `alias`; a registry preparation's names
+    // A local import claims its name in `alias`; a registry preparation's names
     // are published once its pull finishes.
     fn import_inner(
         &mut self,
@@ -214,10 +216,6 @@ impl Controller {
             availability: Availability::Available,
         });
         let transaction = self.catalog.transaction()?;
-        if let Some(project) = alias {
-            check_name_owner(&transaction, project, &request, job.id)?;
-        }
-
         if created {
             let directory = self.root.preparation(job.id);
             files::private_directory(&directory)?;
@@ -239,7 +237,7 @@ impl Controller {
 
         transaction.insert_import(request.request_id, &(alias, &request), job.id)?;
         if let Some(project) = alias {
-            transaction.put_name(project, &request.name, request.runtime, job.id)?;
+            claim_name(&transaction, project, &request, &job)?;
         }
 
         transaction.commit()?;
@@ -288,27 +286,52 @@ impl Controller {
         }
     }
 
+    // Whether the project sees a preparation: through a name, or since it
+    // imported the image itself, whose name may be another's by now.
     pub fn holds(&self, lineage: &Lineage, id: PreparationId) -> Result<bool> {
-        Ok(self.catalog.has_visible_name(lineage, id)?)
+        Ok(self.catalog.has_visible_name(lineage, id)?
+            || self
+                .catalog
+                .get_preparation::<Preparation>(id)?
+                .is_some_and(|preparation| imported_by(&preparation, lineage.project())))
     }
 
-    // Whether a name the project sees resolves to this prepared image.
-    pub fn names_image(&self, lineage: &Lineage, image: &ContentDigest) -> Result<bool> {
-        Ok(self.list(Some(lineage))?.into_iter().any(|entry| {
-            matches!(entry.preparation.state, State::Ready { image: ref ready, .. } if ready.id == *image)
-        }))
+    // The ready preparations of an image, the one that the project's names
+    // lead to first, and then its own.
+    fn preparations_of(
+        &self,
+        lineage: &Lineage,
+        image: &ContentDigest,
+    ) -> Result<Vec<Preparation>> {
+        let mut found = Vec::new();
+        for job in self.catalog.list_preparations::<Preparation>()? {
+            if job.availability == Availability::Available
+                && matches!(&job.state, State::Ready { image: ready, .. } if ready.id == *image)
+            {
+                let named = self.catalog.has_visible_name(lineage, job.id)?;
+                found.push((!named, !imported_by(&job, lineage.project()), job));
+            }
+        }
+
+        found.sort_by_key(|(unnamed, foreign, _)| (*unnamed, *foreign));
+        Ok(found.into_iter().map(|(.., job)| job).collect())
     }
 
-    // The ready preparation behind a prepared image the project sees, whose
+    // Whether the project may start this prepared image by its digest.
+    pub fn grants(&self, lineage: &Lineage, image: &ContentDigest) -> Result<bool> {
+        match self.preparations_of(lineage, image)?.first() {
+            Some(preparation) => self.holds(lineage, preparation.id),
+            None => Ok(false),
+        }
+    }
+
+    // The preparation of the image that a sandbox of the project runs, whose
     // source archive a commit extends.
     pub fn source(&self, lineage: &Lineage, image: &ContentDigest) -> Result<Preparation> {
-        self.list(Some(lineage))?
+        self.preparations_of(lineage, image)?
             .into_iter()
-            .map(|entry| entry.preparation)
-            .find(|preparation| {
-                matches!(&preparation.state, State::Ready { image: ready, .. } if ready.id == *image)
-            })
-            .ok_or_else(|| Error::not_found("the sandbox's image is not in its project's catalog"))
+            .next()
+            .ok_or_else(|| Error::not_found("the sandbox's image is not in the catalog any more"))
     }
 
     pub fn find(&self, id: PreparationId) -> Result<Preparation> {
@@ -372,8 +395,7 @@ impl Controller {
             Err(error) if error.is_not_found() => {
                 // no-slop-allow: no-discarded-error -- a name that is no ID keeps the error of the lookup
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
-                // A preparation is visible only through a name the project sees.
-                if !self.catalog.has_visible_name(lineage, id)? {
+                if !self.holds(lineage, id)? {
                     return Err(Error::not_found("image is not imported"));
                 }
 
@@ -559,23 +581,33 @@ pub(crate) fn check_source(source: &Path, runtime: Runtime) -> Result<u64> {
     Ok(metadata.len())
 }
 
-fn check_name_owner(
+// Whether the project asked for the preparation of an image that it may run,
+// which one of Capsid's own images isn't.
+fn imported_by(preparation: &Preparation, project: ProjectId) -> bool {
+    preparation.project == project && !AssetImage::reserves(&preparation.request.name)
+}
+
+// Gives an image its name: at once if it is ready or nothing else has the name,
+// and otherwise when it is ready, so that the earlier image serves until then
+// and stays if this one fails. The latest import wins.
+fn claim_name(
     transaction: &ImageTransaction<'_>,
     project: ProjectId,
     request: &ImportRequest,
-    id: PreparationId,
+    job: &Preparation,
 ) -> Result<()> {
-    let owner =
-        transaction.get_name_owner::<Preparation>(project, &request.name, request.runtime)?;
-    let Some((_, current)) = owner.filter(|(owner, _)| *owner != id) else {
-        return Ok(());
-    };
-    if matches!(current.state, State::Failed { .. }) {
-        return Ok(());
+    let (name, runtime) = (&request.name, request.runtime);
+    let free = transaction
+        .get_name_owner::<Preparation>(project, name, runtime)?
+        .is_none_or(|(owner, current)| {
+            owner == job.id || matches!(current.state, State::Failed { .. })
+        });
+    if free || matches!(job.state, State::Ready { .. }) {
+        transaction.put_name(project, name, runtime, job.id)?;
+    } else {
+        transaction.put_next(project, name, runtime, job.id)?;
     }
-    Err(Error::conflict(
-        "image name is already reserved for another conversion",
-    ))
+    Ok(())
 }
 
 #[cfg(test)]

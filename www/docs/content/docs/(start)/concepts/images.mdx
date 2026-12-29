@@ -53,6 +53,18 @@ capsid image import --name app app.tar
 
 Without Docker, `capsid build` [builds a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) in a sandbox and imports the result.
 
+## The same name again
+
+You can import, build, or commit an image under a name that the project already uses.
+The name moves to the new image once that is ready, and until then it leads to the earlier one.
+If the new image fails, nothing changes.
+
+Instances that run keep the earlier image, and you can still commit them.
+`capsid image prune` removes it once nothing uses it.
+
+An image is made for one runtime, and a name can have one image for each.
+If you run a name with a runtime that it has no image for, Capsid refuses and says which runtimes it has.
+
 ## Images from a sandbox
 
 Set up a sandbox by hand, then save it while it's running:

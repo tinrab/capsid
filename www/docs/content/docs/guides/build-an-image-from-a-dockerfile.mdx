@@ -43,6 +43,10 @@ Then Capsid imports the image under the name you gave with `-t`, and `capsid run
 `-f` names another Dockerfile in the folder, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
 The [command reference](/docs/reference/cli/images#capsid-build) lists every flag.
 
+After a change to the code, run the same command again.
+`greeting` leads to the new image once the build has succeeded, and what already runs keeps the old one.
+For a service, use a new name for each version, such as `-t greeting:2`, since [deploying the same file again](/docs/concepts/images) changes nothing.
+
 Capsid prepares an image for the runtime that runs it, so the build picks one as `capsid run` does: Firecracker, or gVisor if no worker has KVM.
 For a sandbox that you start with `--runtime gvisor` elsewhere, build with that flag too.
 
