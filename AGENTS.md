@@ -17,6 +17,11 @@ Explore the relevant crates before changing them, and inspect the closest existi
 
 Private notes for this checkout, such as the current plan and where reference material lives, are in `wip/AGENTS.md` when it exists; read it before starting larger work.
 
+## Branches
+
+Development happens on `develop`, the default branch: a feature branch starts from it and merges back into it.
+`main` holds what is released, and `develop` merges into it only to stage a new release.
+
 ## Environment
 
 The toolchain comes from `flake.nix`, loaded by direnv (`.envrc`: `use flake`).
@@ -307,8 +312,8 @@ A release is what `.github/workflows/release.yml` built, tried, and published on
 Never change a published release: a broken one gets a new version.
 Publish only when the user asks for it.
 
-1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge both to `main`.
-2. Tag that commit and push the tag, which starts the workflow: `git tag vVERSION`, then `git push origin vVERSION`.
+1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge `develop` into `main`.
+2. Tag the merge on `main` and push the tag, which starts the workflow: `git tag vVERSION`, then `git push origin vVERSION`.
    It builds the release and tries it on a fresh runner.
    If that fails, nothing is published: delete the tag, merge a fix, and tag again.
 3. Approve the run on its page within seven days, while GitHub keeps the files, and it publishes what it tried.
