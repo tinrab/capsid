@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     process,
     sync::atomic::{AtomicU16, Ordering},
 };
@@ -24,8 +24,11 @@ pub fn free_address() -> io::Result<SocketAddr> {
             NEXT.store(FIRST_PORT, Ordering::Relaxed);
             continue;
         }
-        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
-            return listener.local_addr();
+        // To listen here as a check would hand the listener to any process
+        // that another test forks meanwhile, which keeps the port taken.
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        if TcpStream::connect(address).is_err() {
+            return Ok(address);
         }
     }
     // no-slop-allow: no-literal-io-errors -- a test fixture that only tests call
