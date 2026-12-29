@@ -4,7 +4,7 @@ import { cn } from 'cn';
 
 import { appName } from '@/lib/shared';
 
-// The logo with its name, dark on the light theme and white on the dark one.
+// The logo with its name, dark on the light theme and light on the dark one.
 export function Logo({ className }: { className?: string }) {
   return (
     <>

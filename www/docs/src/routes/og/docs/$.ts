@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { appName } from '@/lib/shared';
 import { source } from '@/lib/source';
 
-// The white mark, since the image has a dark background.
+// The light mark, since the image has a dark background.
 const ICON = `data:image/svg+xml;base64,${btoa(logo)}`;
 
 const ICON_SIZE = 64;
@@ -25,7 +25,7 @@ export const Route = createFileRoute('/og/docs/$')({
           title: page.data.title,
           description: page.data.description,
           site: appName,
-          icon: createElement('img', { src: ICON, width: ICON_SIZE, height: ICON_SIZE }),
+          icon: createElement('img', { src: ICON, height: ICON_SIZE }),
           format: 'webp',
         });
       },
