@@ -14,8 +14,8 @@ use capsid_model::{
     release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release},
 };
 use capsid_protocol::ContentDigest;
+use flate2::read::GzDecoder;
 use rustix::fs::syncfs;
-use ruzstd::decoding::StreamingDecoder;
 use tar::{Archive, EntryType};
 use tempfile::{Builder, TempDir};
 
@@ -214,8 +214,10 @@ pub(crate) fn program(archive: impl Read) -> Result<(Release, Vec<u8>)> {
 }
 
 fn decompress(archive: impl Read) -> Result<Archive<impl Read>> {
-    let decoder = StreamingDecoder::new(archive)
-        .map_err(|error| Error::invalid("the release is not zstd").with_source(error))?;
+    let decoder = GzDecoder::new(archive);
+    if decoder.header().is_none() {
+        return Err(Error::invalid("the release is not compressed with gzip"));
+    }
     Ok(Archive::new(decoder))
 }
 

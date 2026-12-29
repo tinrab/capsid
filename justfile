@@ -82,6 +82,7 @@ test *args:
     cargo test --workspace --tests --all-features --locked "$@"
     if [ $# -eq 0 ]; then
         {{ python }} scripts/test_sdk.py
+        {{ python }} scripts/test_install_script.py
     fi
 
 # Exchange standalone application data directly and through a firewall-isolated relay.
@@ -300,7 +301,7 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
-# Build a release archive of capsid, Firecracker, and the guest assets in dist/; --version names it otherwise, for suites.
+# Build a release in dist/VERSION/: the archive for servers, the command alone, and install.sh; --sources adds the sources, and --version names it otherwise, for suites.
 [positional-arguments]
 release *args:
     {{ python }} scripts/release.py "$@"

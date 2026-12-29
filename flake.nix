@@ -20,11 +20,6 @@
         lib = pkgs.lib;
         gcc = pkgs.gcc15;
         llvmPkgs = pkgs.llvmPackages_20;
-        # Firecracker CI's kernel, used only for the configuration it embeds.
-        ciKernel = pkgs.fetchurl {
-          url = "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261016-5732b8331e1e-0/x86_64/vmlinux-6.1.188";
-          hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
-        };
         guestBusybox = pkgs.pkgsStatic.busybox;
         guestCc = pkgs.pkgsStatic.stdenv.cc;
         # Prebuilt V8 for the `v8` crate in Cargo.lock, for the host build and
@@ -44,27 +39,9 @@
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-gnu.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
           (rustyV8Asset "src_binding_release_x86_64-unknown-linux-musl.rs" "sha256-L76Vrq4SmiFbAfWTREO+EJHxK9j8fT5aWZ6OHFL0FAM=")
         ];
-        # The CI configuration with disk quotas, which workspaces need.
-        guestKernelConfig =
-          pkgs.runCommand "capsid-guest-kernel.config"
-            {
-              nativeBuildInputs = [ pkgs.python3 ];
-            }
-            ''
-              python3 - "${ciKernel}" "$out" <<'PY'
-              import sys
-              import zlib
-              from pathlib import Path
-
-              data = Path(sys.argv[1]).read_bytes()
-              offset = data.index(b"IKCFG_ST") + 8
-              config = zlib.decompress(data[offset:], 31).decode()
-              assert "# CONFIG_QFMT_V2 is not set" in config
-              config = config.replace("# CONFIG_QFMT_V2 is not set", "CONFIG_QFMT_V2=y")
-              Path(sys.argv[2]).write_text(config)
-              PY
-            '';
-        # The one kernel every Firecracker guest boots.
+        # The one kernel every Firecracker guest boots. Its configuration is that
+        # of Firecracker's CI kernel 6.1.188, with CONFIG_QFMT_V2 for the quotas of
+        # workspaces and CONFIG_DM_CRYPT for encrypted volumes.
         guestKernel = pkgs.gcc14Stdenv.mkDerivation {
           pname = "capsid-guest-kernel";
           version = "6.1.188";
@@ -84,17 +61,9 @@
           postPatch = "patchShebangs scripts";
           configurePhase = ''
             runHook preConfigure
-            cp ${guestKernelConfig} .config
-            chmod u+w .config
-            scripts/config --set-str LOCALVERSION "-capsid"
-            scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
-            scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
-            # Volumes are encrypted in the guest with dm-crypt.
-            scripts/config --enable MD --enable BLK_DEV_DM --enable DM_CRYPT
+            install -m 644 ${./nix/guest-kernel.config} .config
             make olddefconfig
-            grep -qx CONFIG_QFMT_V2=y .config
-            grep -qx CONFIG_DM_CRYPT=y .config
-            grep -qx CONFIG_CRYPTO_XTS=y .config
+            diff ${./nix/guest-kernel.config} .config
             runHook postConfigure
           '';
           buildPhase = ''
@@ -107,16 +76,29 @@
           installPhase = ''
             mkdir -p "$out"
             cp vmlinux "$out/vmlinux"
-            cp .config "$out/config"
           '';
           dontStrip = true;
           dontFixup = true;
         };
         guestUmoci = pkgs.pkgsStatic.umoci;
+        # nixpkgs wraps some programs in a script that sets their PATH; a guest
+        # gets the static program alone.
+        unwrapped =
+          package: name:
+          pkgs.runCommand "guest-${name}" { } ''
+            install -D ${package}/bin/.${name}-wrapped $out/bin/${name}
+          '';
+        guestSshfs = unwrapped pkgs.pkgsStatic.sshfs "sshfs";
+        guestRunc = unwrapped pkgs.pkgsStatic.runc "runc";
+        guestBuildkit = pkgs.pkgsStatic.buildkit;
         # Keep mke2fs -d timestamps in the extended inode, including nanoseconds.
         # Under fake time, atime and ctime take the mtime, so the time a tree
         # was unpacked never reaches the disk.
         guestE2fsprogs = pkgs.pkgsStatic.e2fsprogs.overrideAttrs (old: {
+          # Disks are made from directories, never from archives.
+          configureFlags = lib.remove "--with-libarchive=direct" old.configureFlags ++ [
+            "--without-libarchive"
+          ];
           patches = (old.patches or [ ]) ++ [
             (pkgs.writeText "capsid-e2fsprogs-preserve-times.patch" ''
               --- a/misc/create_inode.c
@@ -196,6 +178,15 @@
             mainProgram = "firecracker";
           };
         });
+        thirdParty = import ./nix/third-party.nix {
+          inherit pkgs firecracker rustyV8Version;
+          guest = {
+            kernel = guestKernel;
+            busybox = guestBusybox;
+            umoci = guestUmoci;
+            e2fsprogs = guestE2fsprogs;
+          };
+        };
       in
       {
         packages.firecracker = firecracker;
@@ -209,7 +200,12 @@
         packages.rusty-v8 = rustyV8;
         packages.guest-umoci = guestUmoci;
         packages.guest-e2fsprogs = guestE2fsprogs;
-        packages.workspace-sshfs = pkgs.sshfs;
+        packages.guest-sshfs = guestSshfs;
+        packages.guest-runc = guestRunc;
+        packages.guest-buildkit = guestBuildkit;
+        packages.guest-cacert = pkgs.cacert;
+        packages.third-party-licenses = thirdParty.licenses;
+        packages.third-party-sources = thirdParty.sources;
         # The SFTP server of the workspace fixtures; not part of every shell.
         packages.workspace-sftp = pkgs.pkgsStatic.openssh;
 
@@ -263,6 +259,11 @@
 
             # Formats Markdown and JSON for `just format`.
             oxfmt
+
+            # Checks the install script, and writes the licenses of our crates'
+            # dependencies for a release.
+            shellcheck
+            cargo-about
           ];
 
           buildInputs = with pkgs; [
@@ -271,10 +272,10 @@
 
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
           CAPSID_GUEST_KERNEL = "${guestKernel}/vmlinux";
-          CAPSID_GUEST_SSHFS = "${pkgs.sshfs}";
-          CAPSID_GUEST_BUILDKIT = "${pkgs.buildkit}";
-          CAPSID_GUEST_RUNC = "${pkgs.runc}";
-          CAPSID_GUEST_CACERT = "${pkgs.cacert}";
+          CAPSID_GUEST_SSHFS = "${guestSshfs}/bin/sshfs";
+          CAPSID_GUEST_BUILDKIT = "${guestBuildkit}/bin";
+          CAPSID_GUEST_RUNC = "${guestRunc}/bin/runc";
+          CAPSID_GUEST_CACERT = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
           CAPSID_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
           CAPSID_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
           CAPSID_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
@@ -312,10 +313,10 @@
           firecracker = self.packages.x86_64-linux.firecracker;
           guest = with self.packages.x86_64-linux; {
             kernel = "${guest-kernel}/vmlinux";
-            sshfs = "${workspace-sshfs}";
-            buildkit = "${nixpkgs.legacyPackages.x86_64-linux.buildkit}";
-            runc = "${nixpkgs.legacyPackages.x86_64-linux.runc}";
-            cacert = "${nixpkgs.legacyPackages.x86_64-linux.cacert}";
+            sshfs = "${guest-sshfs}/bin/sshfs";
+            buildkit = "${guest-buildkit}/bin";
+            runc = "${guest-runc}/bin/runc";
+            cacert = "${guest-cacert}/etc/ssl/certs/ca-bundle.crt";
             busybox = "${guest-busybox}/bin/busybox";
             umoci = "${guest-umoci}/bin/umoci";
             mke2fs = "${guest-e2fsprogs}/bin/mke2fs";

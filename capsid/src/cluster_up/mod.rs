@@ -62,7 +62,7 @@ pub(crate) struct UpArgs {
     #[arg(
         long,
         value_name = "ARCHIVE",
-        help = "The release for hosts that don't have it, capsid-VERSION-x86_64-linux.tar.zst"
+        help = "The release for hosts that don't have it, capsid-VERSION-x86_64-linux.tar.gz"
     )]
     release: Option<PathBuf>,
 

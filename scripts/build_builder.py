@@ -20,8 +20,6 @@ from guest_images import (
     TRUSTED_DISK_CONFIG,
     artifact,
     build_guest_packages,
-    closure,
-    copy_closure,
     guest_tree,
     make_disk,
     oci_archive,
@@ -46,8 +44,8 @@ ISOLATE_ARCHIVE = "capsid-isolate.oci.tar"
 ISOLATE_PROGRAM = "capsid-isolate"
 ISOLATE_DIRECTORIES = ("dev", "proc", "sys", "run", "etc", "var", "var/lib")
 
-# The image that builds run: BuildKit, runc, and CA certificates from Nix, with
-# busybox for the wrapper's shell. The daemon imports it into no project.
+# The image that builds run: BuildKit, runc, and CA certificates, with busybox
+# for the wrapper's shell. The daemon imports it into no project.
 BUILDKIT_ARCHIVE = "buildkit.oci.tar"
 BUILDKIT_DIRECTORIES = (
     "bin",
@@ -56,11 +54,14 @@ BUILDKIT_DIRECTORIES = (
     "sys",
     "run",
     "etc",
+    "etc/ssl",
+    "etc/ssl/certs",
     "var",
     "var/lib",
     "context",
     "out",
 )
+CERTIFICATES = "etc/ssl/certs/ca-certificates.crt"
 BUSYBOX_APPLETS = ("sh", "cat", "kill", "mkdir", "sleep", "ls", "rm")
 
 # Starts buildkitd, runs one `buildctl build` with the wrapper's arguments, and
@@ -119,35 +120,26 @@ def isolate_archive(program, destination):
     oci_archive(oci_files([stream.getvalue()], process), destination)
 
 
-def normalized(entry):
-    """A Nix store entry with fixed owners and times, for stable bytes."""
-    entry.uid = entry.gid = 0
-    entry.uname = entry.gname = ""
-    entry.mtime = 0
-    return entry
-
-
 def buildkit_archive(busybox, buildkit, runc, cacert, destination):
-    """Pack BuildKit, runc, and their Nix closures with busybox and the
-    `capsid-build` wrapper as a one-layer OCI archive with stable bytes."""
+    """Pack BuildKit and runc with busybox and the `capsid-build` wrapper as a
+    one-layer OCI archive with stable bytes."""
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as layer:
-        directories(layer, [*BUILDKIT_DIRECTORIES, "nix", "nix/store"])
+        directories(layer, BUILDKIT_DIRECTORIES)
         directories(layer, ["tmp"], 0o1777)
         file_entry(layer, "bin/busybox", busybox.read_bytes())
         for applet in BUSYBOX_APPLETS:
             entry = tarfile.TarInfo(f"bin/{applet}")
             entry.type, entry.linkname, entry.mtime = tarfile.SYMTYPE, "busybox", 0
             layer.addfile(entry)
+        for program in ("buildkitd", "buildctl"):
+            file_entry(layer, f"bin/{program}", (buildkit / program).read_bytes())
+        file_entry(layer, "bin/runc", runc.read_bytes())
         file_entry(layer, "bin/capsid-build", BUILD_WRAPPER.encode())
-        for path in closure(buildkit, runc, cacert):
-            layer.add(path, arcname=path.lstrip("/"), filter=normalized)
+        file_entry(layer, CERTIFICATES, cacert.read_bytes(), 0o644)
     process = {
         "Cmd": ["/bin/sleep", "infinity"],
-        "Env": [
-            f"PATH=/bin:{buildkit}/bin:{runc}/bin",
-            f"SSL_CERT_FILE={cacert}/etc/ssl/certs/ca-bundle.crt",
-        ],
+        "Env": ["PATH=/bin", f"SSL_CERT_FILE=/{CERTIFICATES}"],
         "WorkingDir": "/",
         "User": "0",
         "StopSignal": "SIGTERM",
@@ -155,7 +147,7 @@ def buildkit_archive(busybox, buildkit, runc, cacert, destination):
     oci_archive(oci_files([stream.getvalue()], process), destination)
 
 
-def disk(output, name, directories, programs, size_mib, sshfs=None):
+def disk(output, name, directories, programs, size_mib):
     """Build the disk `name` from a tree that also has BusyBox, an init, and the
     trusted disks' settings, with which the builder formats application disks
     and the agent formats encrypted volumes."""
@@ -163,11 +155,6 @@ def disk(output, name, directories, programs, size_mib, sshfs=None):
     guest_tree(tree, directories, programs, ["sh"])
     shutil.copyfile(TRUSTED_DISK_CONFIG, tree / "etc/mke2fs.conf")
     (tree / "etc/mke2fs.conf").chmod(0o644)
-    if sshfs is not None:
-        # Every guest can mount workspaces: the agent offers them when it finds
-        # `/sbin/workspace-sshfs`.
-        copy_closure(tree, sshfs)
-        (tree / "sbin/workspace-sshfs").symlink_to(sshfs / "bin/sshfs")
     make_disk(output / name, tree, size_mib=size_mib)
     shutil.rmtree(tree)
 
@@ -207,10 +194,12 @@ def main():
             "bin/busybox": busybox,
             "sbin/capsid-agent": binaries / "capsid-agent",
             "sbin/mke2fs": mke2fs,
+            # Every guest can mount workspaces: the agent offers them when it
+            # finds this program.
+            "sbin/workspace-sshfs": sshfs,
             "init": REPO / "guest/init",
         },
-        size_mib=256,
-        sshfs=sshfs,
+        size_mib=64,
     )
     program = output / ISOLATE_PROGRAM
     shutil.copyfile(isolate, program)

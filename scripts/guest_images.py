@@ -175,29 +175,6 @@ def guest_tree(root, directories, programs, applets=()):
         (root / "bin" / name).symlink_to("busybox")
 
 
-def closure(*packages):
-    """The Nix store paths that `packages` need at run time, themselves included."""
-    return sorted(
-        subprocess.run(
-            ["nix-store", "--query", "--requisites", *map(str, packages)],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        ).stdout.split()
-    )
-
-
-def copy_closure(root, *packages):
-    """Copy the closure of `packages` into the tree at `root`."""
-    for source in closure(*packages):
-        destination = root / source.lstrip("/")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, destination, symlinks=True)
-        for directory, _, _ in os.walk(destination):
-            Path(directory).chmod(0o755)
-
-
 def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 

@@ -16,7 +16,6 @@ import tomllib
 from acceptance_arguments import suite_parser
 from acceptance_process import wait_until
 from acceptance_suite import suite
-from compression import zstd
 from release import archive_name
 from repository import REPO
 from ubuntu_hosts import Hosts, missing
@@ -55,13 +54,10 @@ class Operator:
         self.archive = archive
         self.file = report.root / "cluster.toml"
         self.contexts = report.root / "contexts"
-        directory = report.root / archive.name.removesuffix(".tar.zst")
+        directory = report.root / archive.name.removesuffix(".tar.gz")
         directory.mkdir()
         self.capsid = directory / "capsid"
-        with (
-            zstd.open(archive) as stream,
-            tarfile.open(fileobj=stream, mode="r|") as tar,
-        ):
+        with tarfile.open(archive, mode="r|gz") as tar:
             for member in tar:
                 if member.name.endswith("/bin/capsid"):
                     member.name = "capsid"
@@ -116,8 +112,8 @@ def main():
     next_version = f"{version}.next"
     parser = suite_parser(
         __doc__,
-        release=REPO / "dist" / archive_name(version),
-        next_release=REPO / "dist" / archive_name(next_version),
+        release=REPO / "dist" / version / archive_name(version),
+        next_release=REPO / "dist" / next_version / archive_name(next_version),
     )
     args = parser.parse_args()
 
