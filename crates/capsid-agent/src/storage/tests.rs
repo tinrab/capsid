@@ -282,29 +282,33 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     assert!(wait > Duration::from_secs(50) && wait <= Duration::from_secs(60));
 
     // Due, and refused twice, then taken.
+    const RETRY_DELAY: Duration = Duration::from_secs(2);
     fixture
         .storage
         .set_alarm(Some(UnixMillis::now().before(1)))?;
     lock(&fixture.host.replicas).answers = VecDeque::from([500, 503]);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_DELAY
+        RETRY_DELAY
     );
     // Before the backoff passes, nothing is sent.
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_DELAY
+        RETRY_DELAY
     );
     assert_eq!(
         fixture
             .storage
-            .alarm_step(&mut delivery, start + ALARM_DELAY)?,
-        ALARM_DELAY * 2
+            .alarm_step(&mut delivery, start + RETRY_DELAY)?,
+        RETRY_DELAY * 2
     );
     fixture
         .storage
-        .alarm_step(&mut delivery, start + ALARM_DELAY * 3)?;
+        .alarm_step(&mut delivery, start + RETRY_DELAY * 3)?;
     assert_eq!(lock(&fixture.host.replicas).delivered, 3);
+    // The worker was told when the next try is due, after each that failed.
+    let noted = lock(&fixture.host.replicas).noted.clone();
+    assert!(matches!(noted[..], [None, Some(first), Some(second)] if first < second));
     assert_eq!(fixture.storage.alarm()?, None);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,

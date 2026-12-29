@@ -113,7 +113,7 @@ When an alarm is due, it opens the object and reads the alarm from the database,
 
 Once the handler and its `waitUntil` work are done, a commit of its own clears the alarm, unless the handler set a new one.
 So if the owner is lost between the handler's last commit and this one, the alarm runs again on the next owner.
-A handler that fails is [tried again](/docs/reference/durable-object#alarms) a few times.
+A handler that fails is [tried again](/docs/reference/durable-object#alarms) until it succeeds.
 An alarm whose script host is lost runs on the next owner.
 
 For script classes, nothing on the leader watches alarms.
@@ -161,7 +161,7 @@ Until then, sandboxes of the shard's keys wait before they load or commit.
 
 The guest agent keeps the database file on the sandbox's own disk and answers the [storage routes](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox) of the guest API from it.
 It also delivers the alarm, through its worker, in turn with the key's other requests.
-If the handler fails, the agent tries again after 2, 4, 8, 16, and 32 seconds, and then clears the alarm.
+If the handler fails, the agent tries again after 2 seconds, then 4, doubling up to an hour, and tells the worker when the next try is due.
 
 Every 2 seconds, the worker reports which sandboxes had requests or open connections, and the alarm of each one.
 The leader keeps those sandboxes running for their idle time, and starts a stopped one when its alarm is due.

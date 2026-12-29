@@ -202,8 +202,8 @@ At its time, or at once if the time has passed, the host runs `alarm(info)`, and
 - The alarm is cleared after the handler and its `waitUntil` work succeed, unless the handler set or deleted it.
   The clearing is a commit of its own, so if the host stops before that commit, the alarm runs again.
 - In the handler, `ctx.alarm.get()` returns `null` until the handler sets another.
-- If the handler throws or runs out of time, it runs again after 2 seconds, then 4, doubling up to 64.
-  After 6 retries the alarm is cleared.
+- If the handler throws or runs out of time, it runs again after 2 seconds, then 4, doubling up to an hour, until it succeeds.
+  To give up earlier, return from the handler once `info.retryCount` is high enough.
 - If the object can't be created, such as when the version can't be loaded or a budget is used up, the host tries again every 2 seconds.
   That doesn't count as a retry.
 

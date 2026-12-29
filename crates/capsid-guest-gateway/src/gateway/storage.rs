@@ -117,8 +117,8 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
     response.map_err(|error| Error::internal("durable database response failed").with_source(error))
 }
 
-// Notes the alarm that the asking sandbox's storage holds as it opens, for
-// the leader, which starts a stopped sandbox for it.
+// Notes when the asking sandbox's alarm is due, for the leader, which starts a
+// stopped sandbox for it.
 pub(crate) async fn note_alarm(
     State(context): State<Arc<Context>>,
     body: Body,

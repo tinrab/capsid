@@ -100,8 +100,8 @@ If the sandbox was stopped, Capsid starts it for the alarm.
 
 The program has 15 minutes to answer, or the time in the profile's `durable_alarm_ms` ceiling.
 If it answers with a 2xx status, the alarm is cleared.
-Otherwise the agent tries again after 2, 4, 8, 16, and 32 seconds.
-After the 6th attempt, it clears the alarm.
+Otherwise the agent tries again after 2 seconds, then 4, doubling up to an hour, until the program answers with a 2xx status or clears the alarm.
+If the sandbox stops in between, Capsid starts it for the next try, and the waits begin at 2 seconds again.
 
 ## Limits
 

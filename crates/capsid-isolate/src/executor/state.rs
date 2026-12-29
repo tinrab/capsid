@@ -347,19 +347,16 @@ impl Invocation {
         Some(EndedAlarm {
             name,
             at: mark.at,
-            last: mark.last,
             ok,
             reply,
         })
     }
 }
 
-// The stored time an alarm handler runs for, and whether it is the last try.
+// The stored time an alarm handler runs for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AlarmMark {
     pub(crate) at: UnixMillis,
-
-    pub(crate) last: bool,
 
     // How long the handler may run, under the project's ceiling.
     pub(crate) wall: Duration,
@@ -370,8 +367,6 @@ pub(crate) struct EndedAlarm {
     pub(crate) name: ObjectName,
 
     pub(crate) at: UnixMillis,
-
-    pub(crate) last: bool,
 
     pub(crate) ok: bool,
 

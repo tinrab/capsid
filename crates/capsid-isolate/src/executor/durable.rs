@@ -626,7 +626,7 @@ impl Executor {
             let mut alarm = None;
             let dispatch = match event {
                 ObjectEvent::Fetch(request) => Dispatch::Fetch(request),
-                ObjectEvent::Alarm(run) => {
+                ObjectEvent::Alarm { retry } => {
                     let at = match self.due_alarm(name) {
                         Ok(Some(at)) => at,
                         Ok(None) => {
@@ -640,12 +640,11 @@ impl Executor {
                     };
                     alarm = Some(AlarmMark {
                         at,
-                        last: run.last,
                         wall: address.alarm_wall(),
                     });
                     Dispatch::Alarm {
                         scheduled: at,
-                        retry: run.retry,
+                        retry,
                     }
                 }
                 ObjectEvent::Socket { id, closed, event } => {
@@ -721,17 +720,15 @@ impl Executor {
     // Ends a run of the object's alarm. A run that succeeded clears the
     // alarm it ran for, unless the handler set or cleared it, and is answered
     // once that commit is durable, so the schedule never sees it gone before
-    // it is; so does the last try of one that failed. Otherwise it is
-    // answered as it ended, and runs again.
+    // it is. One that failed is answered at once, and runs again.
     pub(crate) fn end_alarm(&mut self, ended: EndedAlarm) {
         let EndedAlarm {
             name,
             at,
-            last,
             ok,
             reply,
         } = ended;
-        let clearing = {
+        {
             let mut guard = lock(&self.objects);
             let objects = &mut *guard;
             let alarms = objects.alarms.clone();
@@ -747,7 +744,7 @@ impl Executor {
                         Err(error) => object.failure = Some(unread_alarm(&error)),
                     }
                 }
-            } else if ok || last {
+            } else if ok {
                 let cleared = objects.with_database(&name, |database| {
                     if database.alarm()? == Some(at) {
                         database.set_alarm(None)?;
@@ -762,8 +759,8 @@ impl Executor {
                     );
                 }
             }
-            ok || last
-        };
+        }
+
         self.finish_turn(true);
         {
             let answer = if ok {
@@ -773,7 +770,7 @@ impl Executor {
             };
             let mut objects = lock(&self.objects);
             match objects.table.get_mut(&name) {
-                Some(object) if clearing => object.hold(reply, answer),
+                Some(object) if ok => object.hold(reply, answer),
                 _ => {
                     let _ = reply.send(answer);
                 }

@@ -13,7 +13,7 @@ use std::{
 };
 
 use capsid_core::{Category, ErrorReport, diagnostic, retry::Backoff, sync::lock};
-use capsid_durable_sqlite::{Database, Error as StorageError, Meta, discard};
+use capsid_durable_sqlite::{Database, Error as StorageError, Meta, alarm_backoff, discard};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     durable::{Commit, SandboxSeat},
@@ -35,12 +35,6 @@ const DATABASE: &str = "database.sqlite";
 // doesn't serve yet, as before the worker's routes seat the sandbox.
 const OPEN_DELAY: Duration = Duration::from_millis(500);
 
-// A due alarm that its sandbox didn't take is delivered again after this,
-// doubled each time, and dropped after `ALARM_ATTEMPTS` tries.
-const ALARM_DELAY: Duration = Duration::from_secs(2);
-
-const ALARM_ATTEMPTS: u32 = 6;
-
 // The alarm loop looks at the alarm at least this often.
 const ALARM_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -54,7 +48,8 @@ pub(crate) trait Host: Send + Sync + 'static {
     // Answers once a majority of the key's replicas hold the commit.
     fn commit(&self, commit: &Commit) -> Result<()>;
 
-    // Tells the worker the alarm the storage holds as it opens.
+    // Tells the worker when the key's alarm is due: as the storage opens, and
+    // after a try that failed.
     fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<()>;
 
     // Delivers the due alarm to the sandbox's class port in turn with its
@@ -310,16 +305,19 @@ impl Storage {
             }
         };
         if !delivered {
-            delivery.attempts += 1;
-            if delivery.attempts < ALARM_ATTEMPTS {
-                let wait = delivery.backoff.next();
-                delivery.retry = Some(now + wait);
-                return Ok(wait);
+            // The application may have set another meanwhile.
+            if self.read(Database::alarm)? != alarm {
+                return Ok(Duration::ZERO);
             }
+
+            let wait = delivery.backoff.next();
+            delivery.retry = Some(now + wait);
+            // If the sandbox stops before then, it starts again for the try.
+            self.host.note_alarm(Some(UnixMillis::now() + wait))?;
+            return Ok(wait);
         }
 
-        // Delivered, or given up on: cleared, unless the application set
-        // another meanwhile.
+        // Cleared, unless the application set another meanwhile.
         self.write(|database| {
             if database.alarm()? == Some(due_at) {
                 database.set_alarm(None)?;
@@ -338,12 +336,9 @@ impl Storage {
     }
 }
 
-// The alarm the loop is delivering, how often it tried, and when it tries
-// again.
+// The alarm the loop is delivering, and when it tries again.
 struct Delivery {
     alarm: Option<UnixMillis>,
-
-    attempts: u32,
 
     backoff: Backoff,
 
@@ -354,8 +349,7 @@ impl Delivery {
     fn new(alarm: Option<UnixMillis>) -> Self {
         Self {
             alarm,
-            attempts: 0,
-            backoff: Backoff::new(ALARM_DELAY, ALARM_INTERVAL),
+            backoff: alarm_backoff(),
             retry: None,
         }
     }

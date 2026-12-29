@@ -67,7 +67,10 @@ pub(crate) enum Event {
 pub(crate) enum ObjectEvent {
     Fetch(HttpRequest),
 
-    Alarm(AlarmRun),
+    // A run of its alarm, with how many failed before.
+    Alarm {
+        retry: u32,
+    },
 
     // An event of socket `id`; a closed socket's last event names it as it
     // was, since the host no longer holds it.
@@ -86,20 +89,11 @@ impl ObjectEvent {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::Fetch(_) => DURABLE_FETCH,
-            Self::Alarm(_) => DURABLE_ALARM,
+            Self::Alarm { .. } => DURABLE_ALARM,
             Self::Socket { .. } => DURABLE_SOCKET,
             Self::Delete => "durable-delete",
         }
     }
-}
-
-// A run of an object's alarm: how many runs failed before, and whether it
-// is the last try.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AlarmRun {
-    pub(crate) retry: u32,
-
-    pub(crate) last: bool,
 }
 
 pub(crate) enum SocketEvent {
