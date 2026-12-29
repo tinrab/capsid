@@ -1,10 +1,10 @@
 name: Release
 
-# Builds the release of a tag and tries it on a fresh machine. It then waits for
-# approval, and publishes the files that were tried. AGENTS.md has the steps.
+# Builds the SDKs of a tag and tries them. It then waits for approval, and
+# publishes them on PyPI and npm. AGENTS.md has the steps.
 on:
     push:
-        tags: ["v*"]
+        tags: ['v*']
 
 permissions: {}
 
@@ -18,142 +18,123 @@ defaults:
 jobs:
     build:
         runs-on: ubuntu-24.04
-        timeout-minutes: 330
+        timeout-minutes: 30
         permissions:
             actions: read
             contents: read
         outputs:
-            version: ${{ steps.version.outputs.version }}
-            sums: ${{ steps.build.outputs.sums }}
+            sums: ${{ steps.sums.outputs.sums }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   fetch-depth: 0
                   persist-credentials: false
 
-            - name: Read the version
-              id: version
-              run: |
-                  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' capsid/Cargo.toml)
-                  echo "version=$version" >> "$GITHUB_OUTPUT"
-
             - name: Refuse what can't be published
               env:
                   GH_TOKEN: ${{ github.token }}
-                  VERSION: ${{ steps.version.outputs.version }}
               run: |
                   refuse() { echo "::error::$*"; exit 1; }
-                  test "$GITHUB_REF_NAME" = "v$VERSION" ||
-                    refuse "the tag of this version is v$VERSION, not $GITHUB_REF_NAME"
+                  versions=$(
+                    {
+                      sed -n 's/^version = "\(.*\)"$/\1/p' sdk/python/pyproject.toml
+                      jq --raw-output .version sdk/typescript/*/package.json
+                    } | sort --unique
+                  )
+                  test "v$versions" = "$GITHUB_REF_NAME" ||
+                    refuse "the tag is $GITHUB_REF_NAME, and the SDKs have ${versions//$'\n'/ and }"
                   git merge-base --is-ancestor HEAD origin/main ||
                     refuse "this commit isn't on main"
-                  ! gh release view "v$VERSION" ||
-                    refuse "$VERSION is published; every release needs a new version"
-                  test -s "releases/$VERSION.md" ||
-                    refuse "releases/$VERSION.md has the notes of the release, and is missing"
                   # GitHub makes a missing environment itself, without reviewers.
                   gh api "repos/$GITHUB_REPOSITORY/environments/release" \
                     --jq '.protection_rules[].type' | grep -qx required_reviewers ||
                     refuse "the environment 'release' needs a required reviewer"
 
-            - name: Make room for the build
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+                  package-manager-cache: false
+
+            - name: Build the Python SDK
+              run: pipx run build --outdir packages/python sdk/python
+
+            - name: Build the TypeScript SDK
               run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                    /opt/hostedtoolcache/CodeQL
-                  df -h /
+                  corepack enable
+                  pnpm install --frozen-lockfile --filter "./sdk/typescript/*"
+                  pnpm --filter "./sdk/typescript/*" build
+                  pnpm --filter "./sdk/typescript/*" pack --pack-destination "$PWD/packages/npm"
 
-            - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-
-            - name: Install Rust as rust-toolchain.toml says
-              run: rustup toolchain install
-
-            - name: Build the release
-              id: build
-              env:
-                  CARGO_BUILD_JOBS: 4
-                  VERSION: ${{ steps.version.outputs.version }}
+            - name: Install and import them
               run: |
-                  nix develop --command python3 scripts/release.py --sources
-                  cd "dist/$VERSION"
+                  packages=$PWD/packages
+                  cd "$(mktemp -d)"
+                  python3 -m venv venv
+                  venv/bin/pip install "$packages"/python/*.whl
+                  venv/bin/python -c 'import capsidpy'
+                  npm install "$packages"/npm/*.tgz
+                  node --input-type=module --eval '
+                    await import("@capsidjs/sdk");
+                    await import("@capsidjs/sdk/guest");
+                    await import("@capsidjs/testing");
+                    await import("@capsidjs/script");
+                  '
+
+            - name: Write their checksums
+              id: sums
+              working-directory: packages
+              run: |
+                  sha256sum python/* npm/* > SHA256SUMS
                   echo "sums=$(sha256sum SHA256SUMS)" >> "$GITHUB_OUTPUT"
-                  df -h /
 
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: release
-                  path: dist/${{ steps.version.outputs.version }}
+                  name: packages
+                  path: packages
                   if-no-files-found: error
-                  compression-level: 0
                   retention-days: 7
 
-    try:
-        needs: build
-        runs-on: ubuntu-24.04
-        timeout-minutes: 30
-        permissions:
-            contents: read
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  sparse-checkout: scripts
-                  persist-credentials: false
-
-            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-              with:
-                  name: release
-                  path: files
-
-            - name: Make room for the sandboxes
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                    /opt/hostedtoolcache/CodeQL
-
-            - name: Install, use, and remove the release
-              run: scripts/try_release.sh files
-
-            - name: Show the daemon's log
-              if: failure()
-              run: sudo journalctl --no-pager -u 'capsid*'
-
-    # It runs nothing from the repository or the release, since it may write.
+    # PyPI and npm know this workflow and its environment as a trusted publisher,
+    # so neither needs a token. If one fails, this can run again, and skips what is
+    # published. It runs nothing from the repository, since it may publish.
     publish:
-        needs: [build, try]
+        needs: build
         environment: release
         runs-on: ubuntu-24.04
         timeout-minutes: 30
         permissions:
-            contents: write
             id-token: write
-            attestations: write
-            artifact-metadata: write
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  sparse-checkout: releases
-                  persist-credentials: false
-
             - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
-                  name: release
-                  path: files
+                  name: packages
+                  path: packages
 
             - name: Compare the files with those that were built
-              working-directory: files
+              working-directory: packages
               env:
                   SUMS: ${{ needs.build.outputs.sums }}
               run: |
                   echo "$SUMS" | sha256sum --check
                   sha256sum --check SHA256SUMS
 
-            - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+            - name: Publish the Python SDK
+              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
               with:
-                  subject-checksums: files/SHA256SUMS
+                  packages-dir: packages/python
+                  skip-existing: true
 
-            - name: Publish the files
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  VERSION: ${{ needs.build.outputs.version }}
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: 24
+                  package-manager-cache: false
+
+            - name: Publish the TypeScript SDK
+              working-directory: packages/npm
               run: |
-                  gh release create "v$VERSION" files/* --draft --verify-tag \
-                    --title "Capsid $VERSION" --notes-file "releases/$VERSION.md"
-                  gh release edit "v$VERSION" --draft=false --latest
+                  for file in *.tgz; do
+                    package=$(tar -xzOf "$file" package/package.json | jq --raw-output '"\(.name)@\(.version)"')
+                    test -z "$(npm view "$package" version 2> /dev/null)" || continue
+                    # npm wants a tag for a version such as 0.1.0-alpha.1.
+                    npm publish "./$file" --access public --tag latest
+                  done

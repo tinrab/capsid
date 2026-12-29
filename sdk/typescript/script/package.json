@@ -1,6 +1,6 @@
 {
   "name": "@capsidjs/script",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.6",
   "description": "Types of a Capsid script's handlers, env, and ctx, for scripts written in TypeScript.",
   "license": "Apache-2.0",
   "repository": {

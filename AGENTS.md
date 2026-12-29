@@ -280,7 +280,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `nix/`: the test VM, the kernel's configuration, and in `third-party.nix` the programs in a release that others wrote, with the libraries linked into them, from which their licenses and sources are collected.
 - `about.toml` and `about.hbs`: the licenses that crates in a release may have, and the page that `cargo about` writes of them.
 - `releases/`: the notes of each published release.
-- `sdk/python`: the Python SDK, the `capsid` package.
+- `sdk/python`: the Python SDK, the `capsidpy` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
 - The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
@@ -308,17 +308,22 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## Releasing
 
-A release is what `.github/workflows/release.yml` built, tried, and published on GitHub, with `install.sh` for people to install it.
-Never change a published release: a broken one gets a new version.
-Publish only when the user asks for it.
+Publish only when the user asks for it, and never change what is published: a broken release gets a new version.
 
-1. Set the next version in every `Cargo.toml`, write its notes in `releases/VERSION.md`, and merge `develop` into `main`.
+`.github/workflows/release.yml` releases the SDKs, `capsidpy` on PyPI and the packages of `@capsidjs` on npm:
+
+1. Set the next version in `sdk/python/pyproject.toml` and in each `package.json` of `sdk/typescript`, and merge `develop` into `main`.
 2. Tag the merge on `main` and push the tag, which starts the workflow: `git tag vVERSION`, then `git push origin vVERSION`.
-   It builds the release and tries it on a fresh runner.
+   It builds the packages, installs them, and imports them.
    If that fails, nothing is published: delete the tag, merge a fix, and tag again.
-3. Approve the run on its page within seven days, while GitHub keeps the files, and it publishes what it tried.
+3. Approve the run on its page within seven days, while GitHub keeps the files, and it publishes what it built.
    The repository's environment `release` names who may approve, and the workflow refuses to run without a required reviewer there.
+   Both registries trust `release.yml` in that environment, so there are no tokens; if publishing fails halfway, run the failed job again.
 4. Deploy the documentation with `pnpm deploy:production` if its pages changed.
+
+No workflow publishes the Rust side.
+`just publish --publish` publishes the crates.
+`just release --sources` builds the files that servers install, whose notes are in `releases/VERSION.md`; try them with `scripts/try_release.sh` on a machine that is thrown away.
 
 A program that joins the guest images needs an entry in `nix/third-party.nix`, with every library that is linked into it, and a crate with another license needs a decision about `about.toml`.
 An action in a workflow is named by its commit, with its version in a comment.
