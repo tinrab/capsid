@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     body::Body,
-    executor::{Breach, Invocation, LoadError, LogLine},
+    executor::{Breach, Invocation, LoadError, Log, LogLine},
     meters::Meters,
     sockets::Described,
 };
@@ -26,6 +26,9 @@ pub(crate) const DURABLE_FETCH: &str = "durable-fetch";
 const DURABLE_ALARM: &str = "durable-alarm";
 
 const DURABLE_SOCKET: &str = "durable-socket";
+
+// Not an event: what a script logged while none of its invocations ran.
+const OUTSIDE: &str = "outside";
 
 // Nobody waits for the answer of a running request any more.
 const LEFT: &str = "left";
@@ -614,9 +617,28 @@ impl<'a> Record<'a> {
             cpu_ms: millis(invocation.cpu),
             wall_ms: millis(invocation.started.elapsed()),
             subrequests: invocation.subrequests,
-            logs: &invocation.logs,
-            truncated: invocation.truncated,
+            logs: &invocation.log.lines,
+            truncated: invocation.log.truncated,
             error: invocation.error.as_deref(),
+        }
+    }
+
+    // What a version logged while none of its invocations ran.
+    pub(crate) fn outside(script: &'a str, version: &'a ContentDigest, log: &'a Log) -> Self {
+        Self {
+            finished_at: UnixMillis::now(),
+            script,
+            version,
+            event: OUTSIDE,
+            durable: None,
+            outcome: Outcome::Ok,
+            status: None,
+            cpu_ms: 0,
+            wall_ms: 0,
+            subrequests: 0,
+            logs: &log.lines,
+            truncated: log.truncated,
+            error: None,
         }
     }
 

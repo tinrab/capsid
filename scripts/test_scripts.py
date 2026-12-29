@@ -790,12 +790,30 @@ def main():
             "workload" not in before and before["settings"]["replicas"] == 1,
         )
         early = script(
-            "early", "export default { fetch() { return new Response('early'); } };"
+            "early",
+            """console.log("loading");
+            export default {
+                fetch() {
+                    Promise.reject(new Error("nobody waits"));
+                    return new Response("early");
+                },
+            };""",
         )
         loaded = json.loads(deploy(early).stdout)
         report.check(
             "the first script brings up the project's script host, which loads it",
             loaded["state"] == "ready" and "workload" in host(),
+        )
+        known("early")
+        logged = {
+            (record["event"], line["message"].splitlines()[0])
+            for record in records("early")
+            for line in record.get("logs", [])
+        }
+        report.check(
+            "a script's log has what it says as it loads, and what it left unhandled",
+            ("outside", "loading") in logged
+            and ("fetch", "unhandled rejection: Error: nobody waits") in logged,
         )
 
         host(None, "--replicas", 2)

@@ -75,7 +75,9 @@ memory_mib = 64
 
 - An unknown field is an error.
 - Without `modules`, Capsid deploys every module file in the folder and its subfolders.
-  It skips `node_modules` and names that start with `.`.
+  It skips `node_modules` and names that start with `.`, and prints the names of the other files it leaves out.
+- A script host doesn't run TypeScript.
+  Turn it into JavaScript first, such as with `npx esbuild index.ts --bundle --format=esm --outfile=index.js`.
 - `events_below` needs `events`.
 - A secret without `@REVISION` always has its latest value, and one with it never changes.
 - The names in the tables are the names in `env`.
@@ -230,21 +232,24 @@ An invocation is a request, a cron, an event, a reconcile, or an event of a [dur
 `capsid script logs NAME` collects the lines from all replicas, and `--durable CLASS/KEY` prints only those of one object.
 A replica keeps its recent output only.
 
-| Field         | Meaning                                                                                                             |
-| ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                     |
-| `script`      | The script's name                                                                                                   |
-| `version`     | The version's hash                                                                                                  |
-| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, or `durable-delete` |
-| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                 |
-| `outcome`     | How it ended, from the next table                                                                                   |
-| `status`      | The status of the response, if there was one                                                                        |
-| `cpu_ms`      | The CPU time                                                                                                        |
-| `wall_ms`     | The time from start to end                                                                                          |
-| `subrequests` | The requests it sent                                                                                                |
-| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB                    |
-| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                       |
-| `error`       | The exception or the reason, if there was one                                                                       |
+A script can also log while none of its invocations runs: as its modules are loaded, or from work that outlives the invocation.
+That gets a line of its own, with the event `outside`.
+
+| Field         | Meaning                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                                           |
+| `script`      | The script's name                                                                                                                         |
+| `version`     | The version's hash                                                                                                                        |
+| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, `durable-delete`, or `outside`            |
+| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                                       |
+| `outcome`     | How it ended, from the next table                                                                                                         |
+| `status`      | The status of the response, if there was one                                                                                              |
+| `cpu_ms`      | The CPU time                                                                                                                              |
+| `wall_ms`     | The time from start to end                                                                                                                |
+| `subrequests` | The requests it sent                                                                                                                      |
+| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB, and the rejections that nothing handled |
+| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                                             |
+| `error`       | The exception or the reason, if there was one                                                                                             |
 
 | Outcome           | Meaning                                                        |
 | ----------------- | -------------------------------------------------------------- |

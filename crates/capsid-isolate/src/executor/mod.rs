@@ -10,6 +10,7 @@ mod limits;
 mod modules;
 pub(crate) mod objects;
 mod ops;
+mod rejections;
 mod state;
 
 use std::{
@@ -29,7 +30,7 @@ use capsid_protocol::{ContentDigest, DurableClassId};
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
-pub(crate) use state::{Invocation, LogLine};
+pub(crate) use state::{Invocation, Log, LogLine};
 use tokio::{
     runtime,
     sync::{mpsc, oneshot},
@@ -768,6 +769,7 @@ fn apply(
         }
     }
 
+    state.print_outside();
     let Some(breach) = breach else {
         return false;
     };

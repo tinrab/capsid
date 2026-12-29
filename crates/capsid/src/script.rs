@@ -20,7 +20,7 @@ use capsid_model::{
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
         MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, PullRequest, PushRequest,
-        RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState,
+        RollbackRequest, SCRIPT_HEADER, Script, Spec, Version, VersionState, is_typescript,
     },
 };
 use capsid_protocol::{ContentDigest, LOG_RETENTION_BYTES};
@@ -42,6 +42,9 @@ use crate::{
 };
 
 const DEFINITION: &str = "script.toml";
+
+// The most files that a deploy names among those it leaves out.
+const MAX_LISTED_FILES: usize = 10;
 
 const LOG_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -422,7 +425,7 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
     let path = Path::new(&args.source);
     let mut version: Version = if path.try_exists()? {
         client
-            .post(route::SCRIPTS, &read(path, request_id)?)
+            .post(route::SCRIPTS, &read(path, request_id, output)?)
             .await?
     } else {
         let reference: RegistryReference = args.source.parse().map_err(|error| {
@@ -505,7 +508,7 @@ fn describe(out: &mut impl Write, value: &Inspection) -> io::Result<()> {
 }
 
 // Reads script.toml and the module files it names into a deploy request.
-fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
+fn read(path: &Path, request_id: RequestId, output: Output) -> Result<DeployRequest> {
     let file = if path.is_dir() {
         path.join(DEFINITION)
     } else {
@@ -519,11 +522,40 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let spec = definition.spec()?;
     let names = match modules {
         Some(names) => names,
-        None => discover(&directory)?,
+        None => {
+            let Discovered {
+                modules,
+                mut left_out,
+            } = discover(&directory)?;
+            if !modules.contains(&spec.main)
+                && let Some(source) = left_out.iter().find(|name| compiles_to(name, &spec.main))
+            {
+                return Err(typescript(source, &spec.main));
+            }
+
+            if !left_out.is_empty() {
+                let more = left_out.len().saturating_sub(MAX_LISTED_FILES);
+                left_out.truncate(MAX_LISTED_FILES);
+                output.progress(format_args!(
+                    "left out, since they aren't modules: {}{}",
+                    left_out.join(", "),
+                    if more > 0 {
+                        format!(", and {more} more")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+            modules
+        }
     };
     let mut modules = Vec::with_capacity(names.len());
     let mut total = 0usize;
     for name in names {
+        if is_typescript(&name) {
+            return Err(typescript(&name, &compiled(&name)));
+        }
+
         let kind = ModuleKind::of(&name)
             .ok_or_else(|| Error::invalid(format!("module {name} has no known extension")))?;
         let source = fs::read_to_string(directory.join(&name)).map_err(|error| {
@@ -546,9 +578,33 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     })
 }
 
-// Every module file under `directory`, named by its relative path.
-fn discover(directory: &Path) -> Result<Vec<String>> {
+// The JavaScript file that the TypeScript file `name` is compiled to.
+fn compiled(name: &str) -> String {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    format!("{stem}.js")
+}
+
+fn compiles_to(name: &str, module: &str) -> bool {
+    is_typescript(name) && compiled(name) == module
+}
+
+fn typescript(source: &str, module: &str) -> Error {
+    Error::invalid(format!(
+        "{source} is TypeScript, which a script host doesn't run; make JavaScript of it with \
+         `npx esbuild {source} --bundle --format=esm --outfile={module}`, and deploy that"
+    ))
+}
+
+// The files under a script's directory, by their relative paths.
+struct Discovered {
+    modules: Vec<String>,
+
+    left_out: Vec<String>,
+}
+
+fn discover(directory: &Path) -> Result<Discovered> {
     let mut found = Vec::new();
+    let mut left_out = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
         for entry in fs::read_dir(directory.join(&relative))? {
@@ -565,11 +621,13 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 pending.push(path);
-            } else if kind.is_file()
-                && ModuleKind::of(name).is_some()
-                && let Some(text) = path.to_str()
-            {
-                found.push(text.to_owned());
+            } else if let Some(text) = path.to_str().filter(|text| *text != DEFINITION) {
+                let list = if kind.is_file() && ModuleKind::of(name).is_some() {
+                    &mut found
+                } else {
+                    &mut left_out
+                };
+                list.push(text.to_owned());
             }
         }
         if found.len() > MAX_MODULES {
@@ -580,7 +638,11 @@ fn discover(directory: &Path) -> Result<Vec<String>> {
     }
 
     found.sort();
-    Ok(found)
+    left_out.sort();
+    Ok(Discovered {
+        modules: found,
+        left_out,
+    })
 }
 
 // Waits until a script host has loaded the version, or `timeout` passes.
@@ -779,7 +841,7 @@ mod tests {
                 continue;
             }
 
-            let deploy = read(&directory, RequestId::new())?;
+            let deploy = read(&directory, RequestId::new(), Output { json: true })?;
             canonical_modules(&deploy.spec, deploy.modules)?;
             checked += 1;
         }

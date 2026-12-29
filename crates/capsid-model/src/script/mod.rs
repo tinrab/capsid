@@ -337,6 +337,13 @@ impl ModuleKind {
     }
 }
 
+// Whether a file's extension says that it is TypeScript, which a script host
+// doesn't run.
+pub fn is_typescript(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| matches!(extension, "ts" | "mts" | "cts" | "tsx"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

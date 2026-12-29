@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
+    mem,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,7 +27,7 @@ use crate::{
         failure::{FetchError, SubrequestLimit},
         objects::Objects,
     },
-    invocation::{Answer, Call, DURABLE_FETCH, FETCH, HttpResponse, ObjectName, Outcome},
+    invocation::{Answer, Call, DURABLE_FETCH, FETCH, HttpResponse, ObjectName, Outcome, Record},
     meters::Meters,
     storage::{CommitError, Stored},
 };
@@ -44,6 +45,45 @@ pub(crate) struct LogLine {
     level: String,
 
     message: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Log {
+    pub(crate) lines: Vec<LogLine>,
+
+    // Whether lines or parts of them are missing.
+    pub(crate) truncated: bool,
+}
+
+impl Log {
+    fn add(&mut self, level: String, mut message: String) {
+        if self.lines.len() >= MAX_LOG_LINES {
+            self.truncated = true;
+            return;
+        }
+
+        if message.len() > MAX_LOG_LINE_BYTES {
+            let mut end = MAX_LOG_LINE_BYTES;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+
+            message.truncate(end);
+            self.truncated = true;
+        }
+
+        self.lines.push(LogLine { level, message });
+    }
+}
+
+// A promise that was rejected while nothing handled it, and the invocation
+// whose code ran.
+struct Rejection {
+    promise: v8::Global<v8::Promise>,
+
+    reason: v8::Global<v8::Value>,
+
+    invocation: Option<u32>,
 }
 
 // What an isolate's ops share with its executor, kept in an isolate slot.
@@ -95,6 +135,13 @@ pub(crate) struct State {
 
     // The timers that wait, by the number the runtime layer gave each.
     pub(crate) timers: HashMap<u32, Sleeping>,
+
+    // What the script logged while no invocation ran, as its modules were
+    // evaluated or after the invocation had ended.
+    outside: Log,
+
+    // The rejections of this turn that nothing handled so far.
+    rejections: Vec<Rejection>,
 }
 
 pub(crate) struct Sleeping {
@@ -131,7 +178,53 @@ impl State {
             signals: Vec::new(),
             ended: Vec::new(),
             timers: HashMap::new(),
+            outside: Log::default(),
+            rejections: Vec::new(),
         }
+    }
+
+    pub(crate) fn log(&mut self, invocation: Option<u32>, level: String, message: String) {
+        invocation
+            .and_then(|id| self.invocations.get_mut(&id))
+            .map_or(&mut self.outside, |invocation| &mut invocation.log)
+            .add(level, message);
+    }
+
+    // Prints what the script logged outside invocations.
+    pub(crate) fn print_outside(&mut self) {
+        let log = mem::take(&mut self.outside);
+        if !log.lines.is_empty() {
+            Record::outside(&self.script, &self.version, &log).print();
+        }
+    }
+
+    pub(crate) fn rejected(
+        &mut self,
+        promise: v8::Global<v8::Promise>,
+        reason: v8::Global<v8::Value>,
+        invocation: Option<u32>,
+    ) {
+        if self.rejections.len() < MAX_LOG_LINES {
+            self.rejections.push(Rejection {
+                promise,
+                reason,
+                invocation,
+            });
+        }
+    }
+
+    pub(crate) fn handled(&mut self, promise: &v8::Global<v8::Promise>) {
+        self.rejections
+            .retain(|rejection| rejection.promise != *promise);
+    }
+
+    // The reasons of the rejections that nothing handled in this turn, with
+    // the invocation of each.
+    pub(crate) fn unhandled(&mut self) -> Vec<(v8::Global<v8::Value>, Option<u32>)> {
+        mem::take(&mut self.rejections)
+            .into_iter()
+            .map(|rejection| (rejection.reason, rejection.invocation))
+            .collect()
     }
 
     pub(crate) fn issue_id(&mut self) -> u32 {
@@ -251,9 +344,7 @@ pub(crate) struct Invocation {
 
     pub(crate) error: Option<String>,
 
-    pub(crate) logs: Vec<LogLine>,
-
-    pub(crate) truncated: bool,
+    pub(crate) log: Log,
 
     pub(crate) subrequests: u32,
 
@@ -283,31 +374,11 @@ impl Invocation {
             answer: None,
             cut: None,
             error: None,
-            logs: Vec::new(),
-            truncated: false,
+            log: Log::default(),
             subrequests: 0,
             cpu: Duration::ZERO,
             limits: *limits,
         }
-    }
-
-    pub(crate) fn log(&mut self, level: String, mut message: String) {
-        if self.logs.len() >= MAX_LOG_LINES {
-            self.truncated = true;
-            return;
-        }
-
-        if message.len() > MAX_LOG_LINE_BYTES {
-            let mut end = MAX_LOG_LINE_BYTES;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-
-            message.truncate(end);
-            self.truncated = true;
-        }
-
-        self.logs.push(LogLine { level, message });
     }
 
     // What is left is `waitUntil` work, for which the time starts now.

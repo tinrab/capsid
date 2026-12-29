@@ -87,7 +87,7 @@ Besides the language itself, a script has these globals:
 - Cryptography: `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest`
 - Time: `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `queueMicrotask`, `performance.now`, `performance.timeOrigin`
 - Events: `Event`, `CustomEvent`, `EventTarget`, `AbortController`, `AbortSignal`, `DOMException`
-- Others: `console`, `self`, and `navigator.userAgent`, which is `Capsid`
+- Others: `console`, `self`, and `navigator.userAgent`, which is `Capsid`, as is the `User-Agent` header of a `fetch` that sets none
 
 These parts are missing, or do less than in a browser:
 

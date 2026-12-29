@@ -223,10 +223,8 @@ fn log(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Ret
     let level = text(scope, args.get(0));
     let message = text(scope, args.get(1));
     let invocation = current(scope);
-    if let Some(state) = state(scope)
-        && let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id))
-    {
-        invocation.log(level, message);
+    if let Some(state) = state(scope) {
+        state.log(invocation, level, message);
     }
 }
 
