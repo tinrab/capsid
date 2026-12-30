@@ -62,13 +62,30 @@ BUILDKIT_DIRECTORIES = (
     "out",
 )
 CERTIFICATES = "etc/ssl/certs/ca-certificates.crt"
-BUSYBOX_APPLETS = ("sh", "base64", "cat", "df", "kill", "ls", "mkdir", "rm", "sleep")
+BUSYBOX_APPLETS = (
+    "sh",
+    "base64",
+    "cat",
+    "cp",
+    "df",
+    "kill",
+    "ls",
+    "mkdir",
+    "mkfifo",
+    "rm",
+    "sleep",
+    "tail",
+    "tee",
+)
 
 # Runs one `buildctl build` with the wrapper's arguments on a buildkitd of its own.
 # A sandbox with a volume at /cache keeps BuildKit's files there, and otherwise
 # where one with `containers` keeps those; /cache-in and /cache-out have the
 # exported cache of the build before and after this one. BUILD_LOGINS says which
-# secret file has the password of which registry and user.
+# secret file has the password of which registry and user. A Dockerfile that
+# doesn't build isn't a failure of the sandbox, whose datasets would be dropped: it
+# leaves the end of BuildKit's output in place of the image, and the exported cache
+# as it was.
 BUILD_WRAPPER = """#!/bin/sh
 set -eu
 socket=unix:///run/buildkit/buildkitd.sock
@@ -96,6 +113,10 @@ if [ -d /cache ]; then
     rm -rf /cache/buildkit
     start /cache/buildkit || { cat /tmp/buildkitd.log >&2; exit 1; }
   fi
+  # BuildKit updates its copy of the last context, whatever image that was for, and
+  # takes a file for unchanged if its size and time are. All files of a dataset or a
+  # bundle have the same time, so every build has to start without a copy.
+  buildctl --addr "$socket" prune --filter type==source.local >/dev/null
   # BuildKit makes room itself only a while after a build.
   size=$(df -Pm /cache | { read -r _; read -r _ size _; echo "$size"; })
   buildctl --addr "$socket" prune \\
@@ -115,19 +136,34 @@ ${BUILD_LOGINS:-}
 LOGINS
 echo "{\\"auths\\":{$logins}}" >/run/buildkit/docker/config.json
 
-[ ! -d /cache-in ] || set -- "$@" --import-cache type=local,src=/cache-in
+[ ! -f /cache-in/index.json ] || set -- "$@" --import-cache type=local,src=/cache-in
 [ ! -d /cache-out ] || set -- "$@" \\
   --export-cache type=local,dest=/cache-out,mode=max,ignore-error=true
 
-DOCKER_CONFIG=/run/buildkit/docker buildctl --addr "$socket" build "$@" &
+mkfifo /tmp/output
+tee /tmp/build.log </tmp/output >&2 &
+tee=$!
+DOCKER_CONFIG=/run/buildkit/docker \\
+  buildctl --addr "$socket" build "$@" 2>/tmp/output &
 build=$!
-trap 'kill "$build"' TERM
+stopped=
+trap 'stopped=1; kill "$build"' TERM
 status=0
 wait "$build" || status=$?
 trap '' TERM
+wait "$tee"
 kill "$daemon"
 wait "$daemon" || true
-exit "$status"
+[ -z "$stopped" ] || exit "$status"
+
+if [ "$status" != 0 ]; then
+  rm -f /out/image.tar
+  tail -n 40 /tmp/build.log | tail -c 8192 >/out/failure.txt
+  if [ -d /cache-in ]; then
+    rm -rf /cache-out/*
+    cp -a /cache-in/. /cache-out/
+  fi
+fi
 """
 
 

@@ -41,6 +41,12 @@ pub(crate) enum Handle {
 
     Fork(RequestId),
 
+    // An image of a sandbox.
+    Commit(RequestId),
+
+    // An image of a Dockerfile.
+    Build(RequestId),
+
     Code {
         browser: InstanceId,
 
@@ -101,6 +107,8 @@ impl Display for Handle {
                 operation,
             } => write!(formatter, "restore/{checkpoint}/{operation}"),
             Self::Fork(request) => write!(formatter, "fork/{request}"),
+            Self::Commit(request) => write!(formatter, "commit/{request}"),
+            Self::Build(request) => write!(formatter, "build/{request}"),
             Self::Code {
                 browser,
                 request,
@@ -141,6 +149,8 @@ impl FromStr for Handle {
                 operation: part(operation)?,
             },
             ["fork", request] => Self::Fork(part(request)?),
+            ["commit", request] => Self::Commit(part(request)?),
+            ["build", request] => Self::Build(part(request)?),
             ["code", browser, request, picture @ ..] if matches!(picture, [] | [PICTURE]) => {
                 Self::Code {
                     browser: part(browser)?,
@@ -193,6 +203,8 @@ mod tests {
                 operation: OperationId::new(),
             },
             Handle::Fork(request),
+            Handle::Commit(request),
+            Handle::Build(request),
             Handle::Code {
                 browser: sandbox,
                 request,

@@ -21,7 +21,7 @@ use capsid_protocol::secrets::SecretBinding;
 use clap::Args;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use self::files::Files;
+pub(crate) use self::files::Files;
 use crate::{
     cli::{RequestArgs, parse},
     egress::EgressArgs,
@@ -310,7 +310,9 @@ async fn finish(
     };
     match ended.state {
         State::Built { image } => Ok(Some(image)),
-        State::Failed { category, reason } => Err(Error::failure(category, reason)),
+        State::Failed {
+            category, reason, ..
+        } => Err(Error::failure(category, reason)),
         state => Err(Error::conflict(format!("the build was {}", state.kind()))),
     }
 }

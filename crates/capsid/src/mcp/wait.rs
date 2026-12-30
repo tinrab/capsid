@@ -96,7 +96,7 @@ impl Tools {
 
     #[tool(
         title = "Cancel",
-        description = "End what a handle names: a command, code in a browser or in Blender, a question on a screen, or a sandbox that hasn't started yet. Returns the result it ended with. Stops, removals, checkpoints, restores, and forks can't be cancelled.",
+        description = "End what a handle names: a command, code in a browser or in Blender, a question on a screen, the build of an image, or a sandbox that hasn't started yet. Returns the result it ended with. Stops, removals, checkpoints, restores, forks, and commits can't be cancelled.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -152,8 +152,9 @@ impl Call {
                 instance::cancel_run(&self.client, request).await?;
                 Ok(vec![text(&json!({ "cancelled": true }))?])
             }
+            Handle::Build(request) => self.cancel_build(request).await,
             _ => Err(Error::invalid(
-                "stops, removals, checkpoints, restores, and forks can't be cancelled",
+                "stops, removals, checkpoints, restores, forks, and commits can't be cancelled",
             )),
         }
     }
@@ -235,6 +236,14 @@ impl Call {
             }
             Handle::Fork(request) => {
                 self.follow(handle, deadline, async || self.forked(request).await)
+                    .await
+            }
+            Handle::Commit(request) => {
+                self.follow(handle, deadline, async || self.committed(request).await)
+                    .await
+            }
+            Handle::Build(request) => {
+                self.follow(handle, deadline, async || self.built(request).await)
                     .await
             }
             Handle::Code {

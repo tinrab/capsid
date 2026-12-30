@@ -231,6 +231,10 @@ pub enum State {
         category: Category,
 
         reason: String,
+
+        // The end of what BuildKit printed, if the Dockerfile didn't build.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
 
     Cancelled,

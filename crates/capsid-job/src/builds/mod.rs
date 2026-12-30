@@ -1,10 +1,13 @@
 mod cache;
 mod sandbox;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs::File};
 
 use capsid_controller::Context;
-use capsid_core::{Category, units::MINUTE_MS};
+use capsid_core::{
+    Category,
+    units::{KIB, MINUTE_MS},
+};
 use capsid_dataset::Key;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -18,16 +21,21 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_preparation::requests::Built;
-use capsid_protocol::reason;
+use capsid_protocol::{read_bounded, reason};
 use capsid_store::{BuildOutput, Requester, Scope};
 
 pub use self::sandbox::Sandbox;
-use self::sandbox::{ARCHIVE, IMAGES};
+use self::sandbox::{ARCHIVE, FAILURE, IMAGES};
 use crate::runs;
 
 // How long the image of a sandbox that ended may take to get here from its
 // worker.
 const DELIVERY_TIMEOUT_MS: u64 = 10 * MINUTE_MS;
+
+const MAX_FAILURE_BYTES: u64 = 8 * KIB;
+
+// How `buildctl` starts the last line of a failed build.
+const SOLVE_ERROR: &str = "error: failed to solve: ";
 
 // The builds that use a cache at the moment.
 type Caches = BTreeSet<(ProjectId, Name)>;
@@ -120,6 +128,7 @@ fn advance(context: &mut Context<'_>, mut build: Build, caches: &mut Caches) -> 
         Err(error) if !error.is_infrastructure() && !error.is_busy() => State::Failed {
             category: error.category(),
             reason: reason::of(&error),
+            output: None,
         },
         state => state?,
     };
@@ -183,9 +192,7 @@ fn outcome(instance: &Instance, now: UnixMillis) -> Result<State> {
         }
         ObservedState::Stopped {
             outcome: Some(outcome),
-        } => Err(Error::invalid(format!(
-            "the build failed with {outcome}; its output says why"
-        ))),
+        } => Err(Error::internal(format!("BuildKit ended with {outcome}"))),
         ObservedState::Stopped { outcome: None }
         | ObservedState::Deleting
         | ObservedState::Removed => Err(Error::conflict(
@@ -200,7 +207,7 @@ fn outcome(instance: &Instance, now: UnixMillis) -> Result<State> {
     }
 }
 
-// Names the image once its archive is here.
+// Names the image once its archive is here, unless the Dockerfile didn't build.
 fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<State> {
     let written = match build.instance {
         Some(instance) => context
@@ -220,6 +227,13 @@ fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<
             "the image didn't arrive from the worker that built it; the project may be out of room for datasets",
         ));
     };
+    if let Some(output) = read_failure(context, &key)? {
+        return Ok(State::Failed {
+            category: Category::InvalidInput,
+            reason: reason::truncate(&format!("the build failed: {}", last_line(&output))),
+            output: Some(output),
+        });
+    }
 
     let built = Built {
         archive: capsid_dataset::stored_path(context.root, &key, ARCHIVE)?,
@@ -238,4 +252,22 @@ fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<
         request::State::Failed { category, reason } => Err(Error::failure(category, reason)),
         _ => Ok(State::Storing { since }),
     }
+}
+
+fn read_failure(context: &Context<'_>, key: &Key) -> Result<Option<String>> {
+    let path = match capsid_dataset::stored_path(context.root, key, FAILURE) {
+        Err(error) if error.is_not_found() => return Ok(None),
+        path => path?,
+    };
+    let output = read_bounded(File::open(path)?, MAX_FAILURE_BYTES)?;
+    Ok(Some(String::from_utf8_lossy(&output).into_owned()))
+}
+
+fn last_line(output: &str) -> String {
+    let line = output.trim_end().lines().last().unwrap_or_default();
+    line.strip_prefix(SOLVE_ERROR)
+        .unwrap_or(line)
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect()
 }

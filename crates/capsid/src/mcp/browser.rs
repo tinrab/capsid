@@ -132,14 +132,7 @@ impl Tools {
 
 impl Call {
     async fn start_browser(self, input: input::Browser) -> Result<Vec<ContentBlock>> {
-        if !self.settings.egress.has_network() {
-            return Err(Error::denied(
-                "a browser needs a network, and this server gives sandboxes none; the person who \
-                 set it up can allow it with `capsid mcp --egress public`, or with \
-                 `?egress=public` at the end of the server's URL",
-            ));
-        }
-
+        self.require_network("a browser")?;
         let deadline = self.starts_until(input.wait_ms)?;
         let request_id = request_id(input.request_id.as_deref())?;
         let mut line =

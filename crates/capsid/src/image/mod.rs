@@ -1,4 +1,4 @@
-mod builds;
+pub(crate) mod builds;
 pub(crate) mod steps;
 
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
@@ -443,7 +443,7 @@ async fn finish(
     .await
 }
 
-fn stage(state: &State) -> String {
+pub(crate) fn stage(state: &State) -> String {
     match state {
         State::Queued {
             reason: Some(reason),

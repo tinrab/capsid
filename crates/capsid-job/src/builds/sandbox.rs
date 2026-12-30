@@ -16,6 +16,9 @@ pub(crate) const IMAGES: &str = "build-out";
 // The image in a version of it.
 pub(crate) const ARCHIVE: &str = "image.tar";
 
+// The end of BuildKit's output in one without an image.
+pub(crate) const FAILURE: &str = "failure.txt";
+
 const CONTEXT: &str = "/context";
 
 const DOCKERFILE: &str = "/dockerfile";

@@ -5,11 +5,13 @@ A `FROM scratch` Dockerfile copies the static BusyBox and the files of the
 context that `.dockerignore` leaves, and runs steps, one with a build argument,
 one that reads a secret, and one that deletes what another wrote; the result runs
 as an image and pushes to a registry. A build whose step fails reports BuildKit's
-output and names nothing. A step that an earlier build ran comes from the cache,
-under Firecracker even if that build failed. `capsid deploy` builds the image of
-a manifest with `build`, and an unchanged context changes nothing. A build that
-is left running shows in the list, and stops when cancelled. No build leaves its sandbox behind. With
-`--runtime gvisor`, the daemon finds no KVM.
+output, of which its record keeps the end, and names nothing. An agent builds one
+over MCP from the text of a Dockerfile. A step that an earlier build ran comes
+from the cache, under Firecracker even if that build failed. `capsid deploy`
+builds the image of a manifest with `build`, and an unchanged context changes
+nothing. A build that is left running shows in the list, and stops when cancelled.
+No build leaves its sandbox behind. With `--runtime gvisor`, the daemon finds no
+KVM.
 """
 
 import os
@@ -21,6 +23,7 @@ from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from host_prerequisites import runtime
+from mcp_client import Mcp
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 
@@ -40,6 +43,16 @@ COPY busybox /bin/busybox
 RUN ["/bin/busybox", "sh", "-c", "echo first-step-ran"]
 ARG RESULT
 RUN ["/bin/busybox", "sh", "-c", "exit $RESULT"]
+"""
+
+NOTE = """FROM scratch
+COPY <<EOF /note
+written in the Dockerfile
+EOF
+"""
+
+MISSING = """FROM scratch
+COPY absent /
 """
 
 ENDLESS = """FROM scratch
@@ -168,6 +181,33 @@ def main():
             and "exit code: 3" in failed.stderr
             and session.json("image", "inspect", "broken", expected=None) is None,
         )
+        ended = next(
+            build["state"]
+            for build in session.json("image", "builds")
+            if build["request"]["name"] == "broken"
+        )
+        report.check(
+            "the record of a failed build keeps the end of the output",
+            ended["category"] == "invalid_input"
+            and "exit code: 3" in ended["reason"]
+            and "Dockerfile:" in ended["output"],
+        )
+
+        with (report.directory / "mcp.log").open("wb") as log:
+            agent = Mcp(session, log, "--egress", "public")
+        report.defer(agent.process.kill)
+        agent.initialize()
+        made = agent.answer("image_build", dockerfile=NOTE, name="agent-note")
+        broken, _ = agent.call("image_build", dockerfile=MISSING, name="agent-note")
+        others, _ = agent.call("image_build", dockerfile=NOTE, name="built")
+        agent.close()
+        report.check(
+            "an agent builds an image from a Dockerfile, and reads why one doesn't build",
+            made == {"image": "agent-note@1"}
+            and broken["failure"] == "invalid_input"
+            and "/absent" in broken["reason"]
+            and others["failure"] == "permission_denied",
+        )
 
         manifest = report.root / "greeter.toml"
         manifest.write_text(MANIFEST)
@@ -181,7 +221,8 @@ def main():
 
         first = deployed()
         unchanged = (deployed(), deployed("--plan"), newest())
-        (context / "files/message.txt").write_text("changed\n")
+        # Of the same size, since that is all BuildKit sees of a file from a dataset.
+        (context / "files/message.txt").write_text("BUILT FROM A DOCKERFILE\n")
         changed = (deployed(), newest())
         report.check(
             "a deploy builds the manifest's image, and does nothing for the same files",

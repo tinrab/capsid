@@ -18,7 +18,7 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<()> {
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 build.id(),
                 build.request.name,
-                state(&build.state),
+                describe(&build.state),
                 or_dash(build.instance),
                 or_dash(build.created_by.as_ref()),
                 build.created_at.timestamp(),
@@ -30,7 +30,7 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<()> {
     Ok(())
 }
 
-fn state(state: &State) -> String {
+pub(crate) fn describe(state: &State) -> String {
     let kind = state.kind();
     match state {
         State::Waiting {
@@ -44,6 +44,6 @@ fn state(state: &State) -> String {
 
 pub(crate) async fn cancel(client: &Client, id: RequestId, output: Output) -> Result<()> {
     let build: Build = client.post(&route::image_build_cancel(id), &()).await?;
-    output.line(&build, state(&build.state))?;
+    output.line(&build, describe(&build.state))?;
     Ok(())
 }

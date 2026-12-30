@@ -47,6 +47,14 @@ enum Recipe {
 }
 
 impl Files {
+    // A Dockerfile without a context.
+    pub(crate) fn alone(dockerfile: impl Read) -> Result<Self> {
+        Ok(Self {
+            context: None,
+            dockerfile: Recipe::apart(dockerfile, None)?,
+        })
+    }
+
     pub(crate) fn find(context: &Path, dockerfile: Option<&Path>, with_git: bool) -> Result<Self> {
         let piped = |path: &Path| path.as_os_str() == STANDARD;
         if piped(context) {
@@ -55,10 +63,7 @@ impl Files {
                     "a build without a context reads its Dockerfile from standard input; leave out --file",
                 ));
             }
-            return Ok(Self {
-                context: None,
-                dockerfile: Recipe::apart(io::stdin().lock(), None)?,
-            });
+            return Self::alone(io::stdin().lock());
         }
 
         let root = fs::canonicalize(context)

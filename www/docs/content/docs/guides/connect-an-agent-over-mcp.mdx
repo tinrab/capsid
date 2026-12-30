@@ -98,6 +98,10 @@ With `--image`, a sandbox that it starts without naming one gets yours:
 "args": ["mcp", "--image", "docker.io/library/python:3.13-slim"]
 ```
 
+The agent can also make images: one of a sandbox in which it installed something, or one from a Dockerfile if you [allow a network](#give-it-a-network-and-a-browser).
+Their names start with `agent-`, so they never replace one of yours.
+`--image-prefix` sets another beginning, for example if several agents share the project.
+
 Agents forget to remove what they start.
 A sandbox that nobody has used for 10 minutes therefore [sleeps](/docs/guides/let-idle-sandboxes-sleep): it gives back its CPU and memory, and the agent's next call wakes it with its files and programs as they were.
 `--sleep-after 1h` changes the time, and `--sleep-after never` keeps the sandboxes up.
@@ -105,7 +109,7 @@ A sandbox that nobody has used for 10 minutes therefore [sleeps](/docs/guides/le
 ## Give it a network and a browser
 
 The sandboxes that the tools start have no network, and the agent can't give them one.
-It therefore can't install anything, so put what it needs, such as a compiler, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
+It therefore can't install anything or build a Dockerfile, so put what it needs, such as a compiler, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
 
 To give the sandboxes a network, allow it in `args`:
 

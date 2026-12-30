@@ -199,6 +199,19 @@ def mcp_session(report, session, mcp):
         mcp.answer("fs_read", sandbox="agent", path="/work/plan.txt")["end"],
     )
 
+    refused, _ = mcp.call("image_commit", sandbox="agent", name="base")
+    assert refused["failure"] == "permission_denied", refused
+    made = mcp.answer("image_commit", sandbox="agent", name="agent-plan")
+    assert made in [{"image": image["image"]} for image in mcp.answer("image_list")]
+    size = {"memory_mib": 128, "writable_mib": 64}
+    mcp.answer("sandbox_run", image="agent-plan", name="planned", **size)
+    read = mcp.answer("fs_read", sandbox="planned", path="/work/plan.txt")
+    mcp.answer("sandbox_remove", sandbox="planned")
+    report.check(
+        "MCP makes an image of a sandbox under its own prefix, and starts others from it",
+        read["content"] == "first",
+    )
+
     mcp.answer("checkpoint_remove", checkpoint=captured["id"])
     mcp.answer("sandbox_remove", sandbox="agent")
     report.check("MCP removes what it started")

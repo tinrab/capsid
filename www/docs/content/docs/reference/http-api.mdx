@@ -331,6 +331,7 @@ A pull or an import answers at once with its state, and the client asks for the 
 The leader keeps a request in memory: after another controller took over, its ID isn't found, and the client sends the same request again.
 
 A build reads a version of a dataset, and its Dockerfile is a path there or in a bundle.
+One whose Dockerfile didn't build has the last lines of the output in `state.output`.
 It runs in a sandbox, whose logs are the build's output, so the caller needs `instance.write` too.
 Another controller that takes over continues with it, and its record stays for a day after it ended.
 
@@ -821,12 +822,12 @@ Each tool needs the actions of the routes that it calls.
 
 #### Moves and storage
 
-| Route                    | Input | Returns                          | Action         | Meaning                                               |
-| ------------------------ | ----- | -------------------------------- | -------------- | ----------------------------------------------------- |
-| `GET /v1/relocations`    |       | List of `relocation::Relocation` | `cluster.read` | List the moves between workers                        |
-| `GET /v1/relocations/ID` |       | `relocation::Relocation`         | `cluster.read` | Read a move                                           |
-| `GET /v1/cache`          |       | `api::CacheUsage`                | `cluster.read` | Read how much the artifact cache holds                |
-| `GET /v1/metrics`        |       | Prometheus text                  | `metrics.read` | Read the cluster's [metrics](/docs/reference/metrics) |
+| Route                    | Input | Returns                          | Action         | Meaning                                                 |
+| ------------------------ | ----- | -------------------------------- | -------------- | ------------------------------------------------------- |
+| `GET /v1/relocations`    |       | List of `relocation::Relocation` | `cluster.read` | List the moves between workers                          |
+| `GET /v1/relocations/ID` |       | `relocation::Relocation`         | `cluster.read` | Read a move                                             |
+| `GET /v1/cache`          |       | `api::CacheUsage`                | `cluster.read` | Read what images take on the controller and the workers |
+| `GET /v1/metrics`        |       | Prometheus text                  | `metrics.read` | Read the cluster's [metrics](/docs/reference/metrics)   |
 
 #### Addresses and certificates
 
