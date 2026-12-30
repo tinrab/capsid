@@ -29,6 +29,7 @@ use capsid_model::{
     private_network::Network,
     time::UnixMillis,
     volume::{
+        self,
         backup::Content,
         remote::{self, Snapshot},
     },
@@ -182,6 +183,9 @@ pub(crate) struct Changes {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<remote::Report>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volume_usage: BTreeMap<VolumeId, volume::Usage>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<Calls>,
@@ -971,6 +975,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             store.observe_volumes(&snapshot, facts, now)?;
         }
 
+        store.report_volume_usage(node, &changes.volume_usage, now)?;
         if let Some(traffic) = &changes.traffic {
             check_edge(&controllers, store, node)?;
             store.report_traffic(traffic, now)?;

@@ -578,6 +578,8 @@ export type Detail = {
   kind: "resumed";
   stalled_since: number;
 } | {
+  kind: "nearly_full";
+} | {
   instance: InstanceId;
   kind: "instance";
 } | {
@@ -669,6 +671,9 @@ export type Detail = {
   kind: "segment_moved";
   reason: SegmentReason;
   to: NodeId;
+} | {
+  kind: "replicas_forgotten";
+  left: number;
 } | {
   generation: number;
   kind: "generation";
@@ -881,6 +886,14 @@ export type FailureRetirement = {
 export type FaultId = string;
 
 export type Filesystem = "ext4" | "ext4_quota";
+
+export type FilesystemUse = {
+  available_bytes: number;
+  inodes: number;
+  inodes_used: number;
+  size_bytes: number;
+  used_bytes: number;
+};
 
 export type Fork = {
   checkpoint?: CheckpointId | null;
@@ -1133,6 +1146,9 @@ export type GuestResult = {
 } | {
   busy: boolean;
   kind: "activity";
+} | {
+  kind: "volume_use";
+  volumes: Used[];
 } | {
   kind: "exec";
   output: ExecOutput;
@@ -1738,6 +1754,9 @@ export type ObservedState = {
   reason: string;
   stage: StartupStage;
 } | {
+  kind: "interrupted";
+  outcome?: ExitOutcome | null;
+} | {
   kind: "unknown";
   reason: string;
 } | {
@@ -2026,7 +2045,7 @@ export type PublicationTarget = {
 
 export type PullPolicy = "missing" | "never";
 
-export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "save";
+export type Purpose = "kept" | "sleep" | "idle" | "pressure" | "displaced" | "move" | "reboot" | "save";
 
 export type PutFinalizerRequest = {
   held: boolean;
@@ -2697,7 +2716,7 @@ export type SleepCopy = {
   whole_since?: number | null;
 };
 
-export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving";
+export type SleepReason = "idle" | "requested" | "pressure" | "displaced" | "moving" | "reboot";
 
 export type SnapshotObject = {
   bucket: string;
@@ -2990,6 +3009,11 @@ export type UpdateStatus = {
 };
 
 export type UpdateStrategy = "rolling" | "stop_before_start";
+
+export type Used = {
+  device: number;
+  filesystem: FilesystemUse;
+};
 
 export type VolumeId = string;
 

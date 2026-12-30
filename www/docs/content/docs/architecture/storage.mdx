@@ -25,6 +25,21 @@ Capsid refuses network filesystems and `tmpfs`, because they can lose data that 
 Under Docker, a volume is one of the Docker Engine's own.
 Capsid creates and removes it, but can't limit its size, back it up, or move it to another host.
 
+### A volume that grows
+
+A volume gets a larger size in the controllers' records first, and its worker reserves the difference at once.
+The file grows when a sandbox boots with the volume:
+
+1. The supervisor claims the volume, and allocates the rest of the file.
+2. The guest mounts the filesystem, which still has its old size.
+3. The guest agent asks its kernel to extend the filesystem over the rest of the device, which it does while the volume is mounted.
+   Under gVisor, the launcher does this on the host.
+
+If the disk has no room, the file goes back to its old length, and the sandbox starts with the size it had.
+`capsid volume inspect` then shows the reason under `growing`, and the next start tries again.
+
+A sandbox that wakes, moves with its memory, or comes back from a checkpoint keeps the old size, because the kernel in its memory knows the old device.
+
 The objects of buckets are files on workers too; [Buckets](/docs/architecture/buckets) describes them.
 
 ## One runtime for each volume

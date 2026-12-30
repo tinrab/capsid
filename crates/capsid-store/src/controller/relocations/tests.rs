@@ -490,6 +490,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
         request_id,
         backup: backup.id.to_string(),
         node: Some(c.to),
+        size_mib: None,
     };
     let filled = c
         .store

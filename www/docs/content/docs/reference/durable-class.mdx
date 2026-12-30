@@ -224,6 +224,7 @@ A running sandbox keeps its revision until it stops, and the next start uses the
 
 - You can't change the name, the backing, `shards`, `[volume]`, or whether an image class has `storage_mib`.
   Make a new class for that.
+- The `size_mib` of a `[volume]` can still get larger, and each key has the new size at its next start.
 - A file that leaves out `shards` keeps the class's value, and so does `storage_mib` of a script class.
 - A file of an image class with storage must repeat `storage_mib`.
 - `script` and `export` can change.

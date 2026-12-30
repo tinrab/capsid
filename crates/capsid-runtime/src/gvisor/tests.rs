@@ -12,6 +12,7 @@ fn sandbox(network: Network) -> Sandbox {
         image: "/state/gvisor-images/abc".into(),
         writable: Writable::Disk("/state/instances/one/private.ext4".into()),
         volumes: vec![Volume {
+            usage: "/var/lib/capsid/volumes/data/usage.json".into(),
             backing: "/state/volumes/data/data.ext4".into(),
             target: "/models".to_owned(),
             read_only: true,

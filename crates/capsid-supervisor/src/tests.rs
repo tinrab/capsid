@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{files::private_directory, testing::Result};
 use capsid_host::StateRoot;
@@ -24,6 +26,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         private_context: None,
         publisher: None,
         require_existing_disk: false,
+        growing: BTreeMap::new(),
         purpose: Purpose::Application,
         network: Default::default(),
         network_mib: 8,

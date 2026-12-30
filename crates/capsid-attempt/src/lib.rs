@@ -6,13 +6,15 @@ pub mod network;
 pub mod private_network;
 mod process;
 
+use std::collections::BTreeMap;
+
 use capsid_core::is_default;
 use capsid_egress::gateway;
 use capsid_error::{Error, Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProjectId, PublishedPort, RuntimeMode,
-    WorkloadId,
+    VolumeId, WorkloadId,
     checkpoint::RestoreSource,
     time::{BootId, UnixMillis},
     versions,
@@ -61,6 +63,10 @@ pub struct SupervisorConfig {
 
     #[serde(default)]
     pub require_existing_disk: bool,
+
+    // The sizes in MiB that the files of volumes get before it starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub growing: BTreeMap<VolumeId, u64>,
 
     #[serde(default)]
     pub network: NetworkOptions,

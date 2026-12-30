@@ -101,7 +101,7 @@ pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{
     DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
-    ShardMeasures,
+    ShardMeasures, VolumeMeasures,
 };
 pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
 pub use pools::PoolAccess;

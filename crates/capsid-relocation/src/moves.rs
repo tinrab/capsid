@@ -559,6 +559,7 @@ fn restore_lost(
         request_id: volume.request_id,
         backup: backup.id.to_string(),
         node: Some(node),
+        size_mib: None,
     };
     Ok(store.restore_volume(volume.from, &request, node, Some(source.id), now)?)
 }

@@ -122,6 +122,8 @@ pub(crate) fn swap(
             )));
         }
 
+        // The old one may have grown since its copy was made.
+        new.grow(old.spec.size_mib);
         new.owner = old.owner.take();
         new.backups = old.backups.take();
         new.spare = false;

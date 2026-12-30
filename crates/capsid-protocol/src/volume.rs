@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fmt};
 
-use capsid_core::is_default;
+use capsid_core::{files::FilesystemUse, is_default};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -31,6 +31,16 @@ pub struct Mount {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
+}
+
+// How full a mounted volume is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Used {
+    pub device: u8,
+
+    pub filesystem: FilesystemUse,
 }
 
 // How the agent opens an encrypted volume, and formats it while its drive

@@ -73,7 +73,7 @@ fn accept(id: VolumeId, size_mib: u64, bytes: &[u8]) -> Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.schema_version != versions::STATE_RECORD
         || manifest.id != id
-        || manifest.data.size_bytes != mib(size_mib)
+        || manifest.data.size_bytes > mib(size_mib)
     {
         return Err(Error::invalid(
             "transferred volume manifest does not match its record",

@@ -18,7 +18,7 @@ use capsid_model::{
     project::Limit,
     run::{RunSource, State as RunState},
     time::UnixMillis,
-    volume,
+    volume::{self, Claim},
 };
 use capsid_placement::Candidate;
 use capsid_protocol::guest::{DURABLE_CLASS_VARIABLE, DURABLE_KEY_VARIABLE};
@@ -38,7 +38,7 @@ use crate::{
         reach::WorkerContact,
         relocations,
         runs::NewInstance,
-        volumes::VolumeInput,
+        volumes::{self, VolumeInput, growth},
     },
     named,
     receipts::{self, RequestKind},
@@ -239,6 +239,29 @@ fn with_sandboxes(class: &DurableClass) -> Result<()> {
         return Err(script_backed(class));
     }
     Ok(())
+}
+
+// Whether a class may go from one claim to the other, which its objects have
+// volumes of.
+fn check_volume(current: Option<&Claim>, next: Option<&Claim>) -> Result<()> {
+    match (current, next) {
+        (None, None) => Ok(()),
+        (Some(current), Some(next)) if next.size_mib < current.size_mib => Err(
+            StoreError::invalid("the volumes of a durable class don't shrink"),
+        ),
+        (Some(current), Some(next))
+            if *next
+                == (Claim {
+                    size_mib: next.size_mib,
+                    ..current.clone()
+                }) =>
+        {
+            Ok(())
+        }
+        _ => Err(StoreError::invalid(
+            "a durable class keeps its volume, whose size alone can change; make a new class to change it",
+        )),
+    }
 }
 
 // Checks what the spec's backing needs: the resolved image of an image class,
@@ -458,11 +481,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("a durable class cannot be renamed"));
         }
 
-        if spec.volume != class.spec.volume {
-            return Err(StoreError::invalid(
-                "a durable class keeps its volume; make a new class to change it",
-            ));
-        }
+        check_volume(class.spec.volume.as_ref(), spec.volume.as_ref())?;
 
         if spec.is_script() != class.spec.is_script() {
             return Err(StoreError::invalid(
@@ -513,6 +532,15 @@ impl ControllerStore {
         class.spec = spec;
         class.sandbox = sandbox;
         update_class(&tx, &class)?;
+        if let Some(claim) = &class.spec.volume {
+            for durable in records::list::<Durable>(&tx, LIST_DURABLES, [class.id])? {
+                if let Some(volume) = durable.volume {
+                    let volume = volumes::find(&tx, volume)?;
+                    growth::grow(&tx, self.home, volume, claim.size_mib, now)?;
+                }
+            }
+        }
+
         let receipt = Receipt {
             class: class.id,
             input,

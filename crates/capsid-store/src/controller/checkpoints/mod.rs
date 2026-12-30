@@ -278,11 +278,11 @@ pub(crate) fn seed(
                 template
                     .volumes
                     .values()
-                    .any(|claim| claim.path == mount.target && claim.size_mib == volume.size_mib)
+                    .any(|claim| claim.path == mount.target && claim.size_mib >= volume.size_mib)
             });
     if !claimed {
         return Err(StoreError::conflict(
-            "the seed's volumes must be the workload's claims, at the same paths and sizes",
+            "the seed's volumes must be the workload's claims, at the same paths and no larger",
         ));
     }
     Ok(Some(record.id))

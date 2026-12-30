@@ -102,18 +102,6 @@ pub(crate) fn validate_template_change(
     }
 
     check_exclusive(count, next)?;
-    // The replicas' volumes already have the old size.
-    if next.volumes.iter().any(|(name, claim)| {
-        current
-            .volumes
-            .get(name)
-            .is_some_and(|old| old.size_mib != claim.size_mib)
-    }) {
-        return Err(StoreError::conflict(
-            "a volume claim's size cannot change; declare a claim under a new name instead",
-        ));
-    }
-
     if workload
         .replicas
         .iter()

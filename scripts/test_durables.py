@@ -347,7 +347,9 @@ def single(args):
         def volumes():
             return {
                 volume["spec"]["name"]: kind(volume["state"])
-                for volume in session.json("volume", "ls")
+                for volume in (
+                    entry["volume"] for entry in session.json("volume", "ls")
+                )
                 if kind(volume["state"]) != "removed"
             }
 

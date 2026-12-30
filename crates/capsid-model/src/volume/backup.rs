@@ -167,4 +167,17 @@ pub struct RestoreRequest {
     // any worker with room when that one is lost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+
+    // The new volume is at least as large as the old one and the backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mib: Option<u64>,
+}
+
+impl RestoreRequest {
+    // The size of the volume that takes the place of `old`.
+    pub fn restored_mib(&self, old: &Spec, backup: &Spec) -> u64 {
+        old.size_mib
+            .max(backup.size_mib)
+            .max(self.size_mib.unwrap_or(0))
+    }
 }

@@ -1,6 +1,12 @@
 pub mod transfer;
 
-use std::{collections::HashMap, fs, ops::ControlFlow, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    ops::ControlFlow,
+    path::PathBuf,
+    time::Duration,
+};
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{IgnoreNotFound, files, units::MIB};
@@ -292,6 +298,7 @@ impl Controller {
                 private_context: None,
                 publisher: None,
                 require_existing_disk: true,
+                growing: BTreeMap::new(),
                 purpose: Purpose::Files {
                     expires_at: boot.expires_at,
                 },

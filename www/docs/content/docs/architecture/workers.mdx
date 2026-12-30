@@ -19,11 +19,11 @@ If another controller leads, the worker connects to that one, and its instances 
 
 Before a worker starts an attempt, it checks that the host has room for it:
 
-| Resource | What has to fit                                                                                    | What stays free |
-| -------- | -------------------------------------------------------------------------------------------------- | --------------- |
-| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.    | nothing         |
-| Memory   | The memory of all instances, plus what their supervisors and network processes need.               | 512 MiB         |
-| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk. | 512 MiB         |
+| Resource | What has to fit                                                                                                                                  | What stays free |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
+| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.                                                  | nothing         |
+| Memory   | The memory of all instances, plus what their supervisors and network processes need.                                                             | 512 MiB         |
+| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk. A volume that grows counts with its new size. | 512 MiB         |
 
 The worker counts what you asked for, whatever your programs use.
 A host with ten idle VMs can be full.

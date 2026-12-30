@@ -17,13 +17,14 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, secret::LaunchEnvironment};
 use capsid_model::{
-    EgressPolicy, FaultId, ObservedState, StartupStage,
+    EgressPolicy, FaultId, ObservedState, Runtime, StartupStage,
     checkpoint::Purpose,
     dataset::Mount,
     fault::{InstanceAction, InstanceFault},
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
+    volume::Usage,
     workload::Handover,
 };
 use capsid_network::{NetworkLease, Uplink};
@@ -31,6 +32,7 @@ use capsid_protocol::{
     ExitOutcome, GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
+    volume::Used,
 };
 use capsid_publication::TcpPorts;
 use capsid_runtime::{Channel, Exit, Process, label};
@@ -75,6 +77,8 @@ const LOG_GRACE: Duration = Duration::from_millis(200);
 // How often a sandbox that may sleep is asked whether anyone uses it; its
 // worker reports this to the leader as often.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
+const VOLUMES_INTERVAL: Duration = Duration::from_secs(30);
 
 // How long a sandbox that runs is left alone after it failed to trust the
 // gateway.
@@ -179,6 +183,9 @@ pub(crate) struct Monitor<'a, 'b> {
 
     activity_checked: Instant,
 
+    // When the guest last said how full its volumes are.
+    volumes_asked: Option<Instant>,
+
     state_asked: Instant,
 
     // When the guest's state or its output last did.
@@ -251,6 +258,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
             activity_checked: Instant::now(),
+            volumes_asked: None,
             state_asked: Instant::now(),
             changed: Instant::now(),
             trusted: false,
@@ -393,6 +401,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.check_activity(limit)?;
+        self.measure_volumes(limit)?;
         self.drop_cache(limit)?;
         self.tell_handover(limit)?;
         if matches!(self.observed(), ObservedState::Running { .. }) {
@@ -481,6 +490,39 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if self.guest_busy(limit) {
             capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
         }
+        Ok(())
+    }
+
+    // Writes down how full the volumes of a VM are, for the worker's report. The
+    // launcher of a gVisor sandbox does so itself.
+    fn measure_volumes(&mut self, limit: Option<Instant>) -> Result<()> {
+        let config = &self.attempt.config;
+        if config.spec.mounts.is_empty()
+            || config.spec.runtime != Runtime::Firecracker
+            || !matches!(self.observed(), ObservedState::Running { .. })
+            || self
+                .volumes_asked
+                .is_some_and(|at| at.elapsed() < VOLUMES_INTERVAL)
+        {
+            return Ok(());
+        }
+
+        let reply = self.request(limit, label::VOLUME_USE, GuestAction::VolumeUse);
+        if let Ok(GuestResult::VolumeUse { volumes }) = reply {
+            for Used { device, filesystem } in volumes {
+                let Some(mount) = config.spec.mounts.get(usize::from(device)) else {
+                    continue;
+                };
+                let usage = Usage {
+                    measured_at: UnixMillis::now(),
+                    filesystem,
+                };
+                let path = self.attempt.state.volume(mount.volume).usage();
+                capsid_host::atomic_json(&path, &usage)?;
+            }
+        }
+
+        self.volumes_asked = Some(Instant::now());
         Ok(())
     }
 

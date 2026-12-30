@@ -26,8 +26,15 @@ pub fn fill(root: &StateRoot, fill: &Fill, mode: RuntimeMode, source: &Path) -> 
     let data = path.data();
     fs::remove_file(&stage).ignore_not_found()?;
     let capacity = mib(fill.size_mib);
-    let file = capsid_host::clone_private(source, &stage, Some(capacity))?;
-    // A copy without reflinks leaves holes, which a published volume has none of.
+    let file = capsid_host::clone_private(source, &stage, None)?;
+    if file.metadata()?.len() > capacity {
+        return Err(Error::conflict(
+            "the checkpoint holds more than the volume has room for",
+        ));
+    }
+
+    // A copy without reflinks leaves holes, which a published volume has none of,
+    // and the volume may be larger than the one that was captured.
     disk::reserve(&file, capacity, "volume backing")?;
     capsid_host::rename_durable(&stage, &data)?;
     if mode == RuntimeMode::Jailed {
@@ -55,9 +62,9 @@ pub fn overwrite(root: &StateRoot, volume: VolumeId, source: &Path) -> Result<()
         .open(root.volume(volume).data())?;
     let input = File::open(source)?;
     let size = target.metadata()?.len();
-    if input.metadata()?.len() != size {
+    if input.metadata()?.len() > size {
         return Err(Error::conflict(
-            "the volume is not the size its checkpoint holds",
+            "the volume is smaller than what its checkpoint holds",
         ));
     }
 

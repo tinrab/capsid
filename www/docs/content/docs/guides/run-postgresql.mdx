@@ -113,6 +113,24 @@ The schedule removes only the backups it took, so `before-drop` stays until you 
 PostgreSQL keeps running during a backup.
 The backup holds what the disk would hold after a power cut, and PostgreSQL recovers from that when it starts.
 
+## Give the database more room
+
+See how full the volume is:
+
+```sh
+capsid volume ls
+```
+
+Make it larger, and stop and start the service's sandbox:
+
+```sh
+capsid volume grow notes-data --size 20GiB
+capsid stop INSTANCE
+capsid start INSTANCE
+```
+
+PostgreSQL finds the new size when it starts, and the data stays where it was.
+
 ## Restore the table from a backup
 
 Drop the table:

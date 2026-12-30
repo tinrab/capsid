@@ -104,6 +104,22 @@ These have the labels `project` and `ledger`.
 
 The sequencer's worker reports appends and sizes about every 2 seconds.
 
+## Volumes
+
+These have the labels `project` and `volume`.
+
+| Metric                              | Type  | Meaning                                                |
+| ----------------------------------- | ----- | ------------------------------------------------------ |
+| `capsid_volume_size_bytes`          | gauge | The volume's size                                      |
+| `capsid_volume_used_bytes`          | gauge | What is used of it                                     |
+| `capsid_volume_available_bytes`     | gauge | What programs without root can still write             |
+| `capsid_volume_inodes`              | gauge | How many files the filesystem can hold                 |
+| `capsid_volume_inodes_used`         | gauge | How many it holds                                      |
+| `capsid_volume_last_backup_seconds` | gauge | When the newest backup was made, in seconds since 1970 |
+
+A volume is measured every 30 seconds while a sandbox mounts it, and keeps its last values afterwards.
+Of a Docker volume, only the size it was created with is known.
+
 ## Shared addresses
 
 Only `/v1/metrics` has this metric.

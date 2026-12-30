@@ -145,6 +145,9 @@ pub enum Detail {
         stalled_since: UnixMillis,
     },
 
+    // The volume has little room left.
+    NearlyFull,
+
     Instance {
         instance: InstanceId,
     },
@@ -345,6 +348,7 @@ impl fmt::Display for Detail {
             Self::Resumed { stalled_since } => {
                 write!(formatter, "stalled_since={}", stalled_since.timestamp())
             }
+            Self::NearlyFull => formatter.write_str("nearly full"),
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),
             Self::Replicas { replicas } => write!(formatter, "replicas={replicas}"),

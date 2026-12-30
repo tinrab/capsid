@@ -7,7 +7,7 @@ use capsid_model::{
     time::UnixMillis,
     versions,
     volume::{
-        MAX_PROVISIONING_JOBS, Spec,
+        MAX_PROVISIONING_JOBS, Spec, Volume,
         remote::{self as protocol, Snapshot},
     },
 };
@@ -99,6 +99,19 @@ impl ControllerStore {
             .saturating_sub(mib(size_mib)))
     }
 
+    // Whether the worker has room for a volume there to become `size_mib` large.
+    pub fn admit_growth(&self, volume: &Volume, report: &Report, size_mib: u64) -> Result<()> {
+        let tx = self.connection.snapshot()?;
+        let reserved = placement::committed(&tx, volume.worker, report)?;
+        let added = mib(size_mib.saturating_sub(volume.spec.size_mib));
+        if added > 0 && !reserved.fits_disk(report.capacity.storage_available_bytes, added) {
+            return Err(StoreError::busy(
+                "the volume's worker has no room for it to grow that far",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn volume_snapshot(&self, cluster: ClusterId, node: NodeId) -> Result<Snapshot> {
         let volumes = records::list(&self.connection, LIST_ON_WORKER, [node])?;
         let snapshot = Snapshot {
@@ -135,7 +148,7 @@ impl ControllerStore {
 
         let mut seen = HashSet::new();
         for volume in &report.volumes {
-            if !protocol::bounded_state(volume)
+            if !protocol::bounded(volume)
                 || !seen.insert(volume.id)
                 || !snapshot.volumes.iter().any(|intent| {
                     protocol::same_allocation(intent, volume)
@@ -150,6 +163,7 @@ impl ControllerStore {
 
         for volume in &report.volumes {
             self.observe_volume(volume.id, volume.state.clone(), now)?;
+            self.observe_volume_size(volume, now)?;
         }
         Ok(())
     }

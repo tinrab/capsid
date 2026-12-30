@@ -11,7 +11,7 @@ use capsid_model::{
     api::route,
     relocation::MoveRequest,
     volume::{
-        CreateRequest, Inspection, Volume,
+        CreateRequest, GrowRequest, Inspection, Listed, Volume,
         backup::{self, Backup, PolicyRequest, RestoreRequest},
     },
 };
@@ -39,7 +39,7 @@ async fn create(
         .map(Json)
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Volume>>> {
+async fn list(state: ApiState) -> Result<Json<Vec<Listed>>> {
     state.reply(control::List).await
 }
 
@@ -53,6 +53,20 @@ async fn remove(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Volume>> {
     state.reply(control::Remove { target, request }).await
+}
+
+async fn grow(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<GrowRequest>,
+) -> Result<Json<Volume>> {
+    state
+        .call_worker(|| control::Grow {
+            target: target.clone(),
+            request: request.clone(),
+        })
+        .await
+        .map(Json)
 }
 
 async fn relocate(
@@ -149,6 +163,7 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Volume),
             post(remove),
         )
+        .route(route::VOLUME_GROW, record(ObjectKind::Volume), post(grow))
         .route(
             route::VOLUME_MOVE,
             record(ObjectKind::Volume),

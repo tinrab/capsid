@@ -15,7 +15,7 @@ use crate::{
         ControllerStore,
         placement::{self, NewVolumes},
         projects::policy,
-        volumes::VolumeInput,
+        volumes::{VolumeInput, growth},
         workloads::find,
     },
     named,
@@ -49,8 +49,7 @@ fn claimed(connection: &Connection, project: ProjectId, owner: &Owner) -> Result
 }
 
 // Refuses a deploy or scale whose replicas would claim a volume name that
-// another owner holds, since adopting it would hand its data to the workload,
-// or whose own volume has another size, since volumes do not resize.
+// another owner holds, since adopting it would hand its data to the workload.
 pub(crate) fn check_names(
     connection: &Connection,
     project: ProjectId,
@@ -58,7 +57,7 @@ pub(crate) fn check_names(
     replicas: u16,
 ) -> Result<()> {
     for ordinal in 0..replicas {
-        for (owner, claim) in template.claims(ordinal) {
+        for (owner, _) in template.claims(ordinal) {
             let Some(volume) = claimed(connection, project, &owner)? else {
                 continue;
             };
@@ -68,13 +67,45 @@ pub(crate) fn check_names(
                     "volume {name} exists and is not this workload's; remove or rename it"
                 )));
             }
+        }
+    }
+    Ok(())
+}
 
-            if volume.spec.size_mib != claim.size_mib {
-                return Err(StoreError::conflict(format!(
-                    "volume {name} has {} MiB and the claim asks for {}; volumes do not resize",
-                    volume.spec.size_mib, claim.size_mib
-                )));
-            }
+// Refuses a claim that got smaller, which its volumes can't become.
+pub(crate) fn check_sizes(current: &Template, next: &Template) -> Result<()> {
+    let shrunk = next.volumes.iter().find(|(name, claim)| {
+        current
+            .volumes
+            .get(*name)
+            .is_some_and(|old| old.size_mib > claim.size_mib)
+    });
+    match shrunk {
+        Some((name, _)) => Err(StoreError::conflict(format!(
+            "the volumes of claim {name} don't shrink; declare a claim under a new name instead"
+        ))),
+        None => Ok(()),
+    }
+}
+
+// Gives the volumes of a workload the size that its claims ask for, those of
+// replicas that it is scaled down by too. One that is larger stays so.
+pub(crate) fn grow(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    template: &Template,
+    now: UnixMillis,
+) -> Result<()> {
+    for volume in owned(connection, project, &template.name)? {
+        let claim = volume
+            .owner
+            .as_ref()
+            .and_then(|owner| template.volumes.get(&owner.claim));
+        if let Some(claim) = claim
+            && volume.state != VolumeState::Deleting
+        {
+            growth::grow(connection, home, volume, claim.size_mib, now)?;
         }
     }
     Ok(())

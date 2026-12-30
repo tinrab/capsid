@@ -205,6 +205,9 @@ impl Gpus {
 pub struct Volume {
     pub backing: PathBuf,
 
+    // Where the launcher writes down how full it is.
+    pub usage: PathBuf,
+
     pub target: String,
 
     pub read_only: bool,
@@ -276,6 +279,7 @@ impl Sandbox {
                 .iter()
                 .map(|mount| Volume {
                     backing: state.volume(mount.volume).data(),
+                    usage: state.volume(mount.volume).usage(),
                     target: mount.target.clone(),
                     read_only: mount.read_only,
                 })

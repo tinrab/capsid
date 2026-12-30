@@ -368,6 +368,7 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
             request_id: RequestId::new(),
             backup: backup.id.to_string(),
             node: Some(node),
+            size_mib: None,
         };
         let restored = store.restore_volume(
             mount.volume,

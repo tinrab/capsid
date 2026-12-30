@@ -6,10 +6,10 @@ use capsid_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ClusterId, NodeId,
+    ClusterId, NodeId, Validate,
     error::{Error, Result},
     versions,
-    volume::Volume,
+    volume::{State, Volume},
 };
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
@@ -53,17 +53,28 @@ pub fn digest(snapshot: &Snapshot) -> Result<ContentDigest> {
     Ok(ContentDigest::of(&bytes))
 }
 
+// The size aside, which either side may know to be larger.
 pub fn same_allocation(left: &Volume, right: &Volume) -> bool {
     left.id == right.id
         && left.attempt == right.attempt
         && left.request_id == right.request_id
-        && left.spec == right.spec
+        && left.spec.is_resized(&right.spec)
         && left.worker == right.worker
 }
 
-pub fn bounded_state(volume: &Volume) -> bool {
-    match &volume.state {
-        super::State::Failed { reason } => reason.chars().count() <= reason::MAX_CHARS,
-        _ => true,
-    }
+// Whether what a worker says of a volume is of a size that the leader keeps.
+pub fn bounded(volume: &Volume) -> bool {
+    let failure = match &volume.state {
+        State::Failed { reason } => Some(reason),
+        _ => None,
+    };
+    let growth = volume
+        .growing
+        .as_ref()
+        .and_then(|growth| growth.error.as_ref());
+    volume.spec.validate().is_ok()
+        && failure
+            .into_iter()
+            .chain(growth)
+            .all(|reason| reason.chars().count() <= reason::MAX_CHARS)
 }

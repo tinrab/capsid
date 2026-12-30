@@ -27,6 +27,8 @@ pub(crate) fn volume() -> Volume {
             uid: 0,
             gid: 0,
         },
+        growing: None,
+        nearly_full: false,
         state: State::Creating,
     }
 }

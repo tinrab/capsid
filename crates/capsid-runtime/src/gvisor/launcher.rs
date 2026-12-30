@@ -1,7 +1,7 @@
 use std::{
     convert::Infallible,
     ffi::{CStr, CString, OsString},
-    fs,
+    fs::{self, File},
     io::{self, Stdin},
     os::unix::{ffi::OsStringExt, fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -9,7 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{IgnoreNotFound, poll_until};
+use capsid_core::{
+    ErrorReport, IgnoreNotFound, diagnostic,
+    files::{self, FilesystemUse},
+    poll_until,
+};
+use capsid_model::{time::UnixMillis, volume::Usage};
 use capsid_protocol::{boot::Network, reason};
 use nix::sched::{CloneFlags, unshare};
 use rustix::{
@@ -35,6 +40,8 @@ const EXIT_POLL_INTERVAL: Timespec = Timespec {
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+const MEASURE_INTERVAL: Duration = Duration::from_secs(30);
 
 const BLOCK_DEVICES: &str = "/sys/block";
 
@@ -137,6 +144,7 @@ fn wait(
         }
 
         mounted.answer_still(sandbox)?;
+        mounted.measure(sandbox)?;
         match poll(
             &mut [PollFd::new(lifeline, PollFlags::IN)],
             Some(&EXIT_POLL_INTERVAL),
@@ -332,6 +340,11 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
     arguments
 }
 
+fn grow(backing: &Path, target: &Path) -> Result<()> {
+    let bytes = fs::metadata(backing)?.len();
+    Ok(files::grow_ext4(&File::open(target)?, bytes)?)
+}
+
 #[derive(Default)]
 struct Mounted {
     targets: Vec<PathBuf>,
@@ -343,6 +356,9 @@ struct Mounted {
 
     // The last volume that the worker wanted to read.
     still: Option<Held>,
+
+    // When the volumes were last measured.
+    measured: Option<Instant>,
 }
 
 struct Held {
@@ -379,7 +395,19 @@ impl Mounted {
         }
 
         for (index, volume) in sandbox.volumes.iter().enumerate() {
-            self.disk(&volume.backing, &sandbox.volume(index), volume.read_only)?;
+            let target = sandbox.volume(index);
+            self.disk(&volume.backing, &target, volume.read_only)?;
+            // The file may have become larger. The volume works without the rest
+            // of it.
+            if !volume.read_only
+                && let Err(error) = grow(&volume.backing, &target)
+            {
+                diagnostic::warning!(
+                    "the volume at {} did not grow: {}",
+                    volume.target,
+                    error.report()
+                );
+            }
         }
 
         // `userxattr` works without privilege and keeps the overlay's marks
@@ -427,6 +455,26 @@ impl Mounted {
         // A launcher that was killed may have left the disk frozen, which the
         // kernel keeps for its next mount. Any other can't be thawed.
         let _ = run(&mut fsfreeze("--unfreeze", target), "thawing a disk");
+        Ok(())
+    }
+
+    fn measure(&mut self, sandbox: &Sandbox) -> Result<()> {
+        if self
+            .measured
+            .is_some_and(|at| at.elapsed() < MEASURE_INTERVAL)
+        {
+            return Ok(());
+        }
+
+        for (index, volume) in sandbox.volumes.iter().enumerate() {
+            let usage = Usage {
+                measured_at: UnixMillis::now(),
+                filesystem: FilesystemUse::of(&File::open(sandbox.volume(index))?)?,
+            };
+            capsid_host::atomic_json(&volume.usage, &usage)?;
+        }
+
+        self.measured = Some(Instant::now());
         Ok(())
     }
 

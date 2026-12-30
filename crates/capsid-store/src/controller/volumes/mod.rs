@@ -1,14 +1,16 @@
 pub(crate) mod backups;
 mod catalog;
+pub(crate) mod growth;
 pub(crate) mod keys;
 mod moves;
 pub(crate) mod references;
 pub(crate) mod spares;
 mod sync;
+mod usage;
 
 pub(crate) use backups::fail_backup;
 pub use catalog::{ClaimedVolume, VolumeInput};
-pub(crate) use catalog::{Fork, create_fork_volumes};
+pub(crate) use catalog::{Fork, create_fork_volumes, in_scope};
 pub use references::VolumeReferences;
 
 use capsid_core::units::mib;
@@ -28,8 +30,13 @@ use crate::{
     scope::Scope,
 };
 
-const LIST_PENDING_ON_WORKER: &str =
-    "SELECT record FROM volumes WHERE node = ?1 AND state IN ('creating', 'deleting')";
+const LIST_PENDING_ON_WORKER: &str = "
+    SELECT record FROM volumes
+    WHERE node = ?1
+        AND (
+            state IN ('creating', 'deleting')
+            OR state = 'ready' AND json_extract(record, '$.growing') IS NOT NULL
+        )";
 
 const INSERT_VOLUME: &str = "
     INSERT INTO volumes (id, project, name, node, state, key, record)
@@ -68,6 +75,10 @@ impl events::Evented for Volume {
             details.push(Detail::Worker {
                 worker: after.worker,
             });
+        }
+
+        if after.nearly_full && before.is_some_and(|before| !before.nearly_full) {
+            details.push(Detail::NearlyFull);
         }
         details
     }
@@ -229,6 +240,13 @@ pub(crate) fn update_volume(
 pub(crate) fn reservations(connection: &Connection, node: NodeId) -> Result<Reservations> {
     let mut reserved = Reservations::default();
     for volume in records::list::<Volume>(connection, LIST_PENDING_ON_WORKER, [node])? {
+        if volume.state == State::Ready {
+            reserved.disk_bytes = reserved
+                .disk_bytes
+                .saturating_add(growth::missing_bytes(&volume));
+            continue;
+        }
+
         // A fork's restore fills its copy of a volume, so no formatter runs.
         if !matches!(volume.source, Some(Source::Checkpoint { .. })) {
             reserved.memory_mib = reserved

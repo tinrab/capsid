@@ -3,15 +3,15 @@ use capsid_cluster_registry::placement;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IdempotentRequest, NodeId, RequestId, Valid,
+    IdempotentRequest, NodeId, RequestId, Runtime, Valid,
     kind::Owned,
     relocation::MoveRequest,
     volume::{
-        CreateRequest, Inspection, Source, State, Volume,
+        CreateRequest, GrowRequest, Inspection, Listed, Source, Spec, State, Volume,
         backup::{self, Backup, PolicyRequest, RestoreRequest},
     },
 };
-use capsid_placement::node::Capability;
+use capsid_placement::{Candidate, node::Capability};
 use capsid_relocation as relocation;
 use capsid_store::VolumeInput;
 
@@ -45,9 +45,11 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Volume> {
     let backup = match &request.backup {
         Some(target) => {
             let backup = context.store.find_backup(target.as_str())?;
-            let name = spec.name;
-            spec = backup.spec.clone();
-            spec.name = name;
+            spec = Spec {
+                name: spec.name,
+                size_mib: spec.size_mib.max(backup.spec.size_mib),
+                ..backup.spec
+            };
             Some(backup.id)
         }
         None => None,
@@ -83,10 +85,18 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Volume> {
 pub(crate) struct List;
 
 impl Request for List {
-    type Reply = Vec<Volume>;
+    type Reply = Vec<Listed>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Volume>> {
-        Ok(context.store.list_volumes()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Listed>> {
+        Ok(context
+            .store
+            .list_volumes()?
+            .into_iter()
+            .map(|volume| Listed {
+                usage: context.store.volume_usage(&volume),
+                volume,
+            })
+            .collect())
     }
 }
 
@@ -110,6 +120,7 @@ impl Request for Get {
             _ => None,
         };
         Ok(Inspection {
+            usage: context.store.volume_usage(&volume),
             owner: context.store.get_owner(Owned::Volume(volume.id))?,
             backups: context.store.list_backups(Some(volume.id))?,
             restored_from,
@@ -139,6 +150,40 @@ impl Request for Remove {
         Ok(context
             .store
             .remove_volume(&self.target, self.request.request_id, context.wall)?)
+    }
+}
+
+pub(crate) struct Grow {
+    pub target: String,
+
+    pub request: GrowRequest,
+}
+
+impl Request for Grow {
+    type Reply = Volume;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Volume> {
+        let request = Valid::create(self.request)?;
+        if let Some(volume) = context.store.replay_grow_volume(&self.target, &request)? {
+            return Ok(volume);
+        }
+
+        let volume = context.store.find_volume(&self.target)?;
+        if volume.spec.runtime != Runtime::Docker {
+            let candidate = candidate(&context, volume.worker)?;
+            context
+                .store
+                .admit_growth(&volume, &candidate.report, request.size_mib)?;
+        }
+        Ok(context
+            .store
+            .grow_volume(&self.target, request, context.wall)?)
     }
 }
 
@@ -294,7 +339,8 @@ impl Request for Restore {
             )));
         }
 
-        let old = context.store.find_volume(&self.target)?;
+        let mut old = context.store.find_volume(&self.target)?;
+        old.spec.size_mib = self.request.restored_mib(&old.spec, &backup.spec);
         let node = match self.request.node {
             None if old.state == State::Lost => {
                 relocation::volume_target(context.root, context.store, &old)?
@@ -308,11 +354,15 @@ impl Request for Restore {
     }
 }
 
-fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
-    let candidate = placement::placement_candidates(context.root, context.store)?
+fn candidate(context: &Context<'_>, node: NodeId) -> Result<Candidate> {
+    placement::placement_candidates(context.root, context.store)?
         .into_iter()
         .find(|candidate| candidate.node == node && candidate.report.has(Capability::Volumes))
-        .ok_or_else(|| Error::busy("the worker is not online with volume support"))?;
+        .ok_or_else(|| Error::busy("the worker is not online with volume support"))
+}
+
+fn admit_on(context: &Context<'_>, node: NodeId, size_mib: u64) -> Result<NodeId> {
+    let candidate = candidate(context, node)?;
     context
         .store
         .admit_volume(node, &candidate.report, size_mib)?;

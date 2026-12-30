@@ -304,6 +304,10 @@ directory! {
         failed = "failed.json";
         prepared = "prepared.json";
         ready = "ready.json";
+        // Why the backing file could not get its new length.
+        growth_failed = "growth-failed.json";
+        // How full it was when a sandbox that mounts it was last asked.
+        usage = "usage.json";
         // Where the provisioner formats a new backing file.
         staging = "staging.ext4";
         // Where imported data is published before it becomes the backing file.

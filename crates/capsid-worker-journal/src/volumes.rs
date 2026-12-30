@@ -6,7 +6,7 @@ use capsid_model::{
     cluster::WorkerSession,
     versions,
     volume::{
-        Export, Source, State, Volume,
+        Export, Growth, Source, State, Volume,
         remote::{self as protocol, Report, Snapshot},
     },
 };
@@ -238,6 +238,7 @@ impl WorkerJournal {
                     return Err(StoreError::conflict("volume allocation changed"));
                 }
 
+                value.grow(intent.spec.size_mib);
                 if intent.state == State::Deleting && value.state != State::Removed {
                     value.state = State::Deleting;
                 }
@@ -349,6 +350,26 @@ impl WorkerJournal {
                 ) && volume.state == State::Creating
             })
             .collect())
+    }
+
+    // Records how far the file of a volume has come to its size.
+    pub fn observe_volume_growth(&mut self, id: VolumeId, growing: Option<Growth>) -> Result<()> {
+        let tx = self.connection.write()?;
+        let mut value: Volume =
+            records::find(&tx, WORKER_VOLUME_BY_ID, [id], Resource::Volume, id)?;
+        if value.growing == growing {
+            return Ok(());
+        }
+
+        value.growing = growing;
+        records::update(
+            &tx,
+            UPDATE_WORKER_VOLUME,
+            params![id, records::encode(&value)?],
+            Resource::Volume,
+            id,
+        )?;
+        Ok(tx.commit()?)
     }
 
     pub fn observe_worker_volume(&mut self, id: VolumeId, state: State) -> Result<bool> {

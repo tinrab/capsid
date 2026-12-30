@@ -208,6 +208,7 @@ routes! {
 
         VOLUME, volume = "/v1/volumes/{target}" (target);
         VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
+        VOLUME_GROW, volume_grow = "/v1/volumes/{target}/grow" (target);
         VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
         VOLUME_BACKUPS, volume_backups = "/v1/volumes/{target}/backups" (target);
         VOLUME_RESTORE, volume_restore = "/v1/volumes/{target}/restore" (target);

@@ -501,6 +501,12 @@ impl Attempt<'_> {
         let disk = claim_disks(self.state, &self.config)?;
         if disk.is_some() {
             self.status.snapshot.disk_claims = DiskClaimState::Claimed;
+            // The memory of a restored guest knows the disk as it was.
+            if self.config.restore.is_none() {
+                for (volume, size_mib) in &self.config.growing {
+                    capsid_volume::grow(self.state, *volume, self.config.attempt, *size_mib)?;
+                }
+            }
         }
         Ok(disk)
     }

@@ -78,7 +78,7 @@ use capsid_model::{
     testing::{image, image_id},
     time::UnixMillis,
     volume::{
-        self, Filesystem,
+        self, Filesystem, GrowRequest,
         backup::{self, PolicyRequest, RestoreRequest},
     },
     workload::{

@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_core::{
     Category,
@@ -7,7 +7,7 @@ use capsid_core::{
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     BackupId, DesiredState, InstanceId, NAME, NodeId, ProjectId, RequestId, Runtime, Valid,
-    VolumeId,
+    Validate, VolumeId,
     event::{Detail, Kind as EventKind},
     project::{Limit, Usage},
     time::UnixMillis,
@@ -25,7 +25,7 @@ use crate::{
         projects::quota,
         volumes::{
             self,
-            catalog::{NewVolume, Receipt, replayed},
+            catalog::{NewVolume, Receipt, admit_size, replayed},
             moves::replace,
             references::{VolumeReferences, references, service_of},
             update_volume,
@@ -54,6 +54,10 @@ const LIST_BACKUPS: &str = concat!(
     in_scope!("?1"),
     " ORDER BY rowid"
 );
+
+const LIST_NEWEST_BACKUPS: &str = "
+    SELECT volume, MAX(json_extract(record, '$.taken_at')) FROM volume_backups
+    WHERE state = 'ready' GROUP BY volume";
 
 const LIST_VOLUME_BACKUPS: &str = "
     SELECT record FROM volume_backups WHERE volume = ?1 ORDER BY rowid";
@@ -638,7 +642,10 @@ impl ControllerStore {
         let mut new = NewVolume::replacing(&old, request.request_id, node, source);
         new.spec.uid = backup.spec.uid;
         new.spec.gid = backup.spec.gid;
-        new.spec.size_mib = old.spec.size_mib.max(backup.spec.size_mib);
+        new.spec.size_mib = request.restored_mib(&old.spec, &backup.spec);
+        new.spec.validate()?;
+        let added = new.spec.size_mib - old.spec.size_mib;
+        admit_size(&tx, self.home, old.project, added)?;
         let new = replace(&tx, &mut old, new, Export::Ready, Purpose::Restore, now)?;
         receipts::insert(
             &tx,
@@ -715,6 +722,14 @@ fn ensure_restorable(old: &Volume, backup: &Backup) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+// When the newest ready backup of each volume was taken.
+pub(crate) fn newest(connection: &Connection) -> Result<BTreeMap<VolumeId, UnixMillis>> {
+    let taken = records::rows(connection, LIST_NEWEST_BACKUPS, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(taken.into_iter().collect())
 }
 
 // Removes the scheduled backups of a volume past what its policy keeps,

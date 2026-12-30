@@ -38,7 +38,15 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
 It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
 Only one sandbox at a time can use it.
 Except in Docker, it takes its full size on the host from the start.
-You can't resize it.
+
+`capsid volume ls` shows how full each volume is, and `capsid volume grow` makes one larger:
+
+```sh
+capsid volume grow data --size 20GiB
+```
+
+A sandbox that uses the volume has the new size after a `capsid stop` and a `capsid start`.
+A volume can't get smaller.
 
 A volume belongs to one runtime, and only sandboxes of that runtime can mount it.
 Name it with `--runtime`; otherwise it's `firecracker`, or `gvisor` if no online worker has KVM.
@@ -62,6 +70,7 @@ capsid volume backup schedule data --schedule '0 3 * * *' --keep 7
 The schedule makes its first backup right away, and then follows the cron expression.
 To get the data back, make a new volume with `capsid volume create copy --from-backup BACKUP_ID`, or replace what's in the old one with `capsid volume restore`.
 `capsid volume backup ls` prints the ID.
+A volume that grew after the backup keeps its size.
 
 You can back up a volume while a sandbox writes to it.
 Writes wait while Capsid copies what changed, for at most 30 seconds, and a backup that takes longer fails.
