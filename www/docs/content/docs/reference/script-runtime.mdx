@@ -184,7 +184,7 @@ export default {
 | `state`        | The record's state after the change                                              |
 | `details`      | A list of what else changed, each with a `kind` of its own; absent if it's empty |
 
-The kinds are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
+The kinds are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
 
 One replica of the host delivers a script's events.
 If that replica stops, another one takes over after 30 seconds.

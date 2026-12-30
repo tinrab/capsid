@@ -37,6 +37,8 @@ named_enum! {
         // that sleeps, moves, or is saved have none.
         Checkpoint = "checkpoint",
         Backup = "backup",
+        // A backup of the whole cluster to its bucket.
+        ClusterBackup = "cluster_backup",
         Workspace = "workspace",
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
@@ -79,7 +81,7 @@ impl Kind {
             Self::ScriptVersion => ObjectKind::Script,
             Self::Pool => ObjectKind::Pool,
             Self::Route => ObjectKind::Route,
-            Self::Gpu => ObjectKind::Cluster,
+            Self::Gpu | Self::ClusterBackup => ObjectKind::Cluster,
             Self::Budget => ObjectKind::Usage,
             Self::Admission => ObjectKind::Hook,
             Self::Object => ObjectKind::Object,

@@ -7,7 +7,7 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{NodeId, cluster::Role, edge::addresses::AddressInspection};
 use capsid_placement::node::Capacity;
-use capsid_store::{GpuWait, Measures, Scope};
+use capsid_store::{GpuWait, Measures, OffsiteStatus, Scope};
 
 // What the selected project and those below it did and have.
 pub(crate) struct Measure;
@@ -27,6 +27,9 @@ pub(crate) struct Gauges {
     pub measures: Measures,
 
     pub restore_held: bool,
+
+    // Without a bucket for backups there is none.
+    pub backups: Option<OffsiteStatus>,
 
     // Whether each worker can be reached.
     pub workers: BTreeMap<NodeId, bool>,
@@ -60,6 +63,7 @@ impl Request for MeasureCluster {
         Ok(Gauges {
             measures: context.store.measures(Scope::All)?,
             restore_held: context.store.held_since()?.is_some(),
+            backups: context.store.offsite_status()?,
             workers,
             capacities,
             addresses: Reported::load(context.root, context.store)?

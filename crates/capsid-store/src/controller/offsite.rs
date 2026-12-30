@@ -5,7 +5,8 @@ use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey};
 use capsid_model::{
-    AuthorityEpoch, Runtime, Valid,
+    AuthorityEpoch, ProjectId, Runtime, Valid,
+    event::{Detail, Kind},
     job::schedule::Schedule,
     offsite::{Backup, BackupName, Credentials, Failure, Location, Offsite, Spec},
     time::UnixMillis,
@@ -15,7 +16,11 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::controller::{ControllerStore, projects};
+use crate::controller::{
+    ControllerStore,
+    events::{self, Evented},
+    projects,
+};
 
 const KEY: &str = "SELECT envelope FROM offsite_key WHERE id = 1";
 
@@ -97,6 +102,44 @@ impl Stored {
     }
 }
 
+// The cluster belongs to the operator, whose project is the default one.
+impl Evented for Stored {
+    const KIND: Kind = Kind::ClusterBackup;
+
+    fn project(&self) -> ProjectId {
+        ProjectId::DEFAULT
+    }
+
+    fn object(&self) -> String {
+        self.location.address.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        None
+    }
+
+    fn state(&self) -> String {
+        let state = match (&self.failure, &self.last) {
+            (Some(_), _) => "failed",
+            (None, None) => "waiting",
+            (None, Some(last)) if last.missing > 0 => "incomplete",
+            (None, Some(_)) => "ready",
+        };
+        state.to_owned()
+    }
+
+    fn details(_: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let reason = match (&after.failure, &after.last) {
+            (Some(failure), _) => failure.reason.clone(),
+            (None, Some(last)) if last.missing > 0 => {
+                format!("files that no host has: {}", last.missing)
+            }
+            (None, _) => return Vec::new(),
+        };
+        vec![Detail::Reason { reason }]
+    }
+}
+
 // The bucket that a cluster was restored from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +173,13 @@ pub struct OffsitePlan {
 
     // The newest backup, whose list of files the next one starts from.
     pub last: Option<BackupName>,
+}
+
+pub struct OffsiteStatus {
+    pub last: Option<Backup>,
+
+    // The last try gave no backup.
+    pub failed: bool,
 }
 
 // The bucket that a cluster is being restored from, for the daemon that serves
@@ -327,6 +377,14 @@ impl ControllerStore {
         })
     }
 
+    // How the backups go, for the metrics.
+    pub fn offsite_status(&self) -> Result<Option<OffsiteStatus>> {
+        Ok(get(&self.connection)?.map(|(stored, _)| OffsiteStatus {
+            last: stored.last,
+            failed: stored.failure.is_some(),
+        }))
+    }
+
     // What is in the bucket stays there. The key stays too, for the case that
     // backups to it go on later.
     pub fn remove_offsite(&mut self, keyring: &Keyring) -> Result<Offsite> {
@@ -462,6 +520,7 @@ impl ControllerStore {
             return Ok(());
         }
 
+        let before = stored.clone();
         stored.requested_at = stored.requested_at.filter(|requested| *requested > started);
         match outcome {
             Ok(backup) => {
@@ -478,6 +537,11 @@ impl ControllerStore {
         }
 
         update(&tx, &stored)?;
+        // One event for a row of backups that went the same way.
+        if before.state() != stored.state() {
+            events::record(&tx, Some(&before), &stored, now)?;
+        }
+
         tx.commit()
     }
 }

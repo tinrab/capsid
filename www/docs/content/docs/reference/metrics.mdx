@@ -154,6 +154,17 @@ Only `/v1/metrics` has these metrics.
 Workers measure their GPUs every 10 seconds, and a GPU that doesn't report its power or temperature has no value for it.
 `capsid_worker_online` leaves out workers that you revoked.
 
+## Backups of the cluster
+
+Only `/v1/metrics` has these metrics, and only while the cluster has [backups in a bucket](/docs/guides/back-up-the-controllers).
+
+| Metric                                | Type  | Meaning                                                     |
+| ------------------------------------- | ----- | ----------------------------------------------------------- |
+| `capsid_cluster_backup_failed`        | gauge | 1 if the last try to make a backup failed, else 0           |
+| `capsid_cluster_last_backup_seconds`  | gauge | When the newest backup was made, in seconds since 1970      |
+| `capsid_cluster_backup_size_bytes`    | gauge | What the files of the newest backup take together           |
+| `capsid_cluster_backup_missing_files` | gauge | Files that the newest backup lacks because no host had them |
+
 ## Label values
 
 | Metric                              | Label    | Values                                                                          |

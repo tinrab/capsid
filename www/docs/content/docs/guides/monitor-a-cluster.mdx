@@ -187,17 +187,18 @@ A customer can collect the metrics of their own project at `/v1/project-metrics`
 
 ## What to watch
 
-| Watch for                        | Where                                                                              |
-| -------------------------------- | ---------------------------------------------------------------------------------- |
-| Workers that go offline          | `capsid_worker_online` is 0                                                        |
-| GPUs that can't be used          | `capsid_gpus` with a `state` other than `free` and `held`                          |
-| Work that finds no GPU           | `capsid_gpu_oldest_wait_seconds` rises                                             |
-| Function calls that wait         | `capsid_function_oldest_call_seconds` rises                                        |
-| Failed API requests              | `capsid_api_requests_total` with a `status` of 500 or higher                       |
-| Durables that change workers     | `capsid events --kind durable_shard`                                               |
-| Ledgers that move or wait        | `capsid events --kind ledger`, and `waiting` in `capsid ledger inspect NAME`       |
-| Volumes that fill up             | `capsid volume ls`, or `nearly full` in `capsid events --kind volume`              |
-| An old backup of the controllers | `age` in [`capsid cluster snapshot inspect`](/docs/guides/back-up-the-controllers) |
+| Watch for                    | Where                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------- |
+| Workers that go offline      | `capsid_worker_online` is 0                                                               |
+| GPUs that can't be used      | `capsid_gpus` with a `state` other than `free` and `held`                                 |
+| Work that finds no GPU       | `capsid_gpu_oldest_wait_seconds` rises                                                    |
+| Function calls that wait     | `capsid_function_oldest_call_seconds` rises                                               |
+| Failed API requests          | `capsid_api_requests_total` with a `status` of 500 or higher                              |
+| Durables that change workers | `capsid events --kind durable_shard`                                                      |
+| Ledgers that move or wait    | `capsid events --kind ledger`, and `waiting` in `capsid ledger inspect NAME`              |
+| Volumes that fill up         | `capsid volume ls`, or `nearly full` in `capsid events --kind volume`                     |
+| Backups that fail or are old | `capsid_cluster_backup_failed` is 1, or `capsid_cluster_last_backup_seconds` is hours ago |
+| Backups that lack files      | `capsid_cluster_backup_missing_files` is above 0                                          |
 
 [Metrics](/docs/reference/metrics) lists every metric.
 

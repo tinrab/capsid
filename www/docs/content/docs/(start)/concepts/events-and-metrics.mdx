@@ -35,6 +35,7 @@ You see instances start and stop, updates of a service move along, and why somet
 | `volume`, `backup`, `checkpoint`, `workspace`             | What became ready, was restored, or failed                                                     |
 | `durable`, `durable_shard`                                | Which keys and [shards](/docs/reference/durable-class#shards) moved to another worker, and why |
 | `ledger`                                                  | Which [ledgers](/docs/concepts/ledgers) moved to other workers, and why                        |
+| `cluster_backup`                                          | Whether the backups of the cluster to your bucket succeed, and what they lack                  |
 | `gpu`                                                     | Which GPUs take no work, and why                                                               |
 | `budget`                                                  | Which project passed a mark of its [budget](/docs/concepts/usage-and-budgets#budgets)          |
 | `admission`                                               | What a [hook](/docs/concepts/access#hooks) refused or changed                                  |
@@ -58,10 +59,10 @@ A script gets them in its `event` handler, for the kinds that its `events` lists
 
 Each controller serves numbers for Prometheus at two addresses of its API:
 
-| Address               | What it has                                                                | Role it needs             |
-| --------------------- | -------------------------------------------------------------------------- | ------------------------- |
-| `/v1/metrics`         | All projects, with functions, routes, durables, ledgers, workers, and GPUs | `operator` on the cluster |
-| `/v1/project-metrics` | One project and those below it                                             | `viewer` on the project   |
+| Address               | What it has                                                                                        | Role it needs             |
+| --------------------- | -------------------------------------------------------------------------------------------------- | ------------------------- |
+| `/v1/metrics`         | All projects, with functions, routes, durables, ledgers, workers, GPUs, and backups of the cluster | `operator` on the cluster |
+| `/v1/project-metrics` | One project and those below it                                                                     | `viewer` on the project   |
 
 They're labeled by project, not by instance, so their number stays small however many sandboxes you start.
 

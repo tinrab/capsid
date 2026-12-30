@@ -3873,6 +3873,7 @@
         "volume",
         "checkpoint",
         "backup",
+        "cluster_backup",
         "workspace",
         "durable",
         "durable_shard",

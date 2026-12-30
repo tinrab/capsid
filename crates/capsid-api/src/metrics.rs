@@ -23,8 +23,8 @@ use capsid_model::{
 };
 use capsid_placement::node::Capacity;
 use capsid_store::{
-    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
-    ShardMeasures, VolumeMeasures,
+    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, OffsiteStatus, ProjectMeasures,
+    RouteMeasures, ShardMeasures, VolumeMeasures,
 };
 
 use crate::{
@@ -564,6 +564,34 @@ fn memory_families(text: &mut Text, capacities: &[(NodeId, Capacity)]) {
     );
 }
 
+fn backup_families(text: &mut Text, backups: Option<&OffsiteStatus>) {
+    let last = backups.and_then(|backups| backups.last.as_ref());
+    text.gauges(
+        "capsid_cluster_backup_failed",
+        "Whether the last try to back up the cluster failed.",
+        backups.as_slice(),
+        |backups| vec![(Vec::new(), u8::from(backups.failed).to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_last_backup_seconds",
+        "When the newest backup of the cluster was made, in seconds since 1970.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.name.at.as_secs().to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_backup_size_bytes",
+        "What the files of the newest backup take together.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.bytes.to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_backup_missing_files",
+        "Files that the newest backup lacks because no host had them.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.missing.to_string())],
+    );
+}
+
 fn render_cluster(
     text: &mut Text,
     gauges: &Gauges,
@@ -580,6 +608,7 @@ fn render_cluster(
         &Vec::new(),
         u8::from(gauges.restore_held),
     );
+    backup_families(text, gauges.backups.as_ref());
     text.family(
         "capsid_worker_online",
         "gauge",
