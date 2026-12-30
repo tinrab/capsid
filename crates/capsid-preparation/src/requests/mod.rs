@@ -2,6 +2,7 @@ mod worker;
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +15,7 @@ use capsid_model::{
     image::{
         AssetImage, Image, Layer, ObjectSpec,
         request::{ImageOperation, ImageRequest, Source, State},
-        version::validate_name,
+        version::{Origin, validate_name},
     },
     time::UnixMillis,
 };
@@ -71,8 +72,24 @@ enum Step {
     Finished(Instant),
 }
 
+// Where an image comes from.
+#[derive(Clone, PartialEq, Eq)]
+enum Input {
+    Source(Source),
+
+    Built(Built),
+}
+
+// An archive that a build of this project's left on the leader.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Built {
+    pub archive: PathBuf,
+
+    pub origin: Origin,
+}
+
 struct Job {
-    source: Source,
+    input: Input,
 
     requester: Requester,
 
@@ -136,10 +153,40 @@ impl ImageRequests {
         store: &ControllerStore,
         request: ImageRequest,
     ) -> Result<ImageOperation> {
-        let ImageRequest { request_id, source } = request;
+        let name = request.source.name();
+        if matches!(request.source, Source::Archive { .. }) {
+            validate_name(&name)?;
+        }
+        self.accept(
+            store,
+            request.request_id,
+            name,
+            Input::Source(request.source),
+        )
+    }
+
+    // Stores the image that a build left as the next version of `name`.
+    pub fn store_built(
+        &mut self,
+        store: &ControllerStore,
+        request_id: RequestId,
+        name: String,
+        built: Built,
+    ) -> Result<ImageOperation> {
+        self.accept(store, request_id, name, Input::Built(built))
+    }
+
+    fn accept(
+        &mut self,
+        store: &ControllerStore,
+        request_id: RequestId,
+        name: String,
+        input: Input,
+    ) -> Result<ImageOperation> {
         let project = store.project();
         if let Some(job) = self.find_job(request_id) {
-            if job.operation.project != project || job.source != source {
+            if job.operation.project != project || job.operation.name != name || job.input != input
+            {
                 return Err(Error::conflict(
                     "the request ID was already used for another image",
                 ));
@@ -147,7 +194,6 @@ impl ImageRequests {
             return Ok(job.operation.clone());
         }
 
-        let name = source.name();
         let operation = |state| ImageOperation {
             request_id,
             project,
@@ -158,17 +204,13 @@ impl ImageRequests {
             return Ok(operation(State::Ready { image }));
         }
 
-        if matches!(source, Source::Archive { .. }) {
-            validate_name(&name)?;
-        }
-
         let waiting: Vec<_> = self.unfinished().collect();
         admit("image queue", MAX_QUEUED, project, &waiting, |job| {
             job.operation.project
         })?;
         let operation = operation(State::Queued { reason: None });
         self.jobs.push(Job {
-            source,
+            input,
             requester: Requester {
                 scope: Scope::Project(project),
                 home: store.home(),
@@ -268,6 +310,7 @@ impl ImageRequests {
             Task::Import {
                 archive: archive.path.clone(),
                 reference: None,
+                origin: Origin::Import,
             },
         )?;
         self.asset_images.insert(kind, Asset::Checking(worker));
@@ -350,15 +393,15 @@ impl ImageRequests {
 impl Job {
     fn task(&self, root: &StateRoot, client: &RegistryClient, turn: &Turn<'_>) -> Result<Task> {
         let project = self.operation.project;
-        Ok(match &self.source {
-            Source::Registry { reference } => Task::Pull(Pull {
+        Ok(match &self.input {
+            Input::Source(Source::Registry { reference }) => Task::Pull(Pull {
                 client: client.clone(),
                 reference: reference.clone(),
                 credentials: registry_login(turn.store, turn.keyring, project, reference)?,
             }),
-            Source::Archive {
+            Input::Source(Source::Archive {
                 archive, reference, ..
-            } => {
+            }) => {
                 let path = root.import(project, archive);
                 if !path.try_exists()? {
                     return Err(Error::not_found("the archive isn't here; upload it again"));
@@ -366,8 +409,14 @@ impl Job {
                 Task::Import {
                     archive: path,
                     reference: reference.clone(),
+                    origin: Origin::Import,
                 }
             }
+            Input::Built(Built { archive, origin }) => Task::Import {
+                archive: archive.clone(),
+                reference: None,
+                origin: origin.clone(),
+            },
         })
     }
 

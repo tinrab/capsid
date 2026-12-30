@@ -329,22 +329,30 @@ A name such as `docker.io/library/alpine:3.22` goes into the path as it is, with
 A pull or an import answers at once with its state, and the client asks for the request's ID until it's `ready` or `failed`.
 The leader keeps a request in memory: after another controller took over, its ID isn't found, and the client sends the same request again.
 
-| Route                          | Input                             | Returns                           | Action        | Meaning                                          |
-| ------------------------------ | --------------------------------- | --------------------------------- | ------------- | ------------------------------------------------ |
-| `GET /v1/images`               |                                   | `image::version::ImageList`       | `image.read`  | List the images, and what is still being fetched |
-| `GET /v1/images/NAME`          |                                   | `image::version::ImageInspection` | `image.read`  | Read an image                                    |
-| `GET /v1/image-history/NAME`   |                                   | `image::version::ImageHistory`    | `image.read`  | Read the versions of a name                      |
-| `PUT /v1/image-uploads/DIGEST` | The archive                       | Nothing                           | `image.write` | Upload an OCI archive under its SHA-256          |
-| `POST /v1/image-requests`      | `image::request::ImageRequest`    | `image::request::ImageOperation`  | `image.write` | Pull an image, or import an uploaded archive     |
-| `GET /v1/image-requests/ID`    |                                   | `image::request::ImageOperation`  | `image.read`  | Read a pull or an import                         |
-| `GET /v1/image-archives/NAME`  |                                   | A tar                             | `image.read`  | Read an image as an OCI archive                  |
-| `POST /v1/image-pushes`        | `image::version::PushRequest`     | `image::version::PushReceipt`     | `image.write` | Push an image to a registry                      |
-| `POST /v1/image-tags`          | `image::version::TagRequest`      | `image::version::Tagged`          | `image.write` | Give an image another name                       |
-| `POST /v1/image-rollbacks`     | `image::version::RollbackRequest` | `image::version::Tagged`          | `image.write` | Move a name back to an earlier version           |
-| `POST /v1/image-shares`        | `image::version::ShareRequest`    | `image::version::NamedImage`      | `image.write` | Share an image with other projects, or stop that |
-| `POST /v1/image-removals`      | `image::version::RemoveRequest`   | `image::version::RemovedImages`   | `image.write` | Remove a name, or one version of it              |
-| `POST /v1/image-prunes`        | `image::version::PruneRequest`    | `image::version::RemovedImages`   | `image.write` | Remove the names that nothing uses               |
-| `POST /v1/nix-layers`          | `api::NixLayerRequest`            | `image::version::Tagged`          | `image.write` | Add Nix packages to an image as a layer          |
+A build reads a version of a dataset, and its Dockerfile is a path there or in a bundle.
+It runs in a sandbox, whose logs are the build's output, so the caller needs `instance.write` too.
+Another controller that takes over continues with it, and its record stays for a day after it ended.
+
+| Route                             | Input                             | Returns                           | Action        | Meaning                                          |
+| --------------------------------- | --------------------------------- | --------------------------------- | ------------- | ------------------------------------------------ |
+| `GET /v1/images`                  |                                   | `image::version::ImageList`       | `image.read`  | List the images, and what is still being fetched |
+| `GET /v1/images/NAME`             |                                   | `image::version::ImageInspection` | `image.read`  | Read an image                                    |
+| `GET /v1/image-history/NAME`      |                                   | `image::version::ImageHistory`    | `image.read`  | Read the versions of a name                      |
+| `PUT /v1/image-uploads/DIGEST`    | The archive                       | Nothing                           | `image.write` | Upload an OCI archive under its SHA-256          |
+| `POST /v1/image-requests`         | `image::request::ImageRequest`    | `image::request::ImageOperation`  | `image.write` | Pull an image, or import an uploaded archive     |
+| `GET /v1/image-requests/ID`       |                                   | `image::request::ImageOperation`  | `image.read`  | Read a pull or an import                         |
+| `GET /v1/image-archives/NAME`     |                                   | A tar                             | `image.read`  | Read an image as an OCI archive                  |
+| `POST /v1/image-builds`           | `image::build::BuildRequest`      | `image::build::Build`             | `image.write` | Build an image from a Dockerfile                 |
+| `GET /v1/image-builds`            |                                   | List of `image::build::Build`     | `image.read`  | List the builds of the last day                  |
+| `GET /v1/image-builds/ID`         |                                   | `image::build::Build`             | `image.read`  | Read a build                                     |
+| `POST /v1/image-builds/ID/cancel` |                                   | `image::build::Build`             | `image.write` | Stop a build                                     |
+| `POST /v1/image-pushes`           | `image::version::PushRequest`     | `image::version::PushReceipt`     | `image.write` | Push an image to a registry                      |
+| `POST /v1/image-tags`             | `image::version::TagRequest`      | `image::version::Tagged`          | `image.write` | Give an image another name                       |
+| `POST /v1/image-rollbacks`        | `image::version::RollbackRequest` | `image::version::Tagged`          | `image.write` | Move a name back to an earlier version           |
+| `POST /v1/image-shares`           | `image::version::ShareRequest`    | `image::version::NamedImage`      | `image.write` | Share an image with other projects, or stop that |
+| `POST /v1/image-removals`         | `image::version::RemoveRequest`   | `image::version::RemovedImages`   | `image.write` | Remove a name, or one version of it              |
+| `POST /v1/image-prunes`           | `image::version::PruneRequest`    | `image::version::RemovedImages`   | `image.write` | Remove the names that nothing uses               |
+| `POST /v1/nix-layers`             | `api::NixLayerRequest`            | `image::version::Tagged`          | `image.write` | Add Nix packages to an image as a layer          |
 
 #### Bundles
 

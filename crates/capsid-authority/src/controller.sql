@@ -220,6 +220,20 @@ CREATE TABLE IF NOT EXISTS forks (
 );
 CREATE INDEX IF NOT EXISTS forks_state ON forks(state);
 CREATE INDEX IF NOT EXISTS forks_removed ON forks(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS image_builds (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    state TEXT NOT NULL,
+    record TEXT NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS image_builds_state ON image_builds(state);
+CREATE INDEX IF NOT EXISTS image_builds_removed ON image_builds(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS build_storage (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('volume', 'cache', 'images')),
+    used_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sandbox_pools (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

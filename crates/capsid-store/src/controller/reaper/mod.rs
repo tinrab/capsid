@@ -27,7 +27,7 @@ const REVISIONS_KEPT: u32 = 16;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 17] = [
+const STAMPS: [&str; 18] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -45,6 +45,9 @@ const STAMPS: [&str; 17] = [
     // A run keeps its name only while it is pending.
     "UPDATE run_intents SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE forks SET removed_at = ?1 WHERE removed_at IS NULL AND state IN ('started', 'failed')",
+    "
+    UPDATE image_builds SET removed_at = ?1
+    WHERE removed_at IS NULL AND state IN ('built', 'failed', 'cancelled')",
     "UPDATE operations SET removed_at = ?1 WHERE removed_at IS NULL AND state <> 'pending'",
 ];
 
@@ -98,12 +101,19 @@ const EGRESS: Rows = Rows {
 // sandbox before its class, a job group before its member workloads, a
 // workspace before its storage instance and volume, a checkpoint before its
 // source instance.
-const KINDS: [Kind; 18] = [
+const KINDS: [Kind; 19] = [
     Kind {
         expired: "SELECT id FROM forks WHERE removed_at <= ?1 LIMIT ?2",
         rows: Rows {
             children: &[],
             parent: "DELETE FROM forks WHERE id = ?1",
+        },
+    },
+    Kind {
+        expired: "SELECT id FROM image_builds WHERE removed_at <= ?1 LIMIT ?2",
+        rows: Rows {
+            children: &[],
+            parent: "DELETE FROM image_builds WHERE id = ?1",
         },
     },
     Kind {

@@ -43,6 +43,10 @@ const FILE_MODE: u32 = 0o644;
 
 const EXECUTABLE_MODE: u32 = 0o755;
 
+// 2000-01-01: a version keeps no times, and a zip archive, such as a Python
+// wheel, takes no file from before 1980.
+const FILE_TIME: u64 = 946_684_800;
+
 // A version as a read-only ext4 disk for VMs, made once per host and shared by
 // every VM there that mounts it. mkfs fills it from a tar whose entries root
 // owns, so the files belong to root in the guest though no root wrote them; the
@@ -61,8 +65,8 @@ pub fn disk(root: &StateRoot, key: &Key) -> Result<PathBuf> {
     write_archive(root, key.project, &manifest, archive.path())?;
     let staging = Scratch::new(path.with_extension("ext4.tmp"));
     File::create(staging.path())?.set_len(disk_bytes(&manifest))?;
-    let status = Command::new("mkfs.ext4")
-        .args(["-q", "-F", "-b"])
+    let mut mkfs = Command::new("mkfs.ext4");
+    mkfs.args(["-q", "-F", "-b"])
         .arg(BLOCK_BYTES.to_string())
         .args(["-m", "0", "-O", "^has_journal"])
         .arg("-N")
@@ -70,22 +74,32 @@ pub fn disk(root: &StateRoot, key: &Key) -> Result<PathBuf> {
         .args(["-E", "root_owner=0:0,lazy_itable_init=0,nodiscard"])
         .arg("-d")
         .arg(archive.path())
-        .arg(staging.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err(Error::internal(format!(
-            "mkfs.ext4 could not make the disk of a dataset version: {status}"
-        )));
-    }
-
+        .arg(staging.path());
+    run(mkfs)?;
+    // It isn't in the version, and a build would copy it into an image.
+    let mut debugfs = Command::new("debugfs");
+    debugfs
+        .args(["-w", "-R", "rmdir lost+found"])
+        .arg(staging.path());
+    run(debugfs)?;
     File::open(staging.path())?.sync_all()?;
     // A jailed VMM reads it as `nobody`.
     fs::set_permissions(staging.path(), fs::Permissions::from_mode(DISK_MODE))?;
     staging.persist(&path)?;
     capsid_host::sync_directory(key.directory(root).trees())?;
     Ok(path)
+}
+
+fn run(mut tool: Command) -> Result<()> {
+    let output = tool.stdin(Stdio::null()).output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::internal(format!(
+        "{} could not make the disk of a dataset version: {}",
+        tool.get_program().display(),
+        output.status
+    )))
 }
 
 pub(crate) fn remove_disk(root: &StateRoot, key: &Key) -> Result<()> {
@@ -107,7 +121,7 @@ fn disk_bytes(manifest: &Manifest) -> u64 {
 }
 
 // The version's entries in name order, so a directory comes before what it
-// holds, owned by root and with no times.
+// holds, owned by root.
 fn write_archive(
     root: &StateRoot,
     project: ProjectId,
@@ -119,7 +133,7 @@ fn write_archive(
         let mut header = Header::new_gnu();
         header.set_uid(0);
         header.set_gid(0);
-        header.set_mtime(0);
+        header.set_mtime(FILE_TIME);
         match entry {
             Entry::Directory => {
                 header.set_entry_type(EntryType::Directory);

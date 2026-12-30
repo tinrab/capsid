@@ -289,6 +289,17 @@ impl ControllerStore {
         name: &Name,
         now: UnixMillis,
     ) -> Result<Dataset> {
+        self.create_dataset_with(request, name, now, |_, _| Ok(()))
+    }
+
+    // The same, with what `keep` records of it.
+    pub(crate) fn create_dataset_with(
+        &mut self,
+        request: RequestId,
+        name: &Name,
+        now: UnixMillis,
+        keep: impl FnOnce(&Connection, &Dataset) -> Result<()>,
+    ) -> Result<Dataset> {
         let project = self.project();
         let tx = self.connection.write()?;
         if let Some(dataset) = receipts::replay(
@@ -332,6 +343,7 @@ impl ControllerStore {
             &receipt,
             now,
         )?;
+        keep(&tx, &dataset)?;
         tx.commit()?;
         Ok(dataset)
     }

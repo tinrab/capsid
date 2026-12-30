@@ -10,7 +10,7 @@ pub(crate) mod local;
 pub(crate) mod logs;
 pub(crate) mod screen;
 pub(crate) mod shell;
-mod terminal;
+pub(crate) mod terminal;
 
 use std::{fmt::Display, io::Write, process::ExitCode, time::Duration};
 

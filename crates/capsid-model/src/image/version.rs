@@ -138,6 +138,13 @@ pub enum Origin {
 
     Import,
 
+    // `capsid build`, of the context `NAME:VERSION` unless the Dockerfile was
+    // all that it had.
+    Build {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
+    },
+
     Commit {
         instance: InstanceId,
 
@@ -164,6 +171,10 @@ impl fmt::Display for Origin {
         match self {
             Self::Pull { reference, .. } => write!(formatter, "pull of {reference}"),
             Self::Import => formatter.write_str("import"),
+            Self::Build {
+                context: Some(context),
+            } => write!(formatter, "build of {context}"),
+            Self::Build { context: None } => formatter.write_str("build"),
             Self::Commit { name, .. } => write!(formatter, "commit of {name}"),
             Self::Packages { base } => write!(formatter, "packages on {base}"),
             Self::Tag { image, .. } => write!(formatter, "tag of {image}"),

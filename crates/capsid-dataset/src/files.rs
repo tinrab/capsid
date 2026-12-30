@@ -115,6 +115,15 @@ pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
     File::open(object(root, key.project, file)).map_err(absent)
 }
 
+// Where the file at `path` of the version is, for as long as the version stays.
+pub fn stored_path(root: &StateRoot, key: &Key, path: &str) -> Result<PathBuf> {
+    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    match manifest.entries.get(path) {
+        Some(Entry::File { digest, .. }) => Ok(object(root, key.project, digest)),
+        _ => Err(Error::not_found(format!("the version has no file {path}"))),
+    }
+}
+
 // A piece of the manifest, or of one of the files it lists.
 pub fn read(
     root: &StateRoot,

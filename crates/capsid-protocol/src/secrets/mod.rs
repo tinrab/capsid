@@ -29,7 +29,7 @@ pub const PATH: &str = "/secrets";
 
 pub const MAX_SECRET_BYTES: usize = bytes_usize(64 * KIB);
 
-pub(crate) const MAX_FILES: usize = 16;
+pub const MAX_FILES: usize = 16;
 
 // What happens to a running attempt when a secret it follows gets a new
 // revision.

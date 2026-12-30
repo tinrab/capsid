@@ -29,9 +29,10 @@ use capsid_egress::access::{
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
+use capsid_job::builds::Sandbox;
 use capsid_model::{
     ApiKeyId, CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState,
-    ReporterId, RequestId, RunSpec, Valid, VolumeMount,
+    ReporterId, RequestId, Resources, RunSpec, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget, Token,
@@ -55,6 +56,7 @@ use capsid_model::{
     fork::ForkRequest,
     function,
     image::{
+        build::{Build, BuildRequest},
         request::{ImageRequest, Source},
         version::{
             Origin, PruneRequest, RemoveRequest as ImageRemoveRequest,
@@ -98,10 +100,10 @@ use crate::{
     access::Rule,
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
-        events, faults, forks, functions, groups, hooks, images, instances, issuers, kinds,
-        kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles,
-        projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
-        workloads, workspaces,
+        events, faults, forks, functions, groups, hooks, image_builds, images, instances, issuers,
+        kinds, kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools,
+        profiles, projects, registry_logins, relocations, scripts, secrets, tokens, top, usage,
+        volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -280,6 +282,15 @@ fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
     }
 }
 
+fn build_request(dockerfile: &ContentDigest) -> Result<BuildRequest> {
+    Ok(serde_json::from_value(json!({
+        "request_id": RequestId::new(),
+        "name": "app",
+        "dockerfile": {"path": "Dockerfile", "bundle": dockerfile},
+        "resources": Resources::default(),
+    }))?)
+}
+
 // Every route a project token reaches.
 fn scoped_routes() -> Vec<&'static str> {
     let rules = server::routes().into_parts().1;
@@ -369,6 +380,8 @@ struct World {
     bundle: Bundle,
 
     pull: ImageRequest,
+
+    build: Build,
 
     token: Token,
 
@@ -733,6 +746,14 @@ impl World {
             },
             &mut core,
         )?;
+        let request = build_request(&bundle.id)?;
+        let build = dispatch(
+            image_builds::Accept {
+                sandbox: Sandbox::compose(&core.store, &request)?,
+                request,
+            },
+            &mut core,
+        )?;
         let token = dispatch(
             tokens::Create {
                 caller: root(),
@@ -793,6 +814,7 @@ impl World {
             attachment,
             bundle,
             pull,
+            build,
             token,
             before,
             caller,
@@ -824,6 +846,10 @@ impl World {
         assert!(self.core.store.find_job_group("batch").is_ok());
         assert!(self.core.store.find_checkpoint(self.checkpoint.id).is_ok());
         assert!(self.core.store.find_image("local").is_ok());
+        assert_eq!(
+            self.core.store.find_image_build(self.build.id())?,
+            self.build
+        );
         assert!(self.core.store.find_pool("agents").is_ok());
         assert!(self.core.store.inspect_function("square").is_ok());
         assert_eq!(

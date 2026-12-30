@@ -49,6 +49,7 @@ routes! {
         IMAGE_ROLLBACKS = "/v1/image-rollbacks";
         IMAGE_REMOVALS = "/v1/image-removals";
         IMAGE_PRUNES = "/v1/image-prunes";
+        IMAGE_BUILDS = "/v1/image-builds";
         NIX_LAYERS = "/v1/nix-layers";
         BUNDLES = "/v1/bundles";
         BUNDLE_PUSHES = "/v1/bundle-pushes";
@@ -218,6 +219,8 @@ routes! {
         NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
         IMAGE_REQUEST, image_request = "/v1/image-requests/{id}" (id);
+        IMAGE_BUILD, image_build = "/v1/image-builds/{id}" (id);
+        IMAGE_BUILD_CANCEL, image_build_cancel = "/v1/image-builds/{id}/cancel" (id);
         IMAGE_UPLOAD, image_upload = "/v1/image-uploads/{digest}" (digest);
         BUNDLE, bundle = "/v1/bundles/{id}" (id);
         BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);

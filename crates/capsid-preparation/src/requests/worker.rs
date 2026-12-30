@@ -31,6 +31,8 @@ pub(crate) enum Task {
         archive: PathBuf,
 
         reference: Option<String>,
+
+        origin: Origin,
     },
 }
 
@@ -129,7 +131,11 @@ impl Job {
         let staging = Staging::create(&self.root, self.cancelled.clone())?;
         let stored = match task {
             Task::Pull(pull) => self.pull(&staging, pull)?,
-            Task::Import { archive, reference } => self.import(&staging, &archive, reference)?,
+            Task::Import {
+                archive,
+                reference,
+                origin,
+            } => self.import(&staging, &archive, reference, origin)?,
         };
         staging.publish(&stored.image)?;
         Ok(stored)
@@ -145,12 +151,13 @@ impl Job {
         staging: &Staging,
         archive: &Path,
         reference: Option<String>,
+        origin: Origin,
     ) -> Result<Stored> {
         self.report(Report::Checking)?;
         ensure_room(&self.root, fs::metadata(archive)?.len())?;
         Ok(Stored {
             image: staging.unpack(archive, reference)?,
-            origin: Origin::Import,
+            origin,
         })
     }
 

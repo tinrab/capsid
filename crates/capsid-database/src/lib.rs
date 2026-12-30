@@ -149,6 +149,7 @@ named_enum! {
         Bundle = "bundle",
         Image = "image",
         Pull = "registry pull",
+        Build = "image build",
         Volume = "volume",
         Backup = "volume backup",
         Checkpoint = "checkpoint",

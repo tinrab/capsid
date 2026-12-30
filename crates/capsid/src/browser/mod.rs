@@ -33,7 +33,7 @@ pub(crate) enum Command {
     #[command(
         about = "Build the browser's image in the project; build it again for a newer Chromium"
     )]
-    Build(build::BuildArgs),
+    Build(Box<build::BuildArgs>),
 
     #[command(about = "Start a sandbox with a browser, and wait until it takes commands")]
     Start(Box<start::StartArgs>),
@@ -115,7 +115,7 @@ pub(crate) struct RunArgs {
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Build(args) => build::run(args, client, output).await,
+        Command::Build(args) => build::run(*args, client, output).await,
         Command::Start(args) => {
             let browser = start::start(client, *args, output).await?;
             output.progress(format_args!(

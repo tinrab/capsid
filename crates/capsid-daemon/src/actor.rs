@@ -15,7 +15,7 @@ use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_guest_gateway::children;
 use capsid_host::StateRoot;
-use capsid_job::{self as job, group, runs};
+use capsid_job::{self as job, builds, group, runs};
 use capsid_model::{NodeId, WorkloadId, cluster::Labels};
 use capsid_placement::reservation::Reservations;
 use capsid_preparation::requests::{ImageAdmission as _, Turn};
@@ -336,6 +336,10 @@ impl Actor {
         if reaped.due() {
             report("removed records", context.store.reap_removed(context.wall));
             report("unused images", context.store.expire_images(context.wall));
+            report(
+                "unused build caches",
+                context.store.expire_build_storage(context.wall),
+            );
         }
     }
 }
@@ -448,6 +452,7 @@ fn reconcile_controllers(
     report("checkpoint reconciliation", capture::poll(context));
     report("removals", removal::poll(context));
     report("forks", fork::poll(context));
+    report("image builds", builds::poll(context));
     report("sandbox moves", relocation::poll(context));
 }
 

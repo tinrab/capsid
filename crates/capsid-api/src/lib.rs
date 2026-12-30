@@ -26,6 +26,7 @@ mod groups;
 mod health;
 mod hooks;
 mod identity;
+mod image_builds;
 mod images;
 mod instances;
 mod issuers;

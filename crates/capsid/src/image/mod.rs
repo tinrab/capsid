@@ -1,3 +1,4 @@
+mod builds;
 pub(crate) mod steps;
 
 use std::{fmt, io::Write, path::PathBuf, process::ExitCode, time::Duration};
@@ -164,6 +165,17 @@ pub(crate) enum ImageCommand {
     )]
     BuildSteps(steps::BuildStepsArgs),
 
+    #[command(
+        about = "List the builds of Dockerfiles: those that run, and those that ended within a day"
+    )]
+    Builds,
+
+    #[command(about = "Stop a build of a Dockerfile")]
+    CancelBuild {
+        #[arg(help = "The build's ID, which `capsid build` prints")]
+        id: RequestId,
+    },
+
     #[command(about = "Show what images take on the daemon's host")]
     Usage,
 
@@ -253,6 +265,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Image(ImageCommand::BuildSteps(args)) => {
             steps::build_steps(client, args, output).await?;
+        }
+        Command::Image(ImageCommand::Builds) => builds::list(client, output).await?,
+        Command::Image(ImageCommand::CancelBuild { id }) => {
+            builds::cancel(client, id, output).await?;
         }
         Command::Image(ImageCommand::Usage) => usage(client, output).await?,
         Command::Image(ImageCommand::Prune { unused_for }) => {

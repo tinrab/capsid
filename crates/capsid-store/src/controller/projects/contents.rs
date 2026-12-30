@@ -123,6 +123,24 @@ const CONTENTS: &[Content] = &[
         record: None,
         purge: |_, _| Ok(()),
     },
+    // One whose sandbox is done adds its image in a moment, which goes too.
+    Content {
+        one: "image build",
+        many: "image builds",
+        held: held!(
+            "image_builds",
+            "json_extract(record, '$.request.name')",
+            "state IN ('waiting', 'running', 'storing')"
+        ),
+        record: None,
+        purge: |store, purge| {
+            purge.each(
+                store,
+                ids!("image_builds", "id", "state IN ('waiting', 'running')"),
+                |store, id: RequestId, _| store.cancel_image_build(id),
+            )
+        },
+    },
     // A run keeps its name only while it is pending.
     Content {
         one: "run",

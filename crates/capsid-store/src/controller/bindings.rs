@@ -101,6 +101,15 @@ macro_rules! launches {
                 ),
             ),
             (
+                "image builds",
+                $select!(
+                    "json_extract(r.record, '$.request.name')",
+                    "r.project",
+                    "image_builds r",
+                    "r.state IN ('waiting', 'running')"
+                ),
+            ),
+            (
                 "workloads",
                 $select!(
                     "COALESCE(o.name, o.id)",

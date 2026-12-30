@@ -98,6 +98,28 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
+    cases.empty(
+        &[route::IMAGE_BUILDS],
+        dispatch(image_builds::List, &mut world.core),
+    )?;
+    cases.hidden(
+        &[route::IMAGE_BUILD],
+        dispatch(
+            image_builds::Get {
+                id: world.build.id(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_BUILD_CANCEL],
+        dispatch(
+            image_builds::Cancel {
+                id: world.build.id(),
+            },
+            &mut world.core,
+        ),
+    );
     cases.empty(&[route::BUNDLES], dispatch(bundles::List, &mut world.core))?;
     cases.hidden(
         &[route::BUNDLE_REMOVE],

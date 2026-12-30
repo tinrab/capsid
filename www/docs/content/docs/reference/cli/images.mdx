@@ -131,6 +131,26 @@ capsid image build-steps [OPTIONS] --base <BASE> --steps <STEPS>
 | `--steps STEPS`     | required |                                           | A TOML file of \[\[steps\]\] tables; their inputs are paths and globs relative to its directory |
 | `--runtime RUNTIME` |          | `firecracker`, `gvisor`, `docker`, `host` | The runtime to run the steps in; firecracker by default, or gvisor if no worker has KVM         |
 
+### capsid image builds
+
+List the builds of Dockerfiles: those that run, and those that ended within a day.
+
+```txt
+capsid image builds [OPTIONS]
+```
+
+### capsid image cancel-build
+
+Stop a build of a Dockerfile.
+
+```txt
+capsid image cancel-build [OPTIONS] <ID>
+```
+
+| Argument | Default  | Meaning                                     |
+| -------- | -------- | ------------------------------------------- |
+| `ID`     | required | The build's ID, which `capsid build` prints |
+
 ### capsid image usage
 
 Show what images take on the daemon's host.
@@ -166,34 +186,45 @@ capsid pull [OPTIONS] <IMAGE>
 
 ## capsid build
 
-Build a Dockerfile with BuildKit in a sandbox of the project and import the result as an image.
+Build an image from a Dockerfile with BuildKit in a sandbox of the project.
 
 ```txt
 capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
 ```
 
-| Argument    | Default  | Meaning                                                             |
-| ----------- | -------- | ------------------------------------------------------------------- |
-| `DIRECTORY` | required | The build context, a directory that goes to the sandbox as a bundle |
+| Argument    | Default  | Meaning                                                                                                                                    |
+| ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DIRECTORY` | required | The build context, a directory, of which the build gets what .dockerignore leaves; `-` builds a Dockerfile from standard input without one |
 
-| Option                                      | Default      | Values                                    | Meaning                                                                                                                                                                                                                                                            |
-| ------------------------------------------- | ------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-t`, `--tag NAME`                          | required     |                                           | The name to import the built image under                                                                                                                                                                                                                           |
-| `-f`, `--file DOCKERFILE`                   | `Dockerfile` |                                           | The Dockerfile, relative to the context                                                                                                                                                                                                                            |
-| `--target TARGET`                           | none         |                                           | The Dockerfile stage to build                                                                                                                                                                                                                                      |
-| `--build-arg NAME=VALUE`                    | none         |                                           | A build argument of the Dockerfile; repeat for several                                                                                                                                                                                                             |
-| `--push PUSH`                               | none         |                                           | Also push the built image to this registry reference                                                                                                                                                                                                               |
-| `--egress EGRESS`                           | none         |                                           | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
-| `--egress-policy EGRESS_POLICY`             | none         |                                           | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
-| `--allow-host HOST[:PORT]`                  | none         |                                           | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
-| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none         |                                           | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
-| `--runtime RUNTIME`                         |              | `firecracker`, `gvisor`, `docker`, `host` | The runtime to build in; firecracker by default, or gvisor if no worker has KVM                                                                                                                                                                                    |
-| `--cpus CPUS`                               | `2`          |                                           | The virtual CPUs of the build                                                                                                                                                                                                                                      |
-| `--memory-mib MEMORY_MIB`                   | `4096`       |                                           | The memory of the build                                                                                                                                                                                                                                            |
-| `--writable-mib WRITABLE_MIB`               | `20480`      |                                           | The sandbox's writable disk                                                                                                                                                                                                                                        |
+| Option                                      | Default  | Values                                    | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | -------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-t`, `--tag NAME`                          | required |                                           | The name that gets the image as its next version                                                                                                                                                                                                                   |
+| `-f`, `--file DOCKERFILE`                   |          |                                           | The Dockerfile, or `-` for standard input; the context's own by default                                                                                                                                                                                            |
+| `--with-git`                                | none     |                                           | Send the context's .git too                                                                                                                                                                                                                                        |
+| `--target TARGET`                           | none     |                                           | The Dockerfile stage to build                                                                                                                                                                                                                                      |
+| `--build-arg NAME=VALUE`                    | none     |                                           | A build argument of the Dockerfile; repeat for several                                                                                                                                                                                                             |
+| `--secret ID[=SECRET[@REVISION]]`           | none     |                                           | A secret of the project that `RUN --mount=type=secret,id=ID` reads, by the same name unless you give another; repeat for several                                                                                                                                   |
+| `--ssh SECRET[@REVISION]`                   | none     |                                           | The secret with the private key that `RUN --mount=type=ssh` signs with                                                                                                                                                                                             |
+| `--push PUSH`                               | none     |                                           | Also push the image to this registry reference, with the project's login for that registry                                                                                                                                                                         |
+| `--detach`                                  | none     |                                           | Print the build's ID and leave it running; `capsid image builds` lists it                                                                                                                                                                                          |
+| `--cache NAME`                              |          |                                           | Keep the steps in a cache of this name; by default the project's builds share one, and in gVisor those of one image; builds with the same cache take turns                                                                                                         |
+| `--cache-mib CACHE_MIB`                     |          |                                           | The size of the cache of Firecracker builds, 20480 by default; a cache of another size starts over                                                                                                                                                                 |
+| `--no-cache`                                | none     |                                           | Run every step again                                                                                                                                                                                                                                               |
+| `--pull`                                    | none     |                                           | Look up again where the tags of the base images lead                                                                                                                                                                                                               |
+| `--egress EGRESS`                           | none     |                                           | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
+| `--egress-policy EGRESS_POLICY`             | none     |                                           | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
+| `--allow-host HOST[:PORT]`                  | none     |                                           | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
+| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none     |                                           | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--runtime RUNTIME`                         |          | `firecracker`, `gvisor`, `docker`, `host` | The runtime to build in; firecracker by default, or gvisor if no worker has KVM                                                                                                                                                                                    |
+| `--cpus CPUS`                               | `2`      |                                           | The virtual CPUs of the build                                                                                                                                                                                                                                      |
+| `--memory-mib MEMORY_MIB`                   | `4096`   |                                           | The memory of the build                                                                                                                                                                                                                                            |
+| `--writable-mib WRITABLE_MIB`               | `20480`  |                                           | The sandbox's writable disk                                                                                                                                                                                                                                        |
+| `--timeout TIMEOUT`                         |          |                                           | Stop the build after this long, 1h by default                                                                                                                                                                                                                      |
+| `--request-id REQUEST_ID`                   | none     |                                           | Give the request this ID, which a retry repeats to have it done once                                                                                                                                                                                               |
 
 **Rules**
 
+- `--push` can't be used with `--detach`.
 - `--egress` can't be used with `--egress-policy` or `--allow-host`.
 - `--egress-policy` can't be used with `--allow-host` or `--broker`.
 
