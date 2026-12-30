@@ -250,7 +250,9 @@ def forks(lab):
 def changes(lab):
     """A sandbox changes while it runs, and a change holds once its call returns."""
     session = lab.session
-    lab.start("changed", "--allow-host", "page.capsid.test:80", "--lifetime", "1h")
+    lab.start("changed", "--egress", "closed", "--lifetime", "1h")
+    # Before it connected anywhere.
+    session.command("set", "changed", "--allow-host", "page.capsid.test:80")
     api = "https://api.capsid.test/changed"
     assert lab.fetch("changed", api)["status"] is None
     session.command("set", "changed", "--secret-host", "api@api.capsid.test")

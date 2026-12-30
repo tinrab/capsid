@@ -40,7 +40,7 @@ use crate::{
         allowance::Allowance, certificates::Certificates, metered::Metered, places::Places,
         record::Record, tls::Connector,
     },
-    lease::{Answer, Ask, Owner, Seen, Terms},
+    lease::{Answer, Ask, Owner, Terms},
     names::Names,
     resolver::Resolver,
 };
@@ -347,14 +347,16 @@ impl<A: Authority> Lease<A> {
 impl<A: Authority> Gateway<A> {
     async fn renew(&self, version: ContentDigest) {
         let mut known = Some(version);
-        let mut told = Seen::default();
+        // Nothing until the leader has a report, an empty one too: it learns from
+        // one which terms the gateway has.
+        let mut told = None;
         let mut answered_at = Instant::now();
         loop {
             time::sleep(LEASE_INTERVAL).await;
             let seen = self.record.seen();
             let ask = Ask::Lease {
                 known: known.clone(),
-                seen: (seen != told).then(|| seen.clone()),
+                seen: (told.as_ref() != Some(&seen)).then(|| seen.clone()),
             };
             match self.authority.ask(ask).await {
                 Ok(Answer::Lease {
@@ -362,7 +364,7 @@ impl<A: Authority> Gateway<A> {
                     terms,
                     unseen,
                 }) => {
-                    told = if unseen { Seen::default() } else { seen };
+                    told = (!unseen).then_some(seen);
                     answered_at = Instant::now();
                     match terms.map(|terms| self.install(*terms)) {
                         Some(Ok(())) => known = Some(version),
