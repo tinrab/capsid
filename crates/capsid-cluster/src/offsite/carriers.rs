@@ -40,6 +40,10 @@ impl Carriers {
         }
     }
 
+    pub(crate) fn close_idle(&self) {
+        lock(&self.idle).clear();
+    }
+
     pub(crate) async fn to(&self, node: NodeId) -> Result<Carrier<'_>> {
         let idle = lock(&self.idle).get_mut(&node).and_then(Vec::pop);
         let channel = if let Some(channel) = idle {
@@ -109,7 +113,8 @@ impl Carrier<'_> {
         cut: Cut,
     ) -> Result<File> {
         let uploads = &sending.known.uploads;
-        for (piece, digest) in cut.pieces.iter().enumerate() {
+        let file = cut.into_file(space)?;
+        for (piece, digest) in file.pieces().iter().enumerate() {
             let Some(pass) = sending.repository.pass_to_put(uploads, space, digest) else {
                 continue;
             };
@@ -119,7 +124,7 @@ impl Carrier<'_> {
             };
             uploads.add(name, bytes);
         }
-        Ok(cut.into_file(space))
+        Ok(file)
     }
 
     pub(crate) fn unexpected(&self) -> Error {

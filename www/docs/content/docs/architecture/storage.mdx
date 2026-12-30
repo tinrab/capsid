@@ -153,6 +153,7 @@ It then deletes backups that are older than you want to keep, and pieces that no
 After a restore, the daemon fetches images, bundles, datasets, and backups of volumes from the bucket whenever a controller lacks one.
 Once you accept the restore, the leader looks every 15 seconds for ledgers, shards of durables, and objects that no worker has, and has workers fetch them.
 It does the same in a cluster that was never restored, with its own newest backup, once you give up the last worker that had something.
+A restored cluster takes everything from the backup that it was restored from until it has made one of its own in the same bucket.
 
 ## What a write survives
 

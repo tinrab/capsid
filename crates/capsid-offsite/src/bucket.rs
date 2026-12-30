@@ -1,12 +1,15 @@
-use std::{path::Path, time::Duration};
+use std::{path::Path, result, time::Duration};
 
 use bytes::{Bytes, BytesMut};
-use capsid_core::units::{GIB, KIB, MIB, bytes_usize};
+use capsid_core::{
+    Category, len_u64,
+    units::{GIB, KIB, MIB, bytes_usize},
+};
+use capsid_host::with_deadline;
 use capsid_model::{
     offsite::{Address, Credentials, Location},
     time::UnixMillis,
 };
-use futures_util::StreamExt as _;
 use reqwest::{
     Body, Certificate, Client, Method, RequestBuilder, Response, StatusCode,
     header::CONTENT_LENGTH, redirect::Policy,
@@ -24,8 +27,12 @@ use crate::error::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-// A connection that sends nothing for this long is given up.
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+// A bucket that says nothing for this long is given up.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+
+// Its answer to a write comes after the whole content, which may take this much
+// longer.
+const SLOWEST_BYTES_PER_SEC: u64 = 64 * KIB;
 
 // Long enough to start a request that waited behind others, and for a clock that
 // is a little off.
@@ -66,14 +73,21 @@ enum Content<'a> {
     File { path: &'a Path, length: u64 },
 }
 
+impl Content<'_> {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Empty => 0,
+            Self::Bytes(bytes) => len_u64(bytes.len()),
+            Self::File { length, .. } => *length,
+        }
+    }
+}
+
 // An object of a listing, by its name below the prefix.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    pub name: String,
+pub(crate) struct Listed {
+    pub(crate) name: String,
 
-    pub bytes: u64,
-
-    pub modified: Option<UnixMillis>,
+    pub(crate) modified: Option<UnixMillis>,
 }
 
 impl Bucket {
@@ -113,33 +127,37 @@ impl Bucket {
     }
 
     // Nothing for one that isn't there.
-    pub async fn get(&self, name: &str, limit: usize) -> Result<Option<Bytes>> {
+    pub(crate) async fn get(&self, name: &str, limit: usize) -> Result<Option<Bytes>> {
         get(&self.client, self.signed_get(name).as_str(), limit).await
     }
 
     // Writes one object to `out`, and answers whether it is there. A broken
     // connection fails it, since what was written can't be taken back.
-    pub async fn download(&self, name: &str, out: &mut (impl AsyncWrite + Unpin)) -> Result<bool> {
+    pub(crate) async fn download(
+        &self,
+        name: &str,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<bool> {
         let request = self.client.get(self.signed_get(name));
-        let response = request.send().await.map_err(transport)?;
+        let response = in_time(ANSWER_TIMEOUT, request.send()).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(false);
         }
 
-        let mut chunks = accepted("read an object", response).await?.bytes_stream();
-        while let Some(chunk) = chunks.next().await {
-            out.write_all(&chunk.map_err(transport)?).await?;
+        let mut response = accepted("read an object", response).await?;
+        while let Some(chunk) = in_time(ANSWER_TIMEOUT, response.chunk()).await? {
+            out.write_all(&chunk).await?;
         }
 
         out.flush().await?;
         Ok(true)
     }
 
-    pub async fn put(&self, name: &str, content: Bytes) -> Result<()> {
+    pub(crate) async fn put(&self, name: &str, content: Bytes) -> Result<()> {
         put(&self.client, self.signed_put(name).as_str(), content).await
     }
 
-    pub async fn put_file(&self, name: &str, path: &Path) -> Result<()> {
+    pub(crate) async fn put_file(&self, name: &str, path: &Path) -> Result<()> {
         let length = fs::metadata(path).await?.len();
         if length > MAX_OBJECT_BYTES {
             return Err(Error::invalid(format!(
@@ -153,7 +171,7 @@ impl Bucket {
     }
 
     // One that isn't there counts as deleted.
-    pub async fn delete(&self, name: &str) -> Result<()> {
+    pub(crate) async fn delete(&self, name: &str) -> Result<()> {
         let url = self
             .signer
             .delete_object(Some(&self.keys), &self.address.key(name))
@@ -169,7 +187,7 @@ impl Bucket {
     }
 
     // Every object whose name starts with `prefix`, in the order of their names.
-    pub async fn list(&self, prefix: &str) -> Result<Vec<Listed>> {
+    pub(crate) async fn list(&self, prefix: &str) -> Result<Vec<Listed>> {
         let start = self.address.key("");
         let prefix = self.address.key(prefix);
         let mut listed = Vec::new();
@@ -200,7 +218,6 @@ impl Bucket {
             listed.extend(page.contents.into_iter().filter_map(|object| {
                 Some(Listed {
                     name: object.key.strip_prefix(&start)?.to_owned(),
-                    bytes: object.size.unwrap_or_default(),
                     modified: object
                         .last_modified
                         .and_then(|at| UnixMillis::from_jiff(at.parse().ok()?)),
@@ -230,7 +247,6 @@ impl Bucket {
 pub(crate) fn client(roots: Option<&str>) -> Result<Client> {
     let mut client = Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(READ_TIMEOUT)
         .redirect(Policy::none());
     if let Some(roots) = roots {
         let roots = Certificate::from_pem_bundle(roots.as_bytes()).map_err(Error::Roots)?;
@@ -283,6 +299,8 @@ impl Request<'_> {
     // Sends it until it is answered for good, and reads the answer. Nothing for
     // what isn't there.
     async fn send(&self, client: &Client, content: Content<'_>) -> Result<Option<Bytes>> {
+        let timeout =
+            ANSWER_TIMEOUT + Duration::from_secs(content.length() / SLOWEST_BYTES_PER_SEC);
         let mut retries = 0;
         loop {
             let request = client.request(self.method.clone(), self.url);
@@ -296,7 +314,7 @@ impl Request<'_> {
                         .body(Body::wrap_stream(pieces))
                 }
             };
-            match answered(self.action, request, self.limit).await {
+            match answered(self.action, request, timeout, self.limit).await {
                 Err(Error::Refused { status: 404, .. }) => return Ok(None),
                 Err(error) if retries < MAX_RETRIES && passes(&error) => {
                     sleep(RETRY_DELAY * 2_u32.pow(retries)).await;
@@ -308,8 +326,13 @@ impl Request<'_> {
     }
 }
 
-async fn answered(action: &'static str, request: RequestBuilder, limit: usize) -> Result<Bytes> {
-    let response = request.send().await.map_err(transport)?;
+async fn answered(
+    action: &'static str,
+    request: RequestBuilder,
+    timeout: Duration,
+    limit: usize,
+) -> Result<Bytes> {
+    let response = in_time(timeout, request.send()).await?;
     read(accepted(action, response).await?, limit).await
 }
 
@@ -318,8 +341,17 @@ fn passes(error: &Error) -> bool {
     match error {
         Error::Request(_) => true,
         Error::Refused { status, .. } => matches!(status, 408 | 429 | 500..=599),
-        _ => false,
+        error => error.category() == Category::TimedOut,
     }
+}
+
+async fn in_time<T>(
+    timeout: Duration,
+    answer: impl Future<Output = result::Result<T, reqwest::Error>>,
+) -> Result<T> {
+    with_deadline(timeout, "the bucket's answer", answer)
+        .await?
+        .map_err(transport)
 }
 
 // The URL would show the signature, which is as good as the credentials for a
@@ -359,7 +391,7 @@ fn code(body: &str, status: StatusCode) -> String {
 
 async fn read(mut response: Response, limit: usize) -> Result<Bytes> {
     let mut bytes = BytesMut::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+    while let Some(chunk) = in_time(ANSWER_TIMEOUT, response.chunk()).await? {
         if bytes.len() + chunk.len() > limit {
             return Err(Error::invalid(format!(
                 "the bucket answered with more than {limit} bytes"

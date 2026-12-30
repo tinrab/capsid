@@ -6,7 +6,7 @@ use std::{
 
 use capsid_attachment::Broker;
 use capsid_authority::Authority;
-use capsid_core::{ErrorReport as _, diagnostic, len_u64};
+use capsid_core::{Category, ErrorReport as _, diagnostic, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{HOST_RECORD, StateRoot, secret::Keyring};
 use capsid_identity::Identity;
@@ -134,9 +134,15 @@ impl Job<'_> {
         plan: OffsitePlan,
         known: &mut Option<Known>,
     ) -> Result<Backup> {
+        let OffsitePlan {
+            access,
+            keep,
+            keep_days,
+            base,
+        } = plan;
         let cluster = Identity::load(self.root)?.info.id;
-        let location = plan.access.location.clone();
-        let repository = repository(plan.access)?;
+        let location = access.location.clone();
+        let repository = repository(access)?;
         repository.claim(cluster, self.authority.era()).await?;
         known.take_if(|known| {
             known.location != location || known.checked.elapsed() >= CHECK_INTERVAL
@@ -144,50 +150,61 @@ impl Job<'_> {
         let check = known.is_none();
         let known = match known {
             Some(known) => known,
-            None => known.insert(self.learn(&repository, location, plan.base).await?),
+            None => known.insert(learn(&repository, location, base).await?),
         };
         known.uploads.reset();
 
         let backup = self.send(&repository, cluster, known).await?;
         if check {
-            self.check(&repository, known).await?;
-            let pruned = repository
-                .prune(&known.uploads, plan.keep, plan.keep_days, self.now)
-                .await?;
-            if pruned.refused {
-                diagnostic::info!("the bucket keeps old backups: it refuses to delete them");
+            // What the cluster was restored from is needed until this backup is
+            // recorded, however old it is.
+            let needed: Vec<BackupName> = base.into_iter().chain([backup.name]).collect();
+            let tidied = self
+                .tidy(&repository, known, keep, keep_days, &needed)
+                .await;
+            // The backup is complete all the same, and the next check tries again.
+            if let Err(error) = tidied {
+                diagnostic::error!(
+                    "the bucket of the backups could not be checked: {}",
+                    error.report()
+                );
             }
         }
         Ok(backup)
     }
 
-    async fn learn(
+    // Reads some files back, and has those that are damaged sent again with the
+    // next backup. Then deletes what no backup needs.
+    async fn tidy(
         &self,
         repository: &Repository,
-        location: Location,
-        base: Option<BackupName>,
-    ) -> Result<Known> {
-        let uploads = Uploads::new(repository.pieces().await?.into_keys());
-        let there = backups(repository.bucket()).await?;
-        let mut shards = ShardCopies::new();
-        let (files, catalog) = match base.filter(|base| there.contains(base)) {
-            Some(base) => {
-                let index = repository.index(base).await?;
-                let files = repository.files(&index).await?;
-                let catalog = Catalog::fetch(repository, &index, &files).await?;
-                shards = shards::fetch(repository, &files, &catalog).await?;
-                (files, catalog)
+        known: &Known,
+        keep: u16,
+        keep_days: u16,
+        needed: &[BackupName],
+    ) -> Result<()> {
+        // The order of a new map is another one each time.
+        for file in known.files.iter().take(SAMPLED_FILES) {
+            match repository.sample(file).await {
+                Err(error) if damaged(error.category()) => {
+                    diagnostic::error!(
+                        "{} in the bucket is sent again: {}",
+                        file.digest,
+                        error.report()
+                    );
+                    repository.forget(&known.uploads, file);
+                }
+                sampled => sampled?,
             }
-            None => (Files::default(), Catalog::default()),
-        };
-        Ok(Known {
-            location,
-            uploads,
-            files,
-            catalog,
-            shards,
-            checked: Instant::now(),
-        })
+        }
+
+        let deletes = repository
+            .prune(&known.uploads, keep, keep_days, needed, self.now)
+            .await?;
+        if !deletes {
+            diagnostic::info!("the bucket keeps old backups: it refuses to delete them");
+        }
+        Ok(())
     }
 
     async fn send(
@@ -222,6 +239,8 @@ impl Job<'_> {
             .await?
         };
         send_files(&sending, &mut sent, named).await?;
+        // That can take longer than a relay keeps a silent channel.
+        sending.carriers.close_idle();
         blobs::send(&sending, &mut sent).await?;
 
         let listed = repository
@@ -263,23 +282,59 @@ impl Job<'_> {
         known.shards = shards;
         Ok(backup)
     }
+}
 
-    // Reads some files back, and has those that are damaged sent again with the
-    // next backup.
-    async fn check(&self, repository: &Repository, known: &Known) -> Result<()> {
-        // The order of a new map is another one each time.
-        for file in known.files.iter().take(SAMPLED_FILES) {
-            if let Err(error) = repository.sample(file).await {
-                diagnostic::error!(
-                    "{} in the bucket is sent again: {}",
-                    file.digest,
-                    error.report()
-                );
-                repository.forget(&known.uploads, file);
-            }
+// Whether something in the bucket is gone or isn't what was sent, rather than
+// out of reach.
+fn damaged(category: Category) -> bool {
+    matches!(category, Category::NotFound | Category::Internal)
+}
+
+async fn learn(
+    repository: &Repository,
+    location: Location,
+    base: Option<BackupName>,
+) -> Result<Known> {
+    let mut known = Known {
+        location,
+        uploads: Uploads::new(repository.pieces().await?.into_keys()),
+        files: Files::default(),
+        catalog: Catalog::default(),
+        shards: ShardCopies::new(),
+        checked: Instant::now(),
+    };
+    let there = backups(repository.bucket()).await?;
+    let Some(base) = base.filter(|base| there.contains(base)) else {
+        return Ok(known);
+    };
+    match contents(repository, base).await {
+        Ok((files, catalog, shards)) => {
+            known.files = files;
+            known.catalog = catalog;
+            known.shards = shards;
         }
-        Ok(())
+        // Whatever is damaged is there by its name, so all of it is sent again.
+        Err(error) if damaged(error.category()) => {
+            diagnostic::error!(
+                "backup {base} is damaged, so the next one starts anew: {}",
+                error.report()
+            );
+            known.uploads = Uploads::default();
+        }
+        Err(error) => return Err(error),
     }
+    Ok(known)
+}
+
+async fn contents(
+    repository: &Repository,
+    backup: BackupName,
+) -> Result<(Files, Catalog, ShardCopies)> {
+    let index = repository.index(backup).await?;
+    let files = repository.files(&index).await?;
+    let catalog = Catalog::fetch(repository, &index, &files).await?;
+    let shards = shards::fetch(repository, &files, &catalog).await?;
+    Ok((files, catalog, shards))
 }
 
 // Sends the files that the controllers have.

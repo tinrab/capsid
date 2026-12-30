@@ -25,7 +25,7 @@ use capsid_model::time::UnixMillis;
 use capsid_offsite::{Bucket, Repository};
 use capsid_protocol::reason;
 use capsid_store::{ControllerStore, OffsiteAccess};
-use tokio::{task, time};
+use tokio::{sync::watch, task, time};
 pub(crate) use worker::serve;
 
 use crate::offsite::job::{Job, Known};
@@ -72,6 +72,10 @@ async fn with_store<T: Send + 'static>(
     task::spawn_blocking(move || run(&mut ControllerStore::open(&authority)?)).await?
 }
 
+async fn deposed(mut leading: watch::Receiver<bool>) {
+    let _ = leading.wait_for(|leading| !leading).await;
+}
+
 async fn pass(
     root: &StateRoot,
     authority: &Authority,
@@ -103,7 +107,15 @@ async fn pass(
         broker,
         now,
     };
-    let made = job.make(plan, known).await;
+    // The next leader may already make a backup of pieces that this one is about
+    // to delete.
+    let made = tokio::select! {
+        made = job.make(plan, known) => made,
+        () = deposed(authority.leadership().changes()) => {
+            *known = None;
+            return Ok(());
+        }
+    };
     if made.is_err() {
         // What the bucket has may differ from what was sent.
         *known = None;

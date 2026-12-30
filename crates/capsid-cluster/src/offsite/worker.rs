@@ -62,7 +62,7 @@ struct Serving<'a> {
 
     courier: Courier,
 
-    // The file that the leader has sent.
+    // The file that goes to the bucket.
     opened: Option<Opened>,
 
     // The file that comes back from the bucket.
@@ -190,7 +190,8 @@ impl Serving<'_> {
             let piece = Piece {
                 digest: blob.digest,
                 bytes,
-                offset: held,
+                // The rest of the content fits only there, also if less is held.
+                offset: held.max(offset),
             };
             blobs.receive(&piece, content.get(known..).unwrap_or_default())
         };

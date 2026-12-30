@@ -191,6 +191,7 @@ impl Ledgers {
                 .iter()
                 .map(|route| (route.ledger, route.clone()))
                 .collect();
+            state.lost = routes.lost_ledgers.iter().copied().collect();
             let State {
                 routes: current,
                 sequencing,

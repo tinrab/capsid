@@ -352,6 +352,15 @@ Make a backup now, and wait for it.
 capsid cluster backup run [OPTIONS]
 ```
 
+| Option              | Meaning                               |
+| ------------------- | ------------------------------------- |
+| `-d`, `--detach`    | Return without waiting for the result |
+| `--timeout TIMEOUT` | How long to wait, such as 10m         |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
 #### capsid cluster backup ls
 
 List the backups in the bucket.

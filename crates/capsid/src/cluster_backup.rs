@@ -10,19 +10,22 @@ use capsid_model::{
         Address, Backup, Credentials, DEFAULT_KEEP, DEFAULT_KEEP_DAYS, DEFAULT_REGION,
         DEFAULT_SCHEDULE, DEFAULT_VOLUME_KEEP, DEFAULT_VOLUME_SCHEDULE, Location, Offsite, Spec,
     },
-    time::UnixMillis,
     volume::backup::Policy,
 };
 use clap::{Args, Subcommand};
-use tokio::time;
 
-use crate::output::{Output, Table};
+use crate::{
+    cli::WaitArgs,
+    output::{Output, Table},
+    wait,
+};
 
 const ACCESS_KEY: &str = "AWS_ACCESS_KEY_ID";
 
 const SECRET_KEY: &str = "AWS_SECRET_ACCESS_KEY";
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+// The first backup sends all that the cluster has.
+const BACKUP_TIMEOUT: Duration = Duration::from_hours(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -38,7 +41,10 @@ pub(crate) enum Command {
     Unset,
 
     #[command(about = "Make a backup now, and wait for it")]
-    Run,
+    Run {
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
 
     #[command(about = "List the backups in the bucket")]
     Ls,
@@ -88,13 +94,15 @@ impl BucketArgs {
 }
 
 pub(crate) fn credentials() -> Result<Credentials> {
+    // The error of `env::var` would show a secret that isn't UTF-8.
     let variable = |name| {
-        env::var(name).map_err(|error| {
-            Error::invalid(format!(
-                "set {ACCESS_KEY} and {SECRET_KEY} to the credentials of the bucket"
-            ))
-            .with_source(error)
-        })
+        env::var_os(name)
+            .and_then(|value| value.into_string().ok())
+            .ok_or_else(|| {
+                Error::invalid(format!(
+                    "set {ACCESS_KEY} and {SECRET_KEY} to the credentials of the bucket"
+                ))
+            })
     };
     let credentials = Credentials {
         access_key: variable(ACCESS_KEY)?,
@@ -179,9 +187,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let removed: Offsite = client.post_empty(route::CLUSTER_BACKUP_REMOVE).await?;
             output.line(&removed, &removed.location.address)?;
         }
-        Command::Run => {
-            let backup = make(client).await?;
-            output.line(&backup, summary(&backup))?;
+        Command::Run { wait } => {
+            let asked: Offsite = client.post_empty(route::CLUSTER_BACKUPS).await?;
+            match wait.or(BACKUP_TIMEOUT) {
+                Some(timeout) => {
+                    let backup = made(client, timeout).await?;
+                    output.line(&backup, summary(&backup))?;
+                }
+                None => output.line(&asked, &asked.location.address)?,
+            }
         }
         Command::Ls => {
             let backups: Vec<Backup> = client.get(route::CLUSTER_BACKUPS).await?;
@@ -221,23 +235,27 @@ fn summary(backup: &Backup) -> String {
     )
 }
 
-async fn make(client: &Client) -> Result<Backup> {
-    let asked: Offsite = client.post_empty(route::CLUSTER_BACKUPS).await?;
-    let asked = asked.requested_at.unwrap_or_else(UnixMillis::now);
-    loop {
-        time::sleep(POLL_INTERVAL).await;
-        let offsite: Offsite = client.get(route::CLUSTER_BACKUP).await?;
-        if let Some(failure) = offsite.failure.filter(|failure| failure.at >= asked) {
-            return Err(Error::conflict(format!(
-                "the backup failed: {}",
-                failure.reason
-            )));
-        }
+// Waits for the backup that was asked for. One that was under way already leaves
+// the request in place.
+async fn made(client: &Client, timeout: Duration) -> Result<Backup> {
+    wait::until_changed(
+        client,
+        timeout,
+        async || {
+            let offsite: Offsite = client.get(route::CLUSTER_BACKUP).await?;
+            if offsite.requested_at.is_some() {
+                return Ok(None);
+            }
 
-        if offsite.requested_at.is_none()
-            && let Some(last) = offsite.last
-        {
-            return Ok(last);
-        }
-    }
+            match offsite.failure {
+                Some(failure) => Err(Error::conflict(format!(
+                    "the backup failed: {}",
+                    failure.reason
+                ))),
+                None => Ok(offsite.last),
+            }
+        },
+        || "the backup isn't made yet; `capsid cluster backup inspect` shows when it is".into(),
+    )
+    .await
 }

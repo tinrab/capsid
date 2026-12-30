@@ -29,29 +29,22 @@ const INDEX_LABEL: &[u8] = b"capsid offsite index key";
 // What the names and the keys of one space's pieces derive from. Equal pieces of
 // one space are stored once, and nobody without the key can tell what a piece
 // has, or that two spaces have the same one.
-#[derive(Clone)]
-pub struct Key(HmacKey);
-
-impl fmt::Debug for Key {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Key([redacted])")
-    }
-}
+pub(crate) struct Key(HmacKey);
 
 impl Key {
     // The key of `space`, from the one that the cluster has for its bucket.
-    pub fn new(cluster: &SealingKey, space: Space) -> Self {
+    pub(crate) fn new(cluster: &SealingKey, space: Space) -> Self {
         let cluster = HmacKey::new(HMAC_SHA256, cluster.expose());
         let derived = derive(&cluster, SPACE_LABEL, space.to_string().as_bytes());
         Self(HmacKey::new(HMAC_SHA256, derived.as_ref()))
     }
 
-    pub fn name(&self, digest: &ContentDigest) -> PieceName {
+    pub(crate) fn name(&self, digest: &ContentDigest) -> PieceName {
         PieceName(*derive(&self.0, NAME_LABEL, &digest.to_bytes()))
     }
 
     // What somebody needs who reads or writes this one piece.
-    pub fn piece(&self, digest: &ContentDigest) -> Piece {
+    pub(crate) fn piece(&self, digest: &ContentDigest) -> Piece {
         let key = derive(&self.0, PIECE_LABEL, &digest.to_bytes());
         Piece {
             name: self.name(digest),
@@ -122,14 +115,14 @@ impl fmt::Debug for Piece {
 }
 
 impl Piece {
-    pub fn seal(&self, mut content: Vec<u8>) -> Result<Vec<u8>> {
+    pub(crate) fn seal(&self, mut content: Vec<u8>) -> Result<Vec<u8>> {
         seal(&self.key, [0; NONCE_LEN], &self.name.0, &mut content)?;
         Ok(content)
     }
 
     // Fails for another content than that of `digest`, which a host with a pass
     // may have written.
-    pub fn open(&self, sealed: Vec<u8>, digest: &ContentDigest) -> Result<Vec<u8>> {
+    pub(crate) fn open(&self, sealed: Vec<u8>, digest: &ContentDigest) -> Result<Vec<u8>> {
         let damaged = || Error::corrupt(format!("piece {} in the bucket is damaged", self.name));
         let content = open(&self.key, [0; NONCE_LEN], &self.name.0, sealed)
             .map_err(|error| damaged().with_source(error))?;

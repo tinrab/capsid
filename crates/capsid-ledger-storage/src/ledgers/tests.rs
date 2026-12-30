@@ -563,8 +563,14 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     ledgers.store(fixture.ledger).await?;
     assert!(directory.exists());
 
-    ledgers.route(fixture.nodes[1], &Routes::default())?;
+    let lost = Routes {
+        lost_ledgers: vec![fixture.ledger],
+        ..Routes::default()
+    };
+    ledgers.route(fixture.nodes[1], &lost)?;
     assert!(!directory.exists());
+    let refused = ledgers.find_route(fixture.ledger);
+    assert!(refused.is_err_and(|error| !error.is_busy()));
     Ok(())
 }
 

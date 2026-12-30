@@ -54,8 +54,25 @@ impl Cut {
         Ok(content)
     }
 
-    pub fn into_file(self, space: Space) -> index::File {
-        index::File::new(space, self.digest, self.bytes, self.pieces)
+    // Fails if a file can't be made of these pieces, since another host says what
+    // they are.
+    pub fn into_file(self, space: Space) -> Result<index::File> {
+        let whole = match self.pieces.as_slice() {
+            [piece] => *piece == self.digest,
+            _ => true,
+        };
+        if !whole || len_u64(self.pieces.len()) != self.bytes.div_ceil(PIECE_BYTES) {
+            return Err(Error::invalid(format!(
+                "the pieces of {} don't make up its {} bytes",
+                self.digest, self.bytes
+            )));
+        }
+        Ok(index::File::new(
+            space,
+            self.digest,
+            self.bytes,
+            self.pieces,
+        ))
     }
 }
 

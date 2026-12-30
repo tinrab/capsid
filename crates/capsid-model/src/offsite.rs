@@ -181,9 +181,9 @@ impl Validate for Credentials {
                 || value.len() > MAX_CREDENTIAL_BYTES
                 || !value.bytes().all(|byte| byte.is_ascii_graphic())
             {
-                return Err(Error::invalid(
-                    "the credentials of a bucket are an access key and a secret key",
-                ));
+                return Err(Error::invalid(format!(
+                    "the access key and the secret key of a bucket are 1 to {MAX_CREDENTIAL_BYTES} visible ASCII characters"
+                )));
             }
         }
         Ok(())

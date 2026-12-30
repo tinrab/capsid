@@ -35,7 +35,7 @@ pub(crate) async fn send(sending: &Sending<'_>, sent: &mut Sent) -> Result<()> {
     })
     .await?;
     let files = lacking.into_iter().map(async |(holders, named)| {
-        let file = send_from_any(sending, &named.blob, &holders).await;
+        let file = send_from_any(sending, &named, &holders).await;
         (owner(&named), file)
     });
     let mut files = stream::iter(files).buffer_unordered(CONCURRENT_FILES);
@@ -47,14 +47,18 @@ pub(crate) async fn send(sending: &Sending<'_>, sent: &mut Sent) -> Result<()> {
 
 // Has the first of `holders` that has an intact copy of a blob send it. Nothing
 // if none of them does.
-async fn send_from_any(sending: &Sending<'_>, blob: &HeldBlob, holders: &[NodeId]) -> Option<File> {
+async fn send_from_any(
+    sending: &Sending<'_>,
+    named: &NamedBlob,
+    holders: &[NodeId],
+) -> Option<File> {
     for holder in holders {
-        match send_from(sending, blob, *holder).await {
+        match send_from(sending, named, *holder).await {
             Ok(Some(file)) => return Some(file),
             Ok(None) => {}
             Err(error) => diagnostic::warning!(
                 "worker {holder} did not send blob {} to the bucket: {}",
-                blob.digest,
+                named.blob.digest,
                 error.report()
             ),
         }
@@ -62,7 +66,12 @@ async fn send_from_any(sending: &Sending<'_>, blob: &HeldBlob, holders: &[NodeId
     None
 }
 
-async fn send_from(sending: &Sending<'_>, blob: &HeldBlob, holder: NodeId) -> Result<Option<File>> {
+async fn send_from(
+    sending: &Sending<'_>,
+    named: &NamedBlob,
+    holder: NodeId,
+) -> Result<Option<File>> {
+    let blob = &named.blob;
     let mut carrier = sending.carriers.to(holder).await?;
     let Answer::Blob { cut } = carrier.ask(Ask::OpenBlob { blob: blob.clone() }).await? else {
         return Err(carrier.unexpected());
@@ -70,7 +79,7 @@ async fn send_from(sending: &Sending<'_>, blob: &HeldBlob, holder: NodeId) -> Re
     let Some(cut) = cut else {
         return Ok(None);
     };
-    if cut.digest != blob.digest {
+    if cut.digest != blob.digest || cut.bytes != named.bytes {
         return Err(Error::corrupt("its copy is damaged"));
     }
 
@@ -137,8 +146,8 @@ async fn fetch(
     }
 
     if held < bytes {
-        return Err(Error::corrupt(format!(
-            "blob {} is longer than what the bucket has of it",
+        return Err(Error::busy(format!(
+            "blob {} did not arrive whole",
             blob.digest
         )));
     }

@@ -59,14 +59,3 @@ impl Request for Open {
         Ok(context.store.open_offsite(context.keyring)?)
     }
 }
-
-// Whether a restored cluster still keeps its hands off everything.
-pub(crate) struct Held;
-
-impl Request for Held {
-    type Reply = bool;
-
-    fn run(self, context: Context<'_>) -> Result<bool> {
-        Ok(context.store.held_since()?.is_some())
-    }
-}

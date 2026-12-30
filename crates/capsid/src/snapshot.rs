@@ -9,6 +9,7 @@ use std::{
 use capsid_authority::read_header;
 use capsid_client::Client;
 use capsid_cluster::{Succeeded, SuccessionOptions, SuccessionSource};
+use capsid_core::{ErrorReport as _, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -294,7 +295,7 @@ impl Restored {
             if backup.missing > 0 {
                 writeln!(
                     out,
-                    "The backup lacks {} of them, such as of {}.",
+                    "It lacks {} more, such as of {}.",
                     backup.missing,
                     backup.lacks.join(", ")
                 )?;
@@ -448,7 +449,13 @@ async fn run_here(command: HostCommand, output: Output) -> Result<ExitCode> {
             let restored =
                 capsid_cluster::restore(&state_dir, fetched.file, &key, replace, options)?;
             let backup = match fetched.source.zip(restored.offsite_key) {
-                Some((source, key)) => Some(read_index(source, key).await?),
+                Some((source, key)) => read_index(source, key)
+                    .await
+                    .inspect_err(|error| {
+                        // The host is restored already, and its daemon reads the index itself.
+                        diagnostic::warning!("reading what the backup has: {}", error.report());
+                    })
+                    .ok(),
                 None => None,
             };
             let restored = Restored {

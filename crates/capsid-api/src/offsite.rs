@@ -14,7 +14,7 @@ use capsid_offsite::{Bucket, check};
 use crate::{
     ApiState,
     access::{CLUSTER_WIDE, Routes},
-    control::offsite as control,
+    control::{cluster::Controllers, offsite as control},
 };
 
 async fn put(state: ApiState, Json(spec): Json<Spec>) -> Result<Json<Offsite>> {
@@ -25,7 +25,8 @@ async fn put(state: ApiState, Json(spec): Json<Spec>) -> Result<Json<Offsite>> {
     }
 
     let spec = Valid::create(spec)?;
-    let held = state.call(control::Held).await?;
+    // Nothing is written for a restored cluster that nobody has accepted.
+    let held = state.call(Controllers).await?.held_since.is_some();
     check(&Bucket::create(&spec.location, &spec.credentials)?, !held).await?;
     state.reply(control::Put { spec }).await
 }

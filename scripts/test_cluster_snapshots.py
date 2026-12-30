@@ -87,8 +87,8 @@ def main():
 
         assert session.json("cluster", "controllers")["held_since"]
         assert entries.is_dir(), "a ledger that the snapshot doesn't have is gone"
-        accepted = session.json("cluster", "snapshot", "accept")
-        assert "held_since" not in accepted, accepted
+        session.json("cluster", "snapshot", "accept")
+        assert "held_since" not in session.json("cluster", "controllers")
         session.wait(lambda: not entries.exists(), 60)
         report.check("the worker deletes what the snapshot lacks only once told to")
 

@@ -96,17 +96,6 @@ pub struct Draft {
     pub host: Option<Value>,
 }
 
-// What a pruning removed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pruned {
-    pub backups: u64,
-
-    pub pieces: u64,
-
-    // The credentials may not delete, which can be on purpose.
-    pub refused: bool,
-}
-
 impl Repository {
     pub fn new(bucket: Bucket, key: SealingKey) -> Self {
         Self { bucket, key }
@@ -197,7 +186,7 @@ impl Repository {
 
     // Writes a file of a backup to `out`, and fails if it isn't the one that its
     // digest names.
-    pub async fn fetch(&self, file: &File, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    async fn fetch(&self, file: &File, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
         let mut hasher = Hasher::default();
         for digest in file.pieces() {
             let content = self.piece(file.space, digest).await?;
@@ -415,29 +404,28 @@ impl Repository {
         }
     }
 
-    // Deletes the backups that `keep` and `keep_days` leave out, then the pieces
-    // that no other backup names.
+    // Deletes the backups that `keep` and `keep_days` leave out, but none of
+    // `needed`, then the pieces that no other backup names. Answers whether the
+    // credentials may delete, which they can lack on purpose.
     pub async fn prune(
         &self,
         uploads: &Uploads,
         keep: u16,
         keep_days: u16,
+        needed: &[BackupName],
         now: UnixMillis,
-    ) -> Result<Pruned> {
-        let mut pruned = Pruned::default();
+    ) -> Result<bool> {
         let mut names = backups(&self.bucket).await?;
-        let kept = kept(&names, keep, keep_days);
+        let mut kept = kept(&names, keep, keep_days);
+        kept.extend(names.iter().filter(|name| needed.contains(name)));
         names.retain(|name| !kept.contains(name));
         for name in names {
             // Without its index it isn't a backup, so that goes first.
             for part in [INDEX, SNAPSHOT] {
                 if !self.delete(&object(name, part)).await? {
-                    pruned.refused = true;
-                    return Ok(pruned);
+                    return Ok(false);
                 }
             }
-
-            pruned.backups += 1;
         }
 
         let used = self.used(&kept).await?;
@@ -449,23 +437,20 @@ impl Repository {
                 continue;
             }
 
-            if !self.delete(&piece_object(name)).await? {
-                pruned.refused = true;
-                return Ok(pruned);
-            }
-
+            // First, since a deletion that fails may have been done.
             lock(&uploads.names).remove(&name);
-            pruned.pieces += 1;
+            if !self.delete(&piece_object(name)).await? {
+                return Ok(false);
+            }
         }
 
         for listed in self.bucket.list(BACKUPS).await? {
             let whole = backup_part(&listed.name).is_some_and(|(name, _)| kept.contains(&name));
             if !whole && unused(listed.modified) && !self.delete(&listed.name).await? {
-                pruned.refused = true;
-                break;
+                return Ok(false);
             }
         }
-        Ok(pruned)
+        Ok(true)
     }
 
     // Whether it's gone; not if the credentials may not delete.

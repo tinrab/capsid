@@ -240,7 +240,9 @@ impl Reading<'_> {
     }
 
     fn there(&self, snapshot: &SnapshotRef) -> Option<File> {
-        self.sending.there(space(self.ledger), &snapshot.digest)
+        self.sending
+            .there(space(self.ledger), &snapshot.digest)
+            .filter(|file| file.bytes == snapshot.size_bytes)
     }
 
     // Takes the parts of the backup before that can't grow.
@@ -305,10 +307,17 @@ impl Reading<'_> {
                 return Ok(None);
             }
 
-            let Some(newest) = page.entries.last() else {
+            // What doesn't go on from there could never be imported.
+            let whole = !page.entries.is_empty()
+                && page.entries.len() == bodies.len()
+                && (next..)
+                    .zip(&page.entries)
+                    .all(|(index, entry)| entry.index == index);
+            if !whole {
                 return Err(self.sequencer.unexpected());
-            };
-            next = newest.index + 1;
+            }
+
+            next += len_u64(page.entries.len());
             let encoded = entries::encode_message(&page.entries, &bodies)?;
             bytes += len_u64(encoded.len());
             pages.push(encoded);

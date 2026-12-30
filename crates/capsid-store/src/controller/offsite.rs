@@ -13,7 +13,7 @@ use capsid_model::{
     volume::{Volume, backup::Policy},
 };
 use rusqlite::{Connection, OpenFlags, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use crate::controller::{
@@ -208,17 +208,27 @@ pub fn seal_source(
 }
 
 fn get(connection: &Connection) -> Result<Option<(Stored, Vec<u8>)>> {
-    let row: Option<(String, Vec<u8>)> =
-        records::row(connection, RECORD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    with_envelope(connection, RECORD)
+}
+
+fn source(connection: &Connection) -> Result<Option<(StoredSource, Vec<u8>)>> {
+    with_envelope(connection, SOURCE)
+}
+
+fn with_envelope<T: DeserializeOwned>(
+    connection: &Connection,
+    statement: &str,
+) -> Result<Option<(T, Vec<u8>)>> {
+    let row: Option<(String, Vec<u8>)> = records::row(connection, statement, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     row.map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
         .transpose()
 }
 
-fn source(connection: &Connection) -> Result<Option<(StoredSource, Vec<u8>)>> {
-    let row: Option<(String, Vec<u8>)> =
-        records::row(connection, SOURCE, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    row.map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
-        .transpose()
+// Two services may each have a bucket of the same name.
+fn same_bucket(one: &Location, other: &Location) -> bool {
+    one.address == other.address && one.endpoint == other.endpoint
 }
 
 fn update(connection: &Connection, stored: &Stored) -> Result<()> {
@@ -294,6 +304,7 @@ pub(crate) fn volume_policy(connection: &Connection, volume: &Volume) -> Result<
 pub(crate) fn scheduled_volumes(connection: &Connection) -> Result<Vec<(Volume, Policy)>> {
     let mut scheduled = Vec::new();
     for volume in records::list::<Volume>(connection, LIST_VOLUMES, [])? {
+        // One that is moving gets its next backup where it lands.
         if volume.moving.is_none()
             && let Some(policy) = volume_policy(connection, &volume)?
         {
@@ -307,7 +318,7 @@ pub(crate) fn scheduled_volumes(connection: &Connection) -> Result<Vec<(Volume, 
 fn without_backup(connection: &Connection) -> Result<Vec<String>> {
     let mut without = Vec::new();
     for volume in records::list::<Volume>(connection, LIST_VOLUMES, [])? {
-        if volume.spare || volume_policy(connection, &volume)?.is_some() {
+        if volume_policy(connection, &volume)?.is_some() {
             continue;
         }
 
@@ -337,7 +348,7 @@ impl ControllerStore {
 
         // The backups of another bucket aren't in this one.
         let last = get(&tx)?
-            .filter(|(old, _)| old.location.address == spec.location.address)
+            .filter(|(old, _)| same_bucket(&old.location, &spec.location))
             .and_then(|(old, _)| old.last);
         let stored = Stored {
             location: spec.location,
@@ -435,7 +446,7 @@ impl ControllerStore {
         }
 
         let restored = source(connection)?
-            .filter(|(source, _)| source.location.address == stored.location.address)
+            .filter(|(source, _)| same_bucket(&source.location, &stored.location))
             .map(|(source, _)| source.backup);
         let base = restored.or_else(|| stored.last.as_ref().map(|backup| backup.name));
         let (keep, keep_days) = (stored.keep, stored.keep_days);
@@ -532,9 +543,12 @@ impl ControllerStore {
         stored.requested_at = stored.requested_at.filter(|requested| *requested > started);
         match outcome {
             Ok(backup) => {
-                // It has all that the restored state names, so what the cluster was
-                // restored from isn't needed any more.
-                if backup.missing == 0 {
+                // What the cluster was restored from isn't needed any more once a
+                // backup has all that the state names. In the same bucket, one that
+                // lacks something still has all that the source had.
+                let follows =
+                    source(&tx)?.is_some_and(|(source, _)| same_bucket(&source.location, location));
+                if follows || backup.missing == 0 {
                     records::execute(&tx, DELETE_SOURCE, [])?;
                 }
 
