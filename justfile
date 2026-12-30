@@ -478,6 +478,11 @@ test-worker-loss *args:
 test-cluster-snapshots *args:
     {{ python }} scripts/test_cluster_snapshots.py "$@"
 
+# Back a cluster up to an S3 bucket, and bring it back on new hosts.
+[positional-arguments]
+test-offsite *args:
+    {{ python }} scripts/test_offsite.py "$@"
+
 # Lose controllers, certificates, and hosts, and bring the cluster back.
 [positional-arguments]
 test-recovery *args:

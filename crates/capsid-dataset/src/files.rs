@@ -26,7 +26,8 @@ const REGULAR: u32 = 0o644;
 
 const EXECUTABLE: u32 = 0o755;
 
-pub(crate) fn versions(root: &StateRoot, project: ProjectId) -> Versions<Manifest> {
+// The datasets of a project on this host.
+pub fn versions(root: &StateRoot, project: ProjectId) -> Versions<Manifest> {
     let directory = root.datasets_of(project);
     let objects = Pieces::new(directory.objects()).with_mode(REGULAR);
     Versions::new(root, objects, directory.manifests())

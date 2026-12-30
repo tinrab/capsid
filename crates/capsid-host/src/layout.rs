@@ -23,6 +23,9 @@ pub const MANIFEST: &str = "manifest.json";
 
 // Marks a folder that a worker fetched from its controller, which only the
 // worker's sweep may remove.
+// Where `capsid install` records what it did on a host.
+pub const HOST_RECORD: &str = "/etc/capsid/host.json";
+
 pub const FETCHED: &str = "fetched";
 
 // A volume's backing file, in its own directory and in a transferred copy.

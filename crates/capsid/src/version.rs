@@ -39,6 +39,7 @@ pub(crate) fn formats() -> Formats {
         disk_record: versions::DISK_RECORD,
         segment_log: versions::SEGMENT_LOG,
         durable_storage: versions::DURABLE_STORAGE,
+        offsite: versions::OFFSITE,
         guest_protocol: capsid_protocol::VERSION,
         builder_protocol: builder::VERSION,
         peer_network: capsid_p2p::VERSION,

@@ -24,5 +24,8 @@ pub const SEGMENT_LOG: u32 = 2;
 // The database files of durable objects on a worker.
 pub const DURABLE_STORAGE: u32 = 2;
 
+// The objects of a cluster's backups in a bucket outside it.
+pub const OFFSITE: u32 = 1;
+
 // What `capsid install` records of a host in `/etc/capsid/host.json`.
 pub const HOST_RECORD: u32 = 2;

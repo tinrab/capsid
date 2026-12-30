@@ -99,6 +99,15 @@ impl<L: Listing> Versions<L> {
         L::decode(&self.read_manifest(manifest)?)
     }
 
+    // The files of a version, with its manifest, and where they are.
+    pub fn files(&self, manifest: &ContentDigest) -> Result<Vec<(ContentDigest, PathBuf)>> {
+        let listing = self.listing(manifest)?;
+        let mut files = vec![(manifest.clone(), self.manifest(manifest))];
+        let objects = listing.objects().into_keys();
+        files.extend(objects.map(|digest| (digest.clone(), self.objects.path(digest))));
+        Ok(files)
+    }
+
     pub fn open(&self, file: &ContentDigest) -> Result<File> {
         File::open(self.objects.path(file)).map_err(|error| self.absent(file, error))
     }

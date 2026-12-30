@@ -26,7 +26,7 @@ pub use snapshot::{
 };
 pub use status::ControllerStatus;
 pub use succession::{
-    ADMIT_CONTROLLER, Succession, Successor, Survivor, inspect_survivor, rebuild,
+    ADMIT_CONTROLLER, OffsiteSource, Succession, Successor, Survivor, inspect_survivor, rebuild,
 };
 pub use work::Changed;
 

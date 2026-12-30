@@ -84,6 +84,7 @@ impl Stopped {
                 node: self.node,
                 endpoint: None,
                 revoke: Vec::new(),
+                source: None,
                 now: UnixMillis::now(),
             },
         )?;

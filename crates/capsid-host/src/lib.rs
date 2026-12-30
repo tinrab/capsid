@@ -32,7 +32,7 @@ pub use files::{
 };
 pub use layout::{
     AttemptDir, BucketsDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir, FETCHED,
-    ImageDir, ImageWorkDir, InstanceDir, MANIFEST, PeerDir, PublisherDir, StateRoot,
+    HOST_RECORD, ImageDir, ImageWorkDir, InstanceDir, MANIFEST, PeerDir, PublisherDir, StateRoot,
     VolumeBackupsDir, VolumeDir, VolumeExportDir, lock_state,
 };
 pub use mode::runtime_mode;

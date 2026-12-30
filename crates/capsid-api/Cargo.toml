@@ -37,6 +37,7 @@ capsid-image.workspace = true
 capsid-job.workspace = true
 capsid-model.workspace = true
 capsid-nix.workspace = true
+capsid-offsite.workspace = true
 capsid-oidc.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true

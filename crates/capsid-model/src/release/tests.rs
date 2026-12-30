@@ -15,6 +15,7 @@ fn formats() -> Formats {
         disk_record: 1,
         segment_log: 1,
         durable_storage: 1,
+        offsite: 1,
         guest_protocol: 12,
         builder_protocol: 3,
         peer_network: 2,

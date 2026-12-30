@@ -1,7 +1,8 @@
+use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
+use crate::{AuthorityEpoch, ClusterId, Name, NodeId, ProjectId, time::UnixMillis};
 
 pub const SNAPSHOT_FORMAT: u32 = 3;
 
@@ -52,4 +53,44 @@ pub struct SnapshotHeader {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub root_seal: Vec<u8>,
+}
+
+// Takes the state that a restore or a rebuild made as the right one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Accept {
+    // Whether no worker that is away comes back.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub new_hosts: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Accepted {
+    // The workers that were given up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forgotten: Vec<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<Refill>,
+}
+
+// What becomes of a volume that was on a worker that is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Refill {
+    pub project: ProjectId,
+
+    pub volume: Name,
+
+    // When the backup that fills it was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed_up_at: Option<UnixMillis>,
+
+    // Why it stays lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }

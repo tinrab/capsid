@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Back a cluster up to an S3 bucket, lose every host of it, and bring it back on
+new ones from the bucket and the seal file."""
+
+import shutil
+
+from acceptance_arguments import suite_parser
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
+from cluster_fixture import Cluster, offline, sandbox
+from s3_fixture import S3Service
+
+PROBE = "capsid-plaintext-probe-of-the-offsite-suite"
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        root, output = report.root, report.directory
+        seal = seal_key(args.capsid, root / "seal.key")
+        s3 = S3Service(root, output / "s3.log")
+        report.defer(s3.close)
+
+        def controller(name):
+            logs = output / name
+            logs.mkdir()
+            return CliSession(
+                args.capsid,
+                report.state(name),
+                logs,
+                args.assets,
+                daemon_args=("--seal-file", seal),
+                worker=False,
+                environment=s3.environment,
+            )
+
+        session = controller("old")
+        cluster = Cluster(report, session, 1, cpus=None)
+        [node] = cluster.up()
+        session.json("secret", "put", "kept", input=PROBE)
+        session.import_image(args.layout, "base")
+        sandbox(session, "writer", node, volume=True)
+
+        source = (s3.address, "--s3-endpoint", s3.url)
+        session.json("cluster", "backup", "set", *source)
+
+        def saved():
+            backups = session.json("volume", "backup", "ls")
+            return backups and backups[0]["state"] == {"kind": "ready"}
+
+        session.wait(saved, 120)
+        report.check("a volume without a schedule of its own is backed up")
+
+        first = session.json("cluster", "backup", "run")
+        assert first["missing"] == 0 and first["files"] > 0, first
+        assert all(PROBE.encode() not in path.read_bytes() for path in s3.files())
+        report.check("the bucket gets every file, encrypted")
+
+        second = session.json("cluster", "backup", "run")
+        assert second["files"] == first["files"], (first, second)
+        assert second["sent_bytes"] < first["sent_bytes"] / 4, (first, second)
+        listed = [backup["name"] for backup in session.json("cluster", "backup", "ls")]
+        assert listed[-1] == second["name"] and first["name"] in listed, listed
+        report.check("the next backup sends only what changed")
+
+        # Nothing of the hosts is left.
+        cluster.close()
+        for path in (session.root, cluster.workers[0].root):
+            shutil.rmtree(path)
+        (root / "grant-0.json").unlink()
+
+        restored = controller("new")
+        names = offline(restored, "cluster", "snapshot", "ls", *source)
+        assert names == listed, (names, listed)
+        header = offline(restored, "cluster", "snapshot", "inspect", *source)
+        answer = offline(
+            restored,
+            *("cluster", "snapshot", "restore", *source, "--new-hosts"),
+            *("--state-dir", restored.root, "--seal-file", seal),
+        )
+        assert answer["header"]["id"] == header["id"], (answer, header)
+        assert answer["backup"]["backup"]["name"] == second["name"], answer
+        report.check("an empty host restores the newest backup with the seal file")
+
+        restored.cluster_open = True
+        hosts = Cluster(report, restored, 1, cpus=None)
+        [node] = hosts.up()
+        accepted = restored.json("cluster", "snapshot", "accept", "--new-hosts")
+        assert len(accepted["forgotten"]) == 1, accepted
+        assert [volume["volume"] for volume in accepted["volumes"]] == [
+            "writer-data"
+        ], accepted
+        assert "failure" not in accepted["volumes"][0], accepted
+        restored.wait(
+            lambda: (
+                restored.json("volume", "inspect", "writer-data")["volume"]["state"]
+                == {"kind": "ready"}
+            ),
+            120,
+        )
+        report.check("the volumes of hosts that are gone get their backups")
+
+        restored.command(
+            *("run", "-d", "--name", "reader"),
+            *("--mount", "volume=writer-data,target=/data"),
+            *("--memory-mib", "128", "--writable-mib", "32"),
+            *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
+        )
+        read = restored.command(
+            *("exec", "reader", "--", "/bin/busybox", "cat", "/data/name")
+        )
+        assert read == "writer\n", read
+        assert {secret["name"] for secret in restored.json("secret", "ls")} == {"kept"}
+        report.check("a sandbox runs from the image and the data of the backup")
+
+        third = restored.json("cluster", "backup", "run")
+        assert third["name"] > second["name"] and third["missing"] == 0, third
+        report.check("the restored cluster continues in the same bucket")
+        report.succeed()
+
+
+if __name__ == "__main__":
+    main()

@@ -37,7 +37,7 @@ use tokio::time;
 use crate::{
     address,
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
-    cluster_up,
+    cluster_backup, cluster_up,
     output::{JsonFile, Output, Table, elapsed, joined, or_dash},
     peer, rebuild, session,
     sign_in::known_host,
@@ -94,6 +94,9 @@ pub(crate) enum DaemonCommand {
 
     #[command(about = "List the relays that proxies run")]
     Relays,
+
+    #[command(subcommand, about = "Backups of the cluster in an S3 bucket")]
+    Backup(cluster_backup::Command),
 
     #[command(subcommand, about = "Addresses that several edges serve")]
     Address(address::Command),
@@ -357,6 +360,7 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         DaemonCommand::Relays => {
             describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
+        DaemonCommand::Backup(command) => cluster_backup::run(command, client, output).await,
         DaemonCommand::Address(command) => address::run(command, client, output).await,
         DaemonCommand::SshHostKey(args) => ssh_host_key(client, args, output).await,
         DaemonCommand::Peers => {

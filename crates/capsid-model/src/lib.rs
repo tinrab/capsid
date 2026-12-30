@@ -45,6 +45,7 @@ pub mod management;
 pub mod metrics;
 mod mounts;
 pub mod oauth;
+pub mod offsite;
 pub mod oidc;
 mod operation;
 pub mod placement;

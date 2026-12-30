@@ -24,6 +24,7 @@ fn successor(node: NodeId, now: UnixMillis) -> Successor {
         node,
         endpoint: None,
         revoke: Vec::new(),
+        source: None,
         now,
     }
 }

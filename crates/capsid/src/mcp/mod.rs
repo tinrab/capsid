@@ -9,7 +9,7 @@ pub(crate) mod remote;
 mod sandbox;
 mod screen;
 mod settings;
-mod shell;
+pub(crate) mod shell;
 mod wait;
 
 use std::{process::ExitCode, result, sync::Arc, time::Duration};

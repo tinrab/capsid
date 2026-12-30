@@ -58,7 +58,7 @@ impl Saved {
         options: Options,
     ) -> Result<Succeeded, Error> {
         let file = File::open(&self.path)?;
-        Ok(restore(root, file, &self.key, replace, options)?.1)
+        Ok(restore(root, file, &self.key, replace, options)?.succession)
     }
 }
 

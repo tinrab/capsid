@@ -20,7 +20,7 @@ use capsid_cluster::agent;
 use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, files::atomic_write_at};
 use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{HOST_RECORD, StateRoot};
 use capsid_identity::private_read;
 use capsid_model::{NodeId, cluster::Role, cluster_file::HostRole};
 use clap::Args;
@@ -33,8 +33,8 @@ use crate::{
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
-            CURRENT_GUEST_ASSETS, ETC, HOST_RECORD, OPT, RELEASES, STORAGE, SYSCTL, SYSTEM_PATH,
-            UNITS, WORKER_STATE, WORKER_UNIT,
+            CURRENT_GUEST_ASSETS, ETC, OPT, RELEASES, STORAGE, SYSCTL, SYSTEM_PATH, UNITS,
+            WORKER_STATE, WORKER_UNIT,
         },
         record::HostRecord,
         request::{Join, Request},

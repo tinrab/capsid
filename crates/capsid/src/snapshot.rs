@@ -1,28 +1,38 @@
 use std::{
     fs::File,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Seek as _, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    str::FromStr,
 };
 
-use capsid_authority::{ControllerStatus, read_header};
+use capsid_authority::read_header;
 use capsid_client::Client;
-use capsid_cluster::{Succeeded, SuccessionOptions};
+use capsid_cluster::{Succeeded, SuccessionOptions, SuccessionSource};
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
     secret::{self, Context, SealingKey, Share},
 };
 use capsid_model::{
-    NodeId, api::route, cluster::Endpoint, snapshot::SnapshotHeader, time::UnixMillis,
+    NodeId,
+    api::route,
+    cluster::Endpoint,
+    offsite::{Address, Backup, BackupName},
+    snapshot::{Accept, Accepted, SnapshotHeader},
+    time::UnixMillis,
 };
+use capsid_offsite::{Bucket, Repository, backups, fetch_snapshot};
 use clap::{Args, Subcommand};
 use serde::Serialize;
+use tokio::fs::File as DiskFile;
 
 use crate::{
     cli::Scope,
+    cluster_backup::{BucketArgs, credentials},
     download,
-    output::{Output, elapsed, or_dash},
+    install::record::HostRecord,
+    output::{Output, Table, elapsed, or_dash},
     piped, session,
 };
 
@@ -36,22 +46,43 @@ pub(crate) enum Command {
     #[command(
         about = "Let hosts delete what a restored or rebuilt state doesn't have, once you have checked that it's the right one"
     )]
-    Accept,
+    Accept {
+        #[arg(
+            long,
+            help = "Give up every worker that hasn't come back, and fill their volumes from the newest backups; other workers must have joined"
+        )]
+        new_hosts: bool,
+    },
 
     #[command(flatten)]
-    Host(HostCommand),
+    Host(Box<HostCommand>),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum HostCommand {
-    #[command(about = "Print what a snapshot file holds, without opening it")]
-    Inspect { file: PathBuf },
+    #[command(
+        about = "List the backups in a bucket, without opening them; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+    )]
+    Ls {
+        #[arg(help = "The bucket and the prefix in it, as s3://BUCKET/PREFIX")]
+        address: Address,
+
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+
+    #[command(about = "Print what a snapshot holds, without opening it")]
+    Inspect {
+        #[command(flatten)]
+        source: SourceArgs,
+    },
 
     #[command(
-        about = "Make this host the only controller of the cluster in a snapshot file, while no daemon runs here; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
+        about = "Make this host the only controller of the cluster in a snapshot, while no daemon runs here; the root key comes from --seal-file, or from Shamir shares piped to standard input, one per line"
     )]
     Restore {
-        file: PathBuf,
+        #[command(flatten)]
+        source: SourceArgs,
 
         #[arg(
             long,
@@ -68,9 +99,98 @@ pub(crate) enum HostCommand {
         )]
         replace: bool,
 
+        #[arg(
+            long,
+            help = "No other host of the cluster is left, so this one needn't have the `peer/` directory that a cluster with relays is known by"
+        )]
+        new_hosts: bool,
+
         #[command(flatten)]
         succession: SuccessionArgs,
     },
+}
+
+// Where a snapshot is: a file that `snapshot save` wrote, or a bucket.
+#[derive(Debug, Clone)]
+enum Source {
+    File(PathBuf),
+    Bucket(Address),
+}
+
+impl FromStr for Source {
+    type Err = Error;
+
+    fn from_str(source: &str) -> Result<Self> {
+        if source.contains("://") {
+            return Ok(Self::Bucket(source.parse()?));
+        }
+        Ok(Self::File(PathBuf::from(source)))
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct SourceArgs {
+    #[arg(
+        value_name = "FILE",
+        help = "The snapshot file, or a bucket with backups as s3://BUCKET/PREFIX, whose credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+    )]
+    source: Source,
+
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Which backup in the bucket to take, as `snapshot ls` names it; by default the newest"
+    )]
+    backup: Option<BackupName>,
+
+    #[command(flatten)]
+    bucket: BucketArgs,
+}
+
+// A snapshot on this machine, with the backup in a bucket that it is of.
+struct Fetched {
+    file: File,
+
+    source: Option<SuccessionSource>,
+}
+
+impl SourceArgs {
+    async fn fetch(self) -> Result<Fetched> {
+        let address = match self.source {
+            Source::File(_) if self.backup.is_some() => {
+                return Err(Error::invalid("--backup names one in a bucket"));
+            }
+            Source::File(path) => {
+                return Ok(Fetched {
+                    file: File::open(&path)?,
+                    source: None,
+                });
+            }
+            Source::Bucket(address) => address,
+        };
+        let location = self.bucket.location(address)?;
+        let credentials = credentials()?;
+        let bucket = Bucket::create(&location, &credentials)?;
+        let backup = match self.backup {
+            Some(backup) => backup,
+            None => backups(&bucket)
+                .await?
+                .pop()
+                .ok_or_else(|| Error::not_found(format!("{} has no backup", location.address)))?,
+        };
+        let mut file = DiskFile::from_std(tempfile::tempfile()?);
+        fetch_snapshot(&bucket, backup, &mut file).await?;
+        let mut file = file.into_std().await;
+        file.rewind()?;
+        Ok(Fetched {
+            file,
+            source: Some(SuccessionSource {
+                location,
+                credentials,
+                backup,
+            }),
+        })
+    }
 }
 
 // Of a controller that goes on alone, for a restore and for a rebuild.
@@ -95,6 +215,8 @@ impl From<SuccessionArgs> for SuccessionOptions {
         Self {
             endpoint: args.endpoint,
             revoke: args.revoke,
+            source: None,
+            new_hosts: false,
         }
     }
 }
@@ -102,7 +224,7 @@ impl From<SuccessionArgs> for SuccessionOptions {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Save { .. } | Self::Accept => Scope::Daemon,
+            Self::Save { .. } | Self::Accept { .. } => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -120,11 +242,28 @@ struct Restored {
     header: SnapshotHeader,
 
     succession: Succeeded,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup: Option<FromBucket>,
+}
+
+// What the index of a backup in a bucket says of it.
+#[derive(Serialize)]
+struct FromBucket {
+    backup: Backup,
+
+    // The command that sets a host up as the leader was that made the backup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    install: Option<String>,
 }
 
 impl Restored {
     fn describe(&self, out: &mut impl Write) -> io::Result<()> {
-        let Self { header, succession } = self;
+        let Self {
+            header,
+            succession,
+            backup,
+        } = self;
         let age = elapsed(header.created_at, succession.at);
         writeln!(
             out,
@@ -132,6 +271,26 @@ impl Restored {
             header.index, header.cluster
         )?;
         describe_succession(out, succession)?;
+        if let Some(FromBucket { backup, install }) = backup {
+            writeln!(
+                out,
+                "\nThe daemon fetches the {} files of images, bundles, datasets, and backups of volumes from the bucket.",
+                backup.files
+            )?;
+            if backup.missing > 0 {
+                writeln!(
+                    out,
+                    "The backup lacks {} files, such as of {}.",
+                    backup.missing,
+                    backup.lacks.join(", ")
+                )?;
+            }
+
+            if let Some(install) = install {
+                writeln!(out, "The host that made it was set up with:\n  {install}")?;
+            }
+        }
+
         writeln!(
             out,
             "\nChanges of those {age} are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more."
@@ -183,6 +342,30 @@ pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) 
     )
 }
 
+fn describe_accepted(out: &mut dyn Write, accepted: &Accepted) -> io::Result<()> {
+    writeln!(
+        out,
+        "accepted: hosts now delete what this state doesn't have"
+    )?;
+    for node in &accepted.forgotten {
+        writeln!(out, "gave up worker {node}")?;
+    }
+
+    for refill in &accepted.volumes {
+        let volume = &refill.volume;
+        match (&refill.failure, refill.backed_up_at) {
+            (Some(failure), _) => writeln!(out, "volume {volume} stays lost: {failure}")?,
+            (None, Some(taken_at)) => writeln!(
+                out,
+                "volume {volume} gets its backup from {}",
+                taken_at.timestamp()
+            )?,
+            (None, None) => writeln!(out, "volume {volume} gets its backup")?,
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn run(
     command: Command,
     target: session::Target<'_>,
@@ -196,43 +379,80 @@ pub(crate) async fn run(
             })
             .await
         }
-        Command::Accept => {
+        Command::Accept { new_hosts } => {
             session::run(target, async |client| {
-                let status: ControllerStatus =
-                    client.post_empty(route::CLUSTER_SNAPSHOT_ACCEPT).await?;
-                output.line(
-                    &status,
-                    "accepted: hosts now delete what this state doesn't have",
-                )?;
+                let accepted: Accepted = client
+                    .post(route::CLUSTER_SNAPSHOT_ACCEPT, &Accept { new_hosts })
+                    .await?;
+                output.show(&accepted, |out| describe_accepted(out, &accepted))?;
                 Ok(ExitCode::SUCCESS)
             })
             .await
         }
-        Command::Host(HostCommand::Inspect { file }) => {
-            let header = read_header(&mut File::open(&file)?)?;
-            output.show(&header, |out| describe(out, &header))?;
-            Ok(ExitCode::SUCCESS)
+        Command::Host(command) => run_here(*command, output).await,
+    }
+}
+
+async fn run_here(command: HostCommand, output: Output) -> Result<ExitCode> {
+    match command {
+        HostCommand::Ls { address, bucket } => {
+            let bucket = Bucket::create(&bucket.location(address)?, &credentials()?)?;
+            let names = backups(&bucket).await?;
+            let mut table = Table::new("NAME\tTIME");
+            for name in &names {
+                table.row(format_args!("{name}\t{}", name.at.timestamp()));
+            }
+
+            output.table(&names, table)?;
         }
-        Command::Host(HostCommand::Restore {
-            file,
+        HostCommand::Inspect { source } => {
+            let header = read_header(&mut source.fetch().await?.file)?;
+            output.show(&header, |out| describe(out, &header))?;
+        }
+        HostCommand::Restore {
+            source,
             state_dir,
             seal_file,
             replace,
+            new_hosts,
             succession,
-        }) => {
-            let key = open_key(&file, seal_file.as_deref())?;
-            let (header, succession) = capsid_cluster::restore(
-                &state_dir,
-                File::open(&file)?,
-                &key,
-                replace,
-                succession.into(),
-            )?;
-            let restored = Restored { header, succession };
+        } => {
+            let mut fetched = source.fetch().await?;
+            let key = open_key(&mut fetched.file, seal_file.as_deref())?;
+            let options = SuccessionOptions {
+                source: fetched.source.clone(),
+                new_hosts,
+                ..succession.into()
+            };
+            let restored =
+                capsid_cluster::restore(&state_dir, fetched.file, &key, replace, options)?;
+            let backup = match fetched.source.zip(restored.offsite_key) {
+                Some((source, key)) => Some(read_index(source, key).await?),
+                None => None,
+            };
+            let restored = Restored {
+                header: restored.header,
+                succession: restored.succession,
+                backup,
+            };
             output.show(&restored, |out| restored.describe(out))?;
-            Ok(ExitCode::SUCCESS)
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn read_index(source: SuccessionSource, key: SealingKey) -> Result<FromBucket> {
+    let bucket = Bucket::create(&source.location, &source.credentials)?;
+    let index = Repository::new(bucket, key).index(source.backup).await?;
+    let install = index
+        .host
+        .map(|host| HostRecord::parse(&serde_json::to_vec(&host)?))
+        .transpose()?
+        .map(|host| host.setup.install_line());
+    Ok(FromBucket {
+        backup: index.backup,
+        install,
+    })
 }
 
 async fn save(client: &Client, file: &Path, output: Output) -> Result<()> {
@@ -273,8 +493,9 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
 }
 
 // The root key that opens the snapshot in `file`.
-fn open_key(file: &Path, seal_file: Option<&Path>) -> Result<SealingKey> {
-    let header = read_header(&mut File::open(file)?)?;
+fn open_key(file: &mut File, seal_file: Option<&Path>) -> Result<SealingKey> {
+    let header = read_header(file)?;
+    file.rewind()?;
     match seal_file {
         Some(_) if header.root_seal.is_empty() => Err(Error::denied(
             "the snapshot's keyring has no file seal; pipe its Shamir shares instead",

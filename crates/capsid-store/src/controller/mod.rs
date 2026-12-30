@@ -42,6 +42,7 @@ mod management;
 mod measures;
 mod metering;
 mod oauth;
+mod offsite;
 mod oidc;
 mod placement;
 mod pools;
@@ -104,6 +105,7 @@ pub use measures::{
     ShardMeasures, VolumeMeasures,
 };
 pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
+pub use offsite::{OffsiteAccess, OffsitePlan, seal_source, stored_offsite_key};
 pub use pools::PoolAccess;
 pub use pressure::Yielding;
 pub use projects::{Enforced, Spent};

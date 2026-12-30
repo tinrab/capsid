@@ -94,6 +94,8 @@ enum Purpose {
     ClusterCaKey = 22,
     FileLink = 23,
     GatewayAuthorityKey = 24,
+    OffsiteKey = 25,
+    OffsiteCredentials = 26,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -228,6 +230,17 @@ impl Context {
     // What a link to a sandbox's file says, sealed by the root key.
     pub fn file_link(authority: AuthorityEpoch) -> Result<Self> {
         Self::create(Purpose::FileLink, authority, None, None, [0, 0])
+    }
+
+    // What the names and the seals of the cluster's backups in a bucket derive
+    // from, sealed by the root key.
+    pub fn offsite_key(authority: AuthorityEpoch) -> Result<Self> {
+        Self::create(Purpose::OffsiteKey, authority, None, None, [0, 0])
+    }
+
+    // The secret key for a bucket with backups, sealed by the root key.
+    pub fn offsite_credentials(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::OffsiteCredentials, authority, key)
     }
 
     // One version of a project's KMS key, sealed by the project's data key of

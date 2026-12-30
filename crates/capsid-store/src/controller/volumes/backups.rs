@@ -21,7 +21,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, checkpoints, events, instances,
+        ControllerStore, checkpoints, events, instances, offsite,
         projects::quota,
         volumes::{
             self,
@@ -68,12 +68,6 @@ const BACKUP_UNDER_WAY: &str =
 const COUNT_VOLUME_BACKUPS: &str = "SELECT COUNT(*) FROM volume_backups WHERE volume = ?1";
 
 // A volume that is moving gets its next backup where it lands.
-const LIST_SCHEDULED: &str = "
-    SELECT record FROM volumes
-    WHERE json_extract(record, '$.backups') IS NOT NULL AND state = 'ready'
-        AND json_extract(record, '$.moving') IS NULL
-    ORDER BY rowid";
-
 const DELETE_BACKUP: &str = "DELETE FROM volume_backups WHERE id = ?1";
 
 const RESTORING_FROM_BACKUP: &str = "
@@ -469,9 +463,9 @@ impl ControllerStore {
         update_backup(&tx, &backup, now)?;
         let volume = release(&tx, &backup, now)?;
         if backup.scheduled
-            && let Some(policy) = &volume.backups
+            && let Some(policy) = offsite::volume_policy(&tx, &volume)?
         {
-            prune(&tx, volume.id, policy, now)?;
+            prune(&tx, volume.id, &policy, now)?;
         }
 
         tx.commit()
@@ -510,17 +504,14 @@ impl ControllerStore {
     pub fn schedule_backups(&mut self, now: UnixMillis) -> Result<Vec<Backup>> {
         // Every controller tick calls this; it opens a write transaction only
         // when a volume has a schedule.
-        if records::list::<Volume>(&self.connection, LIST_SCHEDULED, [])?.is_empty() {
+        if offsite::scheduled_volumes(&self.connection)?.is_empty() {
             return Ok(Vec::new());
         }
 
         let tx = self.connection.write()?;
         let mut started = Vec::new();
         let mut changed = false;
-        for mut volume in records::list::<Volume>(&tx, LIST_SCHEDULED, [])? {
-            let Some(policy) = volume.backups.clone() else {
-                continue;
-            };
+        for (mut volume, policy) in offsite::scheduled_volumes(&tx)? {
             let scheduled = prune(&tx, volume.id, &policy, now)?;
             changed |= scheduled.pruned;
             let scheduled = scheduled.kept;

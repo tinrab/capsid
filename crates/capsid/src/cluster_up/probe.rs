@@ -2,7 +2,7 @@ use std::{path::Path, str};
 
 use capsid_authority::replaced_path;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{HOST_RECORD, StateRoot};
 use capsid_model::{
     ClusterId,
     cluster_file::HostRole,
@@ -13,8 +13,7 @@ use crate::{
     cluster_up::host::{Remote, printable},
     install::{
         layout::{
-            CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, HOST_RECORD, RELEASES, SYSTEM_PATH, UNITS,
-            WORKER_UNIT,
+            CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, RELEASES, SYSTEM_PATH, UNITS, WORKER_UNIT,
         },
         packages::{KVM, OS_RELEASE, RUNSC, SYSTEMD, TOOLS, debian_like},
         record::HostRecord,

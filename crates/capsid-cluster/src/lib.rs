@@ -15,6 +15,7 @@ mod ingress_server;
 mod keys;
 mod ledgers;
 mod log_export;
+mod offsite;
 mod peer_connections;
 mod peer_streams;
 mod polling;
@@ -29,13 +30,18 @@ mod workspaces;
 
 pub use crate::{
     controllers::{
-        ControllerConnections, Joined, RaftPeers, join_controller, remove_controller,
+        ControllerConnections, Joined, RaftPeers, SnapshotSource, join_controller,
+        remove_controller,
         replacement::finish as finish_replacement,
-        succession::{Options as SuccessionOptions, Succeeded, rebuild, restore, survivor},
+        succession::{
+            Options as SuccessionOptions, Restored, Source as SuccessionSource, Succeeded, rebuild,
+            restore, survivor,
+        },
     },
     dispatch::ConfigurePeer,
     edge::addresses::{AddressView, Reported},
     egress_authority::require_egress,
+    offsite::repository,
     transport::Service,
 };
 

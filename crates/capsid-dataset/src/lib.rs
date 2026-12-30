@@ -16,7 +16,7 @@ pub use cache::{limit, make_room, sweep};
 pub use disk::disk;
 pub use files::{
     check_out, complete, fetch, holds, missing, open, read, receive, store_manifest, stored_path,
-    upload,
+    upload, versions,
 };
 pub use outputs::{
     Output, Writer, collect, collect_archive, discard, expired, outputs, retain, settle,

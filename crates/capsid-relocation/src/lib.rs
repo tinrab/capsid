@@ -12,7 +12,7 @@ pub mod wake;
 
 pub use crate::{
     round::{poll, sweep},
-    volumes::volume_target,
+    volumes::{refill, volume_target},
 };
 
 #[cfg(test)]

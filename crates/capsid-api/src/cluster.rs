@@ -27,6 +27,7 @@ use capsid_model::{
     },
     failure::{ForgetPreview, LostWorker},
     gpu::Withdrawal,
+    snapshot::{Accept, Accepted},
 };
 use capsid_placement::node::NodeAddress;
 use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
@@ -36,7 +37,7 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Access, CLUSTER_WIDE, Routes},
-    control::{addresses, cluster as control, ssh::HostPublicKey},
+    control::{addresses, cluster as control, hold, ssh::HostPublicKey},
     octet_stream, peer,
 };
 
@@ -309,8 +310,8 @@ async fn snapshot(state: ApiState) -> Result<Response> {
     Ok(octet_stream(Body::from_stream(net::read_pieces(file))))
 }
 
-async fn accept_snapshot(state: ApiState) -> Result<Json<ControllerStatus>> {
-    state.reply(control::AcceptRestore).await
+async fn accept_snapshot(state: ApiState, Json(request): Json<Accept>) -> Result<Json<Accepted>> {
+    state.reply(hold::AcceptRestore { request }).await
 }
 
 pub(crate) fn routes() -> Routes {

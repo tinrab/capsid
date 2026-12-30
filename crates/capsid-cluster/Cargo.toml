@@ -43,6 +43,7 @@ capsid-ledger-storage.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-network.workspace = true
+capsid-offsite.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true

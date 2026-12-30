@@ -14,6 +14,7 @@ mod certificate;
 mod checkpoint;
 mod cli;
 mod cluster;
+mod cluster_backup;
 mod cluster_up;
 mod context;
 mod conversion;

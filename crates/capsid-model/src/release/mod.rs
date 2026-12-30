@@ -60,6 +60,8 @@ pub struct Formats {
 
     pub durable_storage: u32,
 
+    pub offsite: u32,
+
     pub guest_protocol: u32,
 
     pub builder_protocol: u32,
@@ -136,7 +138,7 @@ impl NamedFormats {
 }
 
 impl Formats {
-    fn named(&self) -> [(&'static str, u32); 18] {
+    fn named(&self) -> [(&'static str, u32); 19] {
         [
             ("api", self.api),
             ("cluster_protocol", self.cluster_protocol),
@@ -149,6 +151,7 @@ impl Formats {
             ("disk_record", self.disk_record),
             ("segment_log", self.segment_log),
             ("durable_storage", self.durable_storage),
+            ("offsite", self.offsite),
             ("guest_protocol", self.guest_protocol),
             ("builder_protocol", self.builder_protocol),
             ("peer_network", self.peer_network),

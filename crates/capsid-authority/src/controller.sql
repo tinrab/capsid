@@ -664,6 +664,22 @@ CREATE TABLE IF NOT EXISTS acme_account (
     record TEXT NOT NULL,
     envelope BLOB NOT NULL
 );
+-- What the names and the seals of backups in a bucket derive from.
+CREATE TABLE IF NOT EXISTS offsite_key (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    envelope BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS offsite (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    record TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
+-- The bucket that the cluster was restored from.
+CREATE TABLE IF NOT EXISTS offsite_source (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    record TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kms_keys (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

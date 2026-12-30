@@ -103,6 +103,9 @@ routes! {
         CLUSTER_GPUS = "/v1/cluster/gpus";
         CLUSTER_EDGES = "/v1/cluster/edges";
         CLUSTER_ADDRESSES = "/v1/cluster/addresses";
+        CLUSTER_BACKUP = "/v1/cluster/backup";
+        CLUSTER_BACKUP_REMOVE = "/v1/cluster/backup/remove";
+        CLUSTER_BACKUPS = "/v1/cluster/backups";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
         CLUSTER_SNAPSHOT_ACCEPT = "/v1/cluster/snapshots/accept";
         CLUSTER_TOKENS = "/v1/cluster/tokens";

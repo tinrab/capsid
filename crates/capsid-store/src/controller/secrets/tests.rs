@@ -530,6 +530,7 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
             node,
             endpoint: None,
             revoke: Vec::new(),
+            source: None,
             now: UnixMillis::now(),
         },
     )?;

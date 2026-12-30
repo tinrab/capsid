@@ -100,6 +100,7 @@ HOST = [
     ("scaling", "cluster", "test_scaling.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
+    ("offsite", "cluster", "test_offsite.py", []),
     ("recovery", "cluster", "test_recovery.py", []),
     ("faults", "cluster", "test_faults.py", []),
     ("cluster-up", "cluster", "test_cluster_up.py", []),

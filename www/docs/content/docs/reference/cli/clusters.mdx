@@ -110,29 +110,71 @@ Let hosts delete what a restored or rebuilt state doesn't have, once you have ch
 capsid cluster snapshot accept [OPTIONS]
 ```
 
+| Option        | Meaning                                                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `--new-hosts` | Give up every worker that hasn't come back, and fill their volumes from the newest backups; other workers must have joined |
+
+#### capsid cluster snapshot ls
+
+List the backups in a bucket, without opening them; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+
+```txt
+capsid cluster snapshot ls [OPTIONS] <ADDRESS>
+```
+
+| Argument  | Default  | Meaning                                                |
+| --------- | -------- | ------------------------------------------------------ |
+| `ADDRESS` | required | The bucket and the prefix in it, as s3://BUCKET/PREFIX |
+
+| Option               | Default     | Meaning                                                                         |
+| -------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `--s3-endpoint URL`  | none        | The URL of the S3 service, such as https://s3.example.com; without it, AWS      |
+| `--s3-region REGION` | `us-east-1` | The bucket's region                                                             |
+| `--s3-ca-file FILE`  | none        | A PEM file of roots that the endpoint's certificate chains to, for a private CA |
+
 #### capsid cluster snapshot inspect
 
-Print what a snapshot file holds, without opening it.
+Print what a snapshot holds, without opening it.
 
 ```txt
 capsid cluster snapshot inspect [OPTIONS] <FILE>
 ```
 
+| Argument | Default  | Meaning                                                                                                                                    |
+| -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FILE`   | required | The snapshot file, or a bucket with backups as s3://BUCKET/PREFIX, whose credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY |
+
+| Option               | Default     | Meaning                                                                              |
+| -------------------- | ----------- | ------------------------------------------------------------------------------------ |
+| `--backup NAME`      |             | Which backup in the bucket to take, as `snapshot ls` names it; by default the newest |
+| `--s3-endpoint URL`  | none        | The URL of the S3 service, such as https://s3.example.com; without it, AWS           |
+| `--s3-region REGION` | `us-east-1` | The bucket's region                                                                  |
+| `--s3-ca-file FILE`  | none        | A PEM file of roots that the endpoint's certificate chains to, for a private CA      |
+
 #### capsid cluster snapshot restore
 
-Make this host the only controller of the cluster in a snapshot file, while no daemon runs here; the root key comes from `--seal-file`, or from Shamir shares piped to standard input, one per line.
+Make this host the only controller of the cluster in a snapshot, while no daemon runs here; the root key comes from `--seal-file`, or from Shamir shares piped to standard input, one per line.
 
 ```txt
 capsid cluster snapshot restore [OPTIONS] --state-dir <STATE_DIR> <FILE>
 ```
 
-| Option                  | Default  | Meaning                                                                                                       |
-| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
-| `--state-dir STATE_DIR` | required | The state directory, which may be empty, or that of another controller                                        |
-| `--seal-file SEAL_FILE` | none     | The seal file that opens the snapshot                                                                         |
-| `--replace`             | none     | Move aside the files of the controller that is there; the sandboxes and volumes of its worker stay            |
-| `--endpoint ENDPOINT`   |          | Where other hosts reach this controller; by default the address it had, or that of the controller it replaces |
-| `--revoke NODE`         | none     | A host that joined or was revoked after the state was saved and must not come back; repeat for several        |
+| Argument | Default  | Meaning                                                                                                                                    |
+| -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FILE`   | required | The snapshot file, or a bucket with backups as s3://BUCKET/PREFIX, whose credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY |
+
+| Option                  | Default     | Meaning                                                                                                                     |
+| ----------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `--backup NAME`         |             | Which backup in the bucket to take, as `snapshot ls` names it; by default the newest                                        |
+| `--s3-endpoint URL`     | none        | The URL of the S3 service, such as https://s3.example.com; without it, AWS                                                  |
+| `--s3-region REGION`    | `us-east-1` | The bucket's region                                                                                                         |
+| `--s3-ca-file FILE`     | none        | A PEM file of roots that the endpoint's certificate chains to, for a private CA                                             |
+| `--state-dir STATE_DIR` | required    | The state directory, which may be empty, or that of another controller                                                      |
+| `--seal-file SEAL_FILE` | none        | The seal file that opens the snapshot                                                                                       |
+| `--replace`             | none        | Move aside the files of the controller that is there; the sandboxes and volumes of its worker stay                          |
+| `--new-hosts`           | none        | No other host of the cluster is left, so this one needn't have the `peer/` directory that a cluster with relays is known by |
+| `--endpoint ENDPOINT`   |             | Where other hosts reach this controller; by default the address it had, or that of the controller it replaces               |
+| `--revoke NODE`         | none        | A host that joined or was revoked after the state was saved and must not come back; repeat for several                      |
 
 ### capsid cluster rebuild
 
@@ -251,6 +293,71 @@ List the relays that proxies run.
 
 ```txt
 capsid cluster relays [OPTIONS]
+```
+
+### capsid cluster backup
+
+Backups of the cluster in an S3 bucket.
+
+#### capsid cluster backup set
+
+Back up the cluster to an S3 bucket on a schedule: the controllers' state, images, bundles, datasets, and backups of volumes, encrypted with a key that the keyring keeps; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+
+```txt
+capsid cluster backup set [OPTIONS] <ADDRESS>
+```
+
+| Argument  | Default  | Meaning                                              |
+| --------- | -------- | ---------------------------------------------------- |
+| `ADDRESS` | required | The bucket and a prefix in it, as s3://BUCKET/PREFIX |
+
+| Option                              | Default     | Meaning                                                                                  |
+| ----------------------------------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `--s3-endpoint URL`                 | none        | The URL of the S3 service, such as https://s3.example.com; without it, AWS               |
+| `--s3-region REGION`                | `us-east-1` | The bucket's region                                                                      |
+| `--s3-ca-file FILE`                 | none        | A PEM file of roots that the endpoint's certificate chains to, for a private CA          |
+| `--schedule SCHEDULE`               | `0 * * * *` | When to make a backup, as a cron pattern in UTC                                          |
+| `--keep KEEP`                       | `48`        | How many of the newest backups to keep                                                   |
+| `--keep-days KEEP_DAYS`             | `30`        | For how many days to keep the first backup of each day                                   |
+| `--volume-schedule VOLUME_SCHEDULE` | `0 2 * * *` | When to back up the volumes that have no schedule of their own, as a cron pattern in UTC |
+| `--volume-keep VOLUME_KEEP`         | `7`         | How many of those backups of each volume to keep                                         |
+| `--no-volumes`                      | none        | Leave out the volumes that have no schedule of their own                                 |
+
+**Rules**
+
+- `--volume-schedule` can't be used with `--no-volumes`.
+- `--volume-keep` can't be used with `--no-volumes`.
+
+#### capsid cluster backup inspect
+
+Show where the backups go, the newest one, and what they leave out.
+
+```txt
+capsid cluster backup inspect [OPTIONS]
+```
+
+#### capsid cluster backup unset
+
+Stop the backups; those in the bucket stay.
+
+```txt
+capsid cluster backup unset [OPTIONS]
+```
+
+#### capsid cluster backup run
+
+Make a backup now, and wait for it.
+
+```txt
+capsid cluster backup run [OPTIONS]
+```
+
+#### capsid cluster backup ls
+
+List the backups in the bucket.
+
+```txt
+capsid cluster backup ls [OPTIONS]
 ```
 
 ### capsid cluster address
