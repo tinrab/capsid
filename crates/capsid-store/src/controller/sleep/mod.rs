@@ -92,6 +92,19 @@ pub(crate) fn forget(
     Ok(())
 }
 
+// The caller writes the instance, together with what follows from the end.
+fn end_sleep(
+    connection: &Connection,
+    instance: &mut Instance,
+    error: Option<String>,
+    now: UnixMillis,
+) -> Result<()> {
+    standby::discard(connection, instance, now)?;
+    instance.sleep = None;
+    instance.sleep_error = error;
+    Ok(())
+}
+
 impl ControllerStore {
     // Captures a running sandbox in an in-place checkpoint, which stops it.
     // One falling asleep or asleep stays as it is; one that woke ends that
@@ -323,10 +336,11 @@ impl ControllerStore {
         error: String,
         now: UnixMillis,
     ) -> Result<Option<Operation>> {
-        self.forget_sleep(instance, record, Some(error), now)?;
         if instance.returns_after_reboot() {
             let tx = self.connection.write()?;
             let mut instance = instances::find(&tx, instance.id)?;
+            checkpoints::drop_sleep(&tx, record.id)?;
+            end_sleep(&tx, &mut instance, Some(error), now)?;
             instance.observed = ObservedState::Interrupted { outcome: None };
             instances::watch_ended(&tx, &mut instance)?;
             update_instance(&tx, &instance, now)?;
@@ -334,6 +348,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
+        self.forget_sleep(instance, record, Some(error), now)?;
         let boot = RequestId::derived(wake_request(record), "boot");
         self.service_request(instance.id, boot, OperationKind::Start, now)
             .map(Some)
@@ -533,15 +548,14 @@ impl ControllerStore {
                 }
 
                 self.commits().loads().touch(instance.attempt, now);
-                self.end_sleep(instance.id, (!busy).then(|| error.clone()), now)?;
-                if *source_running || sleep.reason == SleepReason::Moving {
-                    return Ok(());
-                }
-
-                // It was awake until then, so its restart policy decides.
                 let tx = self.connection.write()?;
                 let mut instance = instances::find(&tx, instance.id)?;
-                instances::watch_ended(&tx, &mut instance)?;
+                end_sleep(&tx, &mut instance, (!busy).then(|| error.clone()), now)?;
+                // It was awake until then, so its restart policy decides.
+                if !source_running && sleep.reason != SleepReason::Moving {
+                    instances::watch_ended(&tx, &mut instance)?;
+                }
+
                 update_instance(&tx, &instance, now)?;
                 tx.commit()
             }
@@ -565,9 +579,7 @@ impl ControllerStore {
     fn end_sleep(&mut self, id: InstanceId, error: Option<String>, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
-        standby::discard(&tx, &mut instance, now)?;
-        instance.sleep = None;
-        instance.sleep_error = error;
+        end_sleep(&tx, &mut instance, error, now)?;
         update_instance(&tx, &instance, now)?;
         tx.commit()
     }

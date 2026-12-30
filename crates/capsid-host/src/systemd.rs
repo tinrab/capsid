@@ -364,7 +364,7 @@ impl Units {
         limit: Duration,
     ) -> Result<()> {
         let name = shutdown_unit_name(state_dir);
-        // It isn't there after a boot, which systemctl fails for.
+        // After a boot there is none, and `systemctl` fails.
         self.command("systemctl")
             .args(["stop", &name])
             .stderr(Stdio::null())
@@ -379,14 +379,7 @@ impl Units {
         // The colon keeps a `$` in an argument as it is.
         let stop = format!(":{}", command_line(program, arguments)?);
         let status = self
-            .command("systemd-run")
-            .args([
-                "--quiet",
-                "--collect",
-                "--service-type=oneshot",
-                "--remain-after-exit",
-            ])
-            .arg(format!("--unit={name}"))
+            .run_lasting(&name)
             .arg(format!("--property=After={after}"))
             .arg(format!("--property=TimeoutStopSec={}", limit.as_secs()))
             .arg(format!("--property=ExecStop={stop}"))
@@ -404,31 +397,32 @@ impl Units {
 
     // Starts a unit that does nothing, unless it is active.
     fn keep_active(&self, name: &str) -> Result<()> {
-        // It isn't there after a boot, which systemctl fails for.
+        // After a boot there is none, and `systemctl` fails.
         let started = self
             .command("systemctl")
             .args(["start", name])
             .stderr(Stdio::null())
             .status()?
             .success();
-        if started
-            || self
-                .command("systemd-run")
-                .args([
-                    "--quiet",
-                    "--collect",
-                    "--service-type=oneshot",
-                    "--remain-after-exit",
-                ])
-                .arg(format!("--unit={name}"))
-                .arg("true")
-                .status()?
-                .success()
-        {
+        if started || self.run_lasting(name).arg("true").status()?.success() {
             Ok(())
         } else {
             Err(Error::internal(format!("systemd did not start {name}")))
         }
+    }
+
+    // Runs a program in a unit that stays active after it.
+    fn run_lasting(&self, name: &str) -> Command {
+        let mut command = self.command("systemd-run");
+        command
+            .args([
+                "--quiet",
+                "--collect",
+                "--service-type=oneshot",
+                "--remain-after-exit",
+            ])
+            .arg(format!("--unit={name}"));
+        command
     }
 
     // Whether the manager ends everything it runs.

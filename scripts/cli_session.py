@@ -44,7 +44,7 @@ COMMAND_TIMEOUT = 330
 IMPORT_TIMEOUT = 900
 
 # States of an instance that has no supervisor any more.
-ENDED = ("stopped", "failed", "removed")
+ENDED = ("stopped", "failed", "interrupted", "removed")
 
 
 def build(capsid):

@@ -50,7 +50,7 @@ struct Answer {
 }
 
 // How long what runs here may take to fall asleep when the host goes down.
-pub fn sleep_timeout(units: &Units, wanted: Duration) -> Duration {
+fn sleep_timeout(units: &Units, wanted: Duration) -> Duration {
     match units {
         Units::System => wanted,
         Units::User { .. } => wanted.min(USER_SLEEP_TIMEOUT),

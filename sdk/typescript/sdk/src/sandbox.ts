@@ -1059,7 +1059,8 @@ export class Sandbox {
     try {
       await this.operation('stop');
     } catch (error) {
-      if (!['stopped', 'failed', 'removed', undefined].includes(await this.observed())) {
+      const ended = ['stopped', 'failed', 'interrupted', 'removed', undefined];
+      if (!ended.includes(await this.observed())) {
         throw error;
       }
     }

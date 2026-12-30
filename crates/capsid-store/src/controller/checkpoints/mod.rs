@@ -91,11 +91,8 @@ const PINS_INSTANCE: &str = "
             AND json_extract(record, '$.replica') IS NULL
     )";
 
-const LIST_IN_PLACE: &str = "
-    SELECT record FROM checkpoints
-    WHERE instance = ?1 AND state <> 'deleted'
-        AND json_extract(record, '$.purpose') IN ('sleep', 'idle', 'move')
-    ORDER BY rowid";
+const LIST_LEFT_OF_INSTANCE: &str = "
+    SELECT record FROM checkpoints WHERE instance = ?1 AND state <> 'deleted' ORDER BY rowid";
 
 // A save gives way to any operation.
 const OPERATION_BUSY: &str = "
@@ -911,17 +908,26 @@ pub(crate) fn operation_busy(connection: &Connection, instance: InstanceId) -> R
     records::exists(connection, OPERATION_BUSY, [instance])
 }
 
+// The checkpoints that an instance stopped in, to go on from them.
+fn in_place(connection: &Connection, instance: InstanceId) -> Result<Vec<Checkpoint>> {
+    let mut records: Vec<Checkpoint> =
+        records::list(connection, LIST_LEFT_OF_INSTANCE, [instance])?;
+    records.retain(|record| record.purpose.in_place());
+    Ok(records)
+}
+
 // The checkpoint that an ended instance resumes from in its place, if it has
 // one.
 pub(crate) fn resumable(
     connection: &Connection,
     instance: &Instance,
 ) -> Result<Option<Checkpoint>> {
-    let records: Vec<Checkpoint> = records::list(connection, LIST_IN_PLACE, [instance.id])?;
-    Ok(records.into_iter().find(|record| {
-        record.source_attempt == instance.attempt
-            && !matches!(record.state, State::Failed { .. } | State::Deleting)
-    }))
+    Ok(in_place(connection, instance.id)?
+        .into_iter()
+        .find(|record| {
+            record.source_attempt == instance.attempt
+                && !matches!(record.state, State::Failed { .. } | State::Deleting)
+        }))
 }
 
 // Deletes a save of no more use. A worker that still takes it finishes first.
@@ -1032,7 +1038,7 @@ pub(crate) fn land(connection: &Connection, id: CheckpointId) -> Result<Checkpoi
 // restore changes what it would resume into, such as a volume restored from a
 // backup.
 pub(crate) fn discard_in_place(connection: &Connection, instance: InstanceId) -> Result<()> {
-    for mut record in records::list::<Checkpoint>(connection, LIST_IN_PLACE, [instance])? {
+    for mut record in in_place(connection, instance)? {
         if matches!(record.state, State::Ready) {
             record.state = State::Deleting;
             update_checkpoint(connection, &record)?;
@@ -1043,7 +1049,7 @@ pub(crate) fn discard_in_place(connection: &Connection, instance: InstanceId) ->
 
 // The same when a lost worker took their files with it.
 pub(crate) fn forget_in_place(connection: &Connection, instance: InstanceId) -> Result<()> {
-    for mut record in records::list::<Checkpoint>(connection, LIST_IN_PLACE, [instance])? {
+    for mut record in in_place(connection, instance)? {
         forget(&mut record);
         update_checkpoint(connection, &record)?;
     }

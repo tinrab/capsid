@@ -248,17 +248,14 @@ impl Worker {
             self.journal.put_attempt(record, UnixMillis::now())?;
         }
 
-        let last = snapshot
+        // Unless its supervisor still said how it ended, the host cut it off. That
+        // goes for one that was to stop too: only the leader knows whether it was
+        // falling asleep, and has to come back.
+        let observation = snapshot
             .map(|snapshot| &snapshot.observed)
-            .filter(|observed| observed.ended());
-        let observation = match last {
-            // Its supervisor still said how it ended.
-            Some(last) => last.clone(),
-            None if instance.desired == DesiredState::Running => {
-                ObservedState::Interrupted { outcome: None }
-            }
-            None => ObservedState::Stopped { outcome: None },
-        };
+            .filter(|observed| observed.ended())
+            .cloned()
+            .unwrap_or(ObservedState::Interrupted { outcome: None });
         self.journal
             .observe_execution(instance.id, instance.attempt, observation)?;
         Ok(())
