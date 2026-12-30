@@ -12,7 +12,7 @@ pub use files::{
 };
 pub use folder::{Contents, Manifest, Step, discard, fetch, present, receive, upload};
 pub use staging::{Staging, StagingPurpose, staging_path};
-pub use sweep::{Retention, sweep_fetched, sweep_staging};
+pub use sweep::{Retention, sweep_fetched};
 
 #[cfg(test)]
 mod tests;

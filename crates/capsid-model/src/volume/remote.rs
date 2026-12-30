@@ -58,7 +58,7 @@ pub fn same_allocation(left: &Volume, right: &Volume) -> bool {
     left.id == right.id
         && left.attempt == right.attempt
         && left.request_id == right.request_id
-        && left.spec.is_resized(&right.spec)
+        && left.spec.equals_but_for_size(&right.spec)
         && left.worker == right.worker
 }
 

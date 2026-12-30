@@ -450,6 +450,7 @@ impl ControllerStore {
             volume.state = State::Deleting;
         }
 
+        backups::abandon(&tx, &mut volume, backups::VOLUME_GONE, now)?;
         update_volume(&tx, &volume, now)?;
         receipts::insert(
             &tx,

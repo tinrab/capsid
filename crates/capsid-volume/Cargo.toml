@@ -34,7 +34,6 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [dev-dependencies]
 capsid-model = { workspace = true, features = ["testing"] }
-capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

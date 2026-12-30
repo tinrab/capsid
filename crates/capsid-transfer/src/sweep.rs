@@ -17,7 +17,7 @@ pub enum Retention {
 
 // Removes the staging that failed transfers left in directory once
 // STAGING_GRACE has passed since it was made.
-pub fn sweep_staging(directory: &Path) -> Result<()> {
+fn sweep_staging(directory: &Path) -> Result<()> {
     for path in capsid_host::sorted_entries(directory)? {
         let staged = path
             .file_name()

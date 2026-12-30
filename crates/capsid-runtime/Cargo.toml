@@ -48,7 +48,6 @@ tokio = { workspace = true, features = [
     "sync",
     "time",
 ] }
-uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 capsid-model = { workspace = true, features = ["testing"] }

@@ -154,8 +154,7 @@ pub struct Spec {
 }
 
 impl Spec {
-    // Whether only the size differs, which can grow.
-    pub fn is_resized(&self, other: &Self) -> bool {
+    pub fn equals_but_for_size(&self, other: &Self) -> bool {
         let Self {
             name,
             size_mib: _,

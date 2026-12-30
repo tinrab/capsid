@@ -10,7 +10,7 @@ use capsid_artifact::Listing;
 use capsid_core::{IgnoreNotFound, Scratch, files, len_u64, units::bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{BackupId, dataset::Missing, volume::Volume};
+use capsid_model::{dataset::Missing, volume::Volume};
 use capsid_protocol::{ContentDigest, reason};
 use tokio::task;
 
@@ -44,7 +44,6 @@ pub trait Receiver {
 pub async fn send(
     root: &StateRoot,
     volume: &Volume,
-    backup: BackupId,
     chunk: usize,
     receiver: &impl Receiver,
 ) -> Result<ContentDigest> {
@@ -56,29 +55,28 @@ pub async fn send(
     })?;
     let directory = Scratch::new(directory);
 
-    let data = task::block_in_place(|| File::open(root.volume(volume.id).data()))?;
-    let bytes = data.metadata()?.len();
     let sender = Sender { chunk, receiver };
+    let data = task::block_in_place(|| File::open(root.volume(volume.id).data()));
+    let data = sender.unless_failed(data.map_err(Error::from)).await?;
     let clone = private(&directory.path().join("clone"))?;
-    let pieces = if capsid_host::share_extents(&data, &clone)? {
+    // The volume may grow until it is held, when an instance starts, so its length
+    // is read then.
+    let (bytes, pieces) = if capsid_host::share_extents(&data, &clone)? {
         let cloned = task::block_in_place(|| {
-            hold(root, volume, backup, || {
-                Ok(capsid_host::share_extents(&data, &clone)?)
+            hold(root, volume, || {
+                capsid_host::clone_file(&data, &clone)?;
+                Ok(clone.metadata()?.len())
             })
         });
-        sender.unless_failed(cloned).await?;
-        sender.send_file(&clone, bytes).await?
+        let bytes = sender.unless_failed(cloned).await?;
+        (bytes, sender.send_file(&clone, bytes).await?)
     } else {
-        let sent = sender.send_file(&data, bytes).await?;
+        let sent = sender.send_file(&data, data.metadata()?.len()).await?;
         let aside = directory.path();
-        let pieces = task::block_in_place(|| {
-            hold(root, volume, backup, || {
-                put_aside(&data, bytes, &sent, aside)
-            })
-        });
-        let pieces = sender.unless_failed(pieces).await?;
+        let held = task::block_in_place(|| hold(root, volume, || put_aside(&data, &sent, aside)));
+        let (bytes, pieces) = sender.unless_failed(held).await?;
         sender.send_aside(&pieces, bytes, aside).await?;
-        pieces
+        (bytes, pieces)
     };
 
     let manifest = Manifest::new(bytes, pieces).encode()?;
@@ -101,25 +99,25 @@ fn private(path: &Path) -> Result<File> {
         .open(path)?)
 }
 
-// Returns the digests of all pieces, and copies those that differ from what was
-// sent before, each named by its offset.
+// Returns the length and the digests of all pieces, and copies those that differ
+// from what was sent before, each named by its offset.
 fn put_aside(
     data: &File,
-    bytes: u64,
     sent: &[Option<ContentDigest>],
     directory: &Path,
-) -> Result<Vec<Option<ContentDigest>>> {
+) -> Result<(u64, Vec<Option<ContentDigest>>)> {
+    let length = data.metadata()?.len();
     let mut pieces = Vec::with_capacity(sent.len());
-    for ((offset, bytes), sent) in piece_sizes(bytes).zip(sent) {
+    for (index, (offset, bytes)) in piece_sizes(length).enumerate() {
         let piece = read_piece(data, offset, bytes)?;
         let digest = digest(&piece);
-        if digest != *sent && digest.is_some() {
+        if digest.is_some() && sent.get(index) != Some(&digest) {
             fs::write(directory.join(offset.to_string()), &piece)?;
         }
 
         pieces.push(digest);
     }
-    Ok(pieces)
+    Ok((length, pieces))
 }
 
 struct Sender<'a, R> {
@@ -152,7 +150,8 @@ impl<R: Receiver> Sender<'_, R> {
                     .iter()
                     .map(|place| Ok(digest(&piece(place)?)))
                     .collect()
-            })?;
+            });
+            let cut = self.unless_failed(cut).await?;
             // The same content may be in several places.
             let places: BTreeMap<_, _> = cut
                 .iter()
@@ -163,7 +162,8 @@ impl<R: Receiver> Sender<'_, R> {
                 let Some((offset, bytes)) = places.get(&lacking.digest) else {
                     return Err(Error::unexpected_reply("the controller"));
                 };
-                let piece = task::block_in_place(|| read_piece(file, *offset, *bytes))?;
+                let piece = task::block_in_place(|| read_piece(file, *offset, *bytes));
+                let piece = self.unless_failed(piece).await?;
                 if ContentDigest::of(&piece) == lacking.digest {
                     self.send_rest(lacking, &piece).await?;
                 }

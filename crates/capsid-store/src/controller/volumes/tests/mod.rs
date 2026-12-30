@@ -441,6 +441,14 @@ fn test_a_volume_grows_on_its_worker_and_keeps_its_size_when_an_older_backup_fil
     )?;
     f.source
         .finish_backup(taken.id, backup_content(), UnixMillis::from_ms(2))?;
+    let pending = f.source.create_backup(
+        "data",
+        &backup::CreateRequest {
+            request_id: RequestId::new(),
+            name: Some("large".into()),
+        },
+        UnixMillis::from_ms(3),
+    )?;
 
     let to = |size_mib| {
         Valid::create(GrowRequest {
@@ -470,6 +478,14 @@ fn test_a_volume_grows_on_its_worker_and_keeps_its_size_when_an_older_backup_fil
     f.source
         .observe_volumes(&current, &f.worker.volume_report()?, NOW)?;
     assert_eq!(f.source.find_volume("data")?.growing, None);
+
+    // The backup that waited was cut from the larger file.
+    let content = backup::Content {
+        bytes: mib(96),
+        ..backup_content()
+    };
+    f.source.finish_backup(pending.id, content, NOW)?;
+    assert_eq!(f.source.find_backup("large")?.spec.size_mib, 96);
 
     let request = backup::RestoreRequest {
         request_id: RequestId::new(),

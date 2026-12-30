@@ -864,7 +864,7 @@ impl Leader {
             .backup
             .ok_or_else(|| Error::internal("the volume has no pending backup"))?;
         let backup = BackupTransfer { leader: self, id };
-        let manifest = volume_backup::send(&self.root, volume, id, CHUNK_BYTES, &backup).await?;
+        let manifest = volume_backup::send(&self.root, volume, CHUNK_BYTES, &backup).await?;
         backup.step(BackupStep::Finish { manifest }).await?;
         Ok(())
     }

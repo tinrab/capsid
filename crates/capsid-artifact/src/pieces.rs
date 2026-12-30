@@ -4,7 +4,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use capsid_core::{
@@ -25,7 +25,7 @@ const MIN_FREE_BYTES: u64 = GIB;
 const MODE: u32 = 0o444;
 
 // A file is here before what names it, and stays this long without a name.
-pub(crate) const UNNAMED_GRACE: Duration = Duration::from_hours(1);
+pub const UNNAMED_GRACE: Duration = Duration::from_hours(1);
 
 const PARTIAL: &str = "partial";
 
@@ -82,6 +82,15 @@ impl Pieces {
 
     pub fn holds(&self, digest: &ContentDigest) -> bool {
         self.path(digest).is_file()
+    }
+
+    // Keeps a file that nothing names yet from the next sweep, if it's here.
+    pub fn touch(&self, digest: &ContentDigest) -> Result<bool> {
+        let Some(file) = File::open(self.path(digest)).ignore_not_found()? else {
+            return Ok(false);
+        };
+        file.set_modified(SystemTime::now())?;
+        Ok(true)
     }
 
     // The blobs of an image that aren't here.

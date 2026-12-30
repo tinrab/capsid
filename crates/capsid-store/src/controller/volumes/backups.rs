@@ -67,13 +67,15 @@ const BACKUP_UNDER_WAY: &str =
 
 const COUNT_VOLUME_BACKUPS: &str = "SELECT COUNT(*) FROM volume_backups WHERE volume = ?1";
 
-// A volume that is moving gets its next backup where it lands.
 const DELETE_BACKUP: &str = "DELETE FROM volume_backups WHERE id = ?1";
 
 const RESTORING_FROM_BACKUP: &str = "
     SELECT EXISTS(SELECT 1 FROM volumes WHERE state = 'creating'
         AND json_extract(record, '$.source.kind') = 'backup'
         AND json_extract(record, '$.source.id') = ?1)";
+
+pub(crate) const VOLUME_GONE: &str =
+    "the volume was replaced or removed before the backup was complete";
 
 named::named!(Backup {
     id: BackupId,
@@ -197,6 +199,21 @@ pub(crate) fn fail_backup(
         reason: reason::truncate(reason),
     };
     update_backup(connection, backup, now)
+}
+
+// Fails the backup that `volume` waits for, which its worker won't finish. The
+// caller writes the volume.
+pub(crate) fn abandon(
+    connection: &Connection,
+    volume: &mut Volume,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    if let Some(pending) = volume.backup.take() {
+        let mut pending = find(connection, pending)?;
+        fail_backup(connection, &mut pending, reason, now)?;
+    }
+    Ok(())
 }
 
 // Has a volume's worker stop taking `backup`, and answers the volume.
@@ -435,9 +452,9 @@ impl ControllerStore {
             return Ok(());
         }
 
-        if content.bytes == 0
-            || !content.bytes.is_multiple_of(MIB)
-            || content.bytes > mib(backup.spec.size_mib)
+        // The volume may have grown since the backup was asked for.
+        let size_mib = volumes::find(&tx, backup.volume)?.spec.size_mib;
+        if content.bytes == 0 || !content.bytes.is_multiple_of(MIB) || content.bytes > mib(size_mib)
         {
             return Err(StoreError::invalid(
                 "the backup has another length than its volume",
@@ -536,8 +553,14 @@ impl ControllerStore {
                     started.push(backup);
                     changed = true;
                 }
-                // It is tried again when the next one is due.
-                Err(error) if error.category() == Category::QuotaExceeded => {
+                // The project is at its limit, or suspended. It is tried again when
+                // the next one is due.
+                Err(error)
+                    if matches!(
+                        error.category(),
+                        Category::QuotaExceeded | Category::Conflict
+                    ) =>
+                {
                     let failed = backup::State::Failed {
                         reason: reason::of(&error),
                     };

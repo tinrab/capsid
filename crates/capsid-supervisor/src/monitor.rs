@@ -401,7 +401,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.check_activity(limit)?;
-        self.measure_volumes(limit)?;
+        self.measure_volumes(limit);
         self.drop_cache(limit)?;
         self.tell_handover(limit)?;
         if matches!(self.observed(), ObservedState::Running { .. }) {
@@ -495,7 +495,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
     // Writes down how full the volumes of a VM are, for the worker's report. The
     // launcher of a gVisor sandbox does so itself.
-    fn measure_volumes(&mut self, limit: Option<Instant>) -> Result<()> {
+    fn measure_volumes(&mut self, limit: Option<Instant>) {
         let config = &self.attempt.config;
         if config.spec.mounts.is_empty()
             || config.spec.runtime != Runtime::Firecracker
@@ -504,7 +504,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 .volumes_asked
                 .is_some_and(|at| at.elapsed() < VOLUMES_INTERVAL)
         {
-            return Ok(());
+            return;
         }
 
         let reply = self.request(limit, label::VOLUME_USE, GuestAction::VolumeUse);
@@ -518,12 +518,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     filesystem,
                 };
                 let path = self.attempt.state.volume(mount.volume).usage();
-                capsid_host::atomic_json(&path, &usage)?;
+                // The VM runs on without a measurement, such as on a full disk.
+                if let Err(error) = capsid_host::atomic_json(&path, &usage) {
+                    diagnostic::warning!(
+                        "writing how full volume {} is: {}",
+                        mount.volume,
+                        error.report()
+                    );
+                }
             }
         }
 
         self.volumes_asked = Some(Instant::now());
-        Ok(())
     }
 
     // Has the guest drop its page cache when the worker needs the memory, which

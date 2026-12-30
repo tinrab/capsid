@@ -1,8 +1,13 @@
 use std::collections::BTreeSet;
 
+use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_protocol::ContentDigest;
+
+// Nearly every file of the cluster may be nowhere after a restore, which is more
+// than other state has room for.
+const MAX_BYTES: u64 = 64 * MIB;
 
 // Writes down what no controller has a copy of, as this one found out when it
 // asked the others.
@@ -30,5 +35,7 @@ pub(crate) fn absent(root: &StateRoot, digest: &ContentDigest, what: &str) -> Er
 }
 
 fn noted(root: &StateRoot) -> Result<BTreeSet<ContentDigest>> {
-    Ok(capsid_host::read_json_optional(&root.unheld())?.unwrap_or_default())
+    let noted: Option<BTreeSet<_>> =
+        capsid_host::read_json_within(&root.unheld(), MAX_BYTES).ignore_not_found()?;
+    Ok(noted.unwrap_or_default())
 }

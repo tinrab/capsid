@@ -12,7 +12,7 @@ use capsid_core::{
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
-use capsid_model::{BackupId, ProjectId, RuntimeMode, VolumeId, dataset::Missing};
+use capsid_model::{ProjectId, RuntimeMode, VolumeId, dataset::Missing};
 use capsid_protocol::ContentDigest;
 
 use crate::{
@@ -93,11 +93,10 @@ async fn test_a_backup_cut_off_at_any_step_is_never_complete_and_goes_on() -> Re
     file.write_all_at(&vec![1; bytes_usize(5 * MIB)], 0)?;
     file.write_all_at(b"last", mib(volume.spec.size_mib) - 4)?;
 
-    let id = BackupId::new();
     let mut requests = 0;
     let manifest = loop {
         let receiver = Controller::up_for(&controller, requests);
-        match backup::send(&worker, &volume, id, CHUNK, &receiver).await {
+        match backup::send(&worker, &volume, CHUNK, &receiver).await {
             Ok(manifest) => break manifest,
             Err(error) => assert_eq!(error.to_string(), "the controller is gone"),
         }
@@ -116,7 +115,7 @@ async fn test_a_backup_cut_off_at_any_step_is_never_complete_and_goes_on() -> Re
     // The next one sends what changed.
     file.write_all_at(b"changed", 0)?;
     let receiver = Controller::up_for(&controller, usize::MAX);
-    let next = backup::send(&worker, &volume, BackupId::new(), CHUNK, &receiver).await?;
+    let next = backup::send(&worker, &volume, CHUNK, &receiver).await?;
     assert!(receiver.received.into_inner() < bytes_usize(5 * MIB));
     backup::complete(&controller, volume.project, &next)?;
 

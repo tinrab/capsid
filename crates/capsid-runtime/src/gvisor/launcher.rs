@@ -14,7 +14,7 @@ use capsid_core::{
     files::{self, FilesystemUse},
     poll_until,
 };
-use capsid_model::{time::UnixMillis, volume::Usage};
+use capsid_model::{RequestId, time::UnixMillis, volume::Usage};
 use capsid_protocol::{boot::Network, reason};
 use nix::sched::{CloneFlags, unshare};
 use rustix::{
@@ -24,7 +24,6 @@ use rustix::{
     process::{Signal, geteuid, set_parent_process_death_signal},
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     Error, Result,
@@ -56,7 +55,7 @@ pub(crate) const THAW_REQUEST: [u8; 1] = *b"T";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StillRequest {
-    pub id: Uuid,
+    pub id: RequestId,
 
     // Its place among the sandbox's volumes.
     pub volume: usize,
@@ -68,7 +67,7 @@ pub struct StillRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StillResult {
-    pub id: Uuid,
+    pub id: RequestId,
 
     pub error: Option<String>,
 }
@@ -144,7 +143,11 @@ fn wait(
         }
 
         mounted.answer_still(sandbox)?;
-        mounted.measure(sandbox)?;
+        // The sandbox runs on without a measurement, such as on a full disk.
+        if let Err(error) = mounted.measure(sandbox) {
+            diagnostic::warning!("measuring the volumes of a sandbox: {}", error.report());
+        }
+
         match poll(
             &mut [PollFd::new(lifeline, PollFlags::IN)],
             Some(&EXIT_POLL_INTERVAL),
@@ -466,6 +469,7 @@ impl Mounted {
             return Ok(());
         }
 
+        self.measured = Some(Instant::now());
         for (index, volume) in sandbox.volumes.iter().enumerate() {
             let usage = Usage {
                 measured_at: UnixMillis::now(),
@@ -473,8 +477,6 @@ impl Mounted {
             };
             capsid_host::atomic_json(&volume.usage, &usage)?;
         }
-
-        self.measured = Some(Instant::now());
         Ok(())
     }
 
@@ -520,7 +522,12 @@ impl Mounted {
             request,
             until: frozen.is_ok().then(|| Instant::now() + most),
         });
-        Ok(capsid_host::atomic_json(&sandbox.still_result(), &result)?)
+        if let Err(error) = capsid_host::atomic_json(&sandbox.still_result(), &result) {
+            // The worker gives up on an answer that it doesn't get.
+            diagnostic::warning!("answering for a volume: {}", error.report());
+            self.end_still(sandbox)?;
+        }
+        Ok(())
     }
 
     fn end_still(&mut self, sandbox: &Sandbox) -> Result<()> {

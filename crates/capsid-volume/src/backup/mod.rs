@@ -6,10 +6,9 @@ use std::{
     fs::File,
     future::Future,
     os::unix::fs::{FileExt, OpenOptionsExt},
-    time::Duration,
 };
 
-use capsid_artifact::{Incoming, Listing, Pieces, Versions, fetch_listing};
+use capsid_artifact::{Incoming, Listing, Pieces, UNNAMED_GRACE, Versions, fetch_listing};
 use capsid_core::{
     files, len_u64,
     units::{MIB, bytes_usize, mib},
@@ -35,13 +34,10 @@ use crate::provision;
 
 // A volume is backed up in pieces of this size, which the project's backups
 // share.
-pub const PIECE_BYTES: u64 = 4 * MIB;
+const PIECE_BYTES: u64 = 4 * MIB;
 
 // The JSON of a volume of 1 TiB, which has 262,144 pieces.
 const MAX_MANIFEST_BYTES: usize = bytes_usize(32 * MIB);
-
-// Pieces arrive before the backup that names them.
-const UNNAMED_GRACE: Duration = Duration::from_hours(1);
 
 // The content of a volume at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +61,7 @@ impl Manifest {
     }
 
     // What the record of the backup says of it.
-    pub fn content(&self, manifest: ContentDigest) -> Content {
+    fn content(&self, manifest: ContentDigest) -> Content {
         let written = self
             .sizes()
             .filter_map(|(piece, bytes)| piece.map(|_| bytes));
@@ -271,7 +267,8 @@ pub fn lacking(root: &StateRoot, project: ProjectId, files: Vec<Missing>) -> Res
     let stored = stored(root, project);
     let mut lacking = Vec::new();
     for mut file in files {
-        if !stored.objects().holds(&file.digest) {
+        // A sweep that runs already knows nothing of this backup.
+        if !stored.objects().touch(&file.digest)? {
             file.offset = stored.objects().held(&file.digest, file.bytes)?;
             lacking.push(file);
         }

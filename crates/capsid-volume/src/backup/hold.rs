@@ -6,7 +6,7 @@ use capsid_disk::{Disk, DiskLease, Holder};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, BackupId,
+    AttemptId, RequestId,
     volume::{Volume, backup::FREEZE_MS},
 };
 use capsid_protocol::{GuestAction, GuestResult};
@@ -29,7 +29,6 @@ const FREEZE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub(crate) fn hold<T>(
     root: &StateRoot,
     volume: &Volume,
-    backup: BackupId,
     take: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     let disk = Disk::Volume(volume.id);
@@ -67,7 +66,7 @@ pub(crate) fn hold<T>(
         }
         RuntimeConfig::Gvisor(gvisor) => {
             let sandbox = Sandbox::of(root, &config.launch(), gvisor);
-            hold_sandbox(&sandbox, backup, mount, take)?
+            hold_sandbox(&sandbox, mount, take)?
         }
         RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => {
             return Err(Error::unsupported(
@@ -121,17 +120,12 @@ fn expect_state(result: GuestResult) -> Result<()> {
 }
 
 // The launcher of a gVisor sandbox, which mounts its volumes, does the same.
-fn hold_sandbox<T>(
-    sandbox: &Sandbox,
-    backup: BackupId,
-    mount: usize,
-    take: impl FnOnce() -> Result<T>,
-) -> Result<T> {
+fn hold_sandbox<T>(sandbox: &Sandbox, mount: usize, take: impl FnOnce() -> Result<T>) -> Result<T> {
     let path = sandbox.still_request();
     // The volume goes on once this file is gone.
     let _asked = Scratch::new(&path);
     let request = StillRequest {
-        id: backup.as_uuid(),
+        id: RequestId::new(),
         volume: mount,
         most_ms: FREEZE_MS,
     };

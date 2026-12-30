@@ -82,7 +82,7 @@ impl<L: Listing> Versions<L> {
     }
 
     // The manifests that are here.
-    pub fn stored(&self) -> Result<Vec<ContentDigest>> {
+    fn stored(&self) -> Result<Vec<ContentDigest>> {
         Ok(
             capsid_host::named_entries::<HexDigest>(&self.manifests, Entries::Skip)?
                 .into_iter()
