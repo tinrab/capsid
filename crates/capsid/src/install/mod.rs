@@ -58,6 +58,10 @@ const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 
+// What empties the host before it goes down, which nothing does without a
+// daemon.
+const SHUTDOWN_UNITS: &str = "capsid-shutdown-*.service";
+
 const EVERY_UNIT: &str = "capsid*.service";
 
 // The arguments that say what the host runs.
@@ -419,6 +423,7 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
         units.push(unit);
     }
 
+    systemctl(false, &["stop", "--", SHUTDOWN_UNITS]).await?;
     systemctl(false, &["daemon-reload"]).await?;
     // A controller that was taken out of its cluster ended in failure, which
     // systemd would keep listing.

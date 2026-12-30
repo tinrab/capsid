@@ -723,9 +723,11 @@ impl ControllerStore {
         }
 
         let observed = match observed {
-            // It was to stop anyway.
+            // It was to stop anyway. One that was falling asleep wasn't.
             ObservedState::Interrupted { outcome }
-                if instance.desired != DesiredState::Running && !instance.observed.ended() =>
+                if instance.desired != DesiredState::Running
+                    && !instance.observed.ended()
+                    && instance.sleep.is_none() =>
             {
                 ObservedState::Stopped { outcome }
             }
@@ -758,14 +760,8 @@ impl ControllerStore {
         instance.desired = desired;
         instance.observed = observed;
         let tx = self.connection.write()?;
-        // A replica that did nothing wrong starts again whatever its policy says.
-        if instance.restart.phase == Phase::Disabled
-            && matches!(instance.observed, ObservedState::Interrupted { .. })
-            && workloads::get_owner(&tx, id)?.is_some_and(|owner| owner.job.is_none())
-        {
-            instance.restart.phase = Phase::Watching {
-                running_since: None,
-            };
+        if instance.restart.phase == Phase::Disabled && instance.sleep.is_none() {
+            watch_ended(&tx, &mut instance)?;
         }
 
         if observation == ObservedState::Removed {
@@ -777,6 +773,21 @@ impl ControllerStore {
         tx.commit()?;
         Ok(true)
     }
+}
+
+// Has the restart policy decide about an instance that ended without being asked
+// to. A replica that did nothing wrong starts again whatever its policy says.
+pub(crate) fn watch_ended(connection: &Connection, instance: &mut Instance) -> Result<()> {
+    let interrupted_replica = matches!(instance.observed, ObservedState::Interrupted { .. })
+        && workloads::get_owner(connection, instance.id)?.is_some_and(|owner| owner.job.is_none());
+    instance.restart.phase = if interrupted_replica {
+        Phase::Watching {
+            running_since: None,
+        }
+    } else {
+        Phase::initial(instance.spec.restart)
+    };
+    Ok(())
 }
 
 fn settle_operations(

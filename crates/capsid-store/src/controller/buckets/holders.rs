@@ -17,7 +17,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::controller::{ControllerStore, WorkerContact, drain};
+use crate::controller::{ControllerStore, WorkerContact, drain, leaving};
 
 const LIST_WORKERS: &str = "SELECT node, takes FROM blob_workers ORDER BY node";
 
@@ -365,7 +365,8 @@ impl ControllerStore {
                 lasting.push(contact.node);
             }
 
-            live.insert(contact.node, lasts && contact.online);
+            let stays = leaving::get(&tx, contact.node)?.is_none();
+            live.insert(contact.node, lasts && stays && contact.online);
         }
 
         let target = len_u64(HOLDERS.min(lasting.len()));

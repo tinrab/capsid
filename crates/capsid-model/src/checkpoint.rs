@@ -328,6 +328,8 @@ named_enum! {
         Displaced = "displaced",
         // It takes its sandbox to another worker.
         Move = "move",
+        // Its sandbox sleeps in it while the host is down.
+        Reboot = "reboot",
         // Its sandbox runs on, and goes on from it elsewhere if its worker is
         // gone.
         Save = "save",
@@ -339,7 +341,12 @@ impl Purpose {
     // It leaves the volumes where they are.
     pub fn in_place(self) -> bool {
         match self {
-            Self::Sleep | Self::Idle | Self::Pressure | Self::Displaced | Self::Move => true,
+            Self::Sleep
+            | Self::Idle
+            | Self::Pressure
+            | Self::Displaced
+            | Self::Move
+            | Self::Reboot => true,
             Self::Kept | Self::Save => false,
         }
     }
@@ -355,7 +362,9 @@ impl Purpose {
         match self {
             Self::Save => None,
             Self::Pressure | Self::Displaced => Some(Notice::ForMemory),
-            Self::Kept | Self::Sleep | Self::Idle | Self::Move => Some(Notice::Plain),
+            Self::Kept | Self::Sleep | Self::Idle | Self::Move | Self::Reboot => {
+                Some(Notice::Plain)
+            }
         }
     }
 }

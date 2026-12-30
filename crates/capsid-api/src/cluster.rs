@@ -127,9 +127,14 @@ async fn nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
     let lost = state.call(control::LostWorkers).await?;
+    let leaving = state.call(control::Leaving).await?;
     let policies = state.call(control::Policies).await?;
     for node in &mut nodes {
         node.loss = losses.iter().find(|loss| loss.node == node.id).cloned();
+        node.back_by = leaving
+            .iter()
+            .find(|worker| worker.node == node.id)
+            .map(|worker| worker.back_by);
         node.lost = lost.iter().any(|worker| worker.node == node.id);
         node.draining = policies
             .iter()

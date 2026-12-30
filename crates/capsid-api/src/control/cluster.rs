@@ -24,6 +24,7 @@ use capsid_model::{
     time::UnixMillis,
     versions,
 };
+use capsid_store::LeavingWorker;
 
 use crate::control::addresses;
 
@@ -160,6 +161,16 @@ impl Request for Losses {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Loss>> {
         Ok(context.store.list_worker_losses()?)
+    }
+}
+
+pub(crate) struct Leaving;
+
+impl Request for Leaving {
+    type Reply = Vec<LeavingWorker>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<LeavingWorker>> {
+        Ok(context.store.list_leaving_workers()?)
     }
 }
 

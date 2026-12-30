@@ -32,7 +32,7 @@ pub(crate) use self::shards::{
 use self::shards::{gone, storage_class_exists};
 use crate::{
     controller::{
-        ControllerStore, bundles, events, measures,
+        ControllerStore, bundles, events, leaving, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
         reach::WorkerContact,
@@ -848,7 +848,12 @@ impl ControllerStore {
             durable.active_until = durable.active_until.max(now.after(class.spec.idle_ms()));
         }
 
-        let idle = now >= durable.active_until;
+        // On a host that goes down nothing waits for its idle time.
+        let leaving = match &instance {
+            Some(current) => leaving::get(&self.connection, current.worker)?.is_some(),
+            None => false,
+        };
+        let idle = leaving || now >= durable.active_until;
         if let Some(current) = &instance
             && let Some(waiting) = self.fail_over(durable, class, current, idle, pass)?
         {

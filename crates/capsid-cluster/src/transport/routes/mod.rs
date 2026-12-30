@@ -273,7 +273,15 @@ async fn respond(
             let authority = connection.authority.clone();
             registry(received, move |registry, request: Heartbeat, member| {
                 let leases = capsid_store::leased(&authority, request.session.node)?;
-                registry.heartbeat(&member.peer, &request, member.epoch, member.now, leases)
+                let ending = capsid_store::ending(&authority, request.session.node)?;
+                registry.heartbeat(
+                    &member.peer,
+                    &request,
+                    member.epoch,
+                    member.now,
+                    leases,
+                    ending,
+                )
             })
             .await
         }

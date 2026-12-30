@@ -10,7 +10,7 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore, buckets,
     dispatch::departures,
-    durables, instances, ledgers, metering, reach, relocations, saves,
+    durables, instances, leaving, ledgers, metering, reach, relocations, saves,
     volumes::{fail_backup, update_volume},
 };
 
@@ -56,6 +56,9 @@ pub struct WorkerPresence {
     pub online: bool,
 
     pub reported: bool,
+
+    // Its host goes down, and what runs there has this long to fall asleep.
+    pub leaving_ms: Option<u64>,
 }
 
 pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>> {
@@ -197,6 +200,7 @@ impl ControllerStore {
         durables::forget_shard_replicas(&tx, node, now)?;
         ledgers::forget(&tx, node, now)?;
         departures::forget_worker(&tx, node)?;
+        leaving::forget(&tx, node)?;
         for instance in &instances {
             if instance.asleep() {
                 relocations::fail_over(&tx, instance)?;
@@ -305,6 +309,7 @@ impl ControllerStore {
                 node: worker.node,
                 online: false,
                 reported: true,
+                leaving_ms: None,
             })
             .collect();
         let others = workers
@@ -323,7 +328,7 @@ impl ControllerStore {
                 continue;
             }
 
-            if !worker.reported {
+            if !worker.reported || leaving::get(&tx, worker.node)?.is_some() {
                 continue;
             }
 

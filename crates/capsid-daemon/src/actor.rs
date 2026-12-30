@@ -328,6 +328,10 @@ impl Actor {
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
             );
+            report(
+                "sandboxes on hosts that go down",
+                context.store.empty_leaving(context.wall),
+            );
             report("waking sandboxes", wake::poll(&mut context));
             report("sandboxes short of memory", pressure::poll(&mut context));
         }

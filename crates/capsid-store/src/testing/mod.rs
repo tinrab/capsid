@@ -208,6 +208,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         ingress: None,
         scheduling: None,
         execution_error: None,
+        leaving_ms: None,
         id: NodeId::new(),
         boot_id: BootId::new(),
         architecture: "x86_64".into(),

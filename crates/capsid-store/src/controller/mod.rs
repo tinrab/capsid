@@ -35,6 +35,7 @@ mod kept_logs;
 mod keyring;
 mod kinds;
 mod kms;
+mod leaving;
 mod ledgers;
 mod log_sinks;
 mod management;
@@ -95,6 +96,7 @@ pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
 pub use kinds::Finalizers;
+pub use leaving::{LeavingWorker, ending};
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{

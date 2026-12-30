@@ -42,6 +42,8 @@ const DEVICES: &str = "devices";
 
 const BYTES: &str = "bytes";
 
+const TIMEOUT_MS: &str = "timeout-ms";
+
 // What follows it is the program a task runs, and its arguments.
 const PROGRAM: &str = "--";
 
@@ -100,6 +102,7 @@ named_enum! {
         Join = "join",
         LendMemory = "lend-memory",
         EdgeAddress = "edge-address",
+        Leave = "leave",
     }
 }
 
@@ -169,6 +172,11 @@ pub enum Task {
     // Keeps the addresses that this host's edge shares with others, for as long
     // as the daemon holds its standard input.
     EdgeAddress,
+
+    // Empties the host before it goes down. What can sleep gets this long for it.
+    Leave {
+        timeout_ms: u64,
+    },
 }
 
 impl Task {
@@ -184,6 +192,7 @@ impl Task {
             Self::Join { .. } => TaskKind::Join,
             Self::LendMemory { .. } => TaskKind::LendMemory,
             Self::EdgeAddress => TaskKind::EdgeAddress,
+            Self::Leave { .. } => TaskKind::Leave,
         };
         kind.as_str()
     }
@@ -233,6 +242,7 @@ impl Task {
                 flags
             }
             Self::EdgeAddress => Vec::new(),
+            Self::Leave { timeout_ms } => vec![(TIMEOUT_MS, timeout_ms.to_string().into())],
         }
     }
 
@@ -292,6 +302,9 @@ impl Task {
                 bytes: flags.take(BYTES)?,
             },
             TaskKind::EdgeAddress => Self::EdgeAddress,
+            TaskKind::Leave => Self::Leave {
+                timeout_ms: flags.take(TIMEOUT_MS)?,
+            },
         })
     }
 }

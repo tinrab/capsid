@@ -281,6 +281,8 @@ named_enum! {
         Displaced = "displaced",
         // It sleeps only while a move takes it to another worker.
         Moving = "moving",
+        // Its host went down, and it goes on once that is back.
+        Reboot = "reboot",
     }
 }
 
@@ -518,6 +520,16 @@ impl Instance {
     // not have settled yet.
     pub fn awake(&self) -> bool {
         self.sleep.is_none() || self.serves_traffic()
+    }
+
+    // Whether it wakes by itself once its host is back. One that sleeps when idle
+    // would have slept anyway, and waits for its next use.
+    pub fn returns_after_reboot(&self) -> bool {
+        self.spec.sleep_after_ms.is_none()
+            && self
+                .sleep
+                .as_ref()
+                .is_some_and(|sleep| sleep.reason == SleepReason::Reboot)
     }
 
     // Whether a call that finds it not serving waits for it: it sleeps, wakes,

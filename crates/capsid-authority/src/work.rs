@@ -164,7 +164,12 @@ const CALLED: [(&str, &str); 5] = [
 ];
 
 // The tables that decide where every workload may run.
-const SHARED: [&str; 3] = ["node_policies", "lost_workers", "worker_losses"];
+const SHARED: [&str; 4] = [
+    "node_policies",
+    "lost_workers",
+    "worker_losses",
+    "leaving_workers",
+];
 
 // The records of one kind that changed since someone last looked, or all of
 // them when nobody knows.

@@ -3,6 +3,7 @@ use std::{
     num::NonZeroU8,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use capsid_client::DEFAULT_SOCKET;
@@ -11,9 +12,9 @@ use capsid_daemon::{
     BuilderConcurrency,
     daemon::{self, Exit},
     host::{
-        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT, ImageOptions,
-        MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT, MemoryOptions, RuntimeOptions, Version,
-        WorkerConfig,
+        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
+        DEFAULT_SHUTDOWN_TIMEOUT, ImageOptions, MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT,
+        MemoryOptions, RuntimeOptions, Version, WorkerConfig,
     },
 };
 use capsid_edge::Listen;
@@ -23,7 +24,11 @@ use capsid_identity::Connectivity;
 use capsid_model::{cluster::Endpoint, project::parse_mib};
 use clap::{Args, value_parser};
 
-use crate::{exit, mcp::remote};
+use crate::{cli::parse::duration, exit, mcp::remote};
+
+// Hosts wait for their units to stop, so an operator who asked for a reboot does
+// too.
+const MAX_SHUTDOWN_TIMEOUT: Duration = Duration::from_mins(20);
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -144,6 +149,25 @@ pub(crate) struct RuntimeArgs {
         help = "How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free"
     )]
     gpu_headroom: u8,
+
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = shutdown_timeout,
+        help = "How long sandboxes may take to fall asleep when this host goes down, before it stops them; 5m by default, and 0s stops them at once. A daemon that runs as a user gives them at most 45s"
+    )]
+    shutdown_timeout: Option<Duration>,
+}
+
+fn shutdown_timeout(value: &str) -> Result<Duration> {
+    let timeout = duration(value)?;
+    if timeout > MAX_SHUTDOWN_TIMEOUT {
+        return Err(Error::invalid(format!(
+            "a host waits at most {} minutes for its sandboxes to fall asleep",
+            MAX_SHUTDOWN_TIMEOUT.as_secs() / 60
+        )));
+    }
+    Ok(timeout)
 }
 
 fn size(value: &str) -> Result<u64> {
@@ -190,6 +214,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             gpu_driver_list: args.gpu_driver_list,
             accept_gpu_driver: args.accept_gpu_driver,
             gpu_headroom: args.gpu_headroom,
+            shutdown_timeout: args.shutdown_timeout.unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT),
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,

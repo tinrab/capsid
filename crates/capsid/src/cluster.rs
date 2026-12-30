@@ -732,6 +732,8 @@ fn list_nodes(nodes: &[Node]) -> Table {
             node.id,
             if node.lost {
                 "lost"
+            } else if node.back_by.is_some() {
+                "leaving"
             } else if node.awaited {
                 "awaited"
             } else {

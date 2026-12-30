@@ -129,7 +129,7 @@ impl ControllerStore {
         }
 
         // A move's checkpoint is gone once it has landed, and one that has to
-        // sleep for others can't choose to do without.
+        // sleep for others or for its host can't choose to do without.
         if matches!(reason, SleepReason::Idle | SleepReason::Requested) {
             quota::admit(
                 &tx,
@@ -156,6 +156,7 @@ impl ControllerStore {
                 SleepReason::Pressure => Purpose::Pressure,
                 SleepReason::Displaced => Purpose::Displaced,
                 SleepReason::Moving => Purpose::Move,
+                SleepReason::Reboot => Purpose::Reboot,
             },
             now,
         )?;
@@ -174,7 +175,7 @@ impl ControllerStore {
     }
 
     // Restores a sleeping sandbox once its checkpoint is ready; a restore
-    // that can't start discards the checkpoint and boots the sandbox afresh.
+    // that can't start discards the checkpoint, and the sandbox goes on without.
     // One whose lifetime ended stays stopped, without its checkpoint, and one
     // that its project has no quota for stays asleep.
     pub fn wake_instance(&mut self, id: InstanceId, now: UnixMillis) -> Result<Wake> {
@@ -218,8 +219,8 @@ impl ControllerStore {
             }
 
             let operation =
-                self.boot_instead(&instance, &record, error.report().to_string(), now)?;
-            return Ok(Wake::Waking(Some(operation)));
+                self.go_on_without(&instance, &record, error.report().to_string(), now)?;
+            return Ok(Wake::Waking(operation));
         }
 
         self.waiting.forget(request);
@@ -300,7 +301,9 @@ impl ControllerStore {
 
     // Whether the project has quota for the sandbox to run.
     fn admit_wake(&self, instance: &Instance) -> Result<()> {
-        if quota::is_child_instance(&self.connection, instance.id)? {
+        if instance.returns_after_reboot()
+            || quota::is_child_instance(&self.connection, instance.id)?
+        {
             return Ok(());
         }
         quota::admit(
@@ -311,17 +314,29 @@ impl ControllerStore {
         )
     }
 
-    // Boots a sandbox whose checkpoint can't bring it back.
-    fn boot_instead(
+    // Boots a sandbox whose checkpoint can't bring it back. After a reboot
+    // nobody asked for it, so its restart policy decides, as if it had not slept.
+    fn go_on_without(
         &mut self,
         instance: &Instance,
         record: &Checkpoint,
         error: String,
         now: UnixMillis,
-    ) -> Result<Operation> {
+    ) -> Result<Option<Operation>> {
         self.forget_sleep(instance, record, Some(error), now)?;
+        if instance.returns_after_reboot() {
+            let tx = self.connection.write()?;
+            let mut instance = instances::find(&tx, instance.id)?;
+            instance.observed = ObservedState::Interrupted { outcome: None };
+            instances::watch_ended(&tx, &mut instance)?;
+            update_instance(&tx, &instance, now)?;
+            tx.commit()?;
+            return Ok(None);
+        }
+
         let boot = RequestId::derived(wake_request(record), "boot");
         self.service_request(instance.id, boot, OperationKind::Start, now)
+            .map(Some)
     }
 
     pub fn list_asleep(&self) -> Result<Vec<Instance>> {
@@ -507,15 +522,34 @@ impl ControllerStore {
 
         match &record.state {
             State::Deleted => self.end_sleep(instance.id, None, now),
-            State::Failed { error, busy, .. } => {
+            State::Failed {
+                error,
+                busy,
+                source_running,
+            } => {
+                // What is left of its attempt ends first.
+                if !source_running && !instance.observed.ended() {
+                    return Ok(());
+                }
+
                 self.commits().loads().touch(instance.attempt, now);
-                self.end_sleep(instance.id, (!busy).then(|| error.clone()), now)
+                self.end_sleep(instance.id, (!busy).then(|| error.clone()), now)?;
+                if *source_running || sleep.reason == SleepReason::Moving {
+                    return Ok(());
+                }
+
+                // It was awake until then, so its restart policy decides.
+                let tx = self.connection.write()?;
+                let mut instance = instances::find(&tx, instance.id)?;
+                instances::watch_ended(&tx, &mut instance)?;
+                update_instance(&tx, &instance, now)?;
+                tx.commit()
             }
             State::Ready if instance.attempt != record.source_attempt => match &record.last_error {
                 Some(error) if instance.desired == DesiredState::Stopped => {
                     // What the restore left must end before the boot.
                     if instance.observed.ended() {
-                        self.boot_instead(instance, &record, error.clone(), now)?;
+                        self.go_on_without(instance, &record, error.clone(), now)?;
                     }
                     Ok(())
                 }

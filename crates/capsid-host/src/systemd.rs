@@ -1,9 +1,9 @@
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    fs, io, iter,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
     time::Duration,
 };
 
@@ -15,10 +15,16 @@ use crate::error::{Error, Result};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
+const OWN_CGROUP: &str = "/proc/self/cgroup";
+
 const SYSTEM_SLICE: &str = "system.slice";
 
 // Where a user manager starts transient units, under its own control group.
 const USER_SLICE: &str = "app.slice";
+
+// What a daemon under the system's manager needs to reach the other controllers
+// and to stop what it runs.
+const NEEDED_UNITS: &str = "network.target network-online.target docker.service";
 
 // The controllers behind a unit's memory, CPU, and task limits.
 const LIMIT_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
@@ -124,6 +130,38 @@ pub fn unit_name(attempt: AttemptId) -> String {
 pub fn shutdown_unit_name(state_dir: &Path) -> String {
     let digest = ContentDigest::of(state_dir.as_os_str().as_encoded_bytes());
     format!("capsid-shutdown-{}.service", &digest.hex()[..UNIT_DIGITS])
+}
+
+// The unit that this process runs in.
+fn own_unit() -> Result<Option<String>> {
+    let groups = fs::read_to_string(OWN_CGROUP)?;
+    Ok(groups
+        .trim()
+        .rsplit('/')
+        .next()
+        .filter(|name| {
+            name.rsplit_once('.')
+                .is_some_and(|(_, kind)| matches!(kind, "service" | "scope"))
+        })
+        .map(str::to_owned))
+}
+
+// A command line as unit files have it, which keeps every argument as it is.
+fn command_line(program: &Path, arguments: &[OsString]) -> Result<String> {
+    let words: Vec<String> = iter::once(program.as_os_str())
+        .chain(arguments.iter().map(OsString::as_os_str))
+        .map(|word| {
+            let text = word.to_str().ok_or_else(|| {
+                Error::unsupported(format!(
+                    "systemd takes no command with \"{}\", which is not UTF-8",
+                    word.display()
+                ))
+            })?;
+            let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+            Ok(format!("\"{escaped}\""))
+        })
+        .collect::<Result<_>>()?;
+    Ok(words.join(" "))
 }
 
 // What an attempt's transient service may use.
@@ -304,6 +342,62 @@ impl Units {
         command
     }
 
+    // Has the manager run `program` when it goes down, for at most `limit`, before
+    // it ends the attempts of `state_dir` or this process. It takes the place of
+    // what an earlier daemon had run then.
+    pub fn run_at_shutdown(
+        &self,
+        state_dir: &Path,
+        program: &Path,
+        arguments: &[OsString],
+        limit: Duration,
+    ) -> Result<()> {
+        let name = shutdown_unit_name(state_dir);
+        // It isn't there after a boot, which systemctl fails for.
+        self.command("systemctl")
+            .args(["stop", &name])
+            .stderr(Stdio::null())
+            .status()?;
+        let mut after = own_unit()?.unwrap_or_default();
+        if *self == Self::System {
+            after = format!("{after} {NEEDED_UNITS}");
+        }
+
+        // The colon keeps a `$` in an argument as it is.
+        let stop = format!(":{}", command_line(program, arguments)?);
+        let status = self
+            .command("systemd-run")
+            .args([
+                "--quiet",
+                "--collect",
+                "--service-type=oneshot",
+                "--remain-after-exit",
+            ])
+            .arg(format!("--unit={name}"))
+            .arg(format!("--property=After={after}"))
+            .arg(format!("--property=TimeoutStopSec={}", limit.as_secs()))
+            .arg(format!("--property=ExecStop={stop}"))
+            .args(forwarded_environment())
+            .arg("true")
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::internal(
+                "systemd did not take the unit that empties this host before it goes down",
+            ))
+        }
+    }
+
+    // Whether the manager ends everything it runs.
+    pub fn is_stopping(&self) -> Result<bool> {
+        let output = self
+            .command("systemctl")
+            .arg("is-system-running")
+            .output()?;
+        Ok(output.stdout.trim_ascii() == b"stopping")
+    }
+
     // Runs `executable` for the attempt in a unit without its limits, and waits
     // until it ends.
     pub fn run_beside(&self, attempt: AttemptId, executable: &Path) -> Command {
@@ -328,19 +422,7 @@ impl Units {
             )));
         }
 
-        for (name, value) in env::vars_os() {
-            let forwarded = name.to_str().is_some_and(|name| {
-                matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR")
-                    || name.starts_with("CAPSID_")
-            });
-            if forwarded {
-                let mut argument = OsString::from("--setenv=");
-                argument.push(&name);
-                argument.push("=");
-                argument.push(&value);
-                arguments.push(argument);
-            }
-        }
+        arguments.extend(forwarded_environment());
         arguments
     }
 
@@ -404,6 +486,24 @@ impl Units {
             Err(Error::internal("systemd could not stop the VM unit"))
         }
     }
+}
+
+// What a unit gets of this process's environment.
+fn forwarded_environment() -> impl Iterator<Item = OsString> {
+    env::vars_os()
+        .filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR")
+                    || name.starts_with("CAPSID_")
+            })
+        })
+        .map(|(name, value)| {
+            let mut argument = OsString::from("--setenv=");
+            argument.push(&name);
+            argument.push("=");
+            argument.push(&value);
+            argument
+        })
 }
 
 // Units stop in the reverse order, so this one stops once the host is empty.

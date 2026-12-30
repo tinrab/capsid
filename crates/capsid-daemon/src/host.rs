@@ -2,6 +2,7 @@ use std::{
     net::Ipv4Addr,
     num::NonZeroU8,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub use capsid_attempt::network::DEFAULT_DNS_UPSTREAM;
@@ -27,7 +28,7 @@ use capsid_runtime::{
     host::Host as HostRuntime,
 };
 use capsid_worker::Host;
-pub use capsid_worker::{ImageOptions, MemoryOptions};
+pub use capsid_worker::{DEFAULT_SHUTDOWN_TIMEOUT, ImageOptions, MemoryOptions};
 
 // The instance runtimes a host offers, as its command line chose them.
 pub struct RuntimeOptions {
@@ -61,6 +62,8 @@ pub struct RuntimeOptions {
     pub gpu_headroom: u8,
 
     pub accept_gpu_driver: Option<Version>,
+
+    pub shutdown_timeout: Duration,
 }
 
 pub(crate) struct Runtime {
@@ -111,6 +114,7 @@ impl RuntimeOptions {
                     self.accept_gpu_driver,
                     self.gpu_headroom,
                 )?,
+                shutdown_timeout: self.shutdown_timeout,
             },
             dataset_storage: self.dataset_storage,
         })

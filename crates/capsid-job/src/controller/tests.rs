@@ -119,6 +119,7 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         node: fixture.instance.worker,
         online: false,
         reported: true,
+        leaving_ms: None,
     };
     for millis in [1000, 31000] {
         fixture
@@ -165,6 +166,7 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
         node: fixture.instance.worker,
         online: false,
         reported: true,
+        leaving_ms: None,
     };
     fixture
         .core

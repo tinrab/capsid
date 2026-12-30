@@ -5,7 +5,7 @@ use capsid_model::{
     AgentTag, AttemptId, NodeId,
     cluster::{Endpoint, Marks, Role, WorkerSession},
     failure::Loss,
-    time::BootId,
+    time::{BootId, UnixMillis},
     versions,
 };
 use capsid_placement::node::{Capability, Report};
@@ -74,6 +74,11 @@ pub struct Ack {
     // Only an answer that a majority of controllers stored names any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leases: Vec<AttemptId>,
+
+    // To a worker whose host goes down, once the leader knows of it: the attempts
+    // that don't fall asleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Vec<AttemptId>>,
 }
 
 impl Ack {
@@ -84,6 +89,7 @@ impl Ack {
             sequence,
             controllers,
             leases: Vec::new(),
+            ending: None,
         }
     }
 
@@ -115,6 +121,10 @@ pub struct Node {
 
     #[serde(default)]
     pub draining: bool,
+
+    // Its host went down, and the worker should be back by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_by: Option<UnixMillis>,
 
     #[serde(default)]
     pub lost: bool,

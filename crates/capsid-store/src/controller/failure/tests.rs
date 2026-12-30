@@ -22,6 +22,7 @@ fn worker(node: NodeId, online: bool) -> WorkerPresence {
         node,
         online,
         reported: true,
+        leaving_ms: None,
     }
 }
 

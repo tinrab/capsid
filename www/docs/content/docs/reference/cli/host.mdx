@@ -122,6 +122,7 @@ capsid daemon [OPTIONS]
 | `--gpu-driver-list FILE`                          | none                   |          | The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program                                                                                                |
 | `--accept-gpu-driver VERSION`                     | none                   |          | Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again                                                      |
 | `--gpu-headroom PERCENT`                          | `25`                   | 0 to 100 | How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free                                                                                                  |
+| `--shutdown-timeout DURATION`                     |                        |          | How long sandboxes may take to fall asleep when this host goes down, before it stops them; 5m by default, and 0s stops them at once. A daemon that runs as a user gives them at most 45s            |
 
 **Rules**
 
@@ -165,6 +166,7 @@ capsid worker [OPTIONS] --state-dir <STATE_DIR>
 | `--gpu-driver-list FILE`                    | none                   |          | The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program                                                                                                |
 | `--accept-gpu-driver VERSION`               | none                   |          | Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again                                                      |
 | `--gpu-headroom PERCENT`                    | `25`                   | 0 to 100 | How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free                                                                                                  |
+| `--shutdown-timeout DURATION`               |                        |          | How long sandboxes may take to fall asleep when this host goes down, before it stops them; 5m by default, and 0s stops them at once. A daemon that runs as a user gives them at most 45s            |
 
 **Rules**
 

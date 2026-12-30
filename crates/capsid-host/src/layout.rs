@@ -142,6 +142,10 @@ directory! {
         ledgers = "ledgers";
         // The attempts that run on only while the leader hears from this worker.
         attempt_leases = "attempt-leases.json";
+        // Until when what runs here may fall asleep before the host goes down, and
+        // what the leader says of it.
+        leaving = "leaving.json";
+        leaving_answer = "leaving-answer.json";
         storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";

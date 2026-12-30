@@ -10,7 +10,7 @@ use capsid_model::{
 use capsid_placement::replicas::Candidate;
 use rusqlite::Connection;
 
-use crate::controller::{drain, failure};
+use crate::controller::{drain, failure, leaving};
 
 // What the leader knows of a worker's contact with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +206,10 @@ fn observed(connection: &Connection, contact: &WorkerContact, patience: Patience
         });
     }
 
-    if !contact.ingress || drain::draining(connection, contact.node)?.is_some() {
+    if !contact.ingress
+        || drain::draining(connection, contact.node)?.is_some()
+        || leaving::get(connection, contact.node)?.is_some()
+    {
         return Ok(Reach::Draining);
     }
     Ok(Reach::Live)

@@ -73,6 +73,8 @@ const TIB: u64 = KIB * GIB;
 
 const COLLECTION_INTERVAL: Duration = Duration::from_mins(1);
 
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_mins(5);
+
 // What a worker that only pretends to run its sandboxes has room for.
 const SIMULATED_CAPACITY: Capacity = Capacity {
     logical_cpus: 256,
@@ -109,6 +111,9 @@ pub struct Host {
     pub images: ImageOptions,
 
     pub gpus: Options,
+
+    // How long its sandboxes may take to fall asleep when the host goes down.
+    pub shutdown_timeout: Duration,
 }
 
 impl Host {
@@ -123,6 +128,7 @@ impl Host {
             storage: StorageOptions::default(),
             images: ImageOptions::default(),
             gpus: Options::default(),
+            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
         }
     }
 }
@@ -378,6 +384,7 @@ impl Worker {
                 gpu_headroom_percent: self.gpus.headroom_percent,
             }),
             execution_error: None,
+            leaving_ms: None,
             id: self.journal.node_id()?,
             boot_id: self.boot,
             architecture: ARCH.to_owned(),

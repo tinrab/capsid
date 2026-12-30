@@ -34,6 +34,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
         adopted: false,
         awaited: false,
         loss: None,
+        back_by: None,
         draining: false,
         lost: false,
         id,

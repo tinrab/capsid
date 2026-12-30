@@ -254,6 +254,7 @@ fn worker_presence(node: &Node) -> Option<WorkerPresence> {
         node: node.id,
         online: node.availability == Availability::Online,
         reported: node.report.is_some(),
+        leaving_ms: node.report.as_ref().and_then(|report| report.leaving_ms),
     })
 }
 
@@ -261,6 +262,7 @@ fn worker_presence(node: &Node) -> Option<WorkerPresence> {
 pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = worker_inventory(context.root, context.store)? {
         let workers: Vec<_> = nodes.iter().filter_map(worker_presence).collect();
+        context.store.observe_leaving(&workers, context.wall)?;
         context
             .store
             .observe_worker_availability(epoch, capsid_host::boot_time()?.ms, &workers)?;
