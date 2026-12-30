@@ -7,7 +7,7 @@ use capsid_model::{
     relocation::MoveRequest,
     time::UnixMillis,
     volume::{
-        MAX_PROVISIONING_JOBS, Owner, Source, Spec, State, Volume,
+        GrowRequest, MAX_PROVISIONING_JOBS, Owner, Source, Spec, State, Volume,
         backup::{self, Backup, Policy},
         remote::CAPACITY,
     },
@@ -54,6 +54,11 @@ pub(crate) enum Receipt {
     },
     Remove {
         target: String,
+        volume: VolumeId,
+    },
+    Grow {
+        target: String,
+        request: GrowRequest,
         volume: VolumeId,
     },
     Move {
@@ -136,6 +141,8 @@ impl From<Valid<Spec>> for VolumeInput {
 pub struct ClaimedVolume {
     pub owner: Owner,
 
+    pub size_mib: u64,
+
     pub backups: Option<Policy>,
 }
 
@@ -185,6 +192,10 @@ impl NewVolume {
     }
 }
 
+pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Volume>> {
+    records::list(connection, LIST_VOLUMES, [scope.glob()])
+}
+
 // Records an allocation on a worker that takes new ones.
 pub(crate) fn insert_new(
     connection: &Connection,
@@ -212,6 +223,8 @@ pub(crate) fn insert_new(
         attempt: AttemptId::new(),
         request_id: new.request,
         spec: new.spec,
+        growing: None,
+        nearly_full: false,
         state: State::Creating,
     };
     insert_volume(connection, &volume, now)?;
@@ -236,7 +249,7 @@ pub(crate) fn provision(
     insert_new(connection, new, now)
 }
 
-fn admit_size(
+pub(crate) fn admit_size(
     connection: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
@@ -300,7 +313,7 @@ impl ControllerStore {
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
-        records::list(&self.connection, LIST_VOLUMES, [self.scope.glob()])
+        in_scope(&self.connection, self.scope)
     }
 
     // What an earlier `request` for this input made, for a caller that would
@@ -344,9 +357,12 @@ impl ControllerStore {
             backups::ensure_covered(input.spec.runtime)?;
         }
 
-        if let Some(backup) = input.backup {
-            backups::find_ready(&tx, self.scope, backup)?;
-        }
+        let source = match input.backup {
+            Some(backup) => Some(backups::source_of(&backups::find_ready(
+                &tx, self.scope, backup,
+            )?)?),
+            None => None,
+        };
 
         admit_size(&tx, self.home, project, input.spec.size_mib)?;
         let recorded = input.recorded();
@@ -358,7 +374,7 @@ impl ControllerStore {
                 request,
                 spec: input.spec.into_inner(),
                 worker,
-                source: input.backup.map(|id| Source::Backup { id }),
+                source,
                 backups: input.backups.map(Valid::into_inner),
                 owner: input.owner,
                 spare: false,
@@ -434,6 +450,7 @@ impl ControllerStore {
             volume.state = State::Deleting;
         }
 
+        backups::abandon(&tx, &mut volume, backups::VOLUME_GONE, now)?;
         update_volume(&tx, &volume, now)?;
         receipts::insert(
             &tx,
@@ -450,8 +467,8 @@ impl ControllerStore {
         Ok(volume)
     }
 
-    // Records what a worker reports of an allocation, and answers whether that
-    // is news.
+    // Records what a worker reports of the state of an allocation, and answers
+    // whether that is news.
     pub fn observe_volume(&mut self, id: VolumeId, state: State, now: UnixMillis) -> Result<bool> {
         let mut volume = volumes::find(&self.connection, id)?;
         if !matches!(
@@ -512,7 +529,10 @@ pub(crate) fn create_fork_volumes(
     for (index, (mount, mut volume)) in (0..).zip(spec.mounts.iter_mut().zip(fork.captured)) {
         let claim = claims.next();
         volume.name = match &claim {
-            Some(claim) => claim.owner.volume_name()?,
+            Some(claim) => {
+                volume.size_mib = volume.size_mib.max(claim.size_mib);
+                claim.owner.volume_name()?
+            }
             None => Name::create(format!("{}-{}", spec.name, volume.name))?,
         };
         admit_size(connection, fork.home, fork.project, volume.size_mib)?;

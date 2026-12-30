@@ -635,12 +635,11 @@ def main():
 
         write("backed-up")
         backup = current.json("volume", "backup", "create", "kept")
+        manifest = backup["content"]["manifest"].removeprefix("sha256:")
         held = [controller for controller in controllers if controller is not current]
         current.wait(
             lambda: all(
-                (
-                    controller.root / "volume-backups" / backup["id"] / "manifest.json"
-                ).is_file()
+                any(controller.root.glob(f"volume-backups/*/manifests/{manifest}"))
                 for controller in held
             ),
             180,

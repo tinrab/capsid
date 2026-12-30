@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs::File, path::Path, time::SystemTime};
+use std::{collections::BTreeSet, fs::File, path::Path};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
@@ -7,7 +7,7 @@ use capsid_image::Blobs;
 use capsid_model::image::Image;
 use capsid_protocol::ContentDigest;
 
-use crate::{Pieces, ensure_room, read_piece};
+use crate::{Pieces, UNNAMED_GRACE, ensure_room, read_piece, unheld};
 
 // The blobs of every image of the cluster, which each controller keeps.
 #[derive(Debug, Clone)]
@@ -40,22 +40,15 @@ impl ImageBlobs {
 
     // A new leader may still copy an image from the one before.
     pub fn require(&self, image: &Image) -> Result<()> {
-        if self.pieces.missing(image).is_empty() {
-            return Ok(());
+        match self.pieces.missing(image).first() {
+            Some(blob) => Err(unheld::absent(&self.root, &blob.digest, "the blob")),
+            None => Ok(()),
         }
-        Err(Error::busy(
-            "this controller is still copying the image; try again in a moment",
-        ))
     }
 
     pub fn read(&self, digest: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
         let file = File::open(self.pieces.path(digest)).ignore_not_found()?;
-        // A new leader may still copy it from the one before.
-        let file = file.ok_or_else(|| {
-            Error::busy(format!(
-                "this controller doesn't have the blob {digest} yet"
-            ))
-        })?;
+        let file = file.ok_or_else(|| unheld::absent(&self.root, digest, "the blob"))?;
         read_piece(file, offset, limit)
     }
 
@@ -66,7 +59,7 @@ impl ImageBlobs {
         let _lock = capsid_host::lock_file(&self.root.image_blobs_lock())?;
         for blob in image.blobs() {
             let digest = &blob.digest;
-            if self.touch(digest)? {
+            if self.pieces.touch(digest)? {
                 continue;
             }
 
@@ -83,31 +76,21 @@ impl ImageBlobs {
         Ok(())
     }
 
-    // Keeps a blob that no record names yet from the next sweep, if it's here.
-    fn touch(&self, digest: &ContentDigest) -> Result<bool> {
-        let Some(file) = File::open(self.pieces.path(digest)).ignore_not_found()? else {
-            return Ok(false);
-        };
-        file.set_modified(SystemTime::now())?;
-        Ok(true)
-    }
-
     // Removes the blobs that no image names, and what is left of copies.
     pub fn sweep(&self, named: &BTreeSet<ContentDigest>) -> Result<()> {
         let _lock = capsid_host::lock_file(&self.root.image_blobs_lock())?;
-        self.pieces.sweep(named)
+        self.pieces.sweep(named, UNNAMED_GRACE)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, time::SystemTime};
 
     use capsid_core::testing::Result;
     use capsid_model::testing;
 
     use super::*;
-    use crate::pieces::UNNAMED_GRACE;
 
     #[test]
     fn test_a_sweep_keeps_what_an_image_names_and_what_is_new() -> Result {

@@ -21,7 +21,7 @@ use capsid_protocol::{ContentDigest, HexDigest};
 use capsid_runtime::Artifact;
 use serde::{Deserialize, Serialize};
 
-use crate::Pieces;
+use crate::{Pieces, UNNAMED_GRACE};
 
 // The default limit is half of the filesystem, and at least this.
 const MIN_DEFAULT_LIMIT_BYTES: u64 = 8 * GIB;
@@ -379,7 +379,7 @@ impl ImageCache {
             named.extend(image.disk());
             named.extend(image.blobs());
         }
-        self.pieces().sweep(&named)
+        self.pieces().sweep(&named, UNNAMED_GRACE)
     }
 }
 

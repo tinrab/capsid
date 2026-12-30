@@ -5,7 +5,6 @@ use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
     ledger::{Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, Writer},
-    private_network::LedgerRoute,
     time::UnixMillis,
 };
 
@@ -152,9 +151,17 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
         .copied()
         .find(|node| *node != sequencer)
         .ok_or("no other replica")?;
-    let (routes, held) = ledger_routes(&tx, keeper)?;
-    assert_eq!(routes, Vec::<LedgerRoute>::new());
-    assert_eq!(held, vec![ledger]);
+    let kept = ledger_routes(&tx, keeper)?;
+    assert_eq!(kept.routes, []);
+    assert_eq!(kept.held, [ledger]);
+
+    // Nobody has the entries once the last one is forgotten, so the ledger
+    // doesn't start again empty on workers that are there.
+    forget(&tx, keeper, now())?;
+    tx.commit()?;
+    assert_eq!(store.find_ledger("tasks")?.state, State::Lost);
+    store.assign_ledgers(now(), &online(&workers(6)[3..]))?;
+    assert_eq!(store.find_ledger("tasks")?.replicas, []);
     Ok(())
 }
 
@@ -213,17 +220,17 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     assert_eq!(instance.worker, client);
 
     let tx = store.connection.write()?;
-    let (keeper, _) = ledger_routes(&tx, assigned.replicas[0])?;
+    let keeper = ledger_routes(&tx, assigned.replicas[0])?.routes;
     assert_eq!(keeper.len(), 1);
     assert!(!keeper[0].call_only);
     assert!(keeper[0].settled);
     assert_eq!(keeper[0].clients, vec![client]);
-    let (caller, _) = ledger_routes(&tx, client)?;
+    let caller = ledger_routes(&tx, client)?.routes;
     assert_eq!(caller.len(), 1);
     assert!(caller[0].call_only);
-    let (stranger, held) = ledger_routes(&tx, NodeId::new())?;
-    assert_eq!(stranger, Vec::<LedgerRoute>::new());
-    assert_eq!(held, Vec::<LedgerId>::new());
+    let stranger = ledger_routes(&tx, NodeId::new())?;
+    assert_eq!(stranger.routes, []);
+    assert_eq!(stranger.held, []);
     drop(tx);
 
     // A report from the sequencer names the holder, which routes carry.
@@ -254,7 +261,7 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
     store.report_ledgers(nodes[2], &report, now())?;
     assert_eq!(store.find_ledger("tasks")?, reported);
     let tx = store.connection.write()?;
-    let (routes, _) = ledger_routes(&tx, client)?;
+    let routes = ledger_routes(&tx, client)?.routes;
     assert_eq!(routes[0].holder.map(|holder| holder.writer), Some(holder));
     Ok(())
 }

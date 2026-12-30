@@ -1,5 +1,6 @@
-use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
+use std::{ffi::OsString, os::unix::process::CommandExt, process::Command, time::Duration};
 
+use capsid_cluster::agent::leaving;
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_host::{Namespace, StateRoot};
@@ -42,6 +43,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Task::Join { owner, program } => join(&owner, &program),
         Task::LendMemory { owner, bytes } => Ok(firecracker::lend_memory(&owner, bytes)?),
         Task::EdgeAddress => edge_address(state),
+        Task::Leave { timeout_ms } => leaving::leave(state, Duration::from_millis(timeout_ms)),
     }
 }
 

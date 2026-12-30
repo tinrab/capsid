@@ -6,12 +6,13 @@ use std::{
 
 use capsid_core::sync;
 use capsid_model::{
-    AttemptId, NodeId, WorkloadId,
+    AttemptId, NodeId, VolumeId, WorkloadId,
     autoscale::Status,
     egress,
     image::RuntimeImage,
     load::{Calls, Load, PreparedImage, Reporter, Shortage, Usage, Wakes},
     time::UnixMillis,
+    volume,
 };
 use capsid_protocol::ContentDigest;
 
@@ -89,6 +90,9 @@ pub struct Loads {
     images: Mutex<HashMap<NodeId, (Vec<PreparedImage>, Instant)>>,
 
     egress: Mutex<HashMap<AttemptId, Egress>>,
+
+    // How full the volumes on each worker are.
+    volumes: Mutex<HashMap<NodeId, BTreeMap<VolumeId, volume::Usage>>>,
 
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
@@ -238,6 +242,15 @@ impl Loads {
             .get(&node)
             .filter(|(_, at)| now.saturating_duration_since(*at) < REPORT_TTL)
             .map_or_default(|(shortage, _)| shortage.clone())
+    }
+
+    pub fn record_volumes(&self, node: NodeId, usage: BTreeMap<VolumeId, volume::Usage>) {
+        sync::lock(&self.volumes).insert(node, usage);
+    }
+
+    // What the worker of a volume last said of it, however long ago.
+    pub fn volume(&self, node: NodeId, volume: VolumeId) -> Option<volume::Usage> {
+        sync::lock(&self.volumes).get(&node)?.get(&volume).copied()
     }
 
     pub fn record_images(&self, node: NodeId, images: Vec<PreparedImage>, at: Instant) {

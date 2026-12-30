@@ -510,5 +510,16 @@ fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
         assert!(!shard.replicas.contains(&a));
     }
     assert!(!store.instance_owns_durable_shards(first.id)?);
+
+    // Without the last worker that has its storage a shard is lost, and
+    // doesn't start again empty on one that was still to get it.
+    for node in [b, c] {
+        store.forget_worker(node, RequestId::new(), UnixMillis::from_ms(60))?;
+    }
+    store.assign_durable_shards(UnixMillis::from_ms(70), &[contact(d)])?;
+    for shard in store.list_durable_shards("rooms")? {
+        assert!(shard.lost);
+        assert_eq!((shard.owner, shard.replicas), (None, vec![]));
+    }
     Ok(())
 }

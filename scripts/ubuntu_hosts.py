@@ -106,6 +106,10 @@ class Host:
             + ["-b", str(self.hosts.image), str(disk), DISK],
             check=True,
         )
+        self.power_on()
+
+    def power_on(self):
+        disk = self.hosts.root / f"{self.name}.qcow2"
         seed_url = f"http://10.0.2.2:{self.hosts.seed_port}/{self.name}/"
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host"]
@@ -140,6 +144,11 @@ class Host:
             )
         return done
 
+    def boot_id(self):
+        """What tells one boot from another, or None while there is no login."""
+        done = self.ssh("cat /proc/sys/kernel/random/boot_id", check=False)
+        return done.stdout.strip() or None
+
     def collect(self):
         """Keep the daemons' journals of this host."""
         journal = self.ssh(
@@ -158,6 +167,7 @@ class Host:
             time.sleep(5)
 
     def stop(self):
+        """Cut the power."""
         if self.process is not None and self.process.poll() is None:
             os.killpg(self.process.pid, signal.SIGKILL)
             self.process.wait()

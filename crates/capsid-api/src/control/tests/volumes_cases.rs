@@ -31,6 +31,19 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
+        &[route::VOLUME_GROW],
+        dispatch(
+            volumes::Grow {
+                target: volume(),
+                request: GrowRequest {
+                    request_id: RequestId::new(),
+                    size_mib: 64,
+                },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
         &[route::VOLUME_MOVE],
         dispatch(
             volumes::Move {
@@ -81,6 +94,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     request_id: RequestId::new(),
                     backup: world.backup.id.to_string(),
                     node: None,
+                    size_mib: None,
                 },
             },
             &mut world.core,

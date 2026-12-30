@@ -83,6 +83,9 @@ A ledger's entries are on up to three workers, and an append is answered once mo
 With three, you can lose one: the ledger continues on the others about 6 seconds later, with every answered append.
 With two, it waits until the lost one is back, or until you remove it with `capsid cluster forget`.
 On a single host, there's one copy.
+If you remove the last worker that had the entries, the ledger is `lost`.
+It comes back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), without the entries that were appended after it.
+Without such a backup, all you can do with a lost ledger is remove it.
 
 An append that was under way may or may not be in the ledger.
 The SDK and the CLI send it again with the same request ID, and the ledger adds it once.

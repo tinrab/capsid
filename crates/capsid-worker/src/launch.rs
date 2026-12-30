@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     time::{Duration, Instant},
 };
@@ -171,6 +172,7 @@ impl Worker {
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,
+            growing: self.growing_volumes(instance)?,
             require_existing_disk: self.root.stored_instance(instance.id).try_exists()?,
             purpose: Purpose::Application,
             network: self.network.clone(),
@@ -190,6 +192,27 @@ impl Worker {
         directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.launch_supervisor(instance.attempt, &instance.spec)
+    }
+
+    // Those that the instance writes to and whose files are smaller than their size.
+    fn growing_volumes(&self, instance: &Instance) -> Result<BTreeMap<VolumeId, u64>> {
+        if instance.spec.mounts.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+
+        let volumes = self.journal.list_worker_volumes()?;
+        Ok(volumes
+            .into_iter()
+            .filter(|volume| {
+                volume.growing.is_some()
+                    && instance
+                        .spec
+                        .mounts
+                        .iter()
+                        .any(|mount| mount.volume == volume.id && !mount.read_only)
+            })
+            .map(|volume| (volume.id, volume.spec.size_mib))
+            .collect())
     }
 
     fn egress_context(&self, instance: &Instance) -> Result<Option<gateway::Context>> {
@@ -284,6 +307,7 @@ impl Worker {
                         Runtime::Gvisor => GVISOR_TASKS,
                         Runtime::Firecracker | Runtime::Docker | Runtime::Host => SUPERVISOR_TASKS,
                     },
+                    stop_grace_ms: spec.process.stop_grace_ms,
                 },
             }
         } else {

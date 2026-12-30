@@ -245,7 +245,7 @@ impl Cluster {
             sequence: NonZeroU64::MIN,
             report,
         };
-        registry.heartbeat(&member.peer, &heartbeat, epoch, now, Vec::new())?;
+        registry.heartbeat(&member.peer, &heartbeat, epoch, now, Vec::new(), None)?;
         Ok(ConnectedWorker {
             member,
             epoch,

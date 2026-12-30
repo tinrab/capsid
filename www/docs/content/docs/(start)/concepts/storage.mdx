@@ -38,7 +38,15 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
 It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
 Only one sandbox at a time can use it.
 Except in Docker, it takes its full size on the host from the start.
-You can't resize it.
+
+`capsid volume ls` shows how full each volume is, and `capsid volume grow` makes one larger:
+
+```sh
+capsid volume grow data --size 20GiB
+```
+
+A sandbox that uses the volume has the new size after a `capsid stop` and a `capsid start`.
+A volume can't get smaller.
 
 A volume belongs to one runtime, and only sandboxes of that runtime can mount it.
 Name it with `--runtime`; otherwise it's `firecracker`, or `gvisor` if no online worker has KVM.
@@ -62,13 +70,17 @@ capsid volume backup schedule data --schedule '0 3 * * *' --keep 7
 The schedule makes its first backup right away, and then follows the cron expression.
 To get the data back, make a new volume with `capsid volume create copy --from-backup BACKUP_ID`, or replace what's in the old one with `capsid volume restore`.
 `capsid volume backup ls` prints the ID.
+A volume that grew after the backup keeps its size.
 
-You can back up a volume while a VM writes to it.
-Writes wait while Capsid copies the disk, for at most 30 seconds, and a backup that takes longer fails.
+You can back up a volume while a sandbox writes to it.
+Writes wait while Capsid copies what changed, for at most 30 seconds, and a backup that takes longer fails.
 The result is what you'd have after a power cut, which databases can recover from.
-A gVisor volume can be backed up only while no running sandbox writes to it, and a Docker volume not at all.
+A Docker volume can't be backed up.
 
 In a cluster, backups are stored on the controllers.
+Backups of a project share the parts that didn't change, so frequent backups of a volume that changes little take little room.
+Those copies are lost together with the controllers, so send [backups of the whole cluster](/docs/guides/back-up-a-cluster) to a bucket as well.
+These also cover volumes without a schedule, once a day.
 
 <Callout type="warn">
 

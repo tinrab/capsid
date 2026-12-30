@@ -105,7 +105,8 @@ pub struct Control {
 }
 
 impl Phase {
-    // Where the restarts of a new execution begin.
+    // Where the restarts of a new execution begin. With `Disabled` nobody asks
+    // for a decision.
     pub fn initial(policy: Policy) -> Self {
         if policy.is_never() {
             Self::Disabled
@@ -140,11 +141,11 @@ pub fn delay_ms(consecutive: u32) -> u64 {
     .delay_ms(consecutive)
 }
 
+// `Policy::Never` is about a program that ended by itself.
 pub fn decision(policy: Policy, observed: &ObservedState) -> Decision {
-    if policy == Policy::Never {
-        return Decision::Keep;
-    }
     match observed {
+        ObservedState::Interrupted { .. } => Decision::Retry,
+        _ if policy == Policy::Never => Decision::Keep,
         ObservedState::Stopped {
             outcome: Some(ExitOutcome::Code(0)),
         } if policy == Policy::OnFailure => Decision::Finish,
@@ -208,7 +209,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_uncertain_outcomes_require_the_policy_that_explicitly_allows_recovery() {
+    fn test_policies_decide_what_starts_again() {
+        let interrupted = ObservedState::Interrupted {
+            outcome: Some(ExitOutcome::Code(0)),
+        };
+        for policy in [Policy::Never, Policy::OnFailure, Policy::UnlessStopped] {
+            assert_eq!(decision(policy, &interrupted), Decision::Retry);
+        }
+
         let unknown = ObservedState::Unknown {
             reason: "lost worker".into(),
         };

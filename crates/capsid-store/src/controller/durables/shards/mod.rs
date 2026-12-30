@@ -1,3 +1,5 @@
+mod restoring;
+
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Duration,
@@ -13,6 +15,7 @@ use capsid_model::{
     },
     edge::ShardRoute,
     event::Detail,
+    failure::LostShards,
     private_network::{DurableRoute, Endpoint, Fencing, Seat},
     project::Limit,
     script::{HostClass, MeterReport, OwnedShard},
@@ -29,7 +32,7 @@ use crate::{
         measures::{Counted, Counter},
         metering::{self, Ledger, Owner},
         projects::{self, quota},
-        reach::{Patience, Reach, Workers, list},
+        reach::{self, Patience, Reach, Remains, Workers, list},
         scripts::{LIST_NODE_HOST_PROJECTS, get_project_host, list_host_instances},
     },
     named,
@@ -151,6 +154,12 @@ pub(crate) fn of_class(connection: &Connection, class: DurableClassId) -> Result
     records::list(connection, LIST_SHARDS, [class])
 }
 
+fn kept_of(connection: &Connection, class: DurableClassId) -> Result<Vec<Shard>> {
+    let mut shards = of_class(connection, class)?;
+    shards.retain(|shard| !shard.lost);
+    Ok(shards)
+}
+
 // The shards of a new class with storage, without owners or replicas.
 pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMillis) -> Result<()> {
     for index in 0..class.spec.shard_count() {
@@ -161,6 +170,8 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
             owner: None,
             replicas: Vec::new(),
             previous: Vec::new(),
+            lost: false,
+            restoring: false,
             waiting: None,
             moved_at: now,
             stored_bytes: 0,
@@ -180,19 +191,52 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
     Ok(())
 }
 
-// Drops a forgotten worker from every shard's replicas. A majority of the
-// rest still holds every acknowledged commit: a commit reached a majority of
-// all of them, and at most this one is gone from it.
-pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
+// Drops a forgotten worker from every shard's replicas. With one of three
+// gone, the rest still holds every acknowledged commit. A shard that it was the
+// last to keep is lost.
+pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
     for mut shard in records::list::<Shard>(connection, LIST_SHARDS_ON_WORKER, [node])? {
         let before = shard.clone();
-        shard.replicas.retain(|replica| *replica != node);
-        shard.previous.retain(|replica| *replica != node);
+        let remains = reach::forget(&mut shard.replicas, &mut shard.previous, node);
+        if remains == Remains::Nothing {
+            shard.lost = true;
+            shard.restoring = false;
+            shard.owner = None;
+            shard.replicas.clear();
+            shard.waiting = None;
+        }
+
         if shard != before {
             update(connection, &shard)?;
         }
+
+        if remains != Remains::Enough {
+            let class: DurableClass = named::find_id(connection, &shard.class)?;
+            events::shard_forgotten(connection, &class, shard.index, remains, now)?;
+        }
     }
     Ok(())
+}
+
+// The shards that only this worker keeps, by class.
+pub(crate) fn kept_alone(connection: &Connection, node: NodeId) -> Result<Vec<LostShards>> {
+    let mut counts: BTreeMap<DurableClassId, usize> = BTreeMap::new();
+    for shard in records::list::<Shard>(connection, LIST_SHARDS_ON_WORKER, [node])? {
+        if reach::keeps_alone(&shard.replicas, &shard.previous, node) {
+            *counts.entry(shard.class).or_default() += 1;
+        }
+    }
+
+    counts
+        .into_iter()
+        .map(|(class, shards)| {
+            let class: DurableClass = named::find_id(connection, &class)?;
+            Ok(LostShards {
+                class: class.spec.name,
+                shards,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn delete(connection: &Connection, class: DurableClassId) -> Result<()> {
@@ -396,6 +440,32 @@ fn blocked(shard: &Shard, workers: &Workers) -> Option<String> {
     None
 }
 
+// Gives each lost shard that a backup brings back one live worker, which the
+// other replicas copy it from once it has all of it.
+fn place_restoring(
+    connection: &Connection,
+    class: &DurableClass,
+    workers: &mut Workers,
+    now: UnixMillis,
+) -> Result<()> {
+    for mut shard in of_class(connection, class.id)? {
+        let placed = shard.replicas.iter().any(|node| workers.live(*node));
+        if !shard.restoring || placed {
+            continue;
+        }
+
+        let Some(node) = choose(workers, None, &[]).first().copied() else {
+            continue;
+        };
+        workers.replace(&shard.replicas, &[node]);
+        shard.replicas = vec![node];
+        shard.generation += 1;
+        shard.moved_at = now;
+        update(connection, &shard)?;
+    }
+    Ok(())
+}
+
 // Keeps the replicas of each shard of an image class with storage whole: a
 // lost or draining replica is replaced, and the shard's generation rises
 // with each change. Its sandboxes, not an owner, write its objects.
@@ -405,7 +475,7 @@ fn assign_keyed(
     workers: &mut Workers,
     now: UnixMillis,
 ) -> Result<()> {
-    for mut shard in of_class(connection, class.id)? {
+    for mut shard in kept_of(connection, class.id)? {
         let before = shard.clone();
         let replicas = choose(workers, None, &shard.replicas);
         if replicas.is_empty() || same_set(&replicas, &shard.replicas) {
@@ -446,7 +516,7 @@ fn assign(
         .map(|host| (host, 0))
         .collect();
     let leaving = leaving_hosts(connection, class.project)?;
-    let mut shards = of_class(connection, class.id)?;
+    let mut shards = kept_of(connection, class.id)?;
     for owner in shards.iter().filter_map(|shard| shard.owner) {
         if let Some(held) = load.get_mut(&owner) {
             *held += 1;
@@ -644,6 +714,7 @@ impl ControllerStore {
         let mut workers = observe(&tx, contacts)?;
         let classes: Vec<DurableClass> = records::list(&tx, LIST_STORAGE_CLASSES, [])?;
         for class in &classes {
+            place_restoring(&tx, class, &mut workers, now)?;
             match class.spec.fencing() {
                 Fencing::Shard => assign(&tx, class, &mut workers, now)?,
                 Fencing::Key => assign_keyed(&tx, class, &mut workers, now)?,
@@ -899,6 +970,7 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
             owner: shard.owner,
             replicas: shard.replicas,
             previous: shard.previous,
+            lost: shard.lost,
             clients: Vec::new(),
             storage_mib: class
                 .spec

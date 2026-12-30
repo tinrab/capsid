@@ -771,7 +771,8 @@ class Sandbox:
         try:
             self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
         except CapsidError:
-            if self._observed() not in ("stopped", "failed", "removed"):
+            ended = ("stopped", "failed", "interrupted", "removed")
+            if self._observed() not in ended:
                 raise
 
     def remove(self) -> None:
@@ -811,7 +812,13 @@ class Sandbox:
             observed = instance["observed"]
             if observed["kind"] == "running":
                 return instance
-            if observed["kind"] in ("stopped", "failed", "unknown", "removed"):
+            if observed["kind"] in (
+                "stopped",
+                "failed",
+                "interrupted",
+                "unknown",
+                "removed",
+            ):
                 raise SandboxError(
                     f"sandbox {self.name} is {observed['kind']}: {json.dumps(observed)}"
                 )

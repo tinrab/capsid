@@ -44,7 +44,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Attachment, Connect, Delegate, Error, Query, Result,
-    call::{CONTROL_TIMEOUT, Call, WAKE_TIMEOUT},
+    call::{CLUSTER_SNAPSHOT_TIMEOUT, CONTROL_TIMEOUT, Call, WAKE_TIMEOUT},
     conversion::to_u32,
     exchange::{self, Reply, header},
     https::{self, Credentials},
@@ -431,6 +431,7 @@ impl Client {
     async fn receive_archive(&self, name: &str, partial: &Path) -> Result<ContentDigest> {
         let reply = self
             .open(
+                Method::GET,
                 &route::image_archive(name),
                 HeaderMap::new(),
                 CONTROL_TIMEOUT,
@@ -473,17 +474,18 @@ impl Client {
         Ok(())
     }
 
-    // Starts a GET whose body the caller copies out of the reply.
+    // Starts a request without a body whose answer the caller copies out of
+    // the reply.
     pub(crate) async fn open(
         &self,
+        method: Method,
         path: &str,
         headers: HeaderMap,
         timeout: Duration,
         what: &str,
     ) -> Result<Reply> {
         self.seek_leader().await?;
-        let mut request =
-            exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
+        let mut request = exchange::build(self.request(method, path), Full::new(Bytes::new()))?;
         request.headers_mut().extend(headers);
         let reply =
             with_deadline(timeout, &format!("{what} response"), self.exchange(request)).await??;
@@ -624,7 +626,7 @@ impl Client {
         sink: &mut (impl AsyncWrite + Unpin),
     ) -> Result<StatusCode> {
         let reply = self
-            .open(path, headers, CONTROL_TIMEOUT, "download")
+            .open(Method::GET, path, headers, CONTROL_TIMEOUT, "download")
             .await?;
         let status = reply.status();
         reply.copy_to("download", sink).await?;
@@ -737,13 +739,20 @@ impl Client {
         self.post_bytes(path, Vec::new()).await
     }
 
-    // A bodyless POST whose reply is bytes rather than JSON, such as a
-    // snapshot file.
-    pub async fn post_empty_for_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        Ok(self
-            .send_buffered(&Call::new(Method::POST, path), Bytes::new())
-            .await?
-            .bytes)
+    // Has the leader save a snapshot of the controllers, and streams it into
+    // `sink`.
+    pub async fn save_snapshot(&self, sink: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+        self.open(
+            Method::POST,
+            route::CLUSTER_SNAPSHOTS,
+            HeaderMap::new(),
+            CLUSTER_SNAPSHOT_TIMEOUT,
+            "cluster snapshot",
+        )
+        .await?
+        .copy_to("cluster snapshot", sink)
+        .await?;
+        Ok(())
     }
 
     async fn post_bytes<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>) -> Result<T> {

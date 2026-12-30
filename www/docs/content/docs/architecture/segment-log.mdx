@@ -208,6 +208,11 @@ The two replicas that are left lose no acknowledged entry when one worker is los
 A majority of the rest still hold every acknowledged entry, because each entry reached a majority of all of them and at most this one is gone.
 The leader then picks a replacement.
 
+If it was the last replica, the ledger is lost.
+With a [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) that has it, the leader gives the ledger new workers and appends what the backup has: the newest snapshot at its index, and the entries after it.
+The ledger refuses calls until that's done.
+It then has the same IDs and indexes as before, up to the last entry of the backup.
+
 A worker deletes a ledger's directory as soon as its routes no longer name it as a replica, or name the ledger as removed.
 
 ## One or two workers

@@ -2,7 +2,7 @@ use capsid_core::units::{KIB, MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
     DesiredState, LedgerId, NodeId, ObservedStateKind,
-    ledger::{Holder, HolderState, Ledger, Writer},
+    ledger::{Holder, HolderState, Ledger, State, Writer},
     private_network::LedgerRoute,
     profile::{Ceiling, Terms},
     project::{Limit, Overrun},
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         faults, instances,
-        ledgers::{active, segments::settled, stored_mib},
+        ledgers::{active, get, segments::settled, stored_mib},
         metering::{self, prices},
         projects::{self, quota},
     },
@@ -58,27 +58,42 @@ const LIST_WORKERS_BINDING_LEDGER: &str = "
         AND json_extract(instances.record, '$.worker') IS NOT NULL
     ORDER BY 1";
 
-// The routes of the ledgers `node` sequences or keeps; marked as only for
-// calling, those its sandboxes bind; and the ledgers it keeps that have no
-// sequencer, and so no route.
-pub(crate) fn ledger_routes(
-    connection: &Connection,
-    node: NodeId,
-) -> Result<(Vec<LedgerRoute>, Vec<LedgerId>)> {
+// What a worker learns of ledgers.
+#[derive(Default)]
+pub(crate) struct NodeLedgers {
+    // Those it sequences or keeps; marked as only for calling, those its
+    // sandboxes bind.
+    pub(crate) routes: Vec<LedgerRoute>,
+
+    // Those it keeps that have no sequencer, and so no route.
+    pub(crate) held: Vec<LedgerId>,
+
+    // Those its sandboxes bind that are lost.
+    pub(crate) lost: Vec<LedgerId>,
+}
+
+pub(crate) fn ledger_routes(connection: &Connection, node: NodeId) -> Result<NodeLedgers> {
     let bound: Vec<LedgerId> = records::values(connection, LIST_LEDGERS_BOUND_ON_WORKER, [node])?;
-    let mut routes = Vec::new();
-    let mut held = Vec::new();
+    let mut ledgers = NodeLedgers::default();
     for ledger in active(connection)? {
         let keeps = ledger.keeps(node);
         match ledger.sequencer {
             Some(sequencer) if keeps || bound.contains(&ledger.id) => {
-                routes.push(route(connection, &ledger, sequencer, !keeps)?);
+                ledgers
+                    .routes
+                    .push(route(connection, &ledger, sequencer, !keeps)?);
             }
-            None if keeps => held.push(ledger.id),
+            None if keeps => ledgers.held.push(ledger.id),
             _ => {}
         }
     }
-    Ok((routes, held))
+
+    for id in bound {
+        if get(connection, id)?.is_some_and(|ledger| ledger.state == State::Lost) {
+            ledgers.lost.push(id);
+        }
+    }
+    Ok(ledgers)
 }
 
 fn route(
@@ -113,7 +128,7 @@ fn route(
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
-        copying: ledger.fork.is_some(),
+        copying: ledger.fork.is_some() || ledger.restoring,
         faults: faults::replica_faults(connection, ledger.id)?,
     })
 }

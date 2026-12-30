@@ -562,6 +562,7 @@ impl Agent {
                 Ok(GuestResult::Accepted)
             }
             GuestAction::Activity => Ok(self.activity()),
+            GuestAction::VolumeUse => self.volume_use(),
             GuestAction::Logs { offset } => lock(&self.logs).read(offset),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::Stopping {

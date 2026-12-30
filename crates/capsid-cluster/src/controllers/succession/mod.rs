@@ -1,19 +1,26 @@
-use std::{fs::File, io::BufReader, path::PathBuf};
+use std::{
+    fs::File,
+    io::{BufReader, Seek as _},
+    path::PathBuf,
+};
 
 use capsid_authority::{
-    Succession, Successor, Survivor, inspect_survivor, rebuild as rebuild_state, restore_snapshot,
+    OffsiteSource, Succession, Successor, Survivor, inspect_survivor, read_header,
+    rebuild as rebuild_state, restore_snapshot,
 };
 use capsid_cluster_registry::stored_ca;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot, lock_state, present, secret::SealingKey};
-use capsid_identity::{ControllerCredentials, Identity, Info};
+use capsid_identity::{ControlTransport, ControllerCredentials, Identity, Info};
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},
+    offsite::{BackupName, Credentials, Location},
     snapshot::SnapshotHeader,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
+use capsid_store::{seal_source, stored_offsite_key};
 use capsid_worker_journal::WorkerJournal;
 use serde::Serialize;
 
@@ -27,6 +34,32 @@ pub struct Options {
 
     // Hosts that joined after the state was saved and must not come back.
     pub revoke: Vec<NodeId>,
+
+    // The bucket that the snapshot comes from, which has the files that it names.
+    pub source: Option<Source>,
+
+    // Whether no other host of the cluster is left, so that this one needn't be
+    // the peer that they know.
+    pub new_hosts: bool,
+}
+
+// A backup in a bucket.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub location: Location,
+
+    pub credentials: Credentials,
+
+    pub backup: BackupName,
+}
+
+pub struct Restored {
+    pub header: SnapshotHeader,
+
+    pub succession: Succeeded,
+
+    // What the pieces of the cluster's backups in a bucket are sealed under.
+    pub offsite_key: Option<SealingKey>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,10 +157,17 @@ struct Takeover<'a> {
     staging: StateRoot,
 
     successor: Successor,
+
+    new_hosts: bool,
 }
 
 impl<'a> Takeover<'a> {
-    fn begin(root: &'a StateRoot, node: NodeId, options: Options) -> Result<Self> {
+    fn begin(
+        root: &'a StateRoot,
+        node: NodeId,
+        options: Options,
+        source: Option<OffsiteSource>,
+    ) -> Result<Self> {
         Ok(Self {
             root,
             staging: replacement::stage(root)?,
@@ -135,8 +175,10 @@ impl<'a> Takeover<'a> {
                 node,
                 endpoint: options.endpoint,
                 revoke: options.revoke,
+                source,
                 now: UnixMillis::now(),
             },
+            new_hosts: options.new_hosts,
         })
     }
 
@@ -147,6 +189,11 @@ impl<'a> Takeover<'a> {
         succession: Succession,
         credentials: impl FnOnce(&Info) -> Result<ControllerCredentials>,
     ) -> Result<Succeeded> {
+        if self.new_hosts {
+            identity.info.libp2p = None;
+            identity.info.control_transport = ControlTransport::Tcp;
+        }
+
         check_peer(self.root, &identity.info)?;
         identity.node = self.successor.node;
         identity.endpoint = succession.endpoint;
@@ -174,16 +221,31 @@ impl<'a> Takeover<'a> {
 // there aside.
 pub fn restore(
     root: &StateRoot,
-    file: File,
+    mut file: File,
     key: &SealingKey,
     replace: bool,
-    options: Options,
-) -> Result<(SnapshotHeader, Succeeded)> {
+    mut options: Options,
+) -> Result<Restored> {
     let _lock = lock(root)?;
     replacement::finish(root)?;
     check_controller(root, replace)?;
     let journal = WorkerJournal::open(&root.worker_db())?;
-    let takeover = Takeover::begin(root, journal.node_id()?, options)?;
+    let epoch = read_header(&mut file)?.authority;
+    file.rewind()?;
+    let source = options
+        .source
+        .take()
+        .map(|source| {
+            seal_source(
+                key,
+                epoch,
+                source.location,
+                &source.credentials,
+                source.backup,
+            )
+        })
+        .transpose()?;
+    let takeover = Takeover::begin(root, journal.node_id()?, options, source)?;
     let restored = restore_snapshot(
         &mut BufReader::new(file),
         &takeover.staging.controller_db(),
@@ -195,12 +257,16 @@ pub fn restore(
     let controller = takeover.staging.controller_db();
     let (node, now) = (takeover.successor.node, takeover.successor.now);
     let endpoint = restored.succession.endpoint;
-    let epoch = restored.header.authority;
-    let succeeded = takeover.finish(identity, restored.succession, |info| {
+    let offsite_key = stored_offsite_key(&controller, epoch, key)?;
+    let succession = takeover.finish(identity, restored.succession, |info| {
         let ca = stored_ca(&controller, info, epoch, key)?;
         Ok(ControllerCredentials::issue(&ca, node, endpoint, now)?)
     })?;
-    Ok((restored.header, succeeded))
+    Ok(Restored {
+        header: restored.header,
+        succession,
+        offsite_key,
+    })
 }
 
 // How far the state of the stopped controller in `root` goes.
@@ -217,7 +283,7 @@ pub fn rebuild(root: &StateRoot, options: Options) -> Result<Succeeded> {
     replacement::finish(root)?;
     let identity = Identity::load_if_present(root)?
         .ok_or_else(|| Error::not_found("this state directory holds no controller"))?;
-    let takeover = Takeover::begin(root, identity.node, options)?;
+    let takeover = Takeover::begin(root, identity.node, options, None)?;
     let succession = rebuild_state(
         &root.controller_db(),
         &takeover.staging,

@@ -2,7 +2,10 @@ pub mod backup;
 mod controller;
 mod conversion;
 mod fill;
+mod growth;
 mod provision;
+#[cfg(test)]
+mod testing;
 pub mod transfer;
 
 use std::path::Path;
@@ -12,6 +15,7 @@ use rustix::fs;
 
 pub use controller::{Controller, reservation, reservations};
 pub use fill::{fill, overwrite};
+pub use growth::grow;
 pub use provision::{filesystem, run_provisioner};
 
 use crate::conversion::to_u64;

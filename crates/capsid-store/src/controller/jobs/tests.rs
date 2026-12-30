@@ -221,6 +221,7 @@ fn test_a_retry_leaves_a_worker_that_is_gone_unless_the_job_is_bound_to_it() -> 
             node: instance.worker,
             online: false,
             reported: true,
+            leaving_ms: None,
         };
         for millis in [1_000, 31_000] {
             store.observe_worker_availability(1, millis, slice::from_ref(&away))?;

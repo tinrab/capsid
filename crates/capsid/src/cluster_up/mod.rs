@@ -19,7 +19,7 @@ use capsid_model::{
     NodeId,
     cluster::Role,
     cluster_file::{ClusterFile, Host, HostRole, MAX_FILE_BYTES},
-    release::Release,
+    release::{RELEASE, Release},
 };
 use clap::Args;
 use futures_util::future::{join_all, try_join_all};
@@ -45,7 +45,6 @@ use crate::{
         unit::unit_name,
     },
     output::Output,
-    version::VERSION,
 };
 
 // Where a host keeps the program that receives a release, until it has.
@@ -271,7 +270,7 @@ impl Archive {
             Error::invalid(format!(
                 "the release is missing on {}; name its archive with --release {}",
                 lacking.join(", "),
-                Release::archive_name(VERSION)
+                Release::archive_name(RELEASE)
             ))
         })?;
         let (release, program) = release::program(File::open(path)?)?;
@@ -598,7 +597,7 @@ impl Hosts {
 
 async fn install(remote: &Remote, request: &Request) -> Result<Installed> {
     let body = Zeroizing::new(serde_json::to_vec(request)?);
-    let program = format!("{RELEASES}/{VERSION}/bin/capsid");
+    let program = format!("{RELEASES}/{RELEASE}/bin/capsid");
     let answer = remote
         .feed(
             &[&program, "--json", "install", "--request"],

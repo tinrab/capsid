@@ -233,6 +233,7 @@ fn fixture(count: usize) -> Result<Fixture> {
         }),
         replicas: workers.iter().map(|worker| worker.node).collect(),
         previous: Vec::new(),
+        lost: false,
         clients: Vec::new(),
         storage_mib: 1,
         call_only: false,
@@ -621,7 +622,7 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
     fixture.seat(2, &second)?;
     let loaded = third.object(&second).await?;
     let file = loaded.file.ok_or("the second sandbox found nothing")?;
-    assert_eq!(file.version.sequence, 2);
+    assert_eq!(file.object.version.sequence, 2);
     assert_eq!(file.data, vec![2; 4096]);
     assert_eq!(loaded.sequence, 2);
 
@@ -746,16 +747,19 @@ async fn test_only_the_worker_of_a_keys_seat_reaches_its_object() -> Result {
         name: object_name(&key),
         writer,
         copy: Arc::new(ObjectFile {
-            version,
-            ..file.clone()
+            object: Object {
+                version,
+                ..file.object.clone()
+            },
+            data: file.data.clone(),
         }),
     };
     let newer = Version {
         generation: 2,
-        ..file.version
+        ..file.object.version
     };
     assert!(denied(
-        &install(Some(file.version.writer()), newer),
+        &install(Some(file.object.version.writer()), newer),
         Some(&own)
     ));
 

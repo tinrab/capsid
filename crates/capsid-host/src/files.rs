@@ -173,7 +173,7 @@ pub fn data_bytes(file: &File) -> Result<u64> {
 }
 
 // Has `target` share the blocks of `source`, if the filesystem can.
-fn share_extents(source: &File, target: &File) -> Result<bool> {
+pub fn share_extents(source: &File, target: &File) -> Result<bool> {
     match ioctl_ficlone(target, source) {
         Ok(()) => Ok(true),
         Err(Errno::OPNOTSUPP | Errno::XDEV | Errno::INVAL | Errno::NOTTY | Errno::PERM) => {

@@ -23,6 +23,7 @@ mod forks;
 mod functions;
 mod gateway_ca;
 mod gpus;
+mod hold;
 mod identity;
 mod image_builds;
 mod images;
@@ -34,12 +35,14 @@ mod kept_logs;
 mod keyring;
 mod kinds;
 mod kms;
+mod leaving;
 mod ledgers;
 mod log_sinks;
 mod management;
 mod measures;
 mod metering;
 mod oauth;
+mod offsite;
 mod oidc;
 mod placement;
 mod pools;
@@ -80,6 +83,7 @@ pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
 pub use admission::PathHook;
 pub use autoscale::Scaled;
+pub use buckets::holders::NamedBlob;
 pub use bundles::RemovedBundle;
 pub use certificates::{AcmePlan, Due, Ordered, Renewal};
 pub use children::{Child, ChildDefinition, Parent};
@@ -94,13 +98,15 @@ pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
 pub use kinds::Finalizers;
+pub use leaving::{LeavingWorker, ending};
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{
     DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
-    ShardMeasures,
+    ShardMeasures, VolumeMeasures,
 };
 pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
+pub use offsite::{OffsiteAccess, OffsitePlan, OffsiteStatus, seal_source, stored_offsite_key};
 pub use pools::PoolAccess;
 pub use pressure::Yielding;
 pub use projects::{Enforced, Spent};
@@ -150,7 +156,7 @@ impl ControllerStore {
         self.connection.remove_member(member)
     }
 
-    pub fn controllers(&self) -> ControllerStatus {
+    pub fn controllers(&self) -> Result<ControllerStatus> {
         self.connection.status()
     }
 

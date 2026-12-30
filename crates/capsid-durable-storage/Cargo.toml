@@ -22,13 +22,13 @@ capsid-protocol.workspace = true
 capsid-quorum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 capsid-durable-sqlite.workspace = true
 capsid-identity = { workspace = true, features = ["testing"] }
 rusqlite.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints]

@@ -1,0 +1,434 @@
+---
+title: Back up a cluster and restore it
+description: Send backups of a whole cluster to an S3 bucket, encrypted, and bring the cluster back on new hosts, or on the ones that are left.
+---
+
+In this guide, you send backups of a cluster to a bucket, and rebuild the cluster from there after all of its hosts are lost.
+You also restore a cluster whose controllers are damaged while its workers still run.
+
+This works for one host as well as for many.
+If you have no bucket, [back up to files](#back-up-to-files-instead).
+
+## Before you start
+
+- You need root on a controller that was set up with [`capsid install`](/docs/installation).
+  Run the commands in a root shell.
+- You need a bucket at a service with the S3 API, and an access key for it.
+- Every controller and every worker must reach that service, since workers send what only they have.
+- To restore, you need the release of Capsid that made the backup.
+  `capsid cluster snapshot inspect` prints it.
+
+## Copy the seal file
+
+Copy `/etc/capsid/seal.key` to a password manager or another place away from the backups.
+Without it, nobody can open them, and together they open every secret.
+If you [use key shares](/docs/guides/unlock-with-key-shares) instead of the file, people have to enter theirs to restore.
+
+## Prepare the bucket
+
+Capsid lists, reads, writes, and deletes objects in the bucket.
+If somebody takes over a controller, they can do the same with its access key, so protect the backups from that:
+
+- Turn on versioning for the bucket.
+- Don't let the access key delete versions.
+  On AWS, that's `s3:DeleteObjectVersion`, while Capsid needs only `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and `s3:ListBucket`.
+- Let the service remove versions that were replaced or deleted some weeks ago, or the bucket grows forever.
+
+If the key can't delete anything at all, Capsid keeps every backup and writes that to its log.
+
+Give each cluster a prefix of its own.
+Capsid refuses to write under a prefix that has another cluster's backups.
+
+## Start the backups
+
+Enter the access key.
+The command reads it from the environment, so that it isn't in the list of processes:
+
+```sh
+read -rp 'Access key: ' AWS_ACCESS_KEY_ID
+read -rsp 'Secret key: ' AWS_SECRET_ACCESS_KEY
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+capsid cluster backup set s3://acme-backups/prod --s3-region eu-central-1
+```
+
+```txt
+s3://acme-backups/prod
+```
+
+For another service than AWS, add its URL, such as `--s3-endpoint https://s3.example.com`.
+
+The first backup starts right away, and the next ones each hour.
+[The options](/docs/reference/cli/clusters#capsid-cluster-backup-set) set another schedule, and how many backups to keep.
+By default, that's the newest 48, and the first one of each day for 30 days.
+
+Capsid also backs up the volumes that have no [schedule of their own](/docs/concepts/storage#backups), each night at 2:00 UTC.
+A backup of the cluster has the backups of volumes that were made before it, so give a database a shorter schedule.
+
+Make a backup now, and list what's in the bucket:
+
+```sh
+capsid cluster backup run
+capsid cluster backup ls
+```
+
+```txt
+backup 000000000000-20261230T210941Z has 12 files, for which 26 MiB were sent
+NAME                           TIME                  FILES  MIB  SENT MIB  MISSING
+000000000000-20261230T210939Z  2026-12-30T21:09:39Z  5      1    3         0
+000000000000-20261230T210941Z  2026-12-30T21:09:41Z  12     25   26        0
+```
+
+Each backup is complete, but sends only what the bucket doesn't have yet.
+`MISSING` counts files that a backup should have and that no host had or could send.
+`capsid cluster backup inspect` names some of them, says why the last backup failed, and lists volumes that aren't backed up.
+
+Have [Prometheus tell you](/docs/guides/monitor-a-cluster) when backups fail or lack something.
+
+## Know what a backup has
+
+| Data                                                                             | In a backup                                                 | How old it can be                      |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------- |
+| Projects, workloads, scripts, secrets, tokens, KMS keys, certificate authorities | Yes                                                         | The time since the last backup         |
+| Images, datasets, code bundles                                                   | Yes                                                         | The same                               |
+| Objects of buckets                                                               | Yes                                                         | The same                               |
+| Ledgers                                                                          | The newest snapshot, and the entries after it               | The same                               |
+| Databases of durables, with their alarms                                         | Yes                                                         | The same                               |
+| Firecracker and gVisor volumes                                                   | The [backups of the volume](/docs/concepts/storage#backups) | The time since the volume's own backup |
+| Docker volumes                                                                   | No                                                          |                                        |
+| Private disks and memory of sandboxes, checkpoints                               | No                                                          |                                        |
+| Inputs and results of function calls over 4 KiB                                  | No                                                          |                                        |
+| Logs of instances that still ran                                                 | No                                                          |                                        |
+
+The parts of a backup are from slightly different times.
+Capsid reads ledgers and durables first, then the controllers' records, and objects of buckets last.
+
+Everything in the bucket is encrypted on your hosts before it's sent.
+[What is encrypted](/docs/architecture/security#backups-in-a-bucket) says what the bucket's owner can still see.
+
+## Restore on new hosts
+
+Use this if all hosts of the cluster are gone.
+[Try it on a spare host](#practice-the-restore) before you need it.
+
+The first host becomes the controller.
+It needs an empty state directory, so don't install Capsid on it first.
+Enter the access key there as [before](#start-the-backups), and find out which release you need:
+
+```sh
+capsid-VERSION/bin/capsid cluster snapshot ls s3://acme-backups/prod --s3-region eu-central-1
+capsid-VERSION/bin/capsid cluster snapshot inspect s3://acme-backups/prod --s3-region eu-central-1
+```
+
+```txt
+NAME                           TIME
+000000000000-20261230T210939Z  2026-12-30T21:09:39Z
+000000000000-20261230T210941Z  2026-12-30T21:09:41Z
+id          213ccc7f-4a0c-4789-bfb0-929acbe188a5
+cluster     ad73293f-16bf-4dba-b60f-fa39c580dd4f
+authority   ba9cee16-4fff-468f-8a2f-e8cffb9b34b8
+controller  f9e0c9fb-2b70-4e97-a896-a4c3a71981cf (member 1)
+entry       73
+release     0.1.0-alpha.7
+schema      50
+age         9h
+opens with  seal file or shares
+```
+
+With that release, put the seal file in place and restore the newest backup:
+
+```sh
+install -d -m 700 /etc/capsid
+install -m 600 seal.key /etc/capsid/seal.key
+capsid-VERSION/bin/capsid cluster snapshot restore s3://acme-backups/prod \
+  --s3-region eu-central-1 --new-hosts \
+  --state-dir /var/lib/capsid --seal-file /etc/capsid/seal.key
+```
+
+```txt
+restored entry 73 of cluster ad73293f-16bf-4dba-b60f-fa39c580dd4f, saved 9h ago
+this host is controller 1 as node 146808f7-5117-4552-8e9c-84ca2443c1d1, at 10.0.0.10:7000
+
+Start its daemon now, and join the other hosts that the cluster needs. Then run `capsid cluster snapshot accept --new-hosts`.
+
+The daemon fetches what backup 000000000000-20261230T210941Z has from the bucket: 12 files.
+The host that made it was set up with:
+  capsid install --api-listen 10.0.0.10:7443
+
+Changes of those 9h are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more.
+```
+
+For an older backup, add `--backup` with its name.
+If this host has another address than the old controller, add `--endpoint 10.0.0.15:7000`.
+Without a seal file, leave out `--seal-file` and pipe the shares into the command, one on each line, as [this test](/docs/guides/unlock-with-key-shares#test-the-shares) does.
+
+Then install Capsid with the options that the output shows, with this host's address in `--api-listen`:
+
+```sh
+capsid-VERSION/bin/capsid install --api-listen 10.0.0.10:7443
+```
+
+With key shares, add `--no-seal-file`, and then [open the keyring](/docs/guides/unlock-with-key-shares#open-the-keyring-after-a-restart).
+If the address changed, also store where the API is, with `capsid cluster init --endpoint 10.0.0.15:7000`.
+
+The daemon starts to fetch images, datasets, code bundles, and backups of volumes from the bucket.
+Until one of them has arrived, whatever needs it waits.
+
+If the cluster had other hosts, [join new ones](/docs/guides/add-workers#join-the-second-host) with the labels that your workloads and volumes need.
+Then give up the old hosts:
+
+```sh
+capsid cluster snapshot accept --new-hosts
+```
+
+```txt
+accepted: hosts now delete what this state doesn't have
+gave up worker 0d4e010b-1ecc-4762-b173-9bef8065302f
+gave up worker f9e0c9fb-2b70-4e97-a896-a4c3a71981cf
+volume notes-data gets its backup from 2026-12-30T21:09:40Z
+```
+
+This starts the rest:
+
+- Services start on the new hosts, once their images are there.
+- Each volume gets its newest backup, and is `ready` after that.
+  The volumes of services come back when the services start, so the command names only the others.
+- Objects of buckets, ledgers, and durables come back to the new workers.
+  Capsid looks for lost ones every 15 seconds.
+  Until one is back, requests for it fail, and a ledger is `restoring`.
+
+You can't undo this, so [look at the cluster](#check-the-cluster) first.
+
+The restored cluster continues in the same bucket, with the access key that it had.
+If that one is no longer valid, run `capsid cluster backup set` again.
+
+The controller has another ID, and its certificate names it by that.
+So contexts that were made from a credentials file don't connect: [make them again](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
+If Prometheus scrapes the controller, change the [`server_name`](/docs/guides/monitor-a-cluster) of its job.
+
+### Practice the restore
+
+On a spare host, the same steps give you a copy of the cluster beside the real one.
+Give it another address with `--endpoint`, and before you accept, stop its backups:
+
+```sh
+capsid cluster backup unset
+```
+
+Otherwise the copy writes to the bucket, and Capsid then refuses the backups of the real cluster, because the copy is newer.
+What the backup has still comes back.
+
+After you accept, the services and jobs of the backup start in the copy too.
+If they send mail or change something outside, use a host that can't reach it.
+
+## Restore with the hosts that are left
+
+Use this if the state of all controllers is damaged or lost, or if you have to undo a mistake.
+If one controller still has its disk, [rebuild the cluster from it](/docs/guides/recover-a-cluster#rebuild-from-one-controller), since it knows more than any backup.
+
+<Callout type="warn">
+
+A restore takes the cluster back to the time of the backup.
+Projects, secrets, and workloads from after it are gone, and sandboxes that were created after it are stopped.
+Files that the backup doesn't know stay on their hosts until you [accept the restore](#accept-the-restore).
+
+</Callout>
+
+Two things happened after the backup that you may have to repeat:
+
+- **Hosts.**
+  A host that you removed with `capsid cluster revoke` or `forget` since then would be let in again.
+  Name each one with `--revoke NODE` in the restore, also a host that joined since then and that you don't trust.
+- **People.**
+  A token or a session that you revoked since then is valid again.
+  Revoke it again after the restore.
+
+Stop the daemons of all other controllers that still run, with `systemctl stop capsid` on each.
+
+### On the host of a controller
+
+Stop the daemon, restore the backup, and start the daemon:
+
+```sh
+systemctl stop capsid
+capsid cluster snapshot restore s3://acme-backups/prod --s3-region eu-central-1 \
+  --state-dir /var/lib/capsid --seal-file /etc/capsid/seal.key --replace
+capsid up
+```
+
+`--replace` moves the controller's old files into a directory beside the others.
+Volumes, images, and the sandboxes that run on the host stay as they are.
+
+```txt
+restored entry 898 of cluster 4231a86a-da3c-4c29-82f1-578fce9dd3d3, saved 9h ago
+this host is controller 1 as node 9f0bc231-fdc2-47ab-b6e7-07055d3aa4ad, at 10.0.0.10:7000
+the files it had are in /var/lib/capsid/replaced-1796117400000
+
+Start its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`.
+These workers reconnect automatically:
+  ea4b271b-5a42-4229-b6c5-76d5bd588640
+`capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`.
+
+The daemon fetches what backup 000000000000-20270101T030000Z has from the bucket: 214 files.
+
+Changes of those 9h are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more.
+```
+
+The host doesn't have to be the one that made the backup.
+On the host of any controller of the cluster, the same commands work, and what runs there stays.
+
+### On another host
+
+If the disks of all controllers are gone but workers are left, restore on an empty host as in [Restore on new hosts](#restore-on-new-hosts), without `--new-hosts`.
+If it can, give the host the address of the old controller, because that's where the workers look for it.
+
+What ran on the old host is lost with its disk.
+Give up the host's worker, so that Capsid starts its services elsewhere and restores its volumes from their newest backups:
+
+```sh
+capsid cluster forget NODE --yes
+```
+
+`NODE` is the old host in `capsid cluster nodes`.
+
+If your cluster has relays, the workers know the controller by the key in its `peer/` directory, which isn't in the backups.
+Copy `/var/lib/capsid/peer` from a controller to a safe place today, and put it into the empty state directory before you restore.
+
+### At another address
+
+If the host can't have the old address, add `--endpoint 10.0.0.15:7000` to the restore, and use the new address in `--api-listen` of the install.
+After that, store where the API is now:
+
+```sh
+capsid cluster init --endpoint 10.0.0.15:7000
+```
+
+The workers don't know the address yet, so tell each one:
+
+```sh
+systemctl stop capsid-worker
+capsid node controllers 10.0.0.15:7000 --state-dir /var/lib/capsid-worker
+systemctl start capsid-worker
+```
+
+On the host of a proxy, use [`capsid proxy controllers`](/docs/reference/cli/clusters#capsid-proxy-controllers) the same way.
+
+## Check the cluster
+
+```sh
+capsid cluster controllers
+capsid cluster nodes
+capsid workload ls
+```
+
+The restored controller is the leader and the only voter:
+
+```txt
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG  APPLIED  SNAPSHOT  RESTORE
+1       leader  2     1       1       -         908  908      898       held 2m
+```
+
+A worker that hasn't come back since the restore is `awaited`.
+Each one connects within seconds if its host runs and reaches the controller, also one that joined after the backup.
+One that joined later has no labels or taints, so [set them again](/docs/guides/add-workers#join-the-second-host).
+The controller then compares what runs there with the backup, keeps what both know, and [gives up the rest](/docs/architecture/failures#continue-with-one-controller).
+
+If you had more controllers, [bring them back into the cluster](/docs/guides/recover-a-cluster#bring-the-other-controllers-back), or [add new ones](/docs/guides/run-three-controllers#add-a-controller).
+
+## Accept the restore
+
+Backups, ledgers, durables, datasets, images, and objects that were made after the backup are still on their hosts, but the cluster doesn't know them.
+Until you accept the restore, no host deletes them, and the cluster makes no backups.
+So if this was the wrong backup, you can restore a later one and have them back.
+
+Once everything that you need is there, accept it:
+
+```sh
+capsid cluster snapshot accept
+```
+
+```txt
+accepted: hosts now delete what this state doesn't have
+```
+
+With `--new-hosts`, it also gives up every worker that hasn't come back.
+
+You can't undo this.
+The hosts start to delete within seconds.
+
+## Back up to files instead
+
+Without a bucket, you save the controllers' state to a file, and copy the files beside it to another host.
+These copies have no ledgers, durables, or objects of buckets, because only the workers have those.
+
+### Save a snapshot
+
+```sh
+install -d -m 700 /var/backups/capsid
+capsid cluster snapshot save /var/backups/capsid/first.snapshot
+```
+
+```txt
+snapshot of entry 898 written to /var/backups/capsid/first.snapshot
+```
+
+The file is encrypted, including the certificate authority's key.
+`capsid cluster snapshot inspect FILE` shows what it is without the key.
+
+To save one each night, write this to `/etc/cron.d/capsid-backup`.
+In a cron file, each `%` needs a backslash:
+
+```txt title="/etc/cron.d/capsid-backup"
+15 3 * * * root /usr/local/bin/capsid cluster snapshot save /var/backups/capsid/$(hostname)-$(date +\%F).snapshot
+```
+
+With several controllers, put the file on each one.
+Only the leader can save a snapshot, so the command fails on the others.
+
+### Copy backups of volumes, datasets, and images
+
+Every controller has all of them, in three directories.
+Copy these from one controller, after the snapshot, so that the copy has every file that the snapshot names:
+
+```sh
+cd /var/lib/capsid
+rsync -aH /var/backups/capsid/ operator@backup.example:capsid-snapshots/
+rsync -aH volume-backups datasets image-blobs operator@backup.example:capsid/
+```
+
+Leave out a directory that isn't there: Capsid creates it with the first backup, dataset, or image.
+If you can pull or build all of your images again, you don't need `image-blobs`.
+
+Backups of Firecracker volumes are encrypted, and only a restored snapshot can open them.
+Those of gVisor volumes, the datasets, and the images are readable to whoever has the copy.
+
+Also write down the options that `systemctl cat capsid` shows, since a file doesn't have them.
+
+### Restore from a file
+
+The commands are those for a bucket, with the file's path in place of `s3://acme-backups/prod`.
+
+On an empty host, put the other files beside the restored state while no daemon runs yet:
+
+```sh
+rsync -aH --chown=root:root operator@backup.example:capsid/ /var/lib/capsid/
+```
+
+A volume without a backup in your copy is gone, and so is a dataset that isn't in it.
+Pull, import, or build an image again if its files aren't in the copy.
+
+## Clean up
+
+Once the cluster works, remove the old state, which holds the cluster's records and the controller's own key:
+
+```sh
+rm -r /var/lib/capsid/replaced-*
+```
+
+To stop the backups, run `capsid cluster backup unset`.
+What's in the bucket stays until you delete it there.
+
+## Next
+
+- [Recover a cluster that lost its controllers](/docs/guides/recover-a-cluster)
+- [Run three controllers](/docs/guides/run-three-controllers), so that you rarely need a restore.
+- [What a failure stops, and what it doesn't](/docs/architecture/failures)

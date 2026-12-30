@@ -86,7 +86,7 @@
     "add-workers",
     "run-three-controllers",
     "drain-or-replace-a-host",
-    "back-up-the-controllers",
+    "back-up-a-cluster",
     "recover-a-cluster",
     "monitor-a-cluster",
     "---Platforms---",

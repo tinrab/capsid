@@ -1,4 +1,4 @@
-use std::{fs, io::Read as _, path::Path};
+use std::{fs, path::Path};
 
 use capsid_core::{Category, testing::Result, units::MIB};
 use capsid_durable_sqlite::wal::{self, Frames};
@@ -310,7 +310,7 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
     local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
     local(&mut fixture.store, &filled(class, 2, 2, 2), LIMIT)?;
     let exported = fixture.store.export(&name)?.ok_or("nothing to export")?;
-    assert_eq!(exported.version, version(1, 2));
+    assert_eq!(exported.object.version, version(1, 2));
     assert_eq!(exported.data, vec![2; 8192]);
     assert_eq!(
         fixture.store.inventory()?,
@@ -319,10 +319,12 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
 
     // A copy of a generation the shard hasn't accepted is refused.
     let mut copy = ObjectFile {
-        version: version(2, 1),
-        page_size: PAGE_SIZE,
-        key: KEY.to_owned(),
-        alarm_at: None,
+        object: Object {
+            version: version(2, 1),
+            page_size: PAGE_SIZE,
+            key: KEY.to_owned(),
+            alarm_at: None,
+        },
         data: vec![7; 4096],
     };
     assert!(
@@ -439,8 +441,8 @@ fn test_a_commit_of_a_newer_claim_is_not_taken_for_the_one_in_its_place() -> Res
     // Its whole copy then replaces the other.
     let name = object_name(KEY);
     let mut copy = fixture.store.export(&name)?.ok_or("nothing to export")?;
-    assert_eq!(copy.version, Version::of(&first, 7));
-    copy.version = Version::of(&second, 8);
+    assert_eq!(copy.object.version, Version::of(&first, 7));
+    copy.object.version = Version::of(&second, 8);
     copy.data = vec![2; 4096];
     fixture.store.install(&name, &copy, LIMIT, Fencing::Key)?;
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 4096], 1));

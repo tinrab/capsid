@@ -699,12 +699,8 @@ fn retire_attempts(
             .iter()
             .any(|a| a.id == incoming.attempt)
             || incoming.previous_attempt != Some(old.instance.attempt)
-            || !matches!(
-                old.instance.observed,
-                ObservedState::Stopped { .. }
-                    | ObservedState::Failed { .. }
-                    | ObservedState::Unknown { .. }
-            )
+            || !(old.instance.observed.ended()
+                || matches!(old.instance.observed, ObservedState::Unknown { .. }))
             || proof.is_none_or(|p| p.instance != incoming.id || p.cleanup == CleanupState::Pending)
         {
             return Err(StoreError::conflict(

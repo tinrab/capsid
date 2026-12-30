@@ -135,7 +135,7 @@ With several controllers, do this on one after the other, and each gets the key 
 If you set the cluster up with [`capsid cluster up`](/docs/guides/set-up-a-cluster), put `seal_file = false` into the cluster file and run it again instead of the first command.
 
 The old key still opens snapshots and disk copies from before this step.
-Delete your copies of the old file, and replace old [backups of the controllers](/docs/guides/back-up-the-controllers) with one you make today.
+Delete your copies of the old file, and replace old [snapshots of the controllers](/docs/guides/back-up-a-cluster#save-a-snapshot) with one you make today.
 
 ## Open the keyring after a restart
 
@@ -230,6 +230,6 @@ With several controllers, copy the file to each one before you install there, si
 
 ## Next
 
-- [Back up and restore the controllers](/docs/guides/back-up-the-controllers), also with shares.
+- [Back up a cluster and restore it](/docs/guides/back-up-a-cluster), also with shares.
 - [`capsid keyring`](/docs/reference/cli/clusters#capsid-keyring) lists every command, including `rotate`.
 - [Security](/docs/architecture/security) explains what each key protects.

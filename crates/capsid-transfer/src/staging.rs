@@ -30,8 +30,6 @@ named_enum! {
         Receive = "receive",
         // A host fetches a copy from another.
         Fetch = "fetch",
-        // A host copies its own data before uploading it.
-        Capture = "capture",
         // A host copies a volume it is given into a new one.
         Import = "import",
     }

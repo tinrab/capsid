@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use capsid_core::sync;
+use capsid_core::{sync, units::mib};
 use capsid_error::Result;
 use capsid_model::{
     NodeId,
@@ -23,8 +23,8 @@ use capsid_model::{
 };
 use capsid_placement::node::Capacity;
 use capsid_store::{
-    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, ProjectMeasures, RouteMeasures,
-    ShardMeasures,
+    DurableMeasures, FunctionMeasures, LedgerMeasures, Measures, OffsiteStatus, ProjectMeasures,
+    RouteMeasures, ShardMeasures, VolumeMeasures,
 };
 
 use crate::{
@@ -405,12 +405,79 @@ fn ledger_families(text: &mut Text, ledgers: &[LedgerMeasures]) {
     );
 }
 
+fn volume_families(text: &mut Text, volumes: &[VolumeMeasures]) {
+    let of = |volume: &VolumeMeasures, value: Option<u64>| {
+        value
+            .map(|value| {
+                let labels = vec![
+                    ("project", volume.project.clone()),
+                    ("volume", volume.name.clone()),
+                ];
+                (labels, value.to_string())
+            })
+            .into_iter()
+            .collect()
+    };
+    text.gauges(
+        "capsid_volume_size_bytes",
+        "The size of the volume.",
+        volumes,
+        |volume| of(volume, Some(mib(volume.size_mib))),
+    );
+    text.gauges(
+        "capsid_volume_used_bytes",
+        "What the volume's filesystem holds, as a sandbox that mounts it last said.",
+        volumes,
+        |volume| {
+            of(
+                volume,
+                volume.usage.map(|usage| usage.filesystem.used_bytes),
+            )
+        },
+    );
+    text.gauges(
+        "capsid_volume_available_bytes",
+        "What can still be written to the volume, as a sandbox that mounts it last said.",
+        volumes,
+        |volume| {
+            of(
+                volume,
+                volume.usage.map(|usage| usage.filesystem.available_bytes),
+            )
+        },
+    );
+    text.gauges(
+        "capsid_volume_inodes",
+        "How many files and directories the volume has room for.",
+        volumes,
+        |volume| of(volume, volume.usage.map(|usage| usage.filesystem.inodes)),
+    );
+    text.gauges(
+        "capsid_volume_inodes_used",
+        "How many files and directories the volume holds.",
+        volumes,
+        |volume| {
+            of(
+                volume,
+                volume.usage.map(|usage| usage.filesystem.inodes_used),
+            )
+        },
+    );
+    text.gauges(
+        "capsid_volume_last_backup_seconds",
+        "When the newest backup of the volume was taken, in seconds since 1970.",
+        volumes,
+        |volume| of(volume, volume.last_backup_at.map(UnixMillis::as_secs)),
+    );
+}
+
 fn render(text: &mut Text, measures: &Measures, now: UnixMillis) {
     project_families(text, &measures.projects);
     function_families(text, &measures.functions, now);
     route_families(text, &measures.routes);
     durable_families(text, &measures.durables);
     ledger_families(text, &measures.ledgers);
+    volume_families(text, &measures.volumes);
 }
 
 fn gpu_families(text: &mut Text, capacities: &[(NodeId, Capacity)]) {
@@ -497,12 +564,51 @@ fn memory_families(text: &mut Text, capacities: &[(NodeId, Capacity)]) {
     );
 }
 
+fn backup_families(text: &mut Text, backups: Option<&OffsiteStatus>) {
+    let last = backups.and_then(|backups| backups.last.as_ref());
+    text.gauges(
+        "capsid_cluster_backup_failed",
+        "Whether the last try to back up the cluster failed.",
+        backups.as_slice(),
+        |backups| vec![(Vec::new(), u8::from(backups.failed).to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_last_backup_seconds",
+        "When the newest backup of the cluster was made, in seconds since 1970.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.name.at.as_secs().to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_backup_size_bytes",
+        "What the files of the newest backup take together.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.bytes.to_string())],
+    );
+    text.gauges(
+        "capsid_cluster_backup_missing_files",
+        "Files that the newest backup lacks because no host had them.",
+        last.as_slice(),
+        |last| vec![(Vec::new(), last.missing.to_string())],
+    );
+}
+
 fn render_cluster(
     text: &mut Text,
     gauges: &Gauges,
     requests: &BTreeMap<(String, u16), u64>,
     now: UnixMillis,
 ) {
+    text.family(
+        "capsid_restore_held",
+        "gauge",
+        "Whether a restored state waits for `capsid cluster snapshot accept`.",
+    );
+    text.sample(
+        "capsid_restore_held",
+        &Vec::new(),
+        u8::from(gauges.restore_held),
+    );
+    backup_families(text, gauges.backups.as_ref());
     text.family(
         "capsid_worker_online",
         "gauge",

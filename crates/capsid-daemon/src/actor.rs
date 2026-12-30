@@ -140,8 +140,11 @@ fn purge(context: &mut Context<'_>) -> Result<()> {
 
 // Removes the code bundles and boot snapshots that nothing references.
 fn sweep_bundles(context: &Context<'_>) -> Result<()> {
-    bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
-    payload::sweep(context.root, &context.store.call_files()?)?;
+    if context.store.held_since()?.is_none() {
+        bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
+        payload::sweep(context.root, &context.store.call_files()?)?;
+    }
+
     snapshot::sweep(context.root)?;
     Ok(())
 }
@@ -324,6 +327,10 @@ impl Actor {
             report(
                 "sleeping sandboxes",
                 context.store.advance_sleep(context.wall, context.now),
+            );
+            report(
+                "sandboxes on hosts that go down",
+                context.store.empty_leaving(context.wall),
             );
             report("waking sandboxes", wake::poll(&mut context));
             report("sandboxes short of memory", pressure::poll(&mut context));

@@ -248,6 +248,9 @@
             # A test ACME CA and its mock DNS, for the edge's certificates.
             pebble
 
+            # An S3 service in a directory, for backups in a bucket.
+            versitygw
+
             # Guest filesystem/image utilities.
             e2fsprogs
             util-linux

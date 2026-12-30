@@ -117,6 +117,7 @@ impl Worker {
                 &StopIntent {
                     requested_at: UnixMillis::now(),
                     grace_ms,
+                    by_host: false,
                 },
             )?;
         }

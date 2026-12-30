@@ -47,6 +47,8 @@ pub mod label {
 
     pub const ACTIVITY: &str = "activity";
 
+    pub const VOLUME_USE: &str = "volume-use";
+
     pub const STOPPING: &str = "stopping";
 
     pub const DROP_CACHE: &str = "drop-cache";

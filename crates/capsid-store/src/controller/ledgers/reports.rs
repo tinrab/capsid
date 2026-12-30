@@ -91,7 +91,10 @@ impl ControllerStore {
                 ledger.snapshots.clone_from(&used.snapshots);
             }
 
-            objects::sweep(&tx, ledger.id, &ledger.snapshots, now)?;
+            // The snapshots of one that a backup fills are only listed at the end.
+            if !ledger.restoring {
+                objects::sweep(&tx, ledger.id, &ledger.snapshots, now)?;
+            }
 
             // Segments wholly below the trim point drop out.
             ledger

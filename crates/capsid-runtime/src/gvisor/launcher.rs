@@ -1,15 +1,20 @@
 use std::{
     convert::Infallible,
     ffi::{CStr, CString, OsString},
-    fs,
+    fs::{self, File},
     io::{self, Stdin},
     os::unix::{ffi::OsStringExt, fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use capsid_core::{IgnoreNotFound, poll_until};
+use capsid_core::{
+    ErrorReport, IgnoreNotFound, diagnostic,
+    files::{self, FilesystemUse},
+    poll_until,
+};
+use capsid_model::{RequestId, time::UnixMillis, volume::Usage};
 use capsid_protocol::{boot::Network, reason};
 use nix::sched::{CloneFlags, unshare};
 use rustix::{
@@ -35,6 +40,8 @@ const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+const MEASURE_INTERVAL: Duration = Duration::from_secs(30);
+
 const BLOCK_DEVICES: &str = "/sys/block";
 
 // What the supervisor writes to the lifeline to have the sandbox saved, after
@@ -42,6 +49,28 @@ const BLOCK_DEVICES: &str = "/sys/block";
 pub(crate) const SAVE_REQUEST: [u8; 1] = *b"S";
 
 pub(crate) const THAW_REQUEST: [u8; 1] = *b"T";
+
+// Asks the launcher, in a file, to let a volume of its sandbox stand still while
+// the worker reads it, until the file goes or for as long as `most_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillRequest {
+    pub id: RequestId,
+
+    // Its place among the sandbox's volumes.
+    pub volume: usize,
+
+    pub most_ms: u64,
+}
+
+// The launcher's answer, which is there for as long as the volume stands still.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillResult {
+    pub id: RequestId,
+
+    pub error: Option<String>,
+}
 
 // What a sandbox keeps in its store.
 const KEPT: [&str; 2] = ["upper", "data"];
@@ -84,11 +113,11 @@ pub fn launch(
                 CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWIPC | CloneFlags::CLONE_NEWUTS,
             )?;
             let child = init.stdin(Stdio::null()).spawn()?;
-            wait(child, &lifeline, &mut mounted, |mounted| {
+            wait(child, &lifeline, sandbox, &mut mounted, |mounted| {
                 save_and_report(sandbox, saver(), mounted)
             })
         });
-    let thawed = mounted.thaw();
+    let thawed = mounted.end_still(sandbox).and_then(|()| mounted.thaw());
     if result.is_ok() && thawed.is_ok() {
         ended();
     }
@@ -104,12 +133,19 @@ pub fn launch(
 fn wait(
     mut child: Child,
     lifeline: &Stdin,
+    sandbox: &Sandbox,
     mounted: &mut Mounted,
     save: impl Fn(&mut Mounted) -> Result<()>,
 ) -> Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
+        }
+
+        mounted.answer_still(sandbox)?;
+        // The sandbox runs on without a measurement, such as on a full disk.
+        if let Err(error) = mounted.measure(sandbox) {
+            diagnostic::warning!("measuring the volumes of a sandbox: {}", error.report());
         }
 
         match poll(
@@ -121,11 +157,15 @@ fn wait(
                 let mut request = [0];
                 read(lifeline, &mut request)?;
                 match request {
-                    SAVE_REQUEST => save(mounted)?,
+                    SAVE_REQUEST => {
+                        mounted.end_still(sandbox)?;
+                        save(mounted)?;
+                    }
                     THAW_REQUEST => mounted.thaw()?,
                     _ => {
                         // A process that writes to a disk that stands still
                         // doesn't end.
+                        mounted.end_still(sandbox)?;
                         mounted.thaw()?;
                         child.kill()?;
                         return Ok(child.wait()?);
@@ -303,6 +343,11 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
     arguments
 }
 
+fn grow(backing: &Path, target: &Path) -> Result<()> {
+    let bytes = fs::metadata(backing)?.len();
+    Ok(files::grow_ext4(&File::open(target)?, bytes)?)
+}
+
 #[derive(Default)]
 struct Mounted {
     targets: Vec<PathBuf>,
@@ -311,6 +356,19 @@ struct Mounted {
 
     // Where the disks are mounted that stand still.
     frozen: Vec<PathBuf>,
+
+    // The last volume that the worker wanted to read.
+    still: Option<Held>,
+
+    // When the volumes were last measured.
+    measured: Option<Instant>,
+}
+
+struct Held {
+    request: StillRequest,
+
+    // `None` once it goes on, although the worker may still want it.
+    until: Option<Instant>,
 }
 
 struct Mount {
@@ -340,7 +398,19 @@ impl Mounted {
         }
 
         for (index, volume) in sandbox.volumes.iter().enumerate() {
-            self.disk(&volume.backing, &sandbox.volume(index), volume.read_only)?;
+            let target = sandbox.volume(index);
+            self.disk(&volume.backing, &target, volume.read_only)?;
+            // The file may have become larger. The volume works without the rest
+            // of it.
+            if !volume.read_only
+                && let Err(error) = grow(&volume.backing, &target)
+            {
+                diagnostic::warning!(
+                    "the volume at {} did not grow: {}",
+                    volume.target,
+                    error.report()
+                );
+            }
         }
 
         // `userxattr` works without privilege and keeps the overlay's marks
@@ -391,12 +461,85 @@ impl Mounted {
         Ok(())
     }
 
+    fn measure(&mut self, sandbox: &Sandbox) -> Result<()> {
+        if self
+            .measured
+            .is_some_and(|at| at.elapsed() < MEASURE_INTERVAL)
+        {
+            return Ok(());
+        }
+
+        self.measured = Some(Instant::now());
+        for (index, volume) in sandbox.volumes.iter().enumerate() {
+            let usage = Usage {
+                measured_at: UnixMillis::now(),
+                filesystem: FilesystemUse::of(&File::open(sandbox.volume(index))?)?,
+            };
+            capsid_host::atomic_json(&volume.usage, &usage)?;
+        }
+        Ok(())
+    }
+
     // Writes out what the host still has to write to the disks, and keeps their
     // files as they are.
     fn freeze(&mut self) -> Result<()> {
         for Mount { target, .. } in &self.disks {
             run(&mut fsfreeze("--freeze", target), "freezing a sandbox disk")?;
             self.frozen.push(target.clone());
+        }
+        Ok(())
+    }
+
+    // Lets the volume that the worker asks for stand still, and those go on that
+    // it is done with.
+    fn answer_still(&mut self, sandbox: &Sandbox) -> Result<()> {
+        let request: Option<StillRequest> =
+            capsid_host::read_json_optional(&sandbox.still_request())?;
+        if let Some(held) = &self.still
+            && request.as_ref() == Some(&held.request)
+        {
+            if held.until.is_some_and(|until| until <= Instant::now()) {
+                self.end_still(sandbox)?;
+            }
+            return Ok(());
+        }
+
+        self.end_still(sandbox)?;
+        self.still = None;
+        let Some(request) = request else {
+            return Ok(());
+        };
+        let frozen = run(
+            &mut fsfreeze("--freeze", &sandbox.volume(request.volume)),
+            "freezing a volume",
+        );
+        let most = Duration::from_millis(request.most_ms);
+        let result = StillResult {
+            id: request.id,
+            error: frozen.as_ref().err().map(reason::of),
+        };
+        self.still = Some(Held {
+            request,
+            until: frozen.is_ok().then(|| Instant::now() + most),
+        });
+        if let Err(error) = capsid_host::atomic_json(&sandbox.still_result(), &result) {
+            // The worker gives up on an answer that it doesn't get.
+            diagnostic::warning!("answering for a volume: {}", error.report());
+            self.end_still(sandbox)?;
+        }
+        Ok(())
+    }
+
+    fn end_still(&mut self, sandbox: &Sandbox) -> Result<()> {
+        let Some(held) = &mut self.still else {
+            return Ok(());
+        };
+        fs::remove_file(sandbox.still_result()).ignore_not_found()?;
+        if held.until.take().is_some() {
+            run(
+                &mut fsfreeze("--unfreeze", &sandbox.volume(held.request.volume)),
+                "thawing a volume",
+            )?;
         }
         Ok(())
     }

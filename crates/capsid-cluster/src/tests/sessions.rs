@@ -66,7 +66,14 @@ impl Fixture {
         epoch: NonZeroU64,
         boot_ms: u64,
     ) -> Result<Ack, Error> {
-        registry.heartbeat(&self.peer, report, epoch, self.at(boot_ms), Vec::new())
+        registry.heartbeat(
+            &self.peer,
+            report,
+            epoch,
+            self.at(boot_ms),
+            Vec::new(),
+            None,
+        )
     }
 
     fn report(&self, session: WorkerSession, boot: &BootId, sequence: u64) -> Result<Heartbeat> {
@@ -215,6 +222,7 @@ fn test_the_answer_to_a_repeated_heartbeat_renews_no_lease() -> Result {
             epoch,
             fixture.at(100),
             leases.clone(),
+            None,
         )?;
         assert_eq!(ack.leases, renewed);
     }

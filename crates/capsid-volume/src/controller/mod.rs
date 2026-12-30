@@ -21,7 +21,7 @@ use capsid_task::{Invocation, Task};
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    check_backend,
+    check_backend, growth,
     provision::{self, Config, Publication},
 };
 
@@ -60,6 +60,14 @@ pub fn reservations(root: &StateRoot, journal: &WorkerJournal) -> Result<Reserva
 }
 
 pub fn reservation(root: &StateRoot, volume: &Volume) -> Result<Reservations> {
+    // The file of a ready volume that grows gets the rest at once.
+    if volume.state == State::Ready && volume.growing.is_some() {
+        return Ok(Reservations {
+            disk_bytes: mib(volume.spec.size_mib).saturating_sub(mib(volume.file_mib())),
+            ..Reservations::default()
+        });
+    }
+
     if !reserves_resources(root, volume)? {
         return Ok(Reservations::default());
     }
@@ -118,6 +126,10 @@ impl Controller {
                 (_, Runtime::Docker) => self.poll_docker(journal, volume)?,
                 (State::Deleting, _) => self.delete(journal, volume)?,
                 (State::Creating, _) => self.create(journal, volume, &volumes, &mut admit)?,
+                (State::Ready, _) if volume.growing.is_some() => {
+                    let progress = growth::progress(&self.root, volume)?;
+                    journal.observe_volume_growth(volume.id, progress)?;
+                }
                 (State::Ready | State::Failed { .. } | State::Removed | State::Lost, _) => {}
             }
         }
@@ -226,7 +238,7 @@ impl Controller {
                 &self.root,
                 volume.id,
                 volume.attempt,
-                volume.spec.size_mib,
+                volume.file_mib(),
                 &publication,
             );
             return Ok(Some(match verified {

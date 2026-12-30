@@ -59,11 +59,6 @@ pub enum Step {
     },
 
     Finish,
-
-    // The sender could not make the files; the receiver records why.
-    Fail {
-        reason: String,
-    },
 }
 
 // Whether the folder `target` is published.
@@ -176,7 +171,6 @@ pub fn receive<M: Manifest>(
             staging.publish(target, &[])?;
             Ok(true)
         }
-        Step::Fail { reason } => Err(Error::invalid(format!("the sender failed: {reason}"))),
     }
 }
 

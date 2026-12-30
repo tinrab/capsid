@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS instances (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS instances_ended ON instances(state)
-    WHERE state IN ('stopped', 'failed', 'unknown');
+    WHERE state IN ('stopped', 'failed', 'interrupted', 'unknown');
 CREATE INDEX IF NOT EXISTS instances_image ON instances(node, image);
 CREATE INDEX IF NOT EXISTS instances_removed ON instances(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS instances_node ON instances(node, state);
@@ -449,6 +449,7 @@ CREATE TABLE IF NOT EXISTS placement_holds (
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS worker_losses (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS leaving_workers (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lost_workers (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS job_groups (
     id TEXT PRIMARY KEY,
@@ -659,6 +660,22 @@ CREATE TABLE IF NOT EXISTS screen_links (
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS acme_account (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    record TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
+-- What the names and the seals of backups in a bucket derive from.
+CREATE TABLE IF NOT EXISTS offsite_key (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    envelope BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS offsite (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    record TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
+-- The bucket that the cluster was restored from.
+CREATE TABLE IF NOT EXISTS offsite_source (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     record TEXT NOT NULL,
     envelope BLOB NOT NULL
@@ -1027,4 +1044,9 @@ CREATE TABLE IF NOT EXISTS budget_marks (
 CREATE TABLE IF NOT EXISTS usage_clock (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     sampled_at INTEGER NOT NULL
+);
+-- Has a row from a restore or a rebuild until somebody accepts its state.
+CREATE TABLE IF NOT EXISTS restore_hold (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    since INTEGER NOT NULL
 );

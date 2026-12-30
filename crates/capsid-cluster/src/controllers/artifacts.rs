@@ -1,6 +1,6 @@
 use std::{fmt, fs, sync::Arc, time::Duration};
 
-use capsid_artifact::{ImageBlobs, payload, sweep_imports};
+use capsid_artifact::{ImageBlobs, payload, sweep_imports, unheld};
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -12,14 +12,14 @@ use capsid_core::{
 };
 use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, CheckpointId,
+    BackupId, CheckpointId, ProjectId,
     checkpoint::{self, Export, Manifest},
     image::{Image, ObjectSpec},
-    volume::backup::{self, Backup},
 };
+use capsid_offsite::{Reader, Space};
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Retention};
@@ -30,6 +30,7 @@ use tokio::{task, time};
 use crate::{
     artifacts,
     controllers::{ControllerConnections, controller_address},
+    offsite::source::Source,
 };
 
 const REPLICATE_INTERVAL: Duration = Duration::from_secs(2);
@@ -63,9 +64,12 @@ pub(crate) enum Fetch {
         part: Part,
         offset: u64,
     },
+    // A piece of a backup's manifest, or of a file.
     Backup {
-        backup: BackupId,
-        part: Part,
+        project: ProjectId,
+        manifest: ContentDigest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<ContentDigest>,
         offset: u64,
     },
 }
@@ -86,22 +90,33 @@ pub(crate) fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
             offset,
         } => checkpoints::read(root, checkpoint, &part, offset),
         Fetch::Backup {
-            backup,
-            part,
+            project,
+            manifest,
+            file,
             offset,
-        } => volume_backup::read(root, backup, &part, offset),
+        } => {
+            volume_backup::stored(root, project).read(&manifest, file.as_ref(), offset, CHUNK_BYTES)
+        }
     }
 }
 
 pub(crate) async fn run(
     root: StateRoot,
     authority: Authority,
+    keyring: Keyring,
     connections: Arc<ControllerConnections>,
 ) {
+    let replication = Replication {
+        root,
+        authority,
+        keyring,
+        connections,
+    };
     let mut failure = Repeated::at(Level::Error);
     let mut swept = Every::new(SWEEP_INTERVAL);
+    let mut source = Source::default();
     loop {
-        let replicated = replicate(&root, &authority, &connections, swept.due()).await;
+        let replicated = replication.pass(swept.due(), &mut source).await;
         failure.update(
             "controller artifacts",
             replicated.err().map(|error| error.report().to_string()),
@@ -110,54 +125,105 @@ pub(crate) async fn run(
     }
 }
 
-async fn replicate(
-    root: &StateRoot,
-    authority: &Authority,
-    connections: &ControllerConnections,
-    sweep: bool,
-) -> Result<()> {
-    let (missing, peers) = {
-        let (root, authority) = (root.to_owned(), authority.clone());
-        task::spawn_blocking(move || -> Result<_> {
-            let store = ControllerStore::open(&authority)?;
-            Ok((missing(&root, &store, sweep)?, store.peer_addresses()))
-        })
-        .await??
-    };
-    if missing.is_empty() || peers.is_empty() {
-        return Ok(());
-    }
+struct Replication {
+    root: StateRoot,
 
-    let identity = Identity::load(root)?;
-    let peers: Vec<_> = peers
-        .iter()
-        .map(|address| Peer {
-            root,
-            connections,
-            identity: &identity,
-            address,
-        })
-        .collect();
-    // One that no peer holds does not hold back the others.
-    let mut unavailable = Vec::new();
-    for missing in &missing {
-        if let Err(Unavailable { reports }) = fetch(&peers, missing).await {
-            unavailable.push(format!("{missing} ({})", reports.join("; ")));
+    authority: Authority,
+
+    keyring: Keyring,
+
+    connections: Arc<ControllerConnections>,
+}
+
+// A file that couldn't be fetched, with what each source answered.
+type Failed = (Missing, Vec<String>);
+
+impl Replication {
+    async fn pass(&self, sweep: bool, source: &mut Source) -> Result<()> {
+        let (missing, peers, backup) = {
+            let (root, authority) = (self.root.clone(), self.authority.clone());
+            let keyring = self.keyring.clone();
+            task::spawn_blocking(move || -> Result<_> {
+                let store = ControllerStore::open(&authority)?;
+                let missing = missing(&root, &store, sweep)?;
+                Ok((
+                    missing,
+                    store.peer_addresses(),
+                    store.offsite_source(&keyring)?,
+                ))
+            })
+            .await??
+        };
+        let identity = Identity::load(&self.root)?;
+        let peers: Vec<_> = peers
+            .iter()
+            .map(|address| Holder::Controller {
+                connections: &self.connections,
+                identity: &identity,
+                address,
+            })
+            .collect();
+        // One that no controller has does not hold back the others.
+        let mut left = Vec::new();
+        for missing in missing {
+            if let Err(reports) = fetch(&self.root, &peers, &missing).await {
+                left.push((missing, reports));
+            }
         }
+
+        if let Some((access, backup)) = backup
+            && !left.is_empty()
+        {
+            left = self
+                .fetch_from_bucket(&source.open(access, backup).await?.reader, left)
+                .await;
+        }
+
+        let nowhere = left
+            .iter()
+            .filter(|(missing, _)| !source.reader().is_some_and(|reader| missing.is_in(reader)))
+            .filter_map(|(missing, _)| missing.digest().cloned())
+            .collect();
+        task::block_in_place(|| unheld::note(&self.root, &nowhere))?;
+        if left.is_empty() {
+            source.close();
+            return Ok(());
+        }
+
+        let failures: Vec<_> = left
+            .iter()
+            .map(|(missing, reports)| {
+                if reports.is_empty() {
+                    missing.to_string()
+                } else {
+                    format!("{missing} ({})", reports.join("; "))
+                }
+            })
+            .collect();
+        Err(Error::not_found(format!(
+            "nothing else has {}",
+            failures.join("; ")
+        )))
     }
 
-    if !unavailable.is_empty() {
-        return Err(Error::not_found(format!(
-            "unavailable from every peer: {}",
-            unavailable.join("; ")
-        )));
+    // Returns what the bucket doesn't give either, with what everybody answered.
+    async fn fetch_from_bucket(&self, reader: &Reader, left: Vec<Failed>) -> Vec<Failed> {
+        let mut failed = Vec::new();
+        for (missing, mut reports) in left {
+            if let Err(report) = fetch(&self.root, &[Holder::Bucket(reader)], &missing).await {
+                reports.extend(report);
+                failed.push((missing, reports));
+            }
+        }
+        failed
     }
-    Ok(())
 }
 
 // What the records name and this controller has no copy of. It also removes
 // the copies of what the records no longer name.
 fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec<Missing>> {
+    let held = store.held_since()?.is_some();
+    let sweep = sweep && !held;
     let mut missing = Vec::new();
     let blobs = ImageBlobs::of(root);
     let images = store.list_image_records()?;
@@ -175,7 +241,10 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
     // The leader's pruning sweeps its own bundles; this sweeps the copies a
     // follower kept of removed ones.
     let bundles = store.referenced_bundles()?;
-    bundle::sweep(root, &bundles)?;
+    if !held {
+        bundle::sweep(root, &bundles)?;
+    }
+
     for bundle in bundles {
         if !root.bundle(&bundle).try_exists()? {
             missing.push(Missing::Bundle(bundle));
@@ -202,7 +271,10 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
     );
 
     let payloads = store.call_files()?;
-    payload::sweep(root, &payloads)?;
+    if !held {
+        payload::sweep(root, &payloads)?;
+    }
+
     for payload in payloads {
         if !root.payload(&payload).try_exists()? {
             missing.push(Missing::Payload(payload));
@@ -226,17 +298,23 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
         }
     }
 
-    // A backup reaches one controller; the others copy it and drop the files
-    // of removed ones.
+    // A backup reaches one controller, and the others copy it.
     let backups = store.list_backups(None)?;
-    volume_backup::sweep(root, &backups)?;
-    missing.extend(
-        backups
-            .into_iter()
-            .filter(|record| record.state == backup::State::Ready)
-            .filter(|record| !volume_backup::present(root, record.id))
-            .map(|record| Missing::Backup(Box::new(record))),
-    );
+    if sweep {
+        volume_backup::sweep(root, &backups)?;
+    }
+
+    for backup in backups {
+        if let Some(content) = backup.content
+            && !volume_backup::stored(root, backup.project).holds(&content.manifest)
+        {
+            missing.push(Missing::Backup {
+                id: backup.id,
+                project: backup.project,
+                manifest: content.manifest,
+            });
+        }
+    }
     Ok(missing)
 }
 
@@ -246,7 +324,37 @@ enum Missing {
     Dataset(Key),
     Payload(ContentDigest),
     Checkpoint(Box<Manifest>),
-    Backup(Box<Backup>),
+    Backup {
+        id: BackupId,
+        project: ProjectId,
+        manifest: ContentDigest,
+    },
+}
+
+impl Missing {
+    fn digest(&self) -> Option<&ContentDigest> {
+        match self {
+            Self::ImageBlob(blob) => Some(&blob.digest),
+            Self::Bundle(digest) | Self::Payload(digest) => Some(digest),
+            Self::Dataset(version) => Some(&version.manifest),
+            Self::Checkpoint(_) => None,
+            Self::Backup { manifest, .. } => Some(manifest),
+        }
+    }
+
+    fn is_in(&self, reader: &Reader) -> bool {
+        match self {
+            Self::ImageBlob(blob) => reader.has(Space::Cluster, &blob.digest),
+            Self::Bundle(bundle) => reader.has(Space::Cluster, bundle),
+            Self::Dataset(version) => {
+                reader.has(Space::Project(version.project), &version.manifest)
+            }
+            Self::Backup {
+                project, manifest, ..
+            } => reader.has(Space::Project(*project), manifest),
+            Self::Payload(_) | Self::Checkpoint(_) => false,
+        }
+    }
 }
 
 impl fmt::Display for Missing {
@@ -257,51 +365,73 @@ impl fmt::Display for Missing {
             Self::Dataset(version) => write!(formatter, "dataset version {}", version.manifest),
             Self::Payload(payload) => write!(formatter, "content {payload} of a call"),
             Self::Checkpoint(manifest) => write!(formatter, "checkpoint {}", manifest.id),
-            Self::Backup(record) => write!(formatter, "backup {}", record.id),
+            Self::Backup { id, .. } => write!(formatter, "backup {id}"),
         }
     }
 }
 
-// Tries each peer in turn until one succeeds, and otherwise returns what they
+// Tries each source in turn until one succeeds, and otherwise returns what they
 // all answered.
-async fn fetch(peers: &[Peer<'_>], missing: &Missing) -> Result<(), Unavailable> {
+async fn fetch(
+    root: &StateRoot,
+    sources: &[Holder<'_>],
+    missing: &Missing,
+) -> Result<(), Vec<String>> {
     let mut reports = Vec::new();
-    for peer in peers {
-        match peer.fetch(missing).await {
+    for source in sources {
+        match source.fetch(root, missing).await {
             Ok(()) => return Ok(()),
-            Err(error) => reports.push(format!("{}: {}", peer.address, error.report())),
+            Err(error) => reports.push(format!("{source}: {}", error.report())),
         }
     }
-    Err(Unavailable { reports })
+    Err(reports)
 }
 
-// What each peer answered.
-struct Unavailable {
-    reports: Vec<String>,
+// What may have a file that this controller lacks.
+enum Holder<'a> {
+    Controller {
+        connections: &'a ControllerConnections,
+
+        identity: &'a Identity,
+
+        address: &'a str,
+    },
+    Bucket(&'a Reader),
 }
 
-struct Peer<'a> {
-    root: &'a StateRoot,
-
-    connections: &'a ControllerConnections,
-
-    identity: &'a Identity,
-
-    address: &'a str,
+impl fmt::Display for Holder<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Controller { address, .. } => formatter.write_str(address),
+            Self::Bucket(_) => formatter.write_str("the bucket"),
+        }
+    }
 }
 
-impl Peer<'_> {
+impl Holder<'_> {
     async fn request(&self, fetch: Fetch) -> Result<Vec<u8>> {
-        let address = controller_address(self.address)?;
-        self.connections
-            .request(self.identity, address, Route::ControllerArtifact, &fetch)
-            .await
+        match self {
+            Self::Controller {
+                connections,
+                identity,
+                address,
+            } => {
+                let address = controller_address(address)?;
+                connections
+                    .request(identity, address, Route::ControllerArtifact, &fetch)
+                    .await
+            }
+            Self::Bucket(reader) => {
+                let (space, digest, offset) = in_bucket(fetch)?;
+                Ok(reader.read(space, &digest, offset, CHUNK_BYTES).await?)
+            }
+        }
     }
 
-    async fn fetch(&self, missing: &Missing) -> Result<()> {
+    async fn fetch(&self, root: &StateRoot, missing: &Missing) -> Result<()> {
         match missing {
             Missing::ImageBlob(blob) => {
-                let blobs = ImageBlobs::of(self.root);
+                let blobs = ImageBlobs::of(root);
                 artifacts::fetch_blob(blobs.pieces(), blob, |offset| {
                     self.request(Fetch::ImageBlob {
                         blob: blob.digest.clone(),
@@ -311,7 +441,7 @@ impl Peer<'_> {
                 .await
             }
             Missing::Bundle(id) => {
-                artifacts::fetch_bundle(self.root, id, |offset| {
+                artifacts::fetch_bundle(root, id, |offset| {
                     self.request(Fetch::Bundle {
                         bundle: id.clone(),
                         offset,
@@ -320,7 +450,7 @@ impl Peer<'_> {
                 .await
             }
             Missing::Dataset(version) => {
-                dataset::fetch(self.root, version, |file, offset| {
+                dataset::fetch(root, version, |file, offset| {
                     self.request(Fetch::Dataset {
                         version: version.clone(),
                         file,
@@ -332,7 +462,7 @@ impl Peer<'_> {
             Missing::Payload(digest) => {
                 let payload = digest.clone();
                 let data = self.request(Fetch::Payload { payload }).await?;
-                payload::receive(self.root, digest, &data)
+                payload::receive(root, digest, &data)
             }
             Missing::Checkpoint(manifest) => {
                 let request = |part, offset| {
@@ -342,25 +472,49 @@ impl Peer<'_> {
                         offset,
                     })
                 };
-                checkpoints::fetch(
-                    self.root,
-                    manifest.id,
-                    Some(manifest),
-                    Retention::Keep,
-                    request,
-                )
-                .await
+                checkpoints::fetch(root, manifest.id, Some(manifest), Retention::Keep, request)
+                    .await
             }
-            Missing::Backup(record) => {
-                volume_backup::fetch(self.root, record, |part, offset| {
-                    self.request(Fetch::Backup {
-                        backup: record.id,
-                        part,
-                        offset,
+            Missing::Backup {
+                project, manifest, ..
+            } => {
+                volume_backup::stored(root, *project)
+                    .fetch(manifest, |file, offset| {
+                        self.request(Fetch::Backup {
+                            project: *project,
+                            manifest: manifest.clone(),
+                            file,
+                            offset,
+                        })
                     })
-                })
-                .await
+                    .await
             }
         }
+    }
+}
+
+// Where a backup in a bucket has the file that a request is for.
+fn in_bucket(fetch: Fetch) -> Result<(Space, ContentDigest, u64)> {
+    match fetch {
+        Fetch::ImageBlob { blob, offset } => Ok((Space::Cluster, blob, offset)),
+        Fetch::Bundle { bundle, offset } => Ok((Space::Cluster, bundle, offset)),
+        Fetch::Dataset {
+            version,
+            file,
+            offset,
+        } => Ok((
+            Space::Project(version.project),
+            file.unwrap_or(version.manifest),
+            offset,
+        )),
+        Fetch::Backup {
+            project,
+            manifest,
+            file,
+            offset,
+        } => Ok((Space::Project(project), file.unwrap_or(manifest), offset)),
+        Fetch::Payload { .. } | Fetch::Checkpoint { .. } => Err(Error::not_found(
+            "backups in a bucket have no checkpoints and no contents of calls",
+        )),
     }
 }

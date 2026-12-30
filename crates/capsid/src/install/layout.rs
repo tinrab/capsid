@@ -12,8 +12,6 @@ pub(crate) const ETC: &str = "/etc/capsid";
 
 pub(crate) const SEAL_FILE: &str = "/etc/capsid/seal.key";
 
-pub(crate) const HOST_RECORD: &str = "/etc/capsid/host.json";
-
 pub(crate) const UNITS: &str = "/etc/systemd/system";
 
 pub(crate) const CONTROLLER_UNIT: &str = "capsid.service";

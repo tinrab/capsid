@@ -57,6 +57,7 @@ flowchart TB
 | The page of a screen                  | `capsid-screen`, with noVNC from `crates/capsid-screen/viewer/`                                |
 | Development environments              | `crates/capsid/src/dev/`, with `capsid-nix` for the packages                                   |
 | Secrets and the keyring               | `crates/capsid-host/src/secret/`, and `crates/capsid-store/src/controller/`                    |
+| Backups of the cluster in a bucket    | `capsid-offsite`, and `offsite` in `capsid-cluster`                                            |
 | KMS keys and certificate authorities  | `capsid-kms` and `capsid-identity`                                                             |
 | Database users for sandboxes          | `capsid-issuer`                                                                                |
 | Firewall rules                        | `crates/capsid-network/rules/`                                                                 |

@@ -72,6 +72,7 @@ With two or more copies, losing one worker loses no object.
 A minute after a worker is gone, others start to copy what it held.
 When you [drain](/docs/guides/drain-or-replace-a-host) one, the drain waits until others have it.
 On a single host, there's one copy.
+An object that no worker has any more comes back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), if you make them.
 
 Each worker also [compares its copies with their digests](/docs/architecture/buckets#damaged-copies) once in 30 days, and replaces the ones that a disk has damaged.
 

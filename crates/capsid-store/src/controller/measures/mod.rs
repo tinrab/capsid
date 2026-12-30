@@ -7,13 +7,14 @@ use capsid_model::{
     metrics::Times,
     time::UnixMillis,
     usage::{Item, Meter},
+    volume,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, buckets, durables, edge, functions, instances, ledgers, projects,
+        ControllerStore, buckets, durables, edge, functions, instances, ledgers, projects, volumes,
     },
     scope::{Scope, in_scope},
 };
@@ -115,6 +116,8 @@ pub struct Measures {
     pub durables: Vec<DurableMeasures>,
 
     pub ledgers: Vec<LedgerMeasures>,
+
+    pub volumes: Vec<VolumeMeasures>,
 }
 
 #[derive(Debug, Default)]
@@ -199,6 +202,20 @@ pub struct LedgerMeasures {
     pub append_bytes: u64,
 
     pub stored_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct VolumeMeasures {
+    pub project: String,
+
+    pub name: String,
+
+    pub size_mib: u64,
+
+    // None until a sandbox that mounts it has said.
+    pub usage: Option<volume::Usage>,
+
+    pub last_backup_at: Option<UnixMillis>,
 }
 
 #[derive(Debug, Default)]
@@ -426,7 +443,20 @@ impl ControllerStore {
                 stored_bytes: ledger.stored_bytes(),
             });
         }
+
+        let mut volumes = Vec::new();
+        let backed_up = volumes::backups::newest(&tx)?;
+        for volume in volumes::in_scope(&tx, scope)? {
+            volumes.push(VolumeMeasures {
+                project: path(volume.project),
+                name: volume.spec.name.to_string(),
+                size_mib: volume.spec.size_mib,
+                usage: self.volume_usage(&volume),
+                last_backup_at: backed_up.get(&volume.id).copied(),
+            });
+        }
         Ok(Measures {
+            volumes,
             functions: called,
             routes,
             durables: stored,

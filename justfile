@@ -233,6 +233,11 @@ test-claim-egress *args:
 test-cluster-up *args:
     {{ python }} scripts/test_cluster_up.py "$@"
 
+# Restart the daemon of an Ubuntu VM with a sandbox, a service, and a job, reboot it, and cut its power; needs `just release`, nested KVM, and a network.
+[positional-arguments]
+test-reboot *args:
+    {{ python }} scripts/test_reboot.py "$@"
+
 # Batches, canaries with promotion, automatic revert, liveness restarts, and command readiness.
 [positional-arguments]
 test-rollouts *args:
@@ -477,6 +482,11 @@ test-worker-loss *args:
 [positional-arguments]
 test-cluster-snapshots *args:
     {{ python }} scripts/test_cluster_snapshots.py "$@"
+
+# Back a cluster up to an S3 bucket, and bring it back on new hosts.
+[positional-arguments]
+test-offsite *args:
+    {{ python }} scripts/test_offsite.py "$@"
 
 # Lose controllers, certificates, and hosts, and bring the cluster back.
 [positional-arguments]

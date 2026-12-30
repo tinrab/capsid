@@ -23,7 +23,8 @@ use capsid_model::{
     api::{self, Revocation, SshHostKey, route},
     cluster::{Endpoint, Labels, MarkRequest, Marks, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
-    failure::LostWorker,
+    failure::{ForgetPreview, LostWorker},
+    time::UnixMillis,
 };
 use capsid_p2p::PeerId;
 use capsid_placement::node::Capacity;
@@ -36,8 +37,8 @@ use tokio::time;
 use crate::{
     address,
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
-    cluster_up,
-    output::{JsonFile, Output, Table, joined, or_dash},
+    cluster_backup, cluster_up,
+    output::{JsonFile, Output, Table, elapsed, joined, or_dash},
     peer, rebuild, session,
     sign_in::known_host,
     snapshot,
@@ -93,6 +94,9 @@ pub(crate) enum DaemonCommand {
 
     #[command(about = "List the relays that proxies run")]
     Relays,
+
+    #[command(subcommand, about = "Backups of the cluster in an S3 bucket")]
+    Backup(cluster_backup::Command),
 
     #[command(subcommand, about = "Addresses that several edges serve")]
     Address(address::Command),
@@ -356,6 +360,7 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         DaemonCommand::Relays => {
             describe::<Vec<relay::Inspection>>(client, route::CLUSTER_RELAYS, output).await
         }
+        DaemonCommand::Backup(command) => cluster_backup::run(command, client, output).await,
         DaemonCommand::Address(command) => address::run(command, client, output).await,
         DaemonCommand::SshHostKey(args) => ssh_host_key(client, args, output).await,
         DaemonCommand::Peers => {
@@ -367,6 +372,13 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         DaemonCommand::Nodes => {
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
             output.table(&nodes, list_nodes(&nodes))?;
+            let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
+            if let Some(since) = status.held_since {
+                output.progress(format_args!(
+                    "the controllers were restored {} ago; hosts keep what the restored state doesn't have until you run `capsid cluster snapshot accept`",
+                    elapsed(since, UnixMillis::now())
+                ));
+            }
             Ok(ExitCode::SUCCESS)
         }
         DaemonCommand::Label(MarkArgs { node, changes }) => {
@@ -395,7 +407,12 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             confirm,
             request,
         } => {
-            confirm.require("the volumes of the worker and what runs on it")?;
+            if !confirm.given() {
+                let preview: ForgetPreview = client.get(&route::cluster_node_forget(node)).await?;
+                output.describe(&preview)?;
+            }
+
+            confirm.require("what only this worker has")?;
             forget(client, node, request, output).await
         }
         DaemonCommand::ProxyOwnership { node } => {
@@ -686,9 +703,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
 
 fn controllers(status: &ControllerStatus) -> Table {
     let mut table =
-        Table::new("MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT");
+        Table::new("MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT\tRESTORE");
     table.row(format_args!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         status.member,
         status.role,
         status.term,
@@ -698,6 +715,11 @@ fn controllers(status: &ControllerStatus) -> Table {
         or_dash(status.last_log),
         or_dash(status.applied),
         or_dash(status.snapshot),
+        or_dash(
+            status
+                .held_since
+                .map(|since| format!("held {}", elapsed(since, UnixMillis::now())))
+        ),
     ));
     table
 }
@@ -714,6 +736,8 @@ fn list_nodes(nodes: &[Node]) -> Table {
             node.id,
             if node.lost {
                 "lost"
+            } else if node.back_by.is_some() {
+                "leaving"
             } else if node.awaited {
                 "awaited"
             } else {

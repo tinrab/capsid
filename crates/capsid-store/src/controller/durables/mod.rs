@@ -18,7 +18,7 @@ use capsid_model::{
     project::Limit,
     run::{RunSource, State as RunState},
     time::UnixMillis,
-    volume,
+    volume::{self, Claim},
 };
 use capsid_placement::Candidate;
 use capsid_protocol::guest::{DURABLE_CLASS_VARIABLE, DURABLE_KEY_VARIABLE};
@@ -26,19 +26,19 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::shards::{
-    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
-    report_objects, shard_routes, stored_mib,
+    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes,
+    kept_alone as shards_kept_alone, owner, report_objects, shard_routes, stored_mib,
 };
 use self::shards::{gone, storage_class_exists};
 use crate::{
     controller::{
-        ControllerStore, bundles, events, measures,
+        ControllerStore, bundles, events, leaving, measures,
         placement::{self, NewVolumes},
         projects::{self, policy, quota},
         reach::WorkerContact,
         relocations,
         runs::NewInstance,
-        volumes::VolumeInput,
+        volumes::{self, VolumeInput, growth},
     },
     named,
     receipts::{self, RequestKind},
@@ -239,6 +239,29 @@ fn with_sandboxes(class: &DurableClass) -> Result<()> {
         return Err(script_backed(class));
     }
     Ok(())
+}
+
+// Whether a class may go from one claim to the other, which its objects have
+// volumes of.
+fn check_volume(current: Option<&Claim>, next: Option<&Claim>) -> Result<()> {
+    match (current, next) {
+        (None, None) => Ok(()),
+        (Some(current), Some(next)) if next.size_mib < current.size_mib => Err(
+            StoreError::invalid("the volumes of a durable class don't shrink"),
+        ),
+        (Some(current), Some(next))
+            if *next
+                == (Claim {
+                    size_mib: next.size_mib,
+                    ..current.clone()
+                }) =>
+        {
+            Ok(())
+        }
+        _ => Err(StoreError::invalid(
+            "a durable class keeps its volume, whose size alone can change; make a new class to change it",
+        )),
+    }
 }
 
 // Checks what the spec's backing needs: the resolved image of an image class,
@@ -458,11 +481,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("a durable class cannot be renamed"));
         }
 
-        if spec.volume != class.spec.volume {
-            return Err(StoreError::invalid(
-                "a durable class keeps its volume; make a new class to change it",
-            ));
-        }
+        check_volume(class.spec.volume.as_ref(), spec.volume.as_ref())?;
 
         if spec.is_script() != class.spec.is_script() {
             return Err(StoreError::invalid(
@@ -513,6 +532,15 @@ impl ControllerStore {
         class.spec = spec;
         class.sandbox = sandbox;
         update_class(&tx, &class)?;
+        if let Some(claim) = &class.spec.volume {
+            for durable in records::list::<Durable>(&tx, LIST_DURABLES, [class.id])? {
+                if let Some(volume) = durable.volume {
+                    let volume = volumes::find(&tx, volume)?;
+                    growth::grow(&tx, self.home, volume, claim.size_mib, now)?;
+                }
+            }
+        }
+
         let receipt = Receipt {
             class: class.id,
             input,
@@ -848,7 +876,12 @@ impl ControllerStore {
             durable.active_until = durable.active_until.max(now.after(class.spec.idle_ms()));
         }
 
-        let idle = now >= durable.active_until;
+        // On a host that goes down nothing waits for its idle time.
+        let leaving = match &instance {
+            Some(current) => leaving::get(&self.connection, current.worker)?.is_some(),
+            None => false,
+        };
+        let idle = leaving || now >= durable.active_until;
         if let Some(current) = &instance
             && let Some(waiting) = self.fail_over(durable, class, current, idle, pass)?
         {

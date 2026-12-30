@@ -39,10 +39,7 @@ pub(crate) fn supervise(
     let mut stopping = None;
     loop {
         if let Some(exit) = child.try_wait()? {
-            if !matches!(
-                attempt.status.snapshot.observed,
-                ObservedState::Stopped { .. }
-            ) {
+            if !attempt.status.snapshot.observed.ended() {
                 attempt.status.observe(ObservedState::Failed {
                     category: None,
                     stage: StartupStage::Boot,
@@ -52,9 +49,7 @@ pub(crate) fn supervise(
             return Ok(());
         }
 
-        if stopping.is_none()
-            && (attempt.directory.stop().try_exists()? || Instant::now() >= expiry)
-        {
+        if stopping.is_none() && (attempt.stop_requested()? || Instant::now() >= expiry) {
             // A guest that misses the stop request is killed after STOP_GRACE.
             let _ = channel.request(
                 config.attempt,

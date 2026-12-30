@@ -213,6 +213,7 @@ async fn respond(
         Route::Image => worker_call::<ImageRequest>(received).await,
         Route::Artifact => Ok(binary(transfers::artifact(received).await?)),
         Route::Upload => json(&transfers::upload(received).await?),
+        Route::BackupUpload => json(&transfers::upload_backup(received).await?),
         Route::DatasetUpload => json(&transfers::upload_dataset(received).await?),
         Route::Blobs => worker_call::<BlobsRequest>(received).await,
         Route::BlobChecks => worker_call::<CheckRequest>(received).await,
@@ -272,7 +273,15 @@ async fn respond(
             let authority = connection.authority.clone();
             registry(received, move |registry, request: Heartbeat, member| {
                 let leases = capsid_store::leased(&authority, request.session.node)?;
-                registry.heartbeat(&member.peer, &request, member.epoch, member.now, leases)
+                let ending = capsid_store::ending(&authority, request.session.node)?;
+                registry.heartbeat(
+                    &member.peer,
+                    &request,
+                    member.epoch,
+                    member.now,
+                    leases,
+                    ending,
+                )
             })
             .await
         }

@@ -1,4 +1,5 @@
 mod host;
+pub mod leaving;
 mod peer_ingress;
 
 use std::{
@@ -10,7 +11,7 @@ use std::{
 
 use capsid_attempt::lease::Leases;
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic, millis};
 use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
@@ -506,6 +507,10 @@ impl Agent {
                 if !ack.leases.is_empty() {
                     Leases::new(&sent_since_boot, ack.leases.clone()).save(&self.root)?;
                 }
+
+                if let Some(ending) = &ack.ending {
+                    leaving::answered(&self.root, &sent_since_boot, ending)?;
+                }
             }
 
             services.update(result.as_ref().ok());
@@ -546,6 +551,7 @@ impl Agent {
             report.capabilities.insert(Capability::DirectAttachments);
         }
 
+        report.leaving_ms = leaving::left(&self.root)?.map(millis);
         report.edge = services.edge.as_ref().map(Edge::entrance);
         report.edge_tls = services.edge.as_ref().and_then(Edge::tls);
         report.edge_addresses = services.announcer.as_ref().map(Announcer::report);
@@ -630,6 +636,15 @@ impl Services {
         prepare_images(&mut host)?;
         let builders = host.images.builders;
         let (root, mode) = (host.root.clone(), host.mode);
+        if let Some(units) = &host.drivers.systemd
+            && let Err(error) = leaving::prepare(&root, units, host.shutdown_timeout)
+        {
+            diagnostic::warning!(
+                "sandboxes here won't fall asleep before the host goes down: {}",
+                error.report()
+            );
+        }
+
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway = workspace::start(
             root.clone(),

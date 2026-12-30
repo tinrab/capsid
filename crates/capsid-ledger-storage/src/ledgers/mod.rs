@@ -55,6 +55,9 @@ struct State {
 
     routes: BTreeMap<LedgerId, LedgerRoute>,
 
+    // The ledgers that its sandboxes bind and nobody has any more.
+    lost: BTreeSet<LedgerId>,
+
     // The sequencer of each ledger this worker sequences, once started.
     sequencing: BTreeMap<LedgerId, Arc<Sequencing>>,
 
@@ -153,6 +156,23 @@ impl Ledgers {
         lock(&self.0.state).node
     }
 
+    // The route for a call to a ledger.
+    pub fn find_route(&self, ledger: LedgerId) -> Result<LedgerRoute> {
+        let state = lock(&self.0.state);
+        if let Some(route) = state.routes.get(&ledger) {
+            return Ok(route.clone());
+        }
+
+        if state.lost.contains(&ledger) {
+            return Err(Error::conflict(format!(
+                "ledger {ledger} is lost: every worker that kept its entries is gone"
+            )));
+        }
+        Err(Error::busy(format!(
+            "this worker has no route for ledger {ledger} yet"
+        )))
+    }
+
     pub fn route_of(&self, ledger: LedgerId) -> Option<LedgerRoute> {
         lock(&self.0.state).routes.get(&ledger).cloned()
     }
@@ -171,6 +191,7 @@ impl Ledgers {
                 .iter()
                 .map(|route| (route.ledger, route.clone()))
                 .collect();
+            state.lost = routes.lost_ledgers.iter().copied().collect();
             let State {
                 routes: current,
                 sequencing,
@@ -213,13 +234,15 @@ impl Ledgers {
                 .collect();
         }
 
-        for (ledger, directory) in
-            capsid_host::named_entries::<LedgerId>(&self.0.root.ledgers(), Entries::Skip)?
-        {
-            if !kept.contains(&ledger) {
-                // The sequencer that just stopped may still be writing.
-                let _idle = left.get(&ledger).map(|store| lock(store));
-                capsid_host::remove_tree(&directory)?;
+        if !routes.keep_unnamed {
+            for (ledger, directory) in
+                capsid_host::named_entries::<LedgerId>(&self.0.root.ledgers(), Entries::Skip)?
+            {
+                if !kept.contains(&ledger) {
+                    // The sequencer that just stopped may still be writing.
+                    let _idle = left.get(&ledger).map(|store| lock(store));
+                    capsid_host::remove_tree(&directory)?;
+                }
             }
         }
 
@@ -370,9 +393,7 @@ impl Ledgers {
         let node = self
             .node()
             .ok_or_else(|| Error::busy("the worker has no routes yet"))?;
-        let route = self.route_of(ledger).ok_or_else(|| {
-            Error::busy(format!("worker {node} has no route for ledger {ledger}"))
-        })?;
+        let route = self.find_route(ledger)?;
         if route.sequencer != node {
             return Err(Error::busy(format!(
                 "ledger {ledger} is sequenced by worker {}",

@@ -383,13 +383,13 @@ impl Sequencing {
         match (self.route().copying, importing) {
             (true, false) if !matches!(call, Call::Tail { .. }) => {
                 return Err(Error::busy(format!(
-                    "ledger {} is a fork that is still being copied",
+                    "ledger {} is still being filled with its entries",
                     self.ledger
                 )));
             }
             (false, true) => {
                 return Err(Error::conflict(format!(
-                    "ledger {} is no fork being copied",
+                    "ledger {} is not being filled",
                     self.ledger
                 )));
             }

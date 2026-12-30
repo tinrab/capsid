@@ -1,21 +1,20 @@
-use std::{fs, net::SocketAddr};
+use std::net::SocketAddr;
 
-use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
+use capsid_authority::{ControllerStatus, ReplicatedConnection};
+use capsid_cluster::SnapshotSource;
 use capsid_cluster_registry::{self as registry, Registry, placement::worker_inventory};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
-use capsid_host::secret::SealingKey;
 use capsid_identity::Identity;
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId, Valid,
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
     edge,
-    failure::{Loss, LostWorker},
+    failure::{ForgetPreview, Loss, LostWorker},
     gpu::Withdrawal,
-    snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
-    versions,
 };
+use capsid_store::LeavingWorker;
 
 use crate::control::addresses;
 
@@ -25,7 +24,7 @@ impl Request for Controllers {
     type Reply = ControllerStatus;
 
     fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
-        Ok(context.store.controllers())
+        Ok(context.store.controllers()?)
     }
 }
 
@@ -38,7 +37,7 @@ impl Request for RemoveController {
 
     fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
         capsid_cluster::remove_controller(context.root, context.store, self.member)?;
-        Ok(context.store.controllers())
+        Ok(context.store.controllers()?)
     }
 }
 
@@ -123,6 +122,18 @@ impl Request for Forget {
     }
 }
 
+pub(crate) struct PreviewForget {
+    pub node: NodeId,
+}
+
+impl Request for PreviewForget {
+    type Reply = ForgetPreview;
+
+    fn run(self, context: Context<'_>) -> Result<ForgetPreview> {
+        Ok(context.store.preview_forget(self.node)?)
+    }
+}
+
 pub(crate) struct LostWorkers;
 
 impl Request for LostWorkers {
@@ -140,6 +151,16 @@ impl Request for Losses {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Loss>> {
         Ok(context.store.list_worker_losses()?)
+    }
+}
+
+pub(crate) struct Leaving;
+
+impl Request for Leaving {
+    type Reply = Vec<LeavingWorker>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<LeavingWorker>> {
+        Ok(context.store.list_leaving_workers()?)
     }
 }
 
@@ -226,53 +247,13 @@ impl Request for Resume {
     }
 }
 
-// What a snapshot file holds, gathered on the leader; the API layer
-// encrypts it away from the control actor.
-pub(crate) struct SnapshotSource {
-    pub header: SnapshotHeader,
-
-    pub root: SealingKey,
-
-    pub identity: Vec<u8>,
-
-    pub backup: Backup,
-}
-
 pub(crate) struct Snapshot;
 
 impl Request for Snapshot {
     type Reply = SnapshotSource;
 
     fn run(self, context: Context<'_>) -> Result<SnapshotSource> {
-        let root = context.keyring.root().map_err(|error| {
-            Error::conflict("unseal the keyring before saving a snapshot").with_source(error)
-        })?;
-        let identity = Identity::load_if_present(context.root)?.ok_or_else(|| {
-            Error::conflict(
-                "a snapshot is of a cluster's controllers; run `capsid cluster init` first",
-            )
-        })?;
-        let bytes = fs::read(context.root.cluster().identity())?;
-        let backup = context.store.authority().backup()?;
-        let header = SnapshotHeader {
-            format: SNAPSHOT_FORMAT,
-            id: snapshot_id(),
-            cluster: identity.info.id,
-            authority: backup.epoch,
-            controller: identity.node,
-            member: backup.member,
-            index: backup.index,
-            schema: versions::STORE_SCHEMA,
-            created_at: context.wall,
-            data_key: Vec::new(),
-            root_seal: context.store.file_seal_envelope()?.unwrap_or_default(),
-        };
-        Ok(SnapshotSource {
-            header,
-            root,
-            identity: bytes,
-            backup,
-        })
+        SnapshotSource::create(context.root, context.store, context.keyring)
     }
 }
 

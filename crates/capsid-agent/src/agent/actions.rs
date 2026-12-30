@@ -159,6 +159,14 @@ impl Agent {
         Ok(self.state_result())
     }
 
+    pub(crate) fn volume_use(&self) -> Result<GuestResult> {
+        let volumes = match &self.volumes {
+            Some(mounted) => mounted.used()?,
+            None => Vec::new(),
+        };
+        Ok(GuestResult::VolumeUse { volumes })
+    }
+
     pub(crate) fn mount_volumes(&mut self, layout: volume::Layout) -> Result<GuestResult> {
         if self.workspaces.is_some()
             && layout

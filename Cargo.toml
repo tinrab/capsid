@@ -45,6 +45,7 @@ members = [
     "crates/capsid-model",
     "crates/capsid-network",
     "crates/capsid-nix",
+    "crates/capsid-offsite",
     "crates/capsid-oidc",
     "crates/capsid-oci-spec",
     "crates/capsid-p2p",
@@ -119,6 +120,7 @@ default-members = [
     "crates/capsid-model",
     "crates/capsid-network",
     "crates/capsid-nix",
+    "crates/capsid-offsite",
     "crates/capsid-oidc",
     "crates/capsid-oci-spec",
     "crates/capsid-p2p",
@@ -198,6 +200,7 @@ capsid-model = { version = "0.1.0-alpha.6", path = "crates/capsid-model" }
 capsid-network = { version = "0.1.0-alpha.6", path = "crates/capsid-network" }
 capsid-nix = { version = "0.1.0-alpha.6", path = "crates/capsid-nix" }
 capsid-oci-spec = { version = "0.1.0-alpha.6", path = "crates/capsid-oci-spec", default-features = false }
+capsid-offsite = { version = "0.1.0-alpha.6", path = "crates/capsid-offsite" }
 capsid-oidc = { version = "0.1.0-alpha.6", path = "crates/capsid-oidc" }
 capsid-p2p = { version = "0.1.0-alpha.6", path = "crates/capsid-p2p" }
 capsid-placement = { version = "0.1.0-alpha.6", path = "crates/capsid-placement" }
@@ -280,12 +283,14 @@ russh-sftp = "2.1.1"
 rustix = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
+rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "xml"] }
 ruzstd = "0.8.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1.20"
 sha2 = "0.10"
+signal-hook = { version = "0.4.6", default-features = false }
 socket2 = "0.6"
 ssh-key = { version = "0.7.0", default-features = false, features = ["std", "ed25519"] }
 tar = { version = "0.4.46", default-features = false }

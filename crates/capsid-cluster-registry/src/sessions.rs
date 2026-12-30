@@ -299,6 +299,7 @@ impl Registry {
         epoch: NonZeroU64,
         now: Moment,
         leases: Vec<AttemptId>,
+        ending: Option<Vec<AttemptId>>,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
@@ -345,6 +346,7 @@ impl Registry {
         tx.commit()?;
         Ok(Ack {
             leases,
+            ending,
             ..Ack::new(request.session, request.sequence, controllers)
         })
     }
@@ -453,6 +455,7 @@ impl Registry {
                 adopted,
                 awaited: false,
                 loss: None,
+                back_by: None,
                 draining: false,
                 lost: false,
                 id,

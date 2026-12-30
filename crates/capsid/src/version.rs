@@ -1,20 +1,18 @@
 use std::process::ExitCode;
 
 use capsid_error::Result;
-use capsid_model::{api, release::Formats, snapshot::SNAPSHOT_FORMAT, versions};
+use capsid_model::{
+    api,
+    release::{Formats, RELEASE},
+    snapshot::SNAPSHOT_FORMAT,
+    versions,
+};
 use capsid_protocol::builder;
 use serde::Serialize;
 
 use crate::output::Output;
 
 const SCHEMA_VERSION: u32 = 2;
-
-// `scripts/release.py --version` builds a release of another version, for the
-// suites that upgrade.
-pub(crate) const VERSION: &str = match option_env!("CAPSID_RELEASE_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
 
 #[derive(Serialize)]
 struct Report {
@@ -41,6 +39,7 @@ pub(crate) fn formats() -> Formats {
         disk_record: versions::DISK_RECORD,
         segment_log: versions::SEGMENT_LOG,
         durable_storage: versions::DURABLE_STORAGE,
+        offsite: versions::OFFSITE,
         guest_protocol: capsid_protocol::VERSION,
         builder_protocol: builder::VERSION,
         peer_network: capsid_p2p::VERSION,
@@ -54,10 +53,10 @@ pub(crate) fn formats() -> Formats {
 pub(crate) fn run(output: Output) -> Result<ExitCode> {
     let report = Report {
         schema_version: SCHEMA_VERSION,
-        version: VERSION,
+        version: RELEASE,
         fault_injection: cfg!(feature = "fault-injection"),
         formats: formats(),
     };
-    output.line(&report, format_args!("capsid {VERSION}"))?;
+    output.line(&report, format_args!("capsid {RELEASE}"))?;
     Ok(ExitCode::SUCCESS)
 }

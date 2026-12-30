@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::File,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -35,7 +36,10 @@ use crate::{
         Routed, Transfer,
     },
     seat::KeySeat,
-    shard::{Applied, ObjectFile, ShardStore, Stored, Version, Writer, object_name, remove_others},
+    shard::{
+        Applied, Object, ObjectFile, ShardStore, Stored, Version, Writer, object_name,
+        remove_others,
+    },
 };
 
 const OWNER_LEASE_TTL: Duration = Duration::from_millis(OWNER_LEASE_MS);
@@ -238,6 +242,9 @@ impl Shards {
             kept
         };
 
+        if routes.keep_unnamed {
+            return Ok(());
+        }
         remove_others(&self.0.root, |class, shard| kept.contains(&(class, shard)))
     }
 
@@ -303,7 +310,7 @@ impl Shards {
     }
 
     fn find_route(&self, class: DurableClassId, shard: u16) -> Result<DurableRoute> {
-        lock(&self.0.table)
+        let route = lock(&self.0.table)
             .routes
             .get(&(class, shard))
             .cloned()
@@ -311,7 +318,9 @@ impl Shards {
                 Error::conflict(format!(
                     "this worker has no route to shard {shard} of durable class {class}"
                 ))
-            })
+            })?;
+        check_kept(&route)?;
+        Ok(route)
     }
 
     // The route of the shard that holds `key` of `class`, for a script host
@@ -339,6 +348,7 @@ impl Shards {
             .get(&(class, shard_of(key, shards)))
             .filter(|route| route.project == project)
             .ok_or_else(unknown)?;
+        check_kept(route)?;
         Ok(route.clone())
     }
 
@@ -613,7 +623,7 @@ impl Shards {
         Ok(Loaded {
             sequence: version.map_or(0, |version| version.sequence),
             // What a removed key of the same name stored reads as nothing.
-            file: file.filter(|file| file.version.generation >= seat.since),
+            file: file.filter(|file| file.object.version.generation >= seat.since),
         })
     }
 
@@ -730,6 +740,46 @@ impl Shards {
                 "shard {shard} of durable class {} has no settled replicas",
                 seat.class
             ))
+        })
+    }
+
+    // The version of every object of a shard that this worker keeps.
+    pub fn inventory(
+        &self,
+        class: DurableClassId,
+        shard: u16,
+    ) -> Result<BTreeMap<String, Version>> {
+        self.with_store(class, shard, |store| store.inventory())
+    }
+
+    // A copy of one object of a shard that this worker keeps, if it has it.
+    pub fn copy_object(
+        &self,
+        class: DurableClassId,
+        shard: u16,
+        name: &str,
+    ) -> Result<Option<(Object, File)>> {
+        self.with_store(class, shard, |store| store.copy(&self.0.root, name))
+    }
+
+    // Takes an object of a lost shard, which comes back from a backup to this
+    // worker first.
+    pub fn restore_object(
+        &self,
+        class: DurableClassId,
+        shard: u16,
+        name: &str,
+        object: &Object,
+        content: &mut File,
+    ) -> Result<()> {
+        let route = lock(&self.0.table)
+            .kept(self.node()?, (class, shard))
+            .filter(|route| route.lost)
+            .cloned()
+            .ok_or_else(|| gone(class, shard))?;
+        self.with_store(class, shard, |store| {
+            store.accept(route.generation)?;
+            store.install_file(name, object, content, limit_bytes(&route), route.fencing)
         })
     }
 
@@ -896,7 +946,7 @@ impl Shards {
         let mut copy = self
             .fetch(route, transfer.source, &transfer.name, transfer.version)
             .await?;
-        copy.version = transfer.stamped;
+        copy.object.version = transfer.stamped;
         let copy = Arc::new(copy);
         // The claim of a whole shard is no writer of its objects.
         let writer = local.is_none().then(|| round.writer());
@@ -967,11 +1017,12 @@ impl Shards {
         version: Version,
     ) -> Result<ObjectFile> {
         let copy = self.export_from(route, source, name).await?;
-        copy.filter(|copy| copy.version == version).ok_or_else(|| {
-            Error::busy(format!(
-                "worker {source} no longer holds durable object {name} at {version:?}"
-            ))
-        })
+        copy.filter(|copy| copy.object.version == version)
+            .ok_or_else(|| {
+                Error::busy(format!(
+                    "worker {source} no longer holds durable object {name} at {version:?}"
+                ))
+            })
     }
 
     // A whole copy of the object `name` at `version` from the first of
@@ -1203,6 +1254,16 @@ fn gone(class: DurableClassId, shard: u16) -> Error {
 
 fn limit_bytes(route: &DurableRoute) -> u64 {
     u64::from(route.storage_mib) * MIB
+}
+
+fn check_kept(route: &DurableRoute) -> Result<()> {
+    if route.lost {
+        return Err(Error::conflict(format!(
+            "shard {} of durable class {} is lost: every worker that kept its storage is gone",
+            route.shard, route.class
+        )));
+    }
+    Ok(())
 }
 
 fn check_generation(route: &DurableRoute, generation: u64) -> Result<()> {

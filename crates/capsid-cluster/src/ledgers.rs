@@ -96,9 +96,7 @@ impl LedgerClient {
             .ledgers
             .node()
             .ok_or_else(|| Error::busy("this worker has no routes yet"))?;
-        let route = self.ledgers.route_of(ledger).ok_or_else(|| {
-            Error::busy(format!("this worker has no route for ledger {ledger} yet"))
-        })?;
+        let route = self.ledgers.find_route(ledger)?;
         if route.sequencer == node {
             return self.ledgers.call(node, ledger, call, bodies).await;
         }

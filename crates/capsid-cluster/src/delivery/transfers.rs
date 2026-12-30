@@ -17,16 +17,21 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime,
+    BackupId, CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime,
+    VolumeId,
     checkpoint::CheckpointRoute,
     cluster::{Role, WorkerSession},
+    dataset::Missing,
     image::RuntimeImage,
-    volume::Volume,
+    volume::{Source, Volume},
 };
-use capsid_protocol::{ContentDigest, reason};
+use capsid_protocol::ContentDigest;
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
-use capsid_volume::{backup as volume_backup, transfer as volumes};
+use capsid_volume::{
+    backup::{self as volume_backup, Receiver},
+    transfer as volumes,
+};
 use capsid_worker::WorkerImages;
 use capsid_worker_journal::WorkerJournal;
 use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
@@ -41,8 +46,9 @@ use crate::{
     checkpoint_reads::HolderReads,
     delivery::{Handles, Loop, RETRY_INTERVAL, Status, TransferOptions},
     dispatch::{
-        Artifact, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
-        ImageChunk, ImageRequest, Subject, Upload, VolumeChunk,
+        Artifact, BackupChunk, BackupStep, BackupUpload, BundleChunk, CheckpointChunk,
+        DatasetChunk, DatasetStep, DatasetUpload, ImageChunk, ImageRequest, Subject, Upload,
+        VolumeChunk,
     },
     polling::SessionWork,
     private_services::RouteTable,
@@ -188,6 +194,13 @@ impl Lane {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VolumeCopy {
+    Export,
+    Import,
+    Backup,
+}
+
 // Copies the files that instances here need or that others need from here.
 pub(crate) struct Transfers {
     handles: Handles,
@@ -200,13 +213,15 @@ pub(crate) struct Transfers {
 
     lanes: Vec<Lane>,
 
-    // What was tried last: the instance whose image it was, the new version, and
-    // the checkpoint.
+    // What was tried last: the instance whose image it was, the new version, the
+    // checkpoint, and the volume.
     provided: Option<InstanceId>,
 
     sent: Option<Output>,
 
     restored: Option<CheckpointId>,
+
+    copied: Option<(VolumeCopy, VolumeId)>,
 }
 
 impl Transfers {
@@ -223,6 +238,7 @@ impl Transfers {
             provided: None,
             sent: None,
             restored: None,
+            copied: None,
         }
     }
 
@@ -326,21 +342,32 @@ impl Transfers {
                     Transfer::new(None, export).of(Object::Checkpoint(id))
                 })
             }
+            // One that waits, such as for an instance that stops, is tried again
+            // after the others.
             Kind::Volume => {
-                if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
-                    Some(Transfer::new(None, async move {
-                        leader.export_volume(&volume).await
-                    }))
-                } else if let Some(volume) = journal.list_volume_imports()?.into_iter().next() {
-                    Some(Transfer::new(None, async move {
-                        leader.import_volume(&volume).await
-                    }))
-                } else {
-                    let next = journal.list_volume_backups()?.into_iter().next();
-                    next.map(|volume| {
-                        Transfer::new(None, async move { leader.back_up_volume(&volume).await })
+                let copies: Vec<_> = [
+                    (VolumeCopy::Export, journal.list_volume_exports()?),
+                    (VolumeCopy::Import, journal.list_volume_imports()?),
+                    (VolumeCopy::Backup, journal.list_volume_backups()?),
+                ]
+                .into_iter()
+                .flat_map(|(copy, volumes)| volumes.into_iter().map(move |volume| (copy, volume)))
+                .collect();
+                let next = after(&copies, |(copy, volume)| {
+                    Some((*copy, volume.id)) == self.copied
+                })
+                .next()
+                .cloned();
+                self.copied = next.as_ref().map(|(copy, volume)| (*copy, volume.id));
+                next.map(|(copy, volume)| {
+                    Transfer::new(None, async move {
+                        match copy {
+                            VolumeCopy::Export => leader.export_volume(&volume).await,
+                            VolumeCopy::Import => leader.import_volume(&volume).await,
+                            VolumeCopy::Backup => leader.back_up_volume(&volume).await,
+                        }
                     })
-                }
+                })
             }
         })
     }
@@ -396,7 +423,6 @@ impl Transfers {
 
         dataset::retain(root, &attempts)?;
 
-        // Without routes, nobody can tell which copies are still wanted.
         if let Some(copies) = kept_copies(root)? {
             let restores = journal
                 .list_restore_sources()?
@@ -553,25 +579,29 @@ fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
 }
 
 // The routes of the checkpoints that this worker copies or has a copy of.
-fn copies(root: &StateRoot) -> Result<Option<Vec<CheckpointRoute>>> {
+fn copies(root: &StateRoot, table: RouteTable) -> Result<impl Iterator<Item = CheckpointRoute>> {
     let here = load_membership(root, Role::Worker)?.node();
-    Ok(RouteTable::load(root)?.map(|table| {
-        table
-            .checkpoints
-            .into_iter()
-            .filter(|route| route.copy.as_ref().is_some_and(|copy| copy.node == here))
-            .collect()
-    }))
+    Ok(table
+        .checkpoints
+        .into_iter()
+        .filter(move |route| route.copy.as_ref().is_some_and(|copy| copy.node == here)))
 }
 
+// `None` while nobody can tell which copies are still wanted.
 fn kept_copies(root: &StateRoot) -> Result<Option<Vec<CheckpointId>>> {
-    Ok(copies(root)?.map(|routes| routes.into_iter().map(|route| route.checkpoint).collect()))
+    let Some(table) = RouteTable::load(root)?.filter(|table| !table.routes.keep_unnamed) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        copies(root, table)?.map(|route| route.checkpoint).collect(),
+    ))
 }
 
 fn unfinished_copies(root: &StateRoot) -> Result<Vec<CheckpointId>> {
-    Ok(copies(root)?
-        .unwrap_or_default()
-        .into_iter()
+    let Some(table) = RouteTable::load(root)? else {
+        return Ok(Vec::new());
+    };
+    Ok(copies(root, table)?
         .filter(|route| route.copy.as_ref().is_some_and(|copy| !copy.whole))
         .map(|route| route.checkpoint)
         .collect())
@@ -826,47 +856,49 @@ impl Leader {
         volumes::upload(&self.root, volume, |step| self.upload(subject, step)).await
     }
 
-    // Captures a consistent copy of a volume and sends it to the controllers. A
+    // Sends the content that a volume has at one moment to the controllers. A
     // volume that a starting or stopping instance holds is retried; one that
-    // cannot be captured fails the backup.
+    // cannot be read fails the backup.
     async fn back_up_volume(&self, volume: &Volume) -> Result<()> {
-        let root = &self.root;
-        let backup = volume
+        let id = volume
             .backup
             .ok_or_else(|| Error::internal("the volume has no pending backup"))?;
-        let subject = Subject::Backup { id: backup };
-        let captured = if volume_backup::captured(root, backup) {
-            Ok(())
-        } else {
-            task::block_in_place(|| volume_backup::capture(root, volume, backup))
-        };
-        match captured {
-            Ok(()) => {
-                volume_backup::upload(root, volume, backup, |step| self.upload(subject, step)).await
-            }
-            Err(error) if error.is_busy() => Err(error),
-            Err(error) => {
-                let reason = reason::of(&error);
-                self.upload(subject, Step::Fail { reason }).await?;
-                Err(error)
-            }
-        }
+        let backup = BackupTransfer { leader: self, id };
+        let manifest = volume_backup::send(&self.root, volume, CHUNK_BYTES, &backup).await?;
+        backup.step(BackupStep::Finish { manifest }).await?;
+        Ok(())
     }
 
-    // Copies the data of the volume a new allocation moves from. The controller
-    // answers Busy until the old worker exported it; data that cannot match
-    // fails the allocation.
+    // Copies the data of the volume or the backup that a new allocation is filled
+    // from. The controller answers Busy until the old worker exported it; data
+    // that cannot match fails the allocation.
     async fn import_volume(&self, volume: &Volume) -> Result<()> {
-        let imported = volumes::import(&self.root, volume, |part, offset| {
-            let request = Artifact::Volume(VolumeChunk {
-                session: self.session,
-                volume: volume.id,
-                part,
-                offset,
-            });
-            async move { self.artifact(&request).await }
-        })
-        .await;
+        let imported = match &volume.source {
+            Some(Source::Backup { manifest, .. }) => {
+                volume_backup::import(&self.root, volume, manifest, |file, offset| {
+                    let request = Artifact::Backup(BackupChunk {
+                        session: self.session,
+                        volume: volume.id,
+                        file,
+                        offset,
+                    });
+                    async move { self.artifact(&request).await }
+                })
+                .await
+            }
+            _ => {
+                volumes::import(&self.root, volume, |part, offset| {
+                    let request = Artifact::Volume(VolumeChunk {
+                        session: self.session,
+                        volume: volume.id,
+                        part,
+                        offset,
+                    });
+                    async move { self.artifact(&request).await }
+                })
+                .await
+            }
+        };
         if let Err(error) = &imported
             && error.category() == Category::InvalidInput
         {
@@ -900,6 +932,40 @@ impl Leader {
         self.link
             .request_bytes(&member, Route::Artifact, request)
             .await
+    }
+}
+
+// The leader as the receiver of one backup.
+struct BackupTransfer<'a> {
+    leader: &'a Leader,
+
+    id: BackupId,
+}
+
+impl BackupTransfer<'_> {
+    async fn step(&self, step: BackupStep) -> Result<Vec<Missing>> {
+        let request = BackupUpload {
+            session: self.leader.session,
+            backup: self.id,
+            step,
+        };
+        self.leader.link.call(&request).await
+    }
+}
+
+impl Receiver for BackupTransfer<'_> {
+    async fn lacking(&self, files: Vec<Missing>) -> Result<Vec<Missing>> {
+        self.step(BackupStep::Ask { files }).await
+    }
+
+    async fn send(&self, file: Missing, data: Vec<u8>) -> Result<Option<Missing>> {
+        let rest = self.step(BackupStep::Piece { file, data }).await?;
+        Ok(rest.into_iter().next())
+    }
+
+    async fn fail(&self, reason: String) -> Result<()> {
+        self.step(BackupStep::Fail { reason }).await?;
+        Ok(())
     }
 }
 

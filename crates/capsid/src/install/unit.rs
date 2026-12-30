@@ -4,9 +4,12 @@ use capsid_error::{Error, Result};
 use capsid_model::cluster_file::HostRole;
 use serde::{Deserialize, Serialize};
 
-use crate::install::layout::{
-    CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID, CURRENT_GUEST_ASSETS, SEAL_FILE, SYSTEM_PATH,
-    WORKER_STATE, WORKER_UNIT,
+use crate::{
+    install::layout::{
+        CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID, CURRENT_GUEST_ASSETS, SEAL_FILE, SYSTEM_PATH,
+        WORKER_STATE, WORKER_UNIT,
+    },
+    mcp::shell,
 };
 
 pub(crate) fn unit_name(role: HostRole) -> &'static str {
@@ -121,6 +124,40 @@ impl Setup {
     fn writes(&self, argument: &str) -> bool {
         let given = argument.split_once('=').map_or(argument, |(flag, _)| flag);
         self.flags().iter().any(|(flag, _)| *flag == given)
+    }
+
+    // The command that sets another host up like this.
+    pub(crate) fn install_line(&self) -> String {
+        let mut words = vec!["capsid".to_owned(), "install".to_owned()];
+        for (flag, address) in [
+            ("--api-listen", self.api_listen),
+            ("--ssh-listen", self.ssh_listen),
+            ("--ingress-endpoint", self.ingress),
+            ("--edge", self.edge.as_ref().map(|edge| edge.listen)),
+        ] {
+            if let Some(address) = address {
+                words.extend([flag.to_owned(), address.to_string()]);
+            }
+        }
+
+        for (flag, on) in [
+            (
+                "--edge-acme",
+                self.edge.as_ref().is_some_and(|edge| edge.acme),
+            ),
+            ("--no-worker", !self.worker),
+            ("--no-seal-file", !self.seal_file),
+        ] {
+            if on {
+                words.push(flag.to_owned());
+            }
+        }
+
+        if !self.args.is_empty() {
+            words.push("--".to_owned());
+            words.extend(self.args.iter().map(|word| shell::quote(word).into_owned()));
+        }
+        words.join(" ")
     }
 
     // The command line of the unit, after the program.

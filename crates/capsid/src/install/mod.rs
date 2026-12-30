@@ -20,7 +20,7 @@ use capsid_cluster::agent;
 use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, files::atomic_write_at};
 use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{HOST_RECORD, StateRoot};
 use capsid_identity::private_read;
 use capsid_model::{NodeId, cluster::Role, cluster_file::HostRole};
 use clap::Args;
@@ -33,8 +33,8 @@ use crate::{
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
-            CURRENT_GUEST_ASSETS, ETC, HOST_RECORD, OPT, RELEASES, STORAGE, SYSCTL, SYSTEM_PATH,
-            UNITS, WORKER_STATE, WORKER_UNIT,
+            CURRENT_GUEST_ASSETS, ETC, OPT, RELEASES, STORAGE, SYSCTL, SYSTEM_PATH, UNITS,
+            WORKER_STATE, WORKER_UNIT,
         },
         record::HostRecord,
         request::{Join, Request},
@@ -57,6 +57,10 @@ const PRIVATE_DIRECTORY: u32 = 0o700;
 const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
+
+// What empties the host before it goes down, which nothing does without a
+// daemon.
+const SHUTDOWN_UNITS: &str = "capsid-shutdown-*.service";
 
 const EVERY_UNIT: &str = "capsid*.service";
 
@@ -419,6 +423,7 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
         units.push(unit);
     }
 
+    systemctl(false, &["stop", "--", SHUTDOWN_UNITS]).await?;
     systemctl(false, &["daemon-reload"]).await?;
     // A controller that was taken out of its cluster ended in failure, which
     // systemd would keep listing.
@@ -427,7 +432,15 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
 
     if args.purge {
         output.progress("stopping every sandbox");
-        systemctl(false, &["stop", "--", ATTEMPT_UNITS, PUBLISHER_UNITS]).await?;
+        // Their files go anyway, so nothing gets time to end. Systemd fails to
+        // kill a unit whose processes end meanwhile; the stop ends what is left.
+        let units = [ATTEMPT_UNITS, PUBLISHER_UNITS];
+        let _ = systemctl(
+            false,
+            &[&["kill", "--signal=KILL", "--"], &units[..]].concat(),
+        )
+        .await;
+        systemctl(false, &[&["stop", "--"], &units[..]].concat()).await?;
         purge()?;
     }
 

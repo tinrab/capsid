@@ -9,11 +9,16 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, CWD, Mode, OFlags, fstat, fsync, mkdirat, open, openat, renameat, unlinkat},
+    fs::{
+        AtFlags, CWD, Mode, OFlags, fstat, fstatvfs, fsync, mkdirat, open, openat, renameat,
+        unlinkat,
+    },
     io::Errno,
+    ioctl::{Opcode, Setter, ioctl, opcode},
     path::Arg,
     process,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -31,6 +36,9 @@ const GROUP_AND_OTHER_BITS: u32 = 0o077;
 
 // Group and other access, and the setuid, setgid, and sticky bits.
 const NOT_PRIVATE_BITS: u32 = 0o7077;
+
+// `EXT4_IOC_RESIZE_FS`, which takes the new count of blocks.
+const RESIZE_EXT4: Opcode = opcode::write::<u64>(b'f', 16);
 
 const NOT_PRIVATE: &str = "a private file must be an owned bounded regular file with one link and no group or other access";
 
@@ -225,6 +233,66 @@ pub fn block_device_bytes(file: &File) -> io::Result<u64> {
     let bytes = device.seek(SeekFrom::End(0))?;
     device.seek(SeekFrom::Start(position))?;
     Ok(bytes)
+}
+
+// Grows a mounted ext4 filesystem, on which `root` is open, over its device of
+// `device_bytes`. One that fills its device stays as it is.
+#[expect(
+    unsafe_code,
+    reason = "EXT4_IOC_RESIZE_FS has no safe wrapper in rustix or nix"
+)]
+pub fn grow_ext4(root: &File, device_bytes: u64) -> io::Result<()> {
+    let blocks = device_bytes / fstatvfs(root)?.f_bsize;
+    // SAFETY: the opcode reads one u64, which the setter holds for the call.
+    unsafe { ioctl(root, Setter::<RESIZE_EXT4, u64>::new(blocks)) }?;
+    Ok(())
+}
+
+// How much of a mounted filesystem is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FilesystemUse {
+    pub size_bytes: u64,
+
+    pub used_bytes: u64,
+
+    // What an ordinary user can still write.
+    pub available_bytes: u64,
+
+    pub inodes: u64,
+
+    pub inodes_used: u64,
+}
+
+impl FilesystemUse {
+    // Of the filesystem that `file` is on.
+    pub fn of(file: &File) -> io::Result<Self> {
+        let stat = fstatvfs(file)?;
+        Ok(Self {
+            size_bytes: stat.f_blocks.saturating_mul(stat.f_frsize),
+            used_bytes: stat
+                .f_blocks
+                .saturating_sub(stat.f_bfree)
+                .saturating_mul(stat.f_frsize),
+            available_bytes: stat.f_bavail.saturating_mul(stat.f_frsize),
+            inodes: stat.f_files,
+            inodes_used: stat.f_files.saturating_sub(stat.f_ffree),
+        })
+    }
+
+    // How full it is, by whichever runs out first.
+    pub fn percent(&self) -> u64 {
+        let of_bytes = percent(
+            self.used_bytes,
+            self.used_bytes.saturating_add(self.available_bytes),
+        );
+        of_bytes.max(percent(self.inodes_used, self.inodes))
+    }
+}
+
+fn percent(used: u64, all: u64) -> u64 {
+    (used.saturating_mul(100) / all.max(1)).min(100)
 }
 
 fn owned_privately(uid: u32, mode: u32) -> bool {

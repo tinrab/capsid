@@ -67,6 +67,26 @@ pub struct Compatibility {
 }
 
 impl Compatibility {
+    // Whether a sandbox saved here goes on after the host was updated to what
+    // `other` says. The VMM promises that only for the same kernel, but a newer
+    // one has worked, and nothing else brings the memory back.
+    pub fn outlasts_update_to(&self, other: &Self) -> bool {
+        let (
+            Programs::Firecracker { host_kernel, vmm },
+            Programs::Firecracker {
+                host_kernel: newer_kernel,
+                vmm: other_vmm,
+            },
+        ) = (&self.programs, &other.programs)
+        else {
+            return self == other;
+        };
+        self.architecture == other.architecture
+            && self.cpu_digest == other.cpu_digest
+            && vmm == other_vmm
+            && release_numbers(host_kernel) <= release_numbers(newer_kernel)
+    }
+
     // What a worker with `other` has that keeps it from restoring a checkpoint
     // of one with `self`.
     pub fn obstacle(&self, other: &Self) -> Option<&'static str> {
@@ -96,6 +116,15 @@ impl Compatibility {
             _ => Some("another runtime"),
         }
     }
+}
+
+// The numbers in a kernel's release, such as 6, 8, 0, and 45 of
+// `6.8.0-45-generic`.
+fn release_numbers(release: &str) -> Vec<u64> {
+    release
+        .split(|letter: char| !letter.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect()
 }
 
 // What has to be the same where a checkpoint is restored as where it was
@@ -328,6 +357,8 @@ named_enum! {
         Displaced = "displaced",
         // It takes its sandbox to another worker.
         Move = "move",
+        // Its sandbox sleeps in it while the host is down.
+        Reboot = "reboot",
         // Its sandbox runs on, and goes on from it elsewhere if its worker is
         // gone.
         Save = "save",
@@ -339,7 +370,12 @@ impl Purpose {
     // It leaves the volumes where they are.
     pub fn in_place(self) -> bool {
         match self {
-            Self::Sleep | Self::Idle | Self::Pressure | Self::Displaced | Self::Move => true,
+            Self::Sleep
+            | Self::Idle
+            | Self::Pressure
+            | Self::Displaced
+            | Self::Move
+            | Self::Reboot => true,
             Self::Kept | Self::Save => false,
         }
     }
@@ -355,7 +391,9 @@ impl Purpose {
         match self {
             Self::Save => None,
             Self::Pressure | Self::Displaced => Some(Notice::ForMemory),
-            Self::Kept | Self::Sleep | Self::Idle | Self::Move => Some(Notice::Plain),
+            Self::Kept | Self::Sleep | Self::Idle | Self::Move | Self::Reboot => {
+                Some(Notice::Plain)
+            }
         }
     }
 }

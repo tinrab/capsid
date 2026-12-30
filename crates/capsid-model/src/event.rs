@@ -37,6 +37,8 @@ named_enum! {
         // that sleeps, moves, or is saved have none.
         Checkpoint = "checkpoint",
         Backup = "backup",
+        // A backup of the whole cluster to its bucket.
+        ClusterBackup = "cluster_backup",
         Workspace = "workspace",
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
@@ -79,7 +81,7 @@ impl Kind {
             Self::ScriptVersion => ObjectKind::Script,
             Self::Pool => ObjectKind::Pool,
             Self::Route => ObjectKind::Route,
-            Self::Gpu => ObjectKind::Cluster,
+            Self::Gpu | Self::ClusterBackup => ObjectKind::Cluster,
             Self::Budget => ObjectKind::Usage,
             Self::Admission => ObjectKind::Hook,
             Self::Object => ObjectKind::Object,
@@ -144,6 +146,9 @@ pub enum Detail {
     Resumed {
         stalled_since: UnixMillis,
     },
+
+    // The volume has little room left.
+    NearlyFull,
 
     Instance {
         instance: InstanceId,
@@ -307,6 +312,12 @@ pub enum Detail {
         generation: u64,
     },
 
+    // Too few of the workers that keep a ledger or a shard are left to tell
+    // whether they have its newest writes.
+    ReplicasForgotten {
+        left: usize,
+    },
+
     // An object's spec changed.
     Generation {
         generation: u64,
@@ -339,6 +350,7 @@ impl fmt::Display for Detail {
             Self::Resumed { stalled_since } => {
                 write!(formatter, "stalled_since={}", stalled_since.timestamp())
             }
+            Self::NearlyFull => formatter.write_str("nearly full"),
             Self::Instance { instance } => write!(formatter, "instance={instance}"),
             Self::Revision { revision } => write!(formatter, "revision={revision}"),
             Self::Replicas { replicas } => write!(formatter, "replicas={replicas}"),
@@ -436,6 +448,10 @@ impl fmt::Display for Detail {
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
             }
+            Self::ReplicasForgotten { left } => write!(
+                formatter,
+                "replicas left={left}; the newest writes may be missing"
+            ),
             Self::FailedOver { worker, instance } => write!(
                 formatter,
                 "failover from worker={worker} instance={instance}"

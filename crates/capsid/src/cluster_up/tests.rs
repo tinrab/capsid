@@ -4,7 +4,7 @@ use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, NodeId,
     cluster_file::{ClusterFile, HostRole},
-    release::Formats,
+    release::{Formats, RELEASE},
 };
 use capsid_protocol::ContentDigest;
 
@@ -14,7 +14,7 @@ use crate::{
         probe::Probe,
     },
     install::{record::HostRecord, unit::Setup},
-    version::{self, VERSION},
+    version,
 };
 
 const CLUSTER: &str = r#"
@@ -58,9 +58,9 @@ fn applied(file: &ClusterFile, name: &str) -> Result<Probe> {
         .find(|host| host.name.as_str() == name)
         .ok_or("no such host")?;
     let setup = setup(file, host)?;
-    let record = HostRecord::create(VERSION, &setup, Some(NodeId::new()));
+    let record = HostRecord::create(RELEASE, &setup, Some(NodeId::new()));
     Ok(Probe {
-        current: Some(VERSION.to_owned()),
+        current: Some(RELEASE.to_owned()),
         has_release: true,
         joined: Some(host.role),
         cluster: Some(CLUSTER_ID.parse()?),

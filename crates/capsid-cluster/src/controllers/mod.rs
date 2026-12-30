@@ -4,6 +4,7 @@ mod connections;
 pub(crate) mod keyring;
 pub(crate) mod replacement;
 pub(crate) mod revocation;
+mod snapshot;
 pub(crate) mod succession;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -25,6 +26,7 @@ use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
+pub use snapshot::SnapshotSource;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

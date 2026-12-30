@@ -192,6 +192,7 @@ fn seeded(
             .ok_or_else(|| Error::conflict("the seed's volumes are not the workload's claims"))?;
         claimed.push(ClaimedVolume {
             owner: owner.clone(),
+            size_mib: claim.size_mib,
             backups: claim.backups.clone(),
         });
     }

@@ -46,6 +46,7 @@ fn test_only_what_another_worker_may_take_over_has_a_lease() -> Result {
         node: worker,
         online: false,
         reported: true,
+        leaving_ms: None,
     };
     store.observe_worker_availability(1, 0, slice::from_ref(&presence))?;
     assert_eq!(leased(&authority, worker)?, []);
@@ -70,6 +71,7 @@ fn test_a_worker_declared_lost_counts_as_silent_only_after_its_leases() -> Resul
         node: worker,
         online: true,
         reported: true,
+        leaving_ms: None,
     };
     store.observe_worker_availability(1, 0, slice::from_ref(&online))?;
     assert!(!failure::silent(&store.connection, worker)?);

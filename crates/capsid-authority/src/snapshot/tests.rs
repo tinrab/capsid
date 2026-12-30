@@ -24,6 +24,7 @@ fn successor(node: NodeId, now: UnixMillis) -> Successor {
         node,
         endpoint: None,
         revoke: Vec::new(),
+        source: None,
         now,
     }
 }
@@ -71,7 +72,9 @@ fn save(schema: u32) -> Result<Saved> {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
+        release: String::new(),
         authority: backup.epoch,
+        era: backup.era,
         controller: node,
         member: backup.member,
         index: backup.index,
@@ -123,6 +126,7 @@ fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
         |row| row.get(0),
     )?;
     assert!(adopts);
+    assert_eq!(controller.held_since()?, Some(now));
     let registry = ReplicatedConnection::open_registry(&authority)?;
     let (generation, restored_at): (u64, UnixMillis) = registry.query_row(
         "SELECT generation, restored_at FROM controller_epoch",

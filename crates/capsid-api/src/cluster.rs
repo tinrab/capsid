@@ -1,16 +1,20 @@
+use std::{fs::File, io::Seek as _};
+
 use axum::{
     Json,
+    body::Body,
     extract::Path,
     response::Response,
     routing::{get, post},
 };
-use capsid_authority::{ControllerStatus, write_snapshot};
+use capsid_authority::ControllerStatus;
 use capsid_cluster_protocol::{
     Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
     TokenRequest, sessions::Node,
 };
 use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     ClusterId, IdempotentRequest, Name, NodeId,
@@ -21,8 +25,9 @@ use capsid_model::{
         AllowEdge,
         addresses::{AddressInspection, PutAddressRequest, SharedAddress},
     },
-    failure::LostWorker,
+    failure::{ForgetPreview, LostWorker},
     gpu::Withdrawal,
+    snapshot::{Accept, Accepted},
 };
 use capsid_placement::node::NodeAddress;
 use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
@@ -32,7 +37,7 @@ use tokio::task;
 use crate::{
     ApiState,
     access::{Access, CLUSTER_WIDE, Routes},
-    control::{addresses, cluster as control, ssh::HostPublicKey},
+    control::{addresses, cluster as control, hold, ssh::HostPublicKey},
     octet_stream, peer,
 };
 
@@ -123,9 +128,14 @@ async fn nodes(state: ApiState) -> Result<Json<Vec<Node>>> {
     let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
     let lost = state.call(control::LostWorkers).await?;
+    let leaving = state.call(control::Leaving).await?;
     let policies = state.call(control::Policies).await?;
     for node in &mut nodes {
         node.loss = losses.iter().find(|loss| loss.node == node.id).cloned();
+        node.back_by = leaving
+            .iter()
+            .find(|worker| worker.node == node.id)
+            .map(|worker| worker.back_by);
         node.lost = lost.iter().any(|worker| worker.node == node.id);
         node.draining = policies
             .iter()
@@ -264,6 +274,10 @@ async fn revoke(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<Revoca
     Ok(Json(Revocation { revoked: node }))
 }
 
+async fn preview_forget(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<ForgetPreview>> {
+    state.reply(control::PreviewForget { node }).await
+}
+
 // Declares a worker lost: the registry refuses it from now on, and the
 // controllers stop waiting for its executions and volumes.
 async fn forget(
@@ -285,20 +299,19 @@ async fn recover(
 // A snapshot file of the authority and the cluster CA, made by the leader.
 async fn snapshot(state: ApiState) -> Result<Response> {
     let source = state.call(control::Snapshot).await?;
-    let bytes = task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let control::SnapshotSource {
-            header,
-            root,
-            identity,
-            mut backup,
-        } = source;
-        let mut bytes = Vec::new();
-        write_snapshot(&mut bytes, header, &root, &identity, &mut backup.file)?;
-        Ok(bytes)
+    let file = task::spawn_blocking(move || -> Result<File> {
+        let mut file = tempfile::tempfile_in(&*state.root)?;
+        source.write(&mut file)?;
+        file.rewind()?;
+        Ok(file)
     })
     .await
     .map_err(|error| Error::internal("the snapshot writer stopped").with_source(error))??;
-    Ok(octet_stream(bytes))
+    Ok(octet_stream(Body::from_stream(net::read_pieces(file))))
+}
+
+async fn accept_snapshot(state: ApiState, Json(request): Json<Accept>) -> Result<Json<Accepted>> {
+    state.reply(hold::AcceptRestore { request }).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -313,6 +326,11 @@ pub(crate) fn routes() -> Routes {
         .route(route::CLUSTER_RECOVER, Access::Internal, post(recover))
         .route(route::CLUSTER_NODES, CLUSTER_WIDE, get(nodes))
         .route(route::CLUSTER_SNAPSHOTS, CLUSTER_WIDE, post(snapshot))
+        .route(
+            route::CLUSTER_SNAPSHOT_ACCEPT,
+            CLUSTER_WIDE,
+            post(accept_snapshot),
+        )
         .route(route::CLUSTER_RELAYS, CLUSTER_WIDE, get(relays))
         .route(
             route::CLUSTER_SSH_HOST_KEY,
@@ -353,7 +371,11 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::CLUSTER_NODE_RESUME, CLUSTER_WIDE, post(resume_node))
         .route(route::CLUSTER_NODE_REVOKE, CLUSTER_WIDE, post(revoke))
-        .route(route::CLUSTER_NODE_FORGET, CLUSTER_WIDE, post(forget))
+        .route(
+            route::CLUSTER_NODE_FORGET,
+            CLUSTER_WIDE,
+            get(preview_forget).post(forget),
+        )
         .route(
             route::CLUSTER_NODE_PROXY_OWNERSHIP,
             CLUSTER_WIDE,

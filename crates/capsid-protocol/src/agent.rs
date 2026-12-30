@@ -150,6 +150,9 @@ pub enum GuestAction {
     // Whether anyone uses the sandbox, for one that sleeps when idle.
     Activity,
 
+    // How full the volumes are.
+    VolumeUse,
+
     Stop {
         grace_ms: u64,
     },
@@ -294,6 +297,10 @@ pub enum GuestResult {
     // outside is open.
     Activity {
         busy: bool,
+    },
+
+    VolumeUse {
+        volumes: Vec<volume::Used>,
     },
 
     Exec {

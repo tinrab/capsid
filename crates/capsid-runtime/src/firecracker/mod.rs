@@ -13,7 +13,7 @@ pub use api::{
     MemorySource, SnapshotType, VmState, balloon_mib, create_snapshot, listens, load_snapshot,
     set_balloon, set_state, set_state_within,
 };
-use capsid_core::files;
+use capsid_core::{files, is_default};
 use capsid_host::{StateRoot, systemd::Units, userfault};
 use capsid_model::{AttemptId, RuntimeMode};
 use capsid_protocol::boot::{Network, Platform};
@@ -78,6 +78,11 @@ pub struct Firecracker {
     // A confined host needs no jailer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jailer: Option<PathBuf>,
+
+    // Restores memory only under the release of the kernel that it was saved
+    // under.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub strict_kernel: bool,
 }
 
 impl Firecracker {
@@ -99,6 +104,7 @@ impl Firecracker {
                 RuntimeMode::Jailed => Some(executable("jailer")?),
                 RuntimeMode::Confined => None,
             },
+            strict_kernel: false,
         })
     }
 }

@@ -75,8 +75,8 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-1       leader  2     1       1,2,3   -         1136  1136     898
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+1       leader  2     1       1,2,3   -         1136  1136     898       -
 ```
 
 One of them is the leader, which makes all changes.
@@ -113,8 +113,8 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-2       leader  3     2       1,2,3   -         1169  1169     898
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+2       leader  3     2       1,2,3   -         1169  1169     898       -
 ```
 
 Instances keep running, and your context reaches the other leader without a change.
@@ -197,7 +197,7 @@ Then run `sudo capsid cluster forget NODE --yes` on the leader, and do the same 
 
 ## Next
 
-- [Back up the controllers](/docs/guides/back-up-the-controllers), because three copies don't help against a mistake.
+- [Back up the cluster](/docs/guides/back-up-a-cluster), because three copies don't help against a mistake.
 - [Serve routes over HTTPS](/docs/guides/serve-routes-over-https), and [share an IP address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
   A service that isn't HTTP can use [a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy).
 - [Replication](/docs/architecture/replication) explains how the controllers agree.

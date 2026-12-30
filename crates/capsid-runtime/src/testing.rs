@@ -32,6 +32,7 @@ pub fn drivers() -> Drivers {
         firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: None,
+            strict_kernel: false,
         }),
         gvisor: None,
         docker: None,

@@ -13,7 +13,7 @@ use crate::{
         instances::update_instance,
         volumes::{
             self,
-            backups::reassign_backups,
+            backups::{self, reassign_backups},
             catalog::{NewVolume, Receipt, provision, replayed},
             references::movable,
             update_volume,
@@ -218,6 +218,7 @@ impl ControllerStore {
                         remap_mounts(&tx, old.id, new.id, now)?;
                     }
 
+                    backups::abandon(&tx, &mut old, backups::VOLUME_GONE, now)?;
                     reassign_backups(&tx, old.id, new.id, now)?;
                     if old.state == State::Ready {
                         old.state = State::Deleting;

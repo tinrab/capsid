@@ -7,7 +7,7 @@ use hickory_resolver::proto::{
     op::{Message, MessageType},
     rr::{RData, Record as DnsRecord, rdata::A},
 };
-use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs, pki_types::ServerName};
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -91,7 +91,9 @@ fn trusting(root: &Root) -> Result<ClientConfig> {
     for certificate in capsid_identity::certificates(&root.certificate)? {
         roots.add(certificate)?;
     }
-    Ok(ClientConfig::builder()
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    Ok(ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth())
 }

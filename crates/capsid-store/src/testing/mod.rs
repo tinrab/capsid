@@ -9,7 +9,11 @@ pub mod workspace;
 use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_core::{len_u64, testing::Result, units::GIB};
+use capsid_core::{
+    len_u64,
+    testing::Result,
+    units::{GIB, MIB},
+};
 use capsid_host::secret::{Keyring, SealingKey};
 pub use capsid_model::testing::{image, image_id, publication_target, valid_name};
 use capsid_model::{
@@ -21,11 +25,13 @@ use capsid_model::{
     run::RunSource,
     testing::instance_spec,
     time::{BootId, UnixMillis},
+    volume::backup::Content,
 };
 use capsid_placement::{
     Candidate,
     node::{Capability, Capacity, Report, Scheduling},
 };
+use capsid_protocol::ContentDigest;
 pub use capsid_worker_journal::testing::{accept_execution, enrolled_journal};
 use uuid::Uuid;
 
@@ -35,6 +41,15 @@ use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, WorkerContact, s
 // another.
 pub fn node() -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(1))
+}
+
+// What a worker reports of a backup it sent.
+pub fn backup_content() -> Content {
+    Content {
+        manifest: ContentDigest::of(b"backup"),
+        bytes: 32 * MIB,
+        written_bytes: MIB,
+    }
 }
 
 pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
@@ -193,6 +208,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         ingress: None,
         scheduling: None,
         execution_error: None,
+        leaving_ms: None,
         id: NodeId::new(),
         boot_id: BootId::new(),
         architecture: "x86_64".into(),

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig, keys};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig, keys};
 use capsid_checkpoint::{
     self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Source, Staged,
     ledger::Reservation,
@@ -17,13 +17,14 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, secret::LaunchEnvironment};
 use capsid_model::{
-    EgressPolicy, FaultId, ObservedState, StartupStage,
+    EgressPolicy, FaultId, ObservedState, Runtime, StartupStage,
     checkpoint::Purpose,
     dataset::Mount,
     fault::{InstanceAction, InstanceFault},
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     versions,
+    volume::Usage,
     workload::Handover,
 };
 use capsid_network::{NetworkLease, Uplink};
@@ -31,6 +32,7 @@ use capsid_protocol::{
     ExitOutcome, GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
+    volume::Used,
 };
 use capsid_publication::TcpPorts;
 use capsid_runtime::{Channel, Exit, Process, label};
@@ -75,6 +77,8 @@ const LOG_GRACE: Duration = Duration::from_millis(200);
 // How often a sandbox that may sleep is asked whether anyone uses it; its
 // worker reports this to the leader as often.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
+
+const VOLUMES_INTERVAL: Duration = Duration::from_secs(30);
 
 // How long a sandbox that runs is left alone after it failed to trust the
 // gateway.
@@ -179,6 +183,9 @@ pub(crate) struct Monitor<'a, 'b> {
 
     activity_checked: Instant,
 
+    // When the guest last said how full its volumes are.
+    volumes_asked: Option<Instant>,
+
     state_asked: Instant,
 
     // When the guest's state or its output last did.
@@ -251,6 +258,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             workspace_capable: config.startup_workspaces.is_empty(),
             launch_blocked: None,
             activity_checked: Instant::now(),
+            volumes_asked: None,
             state_asked: Instant::now(),
             changed: Instant::now(),
             trusted: false,
@@ -345,7 +353,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         if let Some(status) = self.child.try_wait()? {
-            self.runtime_exited(&status);
+            self.runtime_exited(&status)?;
             return Ok(ControlFlow::Break(()));
         }
 
@@ -364,7 +372,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             let outcome = match self.observed() {
-                ObservedState::Stopped { outcome } => *outcome,
+                ObservedState::Stopped { outcome } | ObservedState::Interrupted { outcome } => {
+                    *outcome
+                }
                 _ => None,
             };
             return self.kill(ObservedState::Stopped { outcome });
@@ -391,6 +401,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.check_activity(limit)?;
+        self.measure_volumes(limit);
         self.drop_cache(limit)?;
         self.tell_handover(limit)?;
         if matches!(self.observed(), ObservedState::Running { .. }) {
@@ -439,7 +450,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // startup.
     fn paused(&mut self) -> Result<ControlFlow<()>> {
         if let Some(status) = self.child.try_wait()? {
-            self.runtime_exited(&status);
+            self.runtime_exited(&status)?;
             return Ok(ControlFlow::Break(()));
         }
 
@@ -480,6 +491,45 @@ impl<'a, 'b> Monitor<'a, 'b> {
             capsid_host::atomic_json(&self.attempt.directory.busy(), &UnixMillis::now())?;
         }
         Ok(())
+    }
+
+    // Writes down how full the volumes of a VM are, for the worker's report. The
+    // launcher of a gVisor sandbox does so itself.
+    fn measure_volumes(&mut self, limit: Option<Instant>) {
+        let config = &self.attempt.config;
+        if config.spec.mounts.is_empty()
+            || config.spec.runtime != Runtime::Firecracker
+            || !matches!(self.observed(), ObservedState::Running { .. })
+            || self
+                .volumes_asked
+                .is_some_and(|at| at.elapsed() < VOLUMES_INTERVAL)
+        {
+            return;
+        }
+
+        let reply = self.request(limit, label::VOLUME_USE, GuestAction::VolumeUse);
+        if let Ok(GuestResult::VolumeUse { volumes }) = reply {
+            for Used { device, filesystem } in volumes {
+                let Some(mount) = config.spec.mounts.get(usize::from(device)) else {
+                    continue;
+                };
+                let usage = Usage {
+                    measured_at: UnixMillis::now(),
+                    filesystem,
+                };
+                let path = self.attempt.state.volume(mount.volume).usage();
+                // The VM runs on without a measurement, such as on a full disk.
+                if let Err(error) = capsid_host::atomic_json(&path, &usage) {
+                    diagnostic::warning!(
+                        "writing how full volume {} is: {}",
+                        mount.volume,
+                        error.report()
+                    );
+                }
+            }
+        }
+
+        self.volumes_asked = Some(Instant::now());
     }
 
     // Has the guest drop its page cache when the worker needs the memory, which
@@ -853,12 +903,16 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.intent_handled()
     }
 
-    fn runtime_exited(&mut self, status: &Exit) {
+    fn runtime_exited(&mut self, status: &Exit) -> Result<()> {
         if self.observed().ended() {
-            return;
+            return Ok(());
         }
 
-        let observed = if self.application_attempted {
+        // Docker ends its containers itself when the host goes down.
+        let intent = self.attempt.stop_intent()?;
+        let observed = if intent.is_some_and(|intent| intent.by_host) {
+            ObservedState::Interrupted { outcome: None }
+        } else if self.application_attempted {
             ObservedState::Unknown {
                 reason: reason::truncate(&format!(
                     "runtime exited with {status} without a confirmed application result"
@@ -872,15 +926,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         };
         self.observe(observed);
+        Ok(())
     }
 
     fn read_stop_intent(&mut self) -> Result<()> {
-        if self.deadlines.stop.is_some() || !self.attempt.stop_requested()? {
+        if self.deadlines.stop.is_some() {
             return Ok(());
         }
 
+        let Some(intent) = self.attempt.stop_intent()? else {
+            return Ok(());
+        };
         self.publications.disable();
-        let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
         let elapsed = UnixMillis::now().duration_since(intent.requested_at);
         let remaining =
             Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS)).saturating_sub(elapsed);

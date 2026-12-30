@@ -4,6 +4,7 @@ use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, PublishedPort,
     ReplicaId, RequestId,
+    failure::Retirement,
     placement::Blocked,
     restart::Phase,
     time::UnixMillis,
@@ -18,7 +19,7 @@ use crate::{
     controller::{
         failure,
         instances::{self, cancel_intent, get_created, update_instance},
-        placement, relocations,
+        leaving, placement, relocations,
         workloads::{
             budget, cleanup_request, find_revision, handover, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
@@ -101,18 +102,6 @@ pub(crate) fn validate_template_change(
     }
 
     check_exclusive(count, next)?;
-    // The replicas' volumes already have the old size.
-    if next.volumes.iter().any(|(name, claim)| {
-        current
-            .volumes
-            .get(name)
-            .is_some_and(|old| old.size_mib != claim.size_mib)
-    }) {
-        return Err(StoreError::conflict(
-            "a volume claim's size cannot change; declare a claim under a new name instead",
-        ));
-    }
-
     if workload
         .replicas
         .iter()
@@ -166,9 +155,10 @@ impl Replacement {
     ) -> Result<Option<&'static str>> {
         let definition = &self.definition;
         let has_volumes = !instance.spec.mounts.is_empty() || !definition.mounts.is_empty();
-        // A lost worker stopped its executions itself; nothing there can be
-        // retained or waited for.
+        // A lost worker stopped its executions itself, and so did one whose host
+        // goes down; nothing there can be retained or waited for.
         let lost = failure::lost(connection, instance.worker)?;
+        let ended = lost || leaving::get(connection, instance.worker)?.is_some();
         let reason = if relocations::under_way(connection, instance.id)?.is_some() {
             "worker unavailable: the replica moves to another worker"
         } else if lost && has_volumes {
@@ -179,7 +169,7 @@ impl Replacement {
             || definition.spec.launch.has_exclusive_storage()
         {
             "worker unavailable: workspace writer requires confirmed fencing before replacement"
-        } else if !lost && instance.desired != DesiredState::Running
+        } else if !ended && instance.desired != DesiredState::Running
             || manual_stop(connection, instance)?
         {
             "worker unavailable: manually stopped or retained execution is not replaced"
@@ -189,13 +179,28 @@ impl Replacement {
             "worker unavailable: resolve the pending template change before replacement"
         } else if replica.active_rollout().is_some() {
             "worker unavailable: existing rollout retains replacement and cleanup ownership"
-        } else if !lost && self.failover == FailoverPolicy::Retain {
+        } else if !ended && self.failover == FailoverPolicy::Retain {
             "worker unavailable: retaining the original execution until it reconnects"
         } else {
             return Ok(None);
         };
         Ok(Some(reason))
     }
+}
+
+// Why another worker may have to run what `instance` ran. One whose host goes
+// down keeps what sleeps there, and what no other worker can take.
+fn absence(connection: &Connection, instance: &Instance) -> Result<Option<Retirement>> {
+    if let Some(loss) = failure::unavailable(connection, instance.worker)? {
+        return Ok(Some(loss));
+    }
+
+    let leaving = leaving::get(connection, instance.worker)?
+        .filter(|worker| worker.others && instance.observed.ended() && instance.sleep.is_none());
+    Ok(leaving.map(|worker| Retirement {
+        node: worker.node,
+        incident: worker.incident,
+    }))
 }
 
 pub(crate) fn retire_unavailable(
@@ -220,8 +225,7 @@ pub(crate) fn retire_unavailable(
             continue;
         };
         let instance = instances::find(connection, instance)?;
-        let node = instance.worker;
-        let Some(cause) = failure::unavailable(connection, node)? else {
+        let Some(cause) = absence(connection, &instance)? else {
             if replica.failure.take().is_some() {
                 replica.blocked = None;
             }
@@ -264,7 +268,7 @@ pub(crate) fn retire(
     };
     for launch in replica.retirement_launches() {
         if let Some(mut instance) = get_created(connection, launch.run)? {
-            if !instance.spec.restart.is_never() {
+            if instance.restart.phase != Phase::Disabled {
                 instance.restart.phase = Phase::Suspended;
                 update_instance(connection, &instance, now)?;
             }

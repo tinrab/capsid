@@ -2,32 +2,30 @@ use std::{path::Path, str};
 
 use capsid_authority::replaced_path;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{HOST_RECORD, StateRoot};
 use capsid_model::{
     ClusterId,
     cluster_file::HostRole,
-    release::{ARCHITECTURE, OtherRelease, RELEASE_FILE},
+    release::{ARCHITECTURE, OtherRelease, RELEASE, RELEASE_FILE},
 };
 
 use crate::{
     cluster_up::host::{Remote, printable},
     install::{
         layout::{
-            CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, HOST_RECORD, RELEASES, SYSTEM_PATH, UNITS,
-            WORKER_UNIT,
+            CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, RELEASES, SYSTEM_PATH, UNITS, WORKER_UNIT,
         },
         packages::{KVM, OS_RELEASE, RUNSC, SYSTEMD, TOOLS, debian_like},
         record::HostRecord,
         request::membership,
     },
-    version::VERSION,
 };
 
 // Ends the lines of the probe; the host's record follows it.
 const RECORD: &str = "record";
 
 // Ends the host's record; the `release.json` of its current release follows.
-const RELEASE: &str = "current-release";
+const CURRENT_RELEASE: &str = "current-release";
 
 // What a host answered before anything on it changes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,7 +69,7 @@ impl Probe {
     pub(crate) fn runs_another_release(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|current| current != VERSION)
+            .is_some_and(|current| current != RELEASE)
     }
 }
 
@@ -110,7 +108,7 @@ command -v {RUNSC} >/dev/null && echo isolation=
 sed -n 's/^ID\\(_LIKE\\)\\{{0,1\\}}=/os=ID=/p' {OS_RELEASE}
 for tool in {tools}; do command -v $tool >/dev/null || echo missing=$tool; done
 [ -L {CURRENT} ] && echo current=$(basename \"$(readlink {CURRENT})\")
-[ -d {RELEASES}/{VERSION} ] && echo release=
+[ -d {RELEASES}/{RELEASE} ] && echo release=
 [ -e {controller} ] && echo joined=controller && {controller_cluster}
 [ -e {worker} ] && echo joined=worker && {worker_cluster}
 [ -e {database} ] && echo state=
@@ -122,7 +120,7 @@ done
 echo {RECORD}
 [ -e {HOST_RECORD} ] && cat {HOST_RECORD}
 echo
-echo {RELEASE}
+echo {CURRENT_RELEASE}
 [ ! -e {CURRENT}/{RELEASE_FILE} ] || cat {CURRENT}/{RELEASE_FILE}
 ",
         tools = tools.join(" "),
@@ -142,7 +140,9 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
     let (lines, rest) = answer
         .split_once(&format!("\n{RECORD}\n"))
         .ok_or_else(cut)?;
-    let (record, installed) = rest.split_once(&format!("\n{RELEASE}\n")).ok_or_else(cut)?;
+    let (record, installed) = rest
+        .split_once(&format!("\n{CURRENT_RELEASE}\n"))
+        .ok_or_else(cut)?;
     let mut probe = Probe {
         installed: match installed.trim() {
             "" => None,
@@ -156,7 +156,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
     let same = probe
         .installed
         .as_ref()
-        .is_none_or(|installed| installed.version == VERSION);
+        .is_none_or(|installed| installed.version == RELEASE);
     if !record.trim().is_empty() {
         match HostRecord::parse(record.as_bytes()) {
             Ok(record) => probe.record = Some(record),

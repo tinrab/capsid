@@ -88,6 +88,7 @@ impl Client {
     ) -> Result<Snapshot> {
         let reply = self
             .open(
+                Method::GET,
                 path,
                 HeaderMap::new(),
                 LEDGER_SNAPSHOT_TIMEOUT,

@@ -53,6 +53,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::direct_worker,
     enrolled::ManagementHandle,
+    offsite,
     polling::{SessionPoller, SessionWork},
 };
 
@@ -223,6 +224,7 @@ pub(crate) enum Prepared {
         from: NodeId,
         ledger: LedgerId,
     },
+    Offsite,
 }
 
 fn ended(root: &StateRoot, attempt: AttemptId) -> Result<bool> {
@@ -274,8 +276,9 @@ pub(crate) fn prepare(
                 ledger: *ledger,
             });
         }
+        (Destination::Worker { .. }, Operation::Offsite) => return Ok(Prepared::Offsite),
         (Destination::Attempt(target), operation)
-            if !matches!(operation, Operation::Ledger { .. }) =>
+            if !matches!(operation, Operation::Ledger { .. } | Operation::Offsite) =>
         {
             target
         }
@@ -499,7 +502,8 @@ impl Running<'_> {
             | Operation::Logs { .. }
             | Operation::Result { .. }
             | Operation::Stream { .. }
-            | Operation::Ledger { .. } => Err(Error::internal(
+            | Operation::Ledger { .. }
+            | Operation::Offsite => Err(Error::internal(
                 "attachment operation reached application execution",
             )),
         }
@@ -595,7 +599,7 @@ pub(crate) async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 's
             Error::failure(error.category(), "sending attachment handshake").with_source(error)
         })?;
     match prepared {
-        Ok(prepared) => transfer(prepared, channel, management, handles).await,
+        Ok(prepared) => transfer(root, prepared, channel, management, handles).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
             let _ = time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
@@ -605,12 +609,14 @@ pub(crate) async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 's
 }
 
 async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+    root: &StateRoot,
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
     handles: &Handles,
 ) -> Result<()> {
     match prepared {
+        Prepared::Offsite => offsite::serve(root, &handles.shards, &mut channel).await?,
         Prepared::Ledger {
             project,
             from,

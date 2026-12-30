@@ -10,7 +10,7 @@ use crate::controller::{
     failure,
     volumes::{
         self,
-        backups::reassign_backups,
+        backups::{self, reassign_backups},
         catalog::{NewVolume, insert_new},
         update_volume,
     },
@@ -122,10 +122,13 @@ pub(crate) fn swap(
             )));
         }
 
+        // The old one may have grown since its copy was made.
+        new.grow(old.spec.size_mib);
         new.owner = old.owner.take();
         new.backups = old.backups.take();
         new.spare = false;
         new.moving = None;
+        backups::abandon(connection, &mut old, backups::VOLUME_GONE, now)?;
         old.spare = true;
         old.moving = None;
         // The old one gives up the name before the new one takes it.

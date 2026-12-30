@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, Validate};
 
+// This build's release. `scripts/release.py --version` builds one of another
+// version, for the suites that upgrade.
+pub const RELEASE: &str = match option_env!("CAPSID_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub const RELEASE_FILE: &str = "release.json";
 
 pub const RELEASE_SCHEMA: u32 = 1;
@@ -52,6 +59,8 @@ pub struct Formats {
     pub segment_log: u32,
 
     pub durable_storage: u32,
+
+    pub offsite: u32,
 
     pub guest_protocol: u32,
 
@@ -129,7 +138,7 @@ impl NamedFormats {
 }
 
 impl Formats {
-    fn named(&self) -> [(&'static str, u32); 18] {
+    fn named(&self) -> [(&'static str, u32); 19] {
         [
             ("api", self.api),
             ("cluster_protocol", self.cluster_protocol),
@@ -142,6 +151,7 @@ impl Formats {
             ("disk_record", self.disk_record),
             ("segment_log", self.segment_log),
             ("durable_storage", self.durable_storage),
+            ("offsite", self.offsite),
             ("guest_protocol", self.guest_protocol),
             ("builder_protocol", self.builder_protocol),
             ("peer_network", self.peer_network),

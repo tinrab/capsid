@@ -103,7 +103,11 @@ routes! {
         CLUSTER_GPUS = "/v1/cluster/gpus";
         CLUSTER_EDGES = "/v1/cluster/edges";
         CLUSTER_ADDRESSES = "/v1/cluster/addresses";
+        CLUSTER_BACKUP = "/v1/cluster/backup";
+        CLUSTER_BACKUP_REMOVE = "/v1/cluster/backup/remove";
+        CLUSTER_BACKUPS = "/v1/cluster/backups";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
+        CLUSTER_SNAPSHOT_ACCEPT = "/v1/cluster/snapshots/accept";
         CLUSTER_TOKENS = "/v1/cluster/tokens";
         CLUSTER_RECOVER = "/v1/cluster/recover";
         KEYRING = "/v1/cluster/keyring";
@@ -207,6 +211,7 @@ routes! {
 
         VOLUME, volume = "/v1/volumes/{target}" (target);
         VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
+        VOLUME_GROW, volume_grow = "/v1/volumes/{target}/grow" (target);
         VOLUME_MOVE, volume_move = "/v1/volumes/{target}/move" (target);
         VOLUME_BACKUPS, volume_backups = "/v1/volumes/{target}/backups" (target);
         VOLUME_RESTORE, volume_restore = "/v1/volumes/{target}/restore" (target);

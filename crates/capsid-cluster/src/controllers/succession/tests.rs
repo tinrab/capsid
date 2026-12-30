@@ -21,9 +21,11 @@ fn save(change: impl FnOnce(&mut Identity)) -> Result<Saved> {
     let mut backup = cluster.authority.backup()?;
     let header = SnapshotHeader {
         format: 0,
+        release: String::new(),
         id: snapshot_id(),
         cluster: identity.info.id,
         authority: backup.epoch,
+        era: 0,
         controller: identity.node,
         member: backup.member,
         index: backup.index,
@@ -56,7 +58,7 @@ impl Saved {
         options: Options,
     ) -> Result<Succeeded, Error> {
         let file = File::open(&self.path)?;
-        Ok(restore(root, file, &self.key, replace, options)?.1)
+        Ok(restore(root, file, &self.key, replace, options)?.succession)
     }
 }
 

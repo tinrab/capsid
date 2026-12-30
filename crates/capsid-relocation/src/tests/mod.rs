@@ -181,6 +181,7 @@ impl World {
             node,
             online,
             reported: true,
+            leaving_ms: None,
         };
         self.core.store.observe_worker_availability(
             self.epoch,

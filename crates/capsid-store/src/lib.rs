@@ -11,13 +11,14 @@ pub use controller::{
     AcmePlan, ActionRun, BuildOutput, Child, ChildDefinition, ClaimVolumes, ClaimedVolume,
     ControllerStore, CredentialStep, CredentialWork, Displaced, Due, DurableMeasures, Enforced,
     EventFilter, Filter, Finalizers, Followed, FunctionMeasures, GatewayKey, GpuWait, GrantReport,
-    Holder, HostChange, Interruption, LedgerMeasures, LinkedFile, LogSource, MadeLink,
-    ManagementLease, Measures, Membership, NewInstance, NewSeal, OPEN_ROUTE, Observation, OpenSink,
-    Opener, Ordered, Parent, PathHook, PendingSignIn, Placement, PoolAccess, ProjectMeasures,
-    Reach, Readable, RecoveryOwnership, Refreshed, RemovedBundle, Renewal, Resolved, Rotation,
-    RouteMeasures, Scaled, ScriptSource, ShardMeasures, SignInKey, SignInStep, Spent,
-    VersionRequest, VolumeInput, VolumeReferences, Wake, WorkerContact, WorkerPresence, Yielding,
-    leased,
+    Holder, HostChange, Interruption, LeavingWorker, LedgerMeasures, LinkedFile, LogSource,
+    MadeLink, ManagementLease, Measures, Membership, NamedBlob, NewInstance, NewSeal, OPEN_ROUTE,
+    Observation, OffsiteAccess, OffsitePlan, OffsiteStatus, OpenSink, Opener, Ordered, Parent,
+    PathHook, PendingSignIn, Placement, PoolAccess, ProjectMeasures, Reach, Readable,
+    RecoveryOwnership, Refreshed, RemovedBundle, Renewal, Resolved, Rotation, RouteMeasures,
+    Scaled, ScriptSource, ShardMeasures, SignInKey, SignInStep, Spent, VersionRequest, VolumeInput,
+    VolumeMeasures, VolumeReferences, Wake, WorkerContact, WorkerPresence, Yielding, ending,
+    leased, seal_source, stored_offsite_key,
 };
 pub use recovery::OfflineDatabase;
 pub use scope::{Requester, Scope};

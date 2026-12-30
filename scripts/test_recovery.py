@@ -227,6 +227,12 @@ def survivor(scene, report):
         for index, node in enumerate(nodes.values())
     }
     leader.json("secret", "put", "committed", input="on all three")
+    # The record of that request follows it, and the next write waits for it.
+    leader.wait(
+        lambda: any(
+            entry["path"].endswith("/committed") for entry in leader.json("activity")
+        )
+    )
     others = [controller for controller in controllers if controller is not leader]
     for controller in others:
         lose(controller)

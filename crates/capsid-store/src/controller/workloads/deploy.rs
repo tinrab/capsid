@@ -207,6 +207,7 @@ fn redeclare(connection: &Connection, mut workload: Workload, spec: &Spec) -> Re
     };
     let current = find_revision(connection, workload.revision)?;
     if current.spec != spec.template {
+        claims::check_sizes(&current.spec, &spec.template)?;
         autoscale_queue::supersede(connection, workload.id, "template updated")?;
         validate_template_change(
             connection,
@@ -326,6 +327,7 @@ pub(crate) fn deploy(
         Some(old) => redeclare(connection, old, &spec)?,
         None => declare(connection, by, project, &spec, owner, now)?,
     };
+    claims::grow(connection, by.home, project, &spec.template, now)?;
 
     if autoscale::configure(connection, &workload, spec.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;

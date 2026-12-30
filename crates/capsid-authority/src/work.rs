@@ -15,7 +15,7 @@ const INSTANCE_WORKER: &str = "SELECT id, node FROM instances WHERE id = ?1";
 
 const ENDED: &str = "
     SELECT EXISTS(
-        SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'removed')
+        SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'interrupted', 'removed')
     )";
 
 // The tables whose rows belong to a worker, with the worker of one row.
@@ -70,7 +70,7 @@ const OWNED: [(&str, &str); 6] = [
 
 // The tables that routes to services, between private networks, to durable
 // shards, to ledgers, and to the holders of checkpoints come from.
-const ROUTED: [&str; 24] = [
+const ROUTED: [&str; 25] = [
     "checkpoints",
     "durable_classes",
     "durable_shards",
@@ -99,6 +99,8 @@ const ROUTED: [&str; 24] = [
     // The copies of blobs workers are to make, and where from.
     "blob_holders",
     "blob_workers",
+    // What workers may delete.
+    "restore_hold",
 ];
 
 // The tables that decide the next step of a workload, with the workloads that
@@ -162,7 +164,12 @@ const CALLED: [(&str, &str); 5] = [
 ];
 
 // The tables that decide where every workload may run.
-const SHARED: [&str; 3] = ["node_policies", "lost_workers", "worker_losses"];
+const SHARED: [&str; 4] = [
+    "node_policies",
+    "lost_workers",
+    "worker_losses",
+    "leaving_workers",
+];
 
 // The records of one kind that changed since someone last looked, or all of
 // them when nobody knows.

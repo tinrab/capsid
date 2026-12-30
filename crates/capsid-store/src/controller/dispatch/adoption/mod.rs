@@ -21,7 +21,7 @@ use crate::controller::{
     failure::{LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
     instances::{INSERT_ATTEMPT_HISTORY, update_instance},
     metering, sleep,
-    volumes::{backups, fail_backup, update_volume},
+    volumes::{backups, update_volume},
 };
 
 // A worker outlives the controllers that a restore or a rebuild replaces, and may
@@ -259,11 +259,7 @@ fn settle_volumes(
             _ => continue,
         };
         volume.state = state;
-        if let Some(pending) = volume.backup.take() {
-            let mut pending = backups::find(connection, pending)?;
-            fail_backup(connection, &mut pending, MISSING_AFTER_RESTORE, now)?;
-        }
-
+        backups::abandon(connection, &mut volume, MISSING_AFTER_RESTORE, now)?;
         // A move ends in `advance_volume_moves`, which knows what depends on it.
         update_volume(connection, &volume, now)?;
     }

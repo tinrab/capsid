@@ -299,7 +299,10 @@ fn converged(inspection: &Inspection) -> Result<bool> {
                     .as_ref()
                     .is_some_and(|instance| instance.spec.process.readiness.is_some());
                 match entry.instance.as_ref().map(|instance| &instance.observed) {
-                    None | Some(ObservedState::Pending { .. }) => pending = true,
+                    None
+                    | Some(ObservedState::Pending { .. } | ObservedState::Interrupted { .. }) => {
+                        pending = true;
+                    }
                     Some(ObservedState::Running {
                         application_ready: false,
                         ..

@@ -93,6 +93,8 @@ pub fn edge_tls(root: &StateRoot, store: &ControllerStore) -> Result<Vec<EdgeTls
         .collect())
 }
 
+// The workers that may be given work now. One whose host goes down isn't among
+// them, though it is online.
 pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root, store)?
         .ok_or_else(|| Error::busy("the controller is starting; no worker can connect yet"))?;
@@ -106,7 +108,7 @@ pub fn placement_candidates(root: &StateRoot, store: &ControllerStore) -> Result
             Some(Candidate {
                 node: node.id,
                 marks: node.marks,
-                report: node.report?,
+                report: node.report.filter(|report| report.leaving_ms.is_none())?,
             })
         })
         .collect())
@@ -144,7 +146,13 @@ pub fn restore_candidates(
                 && (candidate.node == checkpoint.holder
                     || Some(candidate.node) == copying
                     || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())
-                && candidate.report.restore.contains(&manifest.compatibility)
+                && candidate.report.restore.iter().any(|own| {
+                    if candidate.node == checkpoint.holder {
+                        manifest.compatibility.outlasts_update_to(own)
+                    } else {
+                        manifest.compatibility == *own
+                    }
+                })
         })
         .collect())
 }

@@ -2,10 +2,11 @@ use std::{fs, io::Write as _, path::Path};
 
 use capsid_core::{IgnoreNotFound as _, files::atomic_write};
 use capsid_error::{Error, Result};
+use capsid_host::HOST_RECORD;
 use capsid_model::{NodeId, versions};
 use serde::{Deserialize, Serialize};
 
-use crate::install::{layout::HOST_RECORD, unit::Setup};
+use crate::install::unit::Setup;
 
 // What `capsid install` did on a host: the release it made current, and what
 // the unit it wrote runs.

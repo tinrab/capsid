@@ -405,6 +405,8 @@ fn created_volume(session: WorkerSession) -> Result<Volume> {
         project: ProjectId::DEFAULT,
         request_id: RequestId::new(),
         attempt: AttemptId::new(),
+        growing: None,
+        nearly_full: false,
         spec: volume::Spec {
             name: Name::create("data".to_owned())?,
             size_mib: 64,

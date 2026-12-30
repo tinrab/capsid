@@ -29,7 +29,7 @@ use crate::controller::{
     dispatch::terminated,
     drain, events, failure, functions,
     instances::{self, request_in_transaction, update_instance},
-    job_groups, management, pools,
+    job_groups, leaving, management, pools,
     projects::{path_ids, policy, within},
     volumes::{self},
     waiting::{self, LONG_WAIT_MS, Purpose, Queue, Shares, Waiting},
@@ -196,10 +196,11 @@ impl<'s> Subject<'s> {
     }
 }
 
-// A node takes new execution or storage only while it is neither draining nor
-// lost.
+// A node takes new execution or storage only while it is neither draining,
+// going down, nor lost.
 pub(crate) fn admit_node(connection: &Connection, node: NodeId) -> Result<()> {
     drain::admit(connection, node)?;
+    leaving::admit(connection, node)?;
     failure::admit(connection, node)
 }
 
@@ -218,11 +219,20 @@ pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
     Ok(refusal(admission)?.is_none())
 }
 
-// Why a node gives up what it runs, if it does: it went away, or drains.
+// Why a node gives up what it runs, if it does: it went away, its host goes
+// down, or it drains.
 pub(crate) fn departure(connection: &Connection, node: NodeId) -> Result<Option<Retirement>> {
     if let Some(loss) = failure::unavailable(connection, node)? {
         return Ok(Some(loss));
     }
+
+    if let Some(worker) = leaving::get(connection, node)? {
+        return Ok(Some(Retirement {
+            node,
+            incident: worker.incident,
+        }));
+    }
+
     Ok(drain::draining(connection, node)?.map(|drain| Retirement {
         node,
         incident: drain.request_id,
@@ -853,8 +863,7 @@ fn gather<'a>(
     let nodes = candidates
         .into_iter()
         .map(|candidate| {
-            let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
-                || drain::draining(connection, candidate.node)?.is_some();
+            let unavailable = leaving(connection, candidate.node)?;
             Ok(Node {
                 candidate,
                 unavailable,

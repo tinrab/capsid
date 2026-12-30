@@ -13,6 +13,13 @@ pub(crate) const WAKE_TIMEOUT: Duration = waiting(WAKE_WAIT_MS);
 // majority of the replicas before the next.
 pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
+// The leader first writes the whole snapshot of the controllers to a file.
+pub(crate) const CLUSTER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
+
+// The leader tries a bucket that doesn't answer several times, and reads the
+// index of every backup for a list of them.
+const CLUSTER_BACKUP_TIMEOUT: Duration = Duration::from_secs(120);
+
 // As long as the daemon takes the body of a bundle or a piece of a file.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -87,6 +94,7 @@ fn answer_timeout(method: &Method, path: &str) -> Duration {
         (_, ["functions", _, "answers"]) => waiting(function::MAX_WAIT_MS),
         ("GET", ["ledgers", _, "entries"]) => waiting(ledger::MAX_WAIT_MS),
         (_, ["ledgers", _, "snapshots", _] | ["ledgers", _, "fork"]) => LEDGER_SNAPSHOT_TIMEOUT,
+        ("POST", ["cluster", "backup"]) | ("GET", ["cluster", "backups"]) => CLUSTER_BACKUP_TIMEOUT,
         _ => CONTROL_TIMEOUT,
     }
 }

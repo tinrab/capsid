@@ -79,6 +79,10 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_error: Option<String>,
 
+    // Its host goes down, and what runs there has this long to fall asleep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaving_ms: Option<u64>,
+
     pub id: NodeId,
 
     pub boot_id: BootId,

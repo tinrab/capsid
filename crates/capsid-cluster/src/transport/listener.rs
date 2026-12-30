@@ -47,6 +47,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     controllers::{self, artifacts, certificate, keyring, revocation},
+    offsite,
     project_api::Slot,
     transport::{
         Connection, Lead, Operations, control, hello,
@@ -80,6 +81,8 @@ const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+
+    backups: ServiceTask<Error>,
 
     certificate: ServiceTask<Error>,
 
@@ -169,10 +172,11 @@ impl Listener {
         };
         let leadership = authority.leadership();
         let artifacts = {
-            let (root, authority) = (root.as_ref().clone(), authority.clone());
+            let (root, authority, keyring) =
+                (root.as_ref().clone(), authority.clone(), keyring.clone());
             let connections = Arc::clone(&connections);
             ServiceTask::spawn("controller artifact replication", move |_| async move {
-                artifacts::run(root, authority, connections).await;
+                artifacts::run(root, authority, keyring, connections).await;
                 Ok(())
             })
         };
@@ -182,6 +186,15 @@ impl Listener {
             let connections = Arc::clone(&connections);
             ServiceTask::spawn("keyring unsealing", move |_| async move {
                 keyring::run(root, authority, connections, unsealed).await;
+                Ok(())
+            })
+        };
+        let backups = {
+            let (root, authority, keyring) =
+                (root.as_ref().clone(), authority.clone(), keyring.clone());
+            let broker = Arc::clone(&attachments);
+            ServiceTask::spawn("backups of the cluster", move |_| async move {
+                offsite::run(root, authority, keyring, broker).await;
                 Ok(())
             })
         };
@@ -238,6 +251,7 @@ impl Listener {
         });
         Ok(Self {
             artifacts,
+            backups,
             certificate,
             revocations,
             unsealing,
@@ -251,6 +265,7 @@ impl Listener {
         }
 
         drop(self.artifacts);
+        drop(self.backups);
         drop(self.certificate);
         drop(self.revocations);
         drop(self.unsealing);

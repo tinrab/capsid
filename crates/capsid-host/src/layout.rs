@@ -11,8 +11,8 @@ use capsid_core::{
     lock_file::{FileLock, try_lock_file},
 };
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId,
-    ProjectId, VolumeId, WorkloadId, logs::LogStream,
+    AttemptId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId, ProjectId,
+    VolumeId, WorkloadId, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -24,6 +24,9 @@ pub const MANIFEST: &str = "manifest.json";
 // Marks a folder that a worker fetched from its controller, which only the
 // worker's sweep may remove.
 pub const FETCHED: &str = "fetched";
+
+// Where `capsid install` records what it did on a host.
+pub const HOST_RECORD: &str = "/etc/capsid/host.json";
 
 // A volume's backing file, in its own directory and in a transferred copy.
 const VOLUME_DATA: &str = "data.ext4";
@@ -86,6 +89,8 @@ directory! {
         // controller.
         image_blobs = "image-blobs";
         image_blobs_lock = "image-blobs.lock";
+        // The digests of what no controller has a copy of.
+        unheld = "unheld.json";
         // Image archives that people uploaded, one directory for each project.
         imports = "imports";
         // What pushes and pulls of the API work with, which goes with the daemon.
@@ -125,6 +130,8 @@ directory! {
         volumes = "volumes";
         volume_exports = "volume-exports";
         volume_backups = "volume-backups";
+        // What a worker puts aside of a volume while it sends a backup.
+        backup_capture = "backup-capture";
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
         checkpoint_promises = "checkpoint-promises";
@@ -138,6 +145,10 @@ directory! {
         ledgers = "ledgers";
         // The attempts that run on only while the leader hears from this worker.
         attempt_leases = "attempt-leases.json";
+        // Until when what runs here may fall asleep before the host goes down, and
+        // what the leader says of it.
+        leaving = "leaving.json";
+        leaving_answer = "leaving-answer.json";
         storage_options = "storage.json";
         snapshots = "snapshots";
         disk_leases = "disk-leases";
@@ -296,6 +307,10 @@ directory! {
         failed = "failed.json";
         prepared = "prepared.json";
         ready = "ready.json";
+        // Why the backing file could not get its new length.
+        growth_failed = "growth-failed.json";
+        // How full it was when a sandbox that mounts it was last asked.
+        usage = "usage.json";
         // Where the provisioner formats a new backing file.
         staging = "staging.ext4";
         // Where imported data is published before it becomes the backing file.
@@ -303,7 +318,15 @@ directory! {
         worker = "worker.json";
     }
 
-    // A transferred copy of a volume's data: a move's export or a backup.
+    // The backups of a project's volumes, which share their pieces.
+    VolumeBackupsDir {
+        // The pieces, named by their digest.
+        objects = "objects";
+        // The backups whose pieces are all here.
+        manifests = "manifests";
+    }
+
+    // A transferred copy of a volume that moves.
     VolumeExportDir {
         manifest = MANIFEST;
         data = VOLUME_DATA;
@@ -417,8 +440,8 @@ impl StateRoot {
         VolumeExportDir(self.volume_exports().join(id.to_string()))
     }
 
-    pub fn volume_backup(&self, id: BackupId) -> VolumeExportDir {
-        VolumeExportDir(self.volume_backups().join(id.to_string()))
+    pub fn volume_backups_of(&self, project: ProjectId) -> VolumeBackupsDir {
+        VolumeBackupsDir(self.volume_backups().join(project.to_string()))
     }
 
     pub fn checkpoint(&self, id: CheckpointId) -> CheckpointDir {

@@ -83,6 +83,7 @@ None of this works for a sandbox that has a GPU, runs with `--rm`, mounts a [wor
 
 A checkpoint works only on hosts with the same CPU model.
 In `firecracker`, they also need the same kernel and Firecracker version, and in `gvisor` the same releases of gVisor and Capsid.
+Only the host that made it can have a newer kernel by then.
 Don't use it as a backup: after an upgrade, it may not start.
 
 A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a copy of each volume, all of them compressed.

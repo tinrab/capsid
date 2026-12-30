@@ -91,6 +91,7 @@ impl ControllerStore {
     // Whether the sandbox goes on from a save, and not by its restart policy.
     pub fn resumes_saved(&self, instance: &Instance) -> Result<bool> {
         let ended = instance.saves.resuming
+            || matches!(instance.observed, ObservedState::Interrupted { .. })
             || (instance.desired == DesiredState::Running
                 && matches!(instance.observed, ObservedState::Unknown { .. }));
         if ended && untried(instance).is_some() {

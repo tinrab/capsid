@@ -90,7 +90,7 @@ pub(crate) fn verify_publication(
     if publication.id != id
         || publication.attempt != attempt
         || !metadata.is_file()
-        || metadata.len() != mib(size_mib)
+        || metadata.len() < mib(size_mib)
         || publication.bytes != metadata.len()
         || capsid_host::allocated(&metadata) < metadata.len()
         || publication.device != metadata.dev()

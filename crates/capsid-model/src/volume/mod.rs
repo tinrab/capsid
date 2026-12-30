@@ -3,7 +3,8 @@ pub mod remote;
 
 use std::fmt;
 
-use capsid_core::{is_default, named_enum, range, units::MIB};
+use capsid_core::{files::FilesystemUse, is_default, named_enum, range, units::MIB};
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     access::Principal,
     error::{Error, Result},
     project::parse_mib,
+    time::UnixMillis,
 };
 
 pub const MAX_PROVISIONING_JOBS: u64 = 2;
@@ -30,12 +32,29 @@ pub struct CreateRequest {
 
     pub spec: Spec,
 
-    // Fills the new volume from a backup, whose size and filesystem it takes.
+    // Fills the new volume from a backup, whose filesystem it takes. It is at
+    // least as large as that one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups: Option<backup::Policy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "VolumeGrowRequest"))]
+#[serde(deny_unknown_fields)]
+pub struct GrowRequest {
+    pub request_id: RequestId,
+
+    pub size_mib: u64,
+}
+
+impl Validate for GrowRequest {
+    fn validate(&self) -> Result<()> {
+        check_size_mib(self.size_mib)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,6 +82,31 @@ pub struct Inspection {
     // The object of a kind that owns it, which it goes with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<CustomObjectId>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+// How full a volume was when a sandbox that mounts it last said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "VolumeUsage"))]
+#[serde(deny_unknown_fields)]
+pub struct Usage {
+    pub measured_at: UnixMillis,
+
+    pub filesystem: FilesystemUse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ListedVolume"))]
+#[serde(deny_unknown_fields)]
+pub struct Listed {
+    pub volume: Volume,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +151,24 @@ pub struct Spec {
 
     #[serde(default)]
     pub runtime: Runtime,
+}
+
+impl Spec {
+    pub fn equals_but_for_size(&self, other: &Self) -> bool {
+        let Self {
+            name,
+            size_mib: _,
+            uid,
+            gid,
+            filesystem,
+            runtime,
+        } = self;
+        *name == other.name
+            && *uid == other.uid
+            && *gid == other.gid
+            && *filesystem == other.filesystem
+            && *runtime == other.runtime
+    }
 }
 
 named_enum! {
@@ -245,18 +307,28 @@ impl Owner {
 }
 
 // Where a new volume's data comes from instead of a fresh filesystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     // The allocation this one moves from.
-    Volume { id: VolumeId },
+    Volume {
+        id: VolumeId,
+    },
 
-    Backup { id: BackupId },
+    Backup {
+        id: BackupId,
+
+        // Lists the pieces that fill the volume.
+        manifest: ContentDigest,
+    },
 
     // A fork's copy of a volume its checkpoint holds, which the fork's
     // restore fills and publishes in place of a fresh filesystem.
-    Checkpoint { id: CheckpointId, mount: u16 },
+    Checkpoint {
+        id: CheckpointId,
+        mount: u16,
+    },
 }
 
 // A move of a volume to another worker: the new allocation imports the old
@@ -296,6 +368,20 @@ named_enum! {
         Requested = "requested",
         Ready = "ready",
     }
+}
+
+// A volume whose file is still smaller than its size. The file grows when a
+// sandbox that mounts it next starts from its image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Growth {
+    // The size the file has.
+    pub from_mib: u64,
+
+    // Why the last try failed, such as for want of room on the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,7 +429,40 @@ pub struct Volume {
 
     pub spec: Spec,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growing: Option<Growth>,
+
+    // It had little room left when a sandbox that mounts it last said so.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub nearly_full: bool,
+
     pub state: State,
+}
+
+impl Volume {
+    // Raises the size, unless the volume has it already.
+    pub fn grow(&mut self, size_mib: u64) {
+        if size_mib <= self.spec.size_mib {
+            return;
+        }
+
+        // Docker's volumes are directories, which nothing limits.
+        if self.spec.runtime != Runtime::Docker {
+            self.growing = Some(Growth {
+                from_mib: self.file_mib(),
+                error: None,
+            });
+        }
+
+        self.spec.size_mib = size_mib;
+    }
+
+    // The size its file has.
+    pub fn file_mib(&self) -> u64 {
+        self.growing
+            .as_ref()
+            .map_or(self.spec.size_mib, |growth| growth.from_mib)
+    }
 }
 
 impl Validate for Spec {

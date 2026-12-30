@@ -159,7 +159,8 @@ To change it at once, restart it:
 capsid durable restart visits/room-42
 ```
 
-You can't change the volume of a class that exists, so choose its size and its backups before you create the class.
+A larger `size_mib` in the class gives each room more space at its next start.
+Nothing else about the volume of a class can change, so choose its backups before you create the class.
 
 A volume is on one worker.
 With backups, a room can start on another worker after its own is lost, with the data of the last backup.

@@ -8,7 +8,7 @@ use capsid_model::{
     api::route,
     relocation::MoveRequest,
     volume::{
-        CreateRequest, Filesystem, Inspection, Spec, State, Volume,
+        CreateRequest, Filesystem, GrowRequest, Inspection, Listed, Spec, State, Volume,
         backup::{self, Backup, Policy, PolicyRequest, RestoreRequest},
         parse_size,
     },
@@ -38,15 +38,11 @@ pub(crate) struct CreateArgs {
         long,
         value_parser = parse_size,
         required_unless_present = "from_backup",
-        help = "The volume's size, such as 10GiB; a volume filled from a backup takes its size, owner, and filesystem"
+        help = "The volume's size, such as 10GiB; a volume filled from a backup takes its owner and filesystem, and is at least as large"
     )]
     size: Option<u64>,
 
-    #[arg(
-        long,
-        conflicts_with = "size",
-        help = "Fill the volume from this backup"
-    )]
+    #[arg(long, help = "Fill the volume from this backup")]
     from_backup: Option<Selector>,
 
     #[arg(
@@ -102,6 +98,13 @@ pub(crate) struct RestoreArgs {
 
     #[arg(
         long,
+        value_parser = parse_size,
+        help = "The size of the restored volume, which is at least that of the old one and of the backup"
+    )]
+    size: Option<u64>,
+
+    #[arg(
+        long,
         help = "The worker to keep the volume on; Capsid picks one without it"
     )]
     node: Option<NodeId>,
@@ -133,6 +136,19 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         wait: WaitArgs,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    #[command(
+        about = "Give a volume more room, which it has once what mounts it is stopped and started"
+    )]
+    Grow {
+        target: Selector,
+
+        #[arg(long, value_parser = parse_size, help = "The new size, such as 20GiB")]
+        size: u64,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -249,6 +265,25 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let volume = settle(client, volume, Goal::Removed, wait.or(VOLUME_TIMEOUT)).await?;
             output.line(&volume, &volume.spec.name)?;
         }
+        Command::Grow {
+            target,
+            size,
+            request,
+        } => {
+            let request = GrowRequest {
+                request_id: request.announce("volume growth", output),
+                size_mib: size,
+            };
+            let volume: Volume = client.post(&route::volume_grow(&target), &request).await?;
+            if volume.growing.is_some() {
+                output.progress(format_args!(
+                    "{} has the new size once the sandbox that mounts it is stopped and started",
+                    volume.spec.name
+                ));
+            }
+
+            output.line(&volume, &volume.spec.name)?;
+        }
         Command::Move {
             target,
             node,
@@ -268,6 +303,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 request_id: args.request.announce("volume restore", output),
                 backup: args.backup.to_string(),
                 node: args.node,
+                size_mib: args.size,
             };
             let path = route::volume_restore(&args.target);
             replace(client, &args.target, &path, &request, args.wait, output).await?;
@@ -284,6 +320,7 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()>
             let backup: Backup = client.get(&route::backup(target)).await?;
             Spec {
                 name: args.name,
+                size_mib: args.size.unwrap_or(backup.spec.size_mib),
                 ..backup.spec
             }
         }
@@ -334,9 +371,9 @@ pub(crate) async fn ensure(client: &Client, spec: Spec, output: Output) -> Resul
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
-    let volumes: Vec<Volume> = client.get(route::VOLUMES).await?;
-    let mut table = Table::listing(client, "NAME\tSIZE MIB\tSTATE\tOWNER\tID").await?;
-    for volume in &volumes {
+    let volumes: Vec<Listed> = client.get(route::VOLUMES).await?;
+    let mut table = Table::listing(client, "NAME\tSIZE MIB\tUSED\tSTATE\tOWNER\tID").await?;
+    for Listed { volume, usage } in &volumes {
         let owner = volume
             .owner
             .as_ref()
@@ -344,9 +381,10 @@ async fn list(client: &Client, output: Output) -> Result<()> {
         table.project_row(
             volume.project,
             format_args!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 volume.spec.name,
                 volume.spec.size_mib,
+                or_dash(usage.map(|usage| format!("{}%", usage.filesystem.percent()))),
                 volume.state,
                 or_dash(owner),
                 volume.id

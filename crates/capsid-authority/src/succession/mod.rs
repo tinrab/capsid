@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::{
     database::{Database, registry_path},
+    hold,
     log::{
         EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, beside, label, log_path, number,
         regular, replaced_path,
@@ -82,6 +83,9 @@ const PASS_GENERATIONS: [&str; 3] = [
      )",
 ];
 
+const PUT_SOURCE: &str =
+    "INSERT OR REPLACE INTO offsite_source (id, record, envelope) VALUES (1, ?1, ?2)";
+
 // The controller that goes on alone with a cluster whose controllers were lost.
 #[derive(Debug, Clone)]
 pub struct Successor {
@@ -94,7 +98,18 @@ pub struct Successor {
     // Hosts that must not come back, though the state may not know them.
     pub revoke: Vec<NodeId>,
 
+    // The bucket that the state comes from.
+    pub source: Option<OffsiteSource>,
+
     pub now: UnixMillis,
+}
+
+// A bucket with a backup, as `capsid-store` records and seals it.
+#[derive(Debug, Clone)]
+pub struct OffsiteSource {
+    pub record: String,
+
+    pub envelope: Vec<u8>,
 }
 
 // What a successor starts from.
@@ -153,6 +168,7 @@ fn replace_controllers(
         endpoint,
         revoke,
         now,
+        source: _,
     } = successor;
     let mut registry = Connection::open(registry)?;
     let tx = registry.transaction()?;
@@ -207,9 +223,10 @@ fn replace_controllers(
     })
 }
 
-// Makes the channels of workers wait for their inventories, and starts their
-// generations past those of any controller of an earlier era.
-fn fence_workers(controller: &Path, era: u64) -> Result<()> {
+// Makes the channels of workers wait for their inventories, starts their
+// generations past those of any controller of an earlier era, and has them keep
+// what this state doesn't name.
+fn fence_workers(controller: &Path, era: u64, successor: &Successor) -> Result<()> {
     let mut store = Connection::open(controller)?;
     let tx = store.transaction()?;
     records::execute(&tx, ADOPT_CHANNELS, [])?;
@@ -217,6 +234,11 @@ fn fence_workers(controller: &Path, era: u64) -> Result<()> {
         records::execute(&tx, pass, [era])?;
     }
 
+    if let Some(OffsiteSource { record, envelope }) = &successor.source {
+        records::execute(&tx, PUT_SOURCE, params![record, envelope])?;
+    }
+
+    hold::begin(&tx, successor.now)?;
     tx.commit()?;
     Ok(())
 }
@@ -244,7 +266,7 @@ pub(crate) fn succeed(
         lost,
         expected,
     } = replace_controllers(&registry, member, predecessor, successor)?;
-    fence_workers(controller, era)?;
+    fence_workers(controller, era, successor)?;
 
     let log = log_path(controller);
     let databases = [

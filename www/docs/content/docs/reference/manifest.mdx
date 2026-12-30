@@ -78,7 +78,7 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 
 - The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets.
   Otherwise the deploy fails, and names the first field that differs.
-- Its [`[volumes]`](#volumesname) have to be the checkpoint's, at the same paths and sizes.
+- Its [`[volumes]`](#volumesname) have to be the checkpoint's, at the same paths and at least as large.
   Each replica gets copies of them, under its own names.
 - Only a replica's first start uses the seed.
   A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
@@ -117,6 +117,7 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 - `restart` waits 1 second before the first restart and doubles the wait up to 60 seconds.
   The wait is 1 second again after the program has run for 60 seconds.
 - `on_failure` doesn't restart a program that exited with 0.
+- A replica that ended with its host starts again, also with `never`.
 - A job can't have `restart`; it has [`retry`](#jobs).
 - `containers` is for the `firecracker` and `gvisor` runtimes, and nothing can be mounted at `/var/lib/containers` with it.
 
@@ -613,7 +614,8 @@ Remove the workload and deploy it again to change one of these:
 - `[tcp]`
 - the address and host port of a `published_ports` entry; the guest port can change
 
-You can't change `size_mib` of a `[volumes.NAME]` table either; give the table a new name, which makes new volumes.
+A larger `size_mib` in a `[volumes.NAME]` table makes the volumes of all replicas grow, and the replicas that the deploy starts have the new size.
+A smaller one fails; give the table a new name, which makes new volumes.
 
 A deploy that replaces replicas fails with `conflict` while an earlier update runs, while the workload is being removed, and while a replica is stopped with `capsid stop`.
 
@@ -731,7 +733,7 @@ These fields let the program use Capsid through the [guest API](/docs/reference/
 | `ca`        | none    | up to 16 tables | The [certificate authorities](/docs/reference/ca#bindings) that it may use           |
 | `kms`       | none    | up to 16 tables | The [KMS keys](/docs/reference/kms#bindings) that it may use                         |
 
-The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
+The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
 
 Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name` and an `access`:
 

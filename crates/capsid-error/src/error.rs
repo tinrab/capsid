@@ -96,6 +96,9 @@ pub enum Error {
     Acme(#[from] capsid_acme::Error),
 
     #[error(transparent)]
+    Offsite(#[from] capsid_offsite::Error),
+
+    #[error(transparent)]
     Oidc(#[from] capsid_oidc::Error),
 
     #[error(transparent)]
@@ -208,6 +211,7 @@ impl Error {
             Self::Runtime(error) => error.category(),
             Self::Identity(error) => error.category(),
             Self::Acme(error) => error.category(),
+            Self::Offsite(error) => error.category(),
             Self::Oidc(error) => error.category(),
         }
     }

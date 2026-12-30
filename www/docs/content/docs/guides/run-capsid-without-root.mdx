@@ -147,6 +147,8 @@ Then it prints the HTML of the page.
 - gVisor sandboxes can't mount volumes, sleep, or have checkpoints, and nothing limits the size of the files that they write.
   VMs have neither restriction.
 - The daemon can't listen on ports below 1024, unless you lower `net.ipv4.ip_unprivileged_port_start`.
+- When the host shuts down, systemd gives everything of a user two minutes.
+  Sandboxes have 45 seconds of that to fall asleep, and the others are stopped.
 - `capsid install`, `capsid cluster up`, and upgrades with them are for root daemons.
   To upgrade, unpack a release with the same formats over `~/capsid`, and run `systemctl --user restart capsid`.
 

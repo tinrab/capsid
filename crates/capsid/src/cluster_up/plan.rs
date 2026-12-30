@@ -2,7 +2,7 @@ use capsid_core::named_enum;
 use capsid_error::{Error, Result};
 use capsid_model::{
     cluster_file::{ClusterFile, Host, HostRole},
-    release::{RELEASE_FILE, Release},
+    release::{RELEASE, RELEASE_FILE, Release},
 };
 use capsid_protocol::ContentDigest;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use crate::{
         unit::{Edge, Setup},
     },
     output::Table,
-    version::{self, VERSION},
+    version,
 };
 
 named_enum! {
@@ -228,7 +228,7 @@ fn keeps_release(probe: &Probe, upgrade: bool) -> Option<String> {
         .filter(|_| probe.runs_another_release())?;
     if probe.joined.is_none() {
         return Some(format!(
-            "it has Capsid {current} and isn't in the cluster; upgrade it there first with `capsid install --upgrade`, from the release {VERSION}"
+            "it has Capsid {current} and isn't in the cluster; upgrade it there first with `capsid install --upgrade`, from the release {RELEASE}"
         ));
     }
 
@@ -237,11 +237,11 @@ fn keeps_release(probe: &Probe, upgrade: bool) -> Option<String> {
     };
     let changes = installed.formats.changes(&version::formats());
     if !changes.is_empty() {
-        return Some(refusal(installed, VERSION, &changes));
+        return Some(refusal(installed, RELEASE, &changes));
     }
 
     (!upgrade)
-        .then(|| format!("it runs Capsid {current}; --upgrade moves the cluster to {VERSION}"))
+        .then(|| format!("it runs Capsid {current}; --upgrade moves the cluster to {RELEASE}"))
 }
 
 fn is_member(host: &Host, probe: &Probe) -> bool {
@@ -264,9 +264,9 @@ pub(crate) fn table(hosts: &[HostPlan]) -> Table {
 
 // A release archive for the hosts must be the one this program belongs to.
 pub(crate) fn check_release(release: &Release) -> Result<()> {
-    if release.version != VERSION {
+    if release.version != RELEASE {
         return Err(Error::invalid(format!(
-            "the release is {}, and this program is {VERSION}; use the two of one version",
+            "the release is {}, and this program is {RELEASE}; use the two of one version",
             release.version
         )));
     }

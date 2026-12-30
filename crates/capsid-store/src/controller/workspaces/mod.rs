@@ -155,12 +155,10 @@ fn insert_receipt(
 
 fn accepts_attachment(value: &Instance) -> bool {
     value.desired == DesiredState::Running
+        && !value.observed.ended()
         && !matches!(
             value.observed,
-            ObservedState::Stopped { .. }
-                | ObservedState::Failed { .. }
-                | ObservedState::Deleting
-                | ObservedState::Removed
+            ObservedState::Deleting | ObservedState::Removed
         )
 }
 

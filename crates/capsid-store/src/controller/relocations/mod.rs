@@ -489,7 +489,10 @@ impl ControllerStore {
                 if instance.spec.mounts.is_empty()
                     || !service && !durable && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
-                    || !matches!(instance.observed, ObservedState::Failed { .. })
+                    || !matches!(
+                        instance.observed,
+                        ObservedState::Failed { .. } | ObservedState::Interrupted { .. }
+                    )
                     || moving(&self.connection, instance.id)?.is_some()
                     || !untried(&self.connection, &instance, worker.request_id)?
                 {

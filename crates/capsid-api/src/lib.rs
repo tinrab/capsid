@@ -41,6 +41,7 @@ mod metrics;
 mod networks;
 mod nix_layers;
 mod oauth;
+mod offsite;
 mod oidc;
 mod pages;
 mod peer;

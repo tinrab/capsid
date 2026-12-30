@@ -26,7 +26,7 @@ use capsid_model::{DurableClassId, NodeId, ProjectId, private_network::Fencing, 
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::shard::{Applied, Writer, object_name, remove_others};
+use crate::shard::{Applied, Object, Writer, object_name, remove_others};
 
 const SHARD: u16 = 0;
 
@@ -397,11 +397,13 @@ impl World {
                 name: object_name(key),
                 writer: Some(version.writer()),
                 copy: Arc::new(ObjectFile {
+                    object: Object {
+                        version,
+                        page_size: PAGE_SIZE,
+                        key: key.to_owned(),
+                        alarm_at: None,
+                    },
                     data: page(version).data,
-                    version,
-                    page_size: PAGE_SIZE,
-                    key: key.to_owned(),
-                    alarm_at: None,
                 }),
             },
         ];
@@ -601,8 +603,8 @@ impl World {
                 match reply {
                     Some(Reply::Fetched {
                         copy: Some(mut copy),
-                    }) if copy.version == transfer.version => {
-                        copy.version = transfer.stamped;
+                    }) if copy.object.version == transfer.version => {
+                        copy.object.version = transfer.stamped;
                         self.copy(job, node, &route, transfer, Arc::new(copy))
                     }
                     _ => {
@@ -687,8 +689,8 @@ impl World {
         if Some(transfer.source) == local {
             let copy = self.node(node)?.store.export(&transfer.name)?;
             return match copy {
-                Some(mut copy) if copy.version == transfer.version => {
-                    copy.version = transfer.stamped;
+                Some(mut copy) if copy.object.version == transfer.version => {
+                    copy.object.version = transfer.stamped;
                     self.copy(job, node, &route, transfer, Arc::new(copy))
                 }
                 _ => {
@@ -786,18 +788,18 @@ impl World {
                         .find(|alarm| alarm.key == key)
                         .map(|alarm| alarm.due_at);
                     let writer = history(&copy.data)
-                        .get(&copy.version.sequence)
+                        .get(&copy.object.version.sequence)
                         .copied()
                         .unwrap_or_default();
                     let written = Version {
                         generation: writer.generation,
                         claim: writer.claim,
-                        sequence: copy.version.sequence,
+                        sequence: copy.object.version.sequence,
                     };
                     if indexed != Some(alarm_of(written)) {
                         return Err(format!(
                             "the alarm index has {indexed:?} for {key} at {:?}",
-                            copy.version
+                            copy.object.version
                         )
                         .into());
                     }
@@ -829,7 +831,7 @@ impl World {
             for id in self.ids.clone() {
                 let copy = self.node(id)?.store.export(&object_name(key))?;
                 if let Some(copy) = copy
-                    && copy.version >= version
+                    && copy.object.version >= version
                 {
                     held = history(&copy.data);
                     break;
@@ -1324,7 +1326,7 @@ impl World {
             let mut newest = None;
             for id in self.leader.replicas.clone() {
                 let copy = self.node(id)?.store.export(&object_name(key))?;
-                newest = newest.max(copy.map(|copy| copy.version));
+                newest = newest.max(copy.map(|copy| copy.object.version));
             }
             let last = Writer {
                 generation: u64::MAX,
@@ -1463,7 +1465,7 @@ fn test_a_commit_in_the_place_of_a_failed_one_is_another_version() -> Result {
     for id in [a, b, c] {
         let copy = world.node(id)?.store.export(&object_name("alpha"))?;
         let copy = copy.ok_or("a replica holds nothing")?;
-        assert_eq!(copy.version, second);
+        assert_eq!(copy.object.version, second);
         assert_eq!(history(&copy.data), expected);
     }
     Ok(())

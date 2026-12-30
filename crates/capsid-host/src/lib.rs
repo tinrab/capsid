@@ -28,12 +28,12 @@ pub use files::{
     fchown_nobody, file_kind, find_executable, find_executable_in, named_entries, older_than,
     parsed_name, present, read_json, read_json_optional, read_json_within, read_record,
     read_record_optional, remove_synced, remove_tree, rename_durable, require_regular_file,
-    sorted_entries, sweep_temporaries, sync_directory, sync_parent,
+    share_extents, sorted_entries, sweep_temporaries, sync_directory, sync_parent,
 };
 pub use layout::{
     AttemptDir, BucketsDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir, FETCHED,
-    ImageDir, ImageWorkDir, InstanceDir, MANIFEST, PeerDir, PublisherDir, StateRoot, VolumeDir,
-    VolumeExportDir, lock_state,
+    HOST_RECORD, ImageDir, ImageWorkDir, InstanceDir, MANIFEST, PeerDir, PublisherDir, StateRoot,
+    VolumeBackupsDir, VolumeDir, VolumeExportDir, lock_state,
 };
 pub use mode::runtime_mode;
 pub use process::{

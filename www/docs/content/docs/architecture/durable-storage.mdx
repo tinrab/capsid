@@ -214,12 +214,16 @@ A draining worker's replicas move to other workers too.
 A worker that other workers can't reach, one with `--control-only`, keeps no replicas.
 
 `capsid cluster forget NODE` removes the worker from every shard's replicas, and the leader picks a replacement.
+If it was the last one, the shard is lost, and calls to its keys are refused.
+If the newest [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) has the shard, one worker fetches its databases from the bucket.
+The shard then takes calls again, and other workers get copies as after any other loss.
 A worker deletes its copy of a shard as soon as its routes no longer name it, also when it was down at the time and returns later.
+While a [restored state isn't accepted](/docs/guides/back-up-a-cluster#accept-the-restore), it keeps the copy.
 
 ## One or two workers
 
 A cluster of one worker keeps one copy of each shard.
-If it loses the disk, the data is lost.
+If it loses the disk, only a [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) has the data.
 
 A cluster of two keeps two copies, and both must have a commit before it's acknowledged.
 When one worker is lost, commits stop, and so does failover, since one of two isn't a majority.

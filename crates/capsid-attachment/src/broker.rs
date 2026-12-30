@@ -476,11 +476,4 @@ impl Broker {
             .get(&ticket)
             .map(|entry| entry.deadline)
     }
-
-    pub fn expire_ticket(&self, ticket: TicketId) -> bool {
-        sync::lock(&self.entries)
-            .get_mut(&ticket)
-            .map(|entry| entry.deadline = Instant::now())
-            .is_some()
-    }
 }

@@ -7,8 +7,8 @@ use std::{
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{DiskSpace, Entries, StateRoot, allocated_in};
-use capsid_model::{ProjectId, dataset::Manifest};
-use capsid_protocol::{ContentDigest, HexDigest};
+use capsid_model::ProjectId;
+use capsid_protocol::HexDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{Key, disk::remove_disk, files};
@@ -57,23 +57,6 @@ fn versions(root: &StateRoot) -> Result<Vec<Stored>> {
     Ok(stored)
 }
 
-// The files that a version lists.
-fn listed(root: &StateRoot, key: &Key) -> Result<BTreeSet<ContentDigest>> {
-    let manifest = Manifest::decode(&files::read_manifest(root, key)?)?;
-    Ok(manifest.objects().into_keys().cloned().collect())
-}
-
-// The files that the stored versions of a project list.
-fn named(root: &StateRoot, project: ProjectId) -> Result<BTreeSet<ContentDigest>> {
-    let mut named = BTreeSet::new();
-    for stored in versions(root)? {
-        if stored.key.project == project {
-            named.extend(listed(root, &stored.key)?);
-        }
-    }
-    Ok(named)
-}
-
 fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
     let directory = key.directory(root);
     fs::remove_file(directory.manifests().join(key.manifest.hex())).ignore_not_found()?;
@@ -84,31 +67,28 @@ fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
 // Removes a version with the files that no other version lists. What another
 // transfer has written so far stays, since that names its files last.
 fn evict(root: &StateRoot, key: &Key) -> Result<()> {
-    let files = listed(root, key)?;
+    let versions = files::versions(root, key.project);
+    let listing = versions.listing(&key.manifest)?;
     remove_version(root, key)?;
-    for digest in files.difference(&named(root, key.project)?) {
+    let named = versions.named()?;
+    for digest in listing.objects().into_keys() {
+        if named.contains(digest) {
+            continue;
+        }
+
         fs::remove_file(files::object(root, key.project, digest)).ignore_not_found()?;
         fs::remove_file(files::executable(root, key.project, digest)).ignore_not_found()?;
     }
     Ok(())
 }
 
-// Removes the files that no stored version names and that were last written
-// before `before`.
-fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
+// Removes the files that no stored version names and that nothing touched for a
+// day.
+fn remove_unnamed(root: &StateRoot) -> Result<()> {
     for project in projects(root)? {
-        let named = named(root, project)?;
-        for path in capsid_host::sorted_entries(&root.datasets_of(project).objects())? {
-            // An executable copy goes with the file that it copies.
-            let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
-            if digest.is_some_and(|HexDigest(digest)| named.contains(&digest))
-                || fs::metadata(&path)?.modified()? >= before
-            {
-                continue;
-            }
-
-            fs::remove_file(path).ignore_not_found()?;
-        }
+        // An executable copy goes with the file that it copies.
+        let versions = files::versions(root, project);
+        versions.objects().sweep(&versions.named()?, UPLOAD_GRACE)?;
     }
     Ok(())
 }
@@ -123,7 +103,7 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
             remove_version(root, &stored.key)?;
         }
     }
-    remove_unnamed(root, before)
+    remove_unnamed(root)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,7 +138,7 @@ pub fn make_room(root: &StateRoot, used: &BTreeSet<Key>, needed: u64) -> Result<
             .sum()
     };
     if total()?.saturating_add(needed) > limit {
-        remove_unnamed(root, SystemTime::now() - UPLOAD_GRACE)?;
+        remove_unnamed(root)?;
     }
 
     let mut unused: Vec<Stored> = versions(root)?

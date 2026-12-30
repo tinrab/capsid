@@ -91,7 +91,9 @@ def main():
         def volumes():
             return {
                 volume["spec"]["name"]: volume
-                for volume in session.json("volume", "ls")
+                for volume in (
+                    entry["volume"] for entry in session.json("volume", "ls")
+                )
                 if volume["state"]["kind"] != "removed"
             }
 

@@ -12,14 +12,16 @@ use std::{
 };
 
 use capsid_core::{
-    files, poll_until,
+    ErrorReport,
+    files::{self, FilesystemUse},
+    poll_until,
     sync::lock,
     units::{KIB, bytes_usize},
 };
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{
     boot::Platform,
-    volume::{Dataset, Encryption, Layout, Lower, Mount, Overlay},
+    volume::{Dataset, Encryption, Layout, Lower, Mount, Overlay, Used},
 };
 use rustix::{
     fs::{Mode, OFlags, fchmod, open, syncfs},
@@ -141,11 +143,27 @@ impl Mounts {
         mount(&source, fd_path(&target), "ext4", flags, None)?;
         let visible = visible(&binding.target);
         self.targets.push(visible.clone());
-        self.roots.push(fs::File::from(open(
+        let mounted = fs::File::from(open(
             &visible,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
-        )?));
+        )?);
+        // The host may have made the drive larger. The volume works without the
+        // rest of it.
+        if !binding.read_only {
+            let grown = fs::File::open(&source)
+                .and_then(|device| files::block_device_bytes(&device))
+                .and_then(|bytes| files::grow_ext4(&mounted, bytes));
+            if let Err(error) = grown {
+                eprintln!(
+                    "the volume at {} did not grow: {}",
+                    binding.target,
+                    error.report()
+                );
+            }
+        }
+
+        self.roots.push(mounted);
         Ok(())
     }
 
@@ -224,18 +242,19 @@ fn mount_version(device: u8, target: &Path) -> Result<()> {
 }
 
 // Maps the volume's drive through dm-crypt and returns the device that holds
-// its plaintext, formatted the first time the drive is blank.
+// its plaintext, formatted the first time the drive is blank. The start of one
+// whose VM ended while it formatted holds the encryption of zeros.
 fn open_encrypted(
     binding: &Mount,
     encryption: &Encryption,
     mappings: &mut Vec<String>,
 ) -> Result<PathBuf> {
     let drive = PathBuf::from(drive(binding.device)?);
-    let blank = blank(&drive)?;
+    let untouched = blank(&drive)?;
     let name = format!("capsid-volume-{}", binding.device);
     let mapping = crypt::map(&drive, &name, &encryption.key, binding.read_only)?;
     mappings.push(mapping.name);
-    if blank {
+    if untouched || blank(&mapping.device)? {
         if binding.read_only {
             return Err(Error::invalid(
                 "a volume mounted read-only was never written",
@@ -340,6 +359,20 @@ impl Mounted {
         self.roots
             .get(index)
             .ok_or_else(|| Error::conflict("the volume is no longer mounted"))
+    }
+
+    pub(crate) fn used(&self) -> Result<Vec<Used>> {
+        self.layout
+            .volumes
+            .iter()
+            .zip(&self.roots)
+            .map(|(binding, root)| {
+                Ok(Used {
+                    device: binding.device,
+                    filesystem: FilesystemUse::of(root)?,
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn freeze(&mut self, device: u8, thaw_after: Duration) -> Result<()> {

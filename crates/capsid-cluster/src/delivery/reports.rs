@@ -10,12 +10,13 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, ObservedState,
+    AttemptId, Instance, ObservedState, VolumeId,
     cluster::WorkerSession,
     durable::{Activity, KeyAlarm},
     execution::Observation,
     load::{Calls, Shortage, Wakes},
     time::UnixMillis,
+    volume::{State, Usage, Volume},
 };
 use capsid_protocol::{ContentDigest, reason};
 use capsid_worker_journal::WorkerJournal;
@@ -57,6 +58,9 @@ const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 // often. Routes show the holder of a ledger's claim from these reports, so
 // another sandbox that waits for the holder to stop sees it within this.
 const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
+
+// How full the volumes here are is told this late.
+const VOLUMES_INTERVAL: Duration = Duration::from_secs(30);
 
 // How often the leader hears of a shortage that lasts.
 const SHORTAGE_INTERVAL: Duration = Duration::from_secs(1);
@@ -121,6 +125,8 @@ pub(crate) struct Reports {
     shards: Every,
 
     ledgers: Every,
+
+    volume_usage: Every,
 }
 
 impl Reports {
@@ -136,6 +142,7 @@ impl Reports {
             activity: Every::new(ACTIVITY_INTERVAL),
             shards: Every::new(SHARDS_INTERVAL),
             ledgers: Every::new(LEDGERS_INTERVAL),
+            volume_usage: Every::new(VOLUMES_INTERVAL),
         }
     }
 
@@ -191,9 +198,15 @@ impl Reports {
         let facts = journal.volume_report()?;
         let digest = ContentDigest::of(&serde_json::to_vec(&facts)?);
         let volumes = facts.digest.is_some() && self.volumes.as_ref() != Some(&digest);
+        let volume_usage = if self.volume_usage.due() {
+            volume_usage(root, &facts.volumes)?
+        } else {
+            BTreeMap::new()
+        };
         let mut changes = Changes {
             observations: batch(reportable(root, journal.list_execution_observations()?)?)?,
             volumes: volumes.then_some(facts),
+            volume_usage,
             calls,
             shortage: self.shortage(),
             shards_settled: shards.settled(),
@@ -282,6 +295,16 @@ impl Reports {
             None => Ok(true),
         }
     }
+}
+
+// What the sandboxes that mount the volumes here, or did, last said of them.
+fn volume_usage(root: &StateRoot, volumes: &[Volume]) -> Result<BTreeMap<VolumeId, Usage>> {
+    let mut found = BTreeMap::new();
+    for volume in volumes.iter().filter(|volume| volume.state == State::Ready) {
+        let usage = capsid_host::read_json_optional(&root.volume(volume.id).usage())?;
+        found.extend(usage.map(|usage| (volume.id, usage)));
+    }
+    Ok(found)
 }
 
 fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Observation>> {

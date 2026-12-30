@@ -128,6 +128,10 @@ pub struct DurableRoute {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous: Vec<NodeId>,
 
+    // Every worker that kept the shard's storage was forgotten.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lost: bool,
+
     // The workers with a sandbox or a script that binds the class, which the
     // owner takes calls from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -230,7 +234,7 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "is_default")]
     pub call_only: bool,
 
-    // The ledger is a fork that the API still copies.
+    // The ledger is a fork that the API still copies, or comes back from a backup.
     #[serde(default, skip_serializing_if = "is_default")]
     pub copying: bool,
 
@@ -314,12 +318,20 @@ pub struct Routes {
     // and the worker keeps their entries until they get one.
     pub held_ledgers: Vec<LedgerId>,
 
+    // The ledgers that the worker's sandboxes bind and whose entries are gone
+    // with every worker that kept them.
+    pub lost_ledgers: Vec<LedgerId>,
+
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.
     pub sleepers: Vec<Sleeper>,
 
     // The faults that partition or delay calls to or from its instances.
     pub faults: Vec<CallFault>,
+
+    // The controllers' state was restored and nobody has accepted it, so the
+    // worker deletes nothing for not being named here.
+    pub keep_unnamed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

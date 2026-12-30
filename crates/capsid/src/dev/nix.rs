@@ -15,6 +15,7 @@ use capsid_model::{
     dataset::{Dataset, Entry, Manifest, ShareRequest},
     dev::{Cache, LockedNix, LockedPath},
     image::steps::{StepImage, StepTarget},
+    release::RELEASE,
 };
 use capsid_nix::{NarInfo, PublicKey, StorePath, decompress, format_sha256, parse_sha256};
 use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
@@ -24,7 +25,6 @@ use tokio::task;
 use crate::{
     dataset::{ensure, newest_manifest, publish, send_file},
     output::Output,
-    version::VERSION,
 };
 
 // The cache every file trusts after its own.
@@ -84,7 +84,7 @@ fn trusted(caches: &[Cache]) -> Result<Vec<Trusted>> {
 
 fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent(format!("capsid/{VERSION}"))
+        .user_agent(format!("capsid/{RELEASE}"))
         .build()
         .map_err(|error| Error::internal("the HTTP client failed to start").with_source(error))
 }

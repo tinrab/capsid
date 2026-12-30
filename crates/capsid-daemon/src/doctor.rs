@@ -320,7 +320,7 @@ fn inspect_confined(options: &DoctorOptions, report: &mut DoctorReport) {
     report.checks.push(Check::from_result(
         "user_systemd",
         Units::find(RuntimeMode::Confined)
-            .map(|_| "the user's systemd manager answers and delegates cpu, memory, and pids".to_owned())
+            .map(|_| "the user's systemd manager answers and delegates cpu, memory, and pids; when the host goes down, it gives sandboxes less than a minute to fall asleep".to_owned())
             .map_err(failed("user systemd manager")),
         "Log in through a session that starts the user's systemd manager, or enable lingering with loginctl enable-linger, and delegate the cpu controller with a user@.service drop-in setting Delegate=cpu cpuset io memory pids.",
     ));

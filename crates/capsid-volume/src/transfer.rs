@@ -10,7 +10,7 @@ use capsid_core::{
     units::{KIB, mib},
 };
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, VolumeExportDir};
+use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, VolumeId,
     checkpoint::{Artifact, Modified},
@@ -31,11 +31,11 @@ use crate::provision;
 const MAX_MANIFEST_BYTES: u64 = 64 * KIB;
 
 // The name of the data file in a transferred copy and in its staging.
-pub(crate) const DATA: &str = "data.ext4";
+const DATA: &str = "data.ext4";
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Manifest {
+struct Manifest {
     schema_version: u32,
 
     id: VolumeId,
@@ -49,7 +49,7 @@ pub(crate) struct Manifest {
 
 impl Manifest {
     // Describes the data file at `data` as the data of volume.
-    pub(crate) fn inspect(volume: &Volume, data: &Path) -> Result<Self> {
+    fn inspect(volume: &Volume, data: &Path) -> Result<Self> {
         Ok(Self {
             schema_version: versions::STATE_RECORD,
             id: volume.id,
@@ -68,41 +68,18 @@ impl capsid_transfer::Manifest for Manifest {
     }
 }
 
-// Checks the manifest of a volume's data against the allocation it names; a
-// backup can fill a volume other than the one it was taken from.
-pub(crate) fn accept(id: Option<VolumeId>, size_mib: u64, bytes: &[u8]) -> Result<Manifest> {
+// Checks the manifest of a volume's data against the allocation it names.
+fn accept(id: VolumeId, size_mib: u64, bytes: &[u8]) -> Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.schema_version != versions::STATE_RECORD
-        || id.is_some_and(|id| manifest.id != id)
-        || manifest.data.size_bytes != mib(size_mib)
+        || manifest.id != id
+        || manifest.data.size_bytes > mib(size_mib)
     {
         return Err(Error::invalid(
             "transferred volume manifest does not match its record",
         ));
     }
     Ok(manifest)
-}
-
-// Sends the data file in folder, described as the data of volume.
-pub(crate) async fn send<F, Fut>(folder: &Path, volume: &Volume, send: F) -> Result<()>
-where
-    F: FnMut(Step) -> Fut,
-    Fut: Future<Output = Result<bool>>,
-{
-    let manifest = task::block_in_place(|| Manifest::inspect(volume, &folder.join(DATA)))?;
-    let bytes = serde_json::to_vec(&manifest)?;
-    capsid_transfer::upload(folder, bytes, &manifest, send).await
-}
-
-// Answers one transfer request for the data held in folder.
-pub(crate) fn read_from(folder: &VolumeExportDir, part: &Part, offset: u64) -> Result<Vec<u8>> {
-    match part {
-        Part::Manifest => read_manifest(folder, MAX_MANIFEST_BYTES)
-            .ignore_not_found()?
-            .ok_or_else(|| Error::busy("the volume's data has not reached this controller")),
-        Part::File { name, end } if name == DATA => read_extent(&folder.data(), offset, *end),
-        Part::File { .. } => Err(Error::invalid("a volume has no such file")),
-    }
 }
 
 // Sends a volume this worker holds to its controller for a move. Nothing
@@ -112,14 +89,17 @@ where
     F: FnMut(Step) -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    send(&root.volume(volume.id), volume, upload).await
+    let folder = root.volume(volume.id);
+    let manifest = task::block_in_place(|| Manifest::inspect(volume, &folder.join(DATA)))?;
+    let bytes = serde_json::to_vec(&manifest)?;
+    capsid_transfer::upload(&folder, bytes, &manifest, upload).await
 }
 
 // Applies one upload step on the controller and answers whether the
 // volume's data is now published there.
 pub fn receive(root: &StateRoot, volume: &Volume, step: Step) -> Result<bool> {
     capsid_transfer::receive(&root.volume_export(volume.id), step, |bytes| {
-        let manifest = accept(Some(volume.id), volume.spec.size_mib, bytes)?;
+        let manifest = accept(volume.id, volume.spec.size_mib, bytes)?;
         if manifest.attempt != volume.attempt {
             return Err(Error::invalid(
                 "uploaded volume belongs to another allocation",
@@ -131,7 +111,14 @@ pub fn receive(root: &StateRoot, volume: &Volume, step: Step) -> Result<bool> {
 
 // Answers one transfer request for a moving volume's data on a controller.
 pub fn read(root: &StateRoot, id: VolumeId, part: &Part, offset: u64) -> Result<Vec<u8>> {
-    read_from(&root.volume_export(id), part, offset)
+    let folder = root.volume_export(id);
+    match part {
+        Part::Manifest => read_manifest(&folder, MAX_MANIFEST_BYTES)
+            .ignore_not_found()?
+            .ok_or_else(|| Error::busy("the volume's data has not reached this controller")),
+        Part::File { name, end } if name == DATA => read_extent(&folder.data(), offset, *end),
+        Part::File { .. } => Err(Error::invalid("a volume has no such file")),
+    }
 }
 
 // Removes a controller's copy of a volume whose move finished.
@@ -139,21 +126,15 @@ pub fn discard(root: &StateRoot, id: VolumeId) -> Result<()> {
     capsid_transfer::discard(&root.volume_export(id))
 }
 
-// Copies the data of the volume this one moves from, or of the backup it is
-// filled from, then publishes it as this worker's allocation.
+// Copies the data of the volume this one moves from, then publishes it as this
+// worker's allocation.
 pub async fn import<F, Fut>(root: &StateRoot, volume: &Volume, request: F) -> Result<()>
 where
     F: FnMut(Part, u64) -> Fut,
     Fut: Future<Output = Result<Vec<u8>>>,
 {
-    let source = match volume.source {
-        Some(Source::Volume { id }) => Some(id),
-        Some(Source::Backup { .. }) => None,
-        Some(Source::Checkpoint { .. }) | None => {
-            return Err(Error::internal(
-                "an imported volume names neither a volume nor a backup",
-            ));
-        }
+    let Some(Source::Volume { id: source }) = volume.source else {
+        return Err(Error::internal("the volume moves from no other"));
     };
     let folder = root.volume(volume.id);
     let data = folder.data();

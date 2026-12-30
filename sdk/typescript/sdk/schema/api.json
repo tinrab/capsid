@@ -2662,6 +2662,19 @@
         {
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "const": "nearly_full",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "instance": {
               "$ref": "#/$defs/InstanceId"
             },
@@ -3192,6 +3205,25 @@
             "to",
             "before",
             "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "replicas_forgotten",
+              "type": "string"
+            },
+            "left": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "left"
           ],
           "type": "object"
         },
@@ -3841,6 +3873,7 @@
         "volume",
         "checkpoint",
         "backup",
+        "cluster_backup",
         "workspace",
         "durable",
         "durable_shard",
@@ -4240,6 +4273,44 @@
         "ext4_quota"
       ],
       "type": "string"
+    },
+    "FilesystemUse": {
+      "additionalProperties": false,
+      "properties": {
+        "available_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inodes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inodes_used": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "size_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "size_bytes",
+        "used_bytes",
+        "available_bytes",
+        "inodes",
+        "inodes_used"
+      ],
+      "type": "object"
     },
     "Fork": {
       "additionalProperties": false,
@@ -5579,6 +5650,26 @@
           "required": [
             "kind",
             "busy"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "volume_use",
+              "type": "string"
+            },
+            "volumes": {
+              "items": {
+                "$ref": "#/$defs/Used"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "volumes"
           ],
           "type": "object"
         },
@@ -8492,6 +8583,29 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "interrupted",
+              "type": "string"
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExitOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "unknown",
               "type": "string"
             },
@@ -9880,6 +9994,7 @@
         "pressure",
         "displaced",
         "move",
+        "reboot",
         "save"
       ],
       "type": "string"
@@ -13104,7 +13219,8 @@
         "requested",
         "pressure",
         "displaced",
-        "moving"
+        "moving",
+        "reboot"
       ],
       "type": "string"
     },
@@ -14580,6 +14696,25 @@
         "stop_before_start"
       ],
       "type": "string"
+    },
+    "Used": {
+      "additionalProperties": false,
+      "properties": {
+        "device": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filesystem": {
+          "$ref": "#/$defs/FilesystemUse"
+        }
+      },
+      "required": [
+        "device",
+        "filesystem"
+      ],
+      "type": "object"
     },
     "VolumeId": {
       "format": "uuid",
