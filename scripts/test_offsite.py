@@ -2,6 +2,7 @@
 """Back a cluster up to an S3 bucket, lose every host of it, and bring it back on
 new ones from the bucket and the seal file."""
 
+import os
 import shutil
 
 from acceptance_arguments import suite_parser
@@ -9,6 +10,8 @@ from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, offline, sandbox
 from s3_fixture import S3Service
+
+MIB = 1024 * 1024
 
 PROBE = "capsid-plaintext-probe-of-the-offsite-suite"
 
@@ -30,7 +33,6 @@ def main():
                 logs,
                 args.assets,
                 daemon_args=("--seal-file", seal),
-                worker=False,
                 environment=s3.environment,
             )
 
@@ -40,6 +42,15 @@ def main():
         session.json("secret", "put", "kept", input=PROBE)
         session.import_image(args.layout, "base")
         sandbox(session, "writer", node, volume=True)
+
+        big, empty = root / "big", root / "empty"
+        big.write_bytes(os.urandom(5 * MIB))
+        empty.touch()
+        session.command("bucket", "create", "files")
+        for path in (big, empty):
+            # The first one waits for the worker of this host.
+            put = ("bucket", "object", "put", "files", path.name, path)
+            session.wait(lambda put=put: not session.execute(*put, expected=None).returncode)
 
         source = (s3.address, "--s3-endpoint", s3.url)
         session.json("cluster", "backup", "set", *source)
@@ -86,7 +97,7 @@ def main():
         hosts = Cluster(report, restored, 1, cpus=None)
         [node] = hosts.up()
         accepted = restored.json("cluster", "snapshot", "accept", "--new-hosts")
-        assert len(accepted["forgotten"]) == 1, accepted
+        assert len(accepted["forgotten"]) == 2, accepted
         assert [volume["volume"] for volume in accepted["volumes"]] == [
             "writer-data"
         ], accepted
@@ -112,6 +123,19 @@ def main():
         assert read == "writer\n", read
         assert {secret["name"] for secret in restored.json("secret", "ls")} == {"kept"}
         report.check("a sandbox runs from the image and the data of the backup")
+
+        def readable():
+            for path in (big, empty):
+                fetched = root / "fetched"
+                fetched.unlink(missing_ok=True)
+                get = ("bucket", "object", "get", "files", path.name, fetched)
+                if restored.execute(*get, expected=None).returncode:
+                    return False
+                assert fetched.read_bytes() == path.read_bytes()
+            return True
+
+        restored.wait(readable, 120, 1, description="the objects to come back")
+        report.check("the objects of buckets come back to other workers")
 
         third = restored.json("cluster", "backup", "run")
         assert third["name"] > second["name"] and third["missing"] == 0, third

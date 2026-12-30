@@ -17,7 +17,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::controller::{ControllerStore, WorkerContact, drain, leaving};
+use crate::controller::{ControllerStore, WorkerContact, drain, failure, leaving};
 
 const LIST_WORKERS: &str = "SELECT node, takes FROM blob_workers ORDER BY node";
 
@@ -110,6 +110,20 @@ const DELETE_OTHER_HOLDERS: &str = "
     DELETE FROM blob_holders
     WHERE project = ?1 AND digest = ?2 AND node NOT IN (SELECT value FROM json_each(?3))";
 
+// Every blob, with one of the objects that have it.
+const LIST_NAMED_BLOBS: &str = "
+    SELECT o.project, o.digest, o.bytes, b.name, MIN(o.object_key)
+    FROM bucket_objects o JOIN buckets b ON b.id = o.bucket
+    GROUP BY o.project, o.digest";
+
+// Those that only workers have which were forgotten, or none.
+const LIST_LOST_BLOBS: &str = "
+    SELECT DISTINCT project, digest, bytes FROM bucket_objects o
+    WHERE NOT EXISTS (
+        SELECT 1 FROM blob_holders h
+        WHERE h.project = o.project AND h.digest = o.digest AND h.held = 1
+            AND h.node NOT IN (SELECT node FROM lost_workers))";
+
 // The most copies one worker's routes carry, and the most blobs one pass
 // repairs or settles.
 const BATCH: u32 = 64;
@@ -191,6 +205,17 @@ pub(crate) fn record(
     Ok(())
 }
 
+// A blob that an object names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedBlob {
+    pub blob: HeldBlob,
+
+    pub bytes: u64,
+
+    // One of its objects, as `BUCKET/KEY`.
+    pub object: String,
+}
+
 fn json(nodes: &[NodeId]) -> Result<String> {
     Ok(serde_json::to_string(nodes)?)
 }
@@ -250,6 +275,14 @@ impl ControllerStore {
         Ok(held)
     }
 
+    // The workers from which a blob can be read now.
+    pub fn live_blob_holders(&self, blob: &HeldBlob) -> Result<Vec<NodeId>> {
+        let live = workers(&self.connection)?;
+        let mut held = held_by(&self.connection, blob.project, &blob.digest)?;
+        held.retain(|node| live.contains_key(node));
+        Ok(held)
+    }
+
     // The blobs that the leader asks `node` to copy, with where from.
     pub fn blob_copies(&self, node: NodeId) -> Result<Vec<BlobCopy>> {
         let wanted: Vec<(ProjectId, ContentDigest, u64)> = records::rows(
@@ -270,6 +303,39 @@ impl ControllerStore {
                 })
             })
             .collect()
+    }
+
+    // What the objects of all buckets name, each blob once.
+    pub fn named_blobs(&self) -> Result<Vec<NamedBlob>> {
+        records::rows(&self.connection, LIST_NAMED_BLOBS, [], |row| {
+            let (bucket, key): (String, String) = (row.get(3)?, row.get(4)?);
+            Ok(NamedBlob {
+                blob: HeldBlob {
+                    project: row.get(0)?,
+                    digest: row.get(1)?,
+                },
+                bytes: row.get(2)?,
+                object: format!("{bucket}/{key}"),
+            })
+        })
+    }
+
+    // The blobs that no worker will bring back, with their bytes.
+    pub fn lost_blobs(&self) -> Result<Vec<(HeldBlob, u64)>> {
+        records::rows(&self.connection, LIST_LOST_BLOBS, [], |row| {
+            let blob = HeldBlob {
+                project: row.get(0)?,
+                digest: row.get(1)?,
+            };
+            Ok((blob, row.get(2)?))
+        })
+    }
+
+    // Records that `node` got a blob from a backup. The others get theirs from it.
+    pub fn blob_restored(&mut self, node: NodeId, blob: &HeldBlob, bytes: u64) -> Result<()> {
+        let tx = self.connection.write()?;
+        record(&tx, blob.project, &blob.digest, bytes, &[node])?;
+        tx.commit()
     }
 
     // Records the copies that `node` finished.
@@ -356,7 +422,10 @@ impl ControllerStore {
         // The holders that count, which a drain doesn't empty.
         let mut lasting = Vec::new();
         for contact in contacts {
-            if contact.silent_ms >= BLOB_GONE_MS || reachable && !contact.ingress {
+            if contact.silent_ms >= BLOB_GONE_MS
+                || reachable && !contact.ingress
+                || failure::lost(&tx, contact.node)?
+            {
                 continue;
             }
 

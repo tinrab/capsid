@@ -4,7 +4,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     error::{Error, Result},
-    index::{Files, Space},
+    index::{File, Files, Space},
     repository::{PIECE_BYTES, Repository},
 };
 
@@ -27,8 +27,16 @@ impl Reader {
         }
     }
 
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    pub fn file(&self, space: Space, digest: &ContentDigest) -> Option<&File> {
+        self.files.get(space, digest)
+    }
+
     pub fn has(&self, space: Space, digest: &ContentDigest) -> bool {
-        self.files.get(space, digest).is_some()
+        self.file(space, digest).is_some()
     }
 
     // `limit` bytes of a file from `offset` on, or fewer at its end.
@@ -40,8 +48,7 @@ impl Reader {
         limit: usize,
     ) -> Result<Vec<u8>> {
         let file = self
-            .files
-            .get(space, digest)
+            .file(space, digest)
             .ok_or_else(|| Error::not_found(format!("the backup doesn't have {digest}")))?;
         let mut opened = self.opened.lock().await;
         let mut read = Vec::new();

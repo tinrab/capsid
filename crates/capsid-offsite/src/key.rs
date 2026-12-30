@@ -127,11 +127,16 @@ impl Piece {
         Ok(content)
     }
 
-    pub fn open(&self, sealed: Vec<u8>) -> Result<Vec<u8>> {
-        open(&self.key, [0; NONCE_LEN], &self.name.0, sealed).map_err(|error| {
-            Error::corrupt(format!("piece {} in the bucket is damaged", self.name))
-                .with_source(error)
-        })
+    // Fails for another content than that of `digest`, which a host with a pass
+    // may have written.
+    pub fn open(&self, sealed: Vec<u8>, digest: &ContentDigest) -> Result<Vec<u8>> {
+        let damaged = || Error::corrupt(format!("piece {} in the bucket is damaged", self.name));
+        let content = open(&self.key, [0; NONCE_LEN], &self.name.0, sealed)
+            .map_err(|error| damaged().with_source(error))?;
+        if ContentDigest::of(&content) != *digest {
+            return Err(damaged());
+        }
+        Ok(content)
     }
 }
 
@@ -191,17 +196,20 @@ mod tests {
         let digest = ContentDigest::of(&content);
         let piece = project.piece(&digest);
         let sealed = piece.seal(content.clone())?;
-        assert_eq!(piece.open(sealed.clone())?, content);
+        assert_eq!(piece.open(sealed.clone(), &digest)?, content);
         assert_ne!(piece.name, other.name(&digest));
-        assert!(other.piece(&digest).open(sealed.clone()).is_err());
+        assert!(other.piece(&digest).open(sealed.clone(), &digest).is_err());
 
         let swapped = project.piece(&ContentDigest::of(b"other rows"));
-        assert!(swapped.open(sealed.clone()).is_err());
+        assert!(swapped.open(sealed.clone(), &digest).is_err());
 
         let mut changed = sealed.clone();
         changed[0] ^= 1;
-        assert!(piece.open(changed).is_err());
-        assert!(piece.open(sealed[1..].to_vec()).is_err());
+        assert!(piece.open(changed, &digest).is_err());
+        assert!(piece.open(sealed[1..].to_vec(), &digest).is_err());
+
+        let poisoned = piece.seal(b"other rows".to_vec())?;
+        assert!(piece.open(poisoned, &digest).is_err());
 
         let index = project.seal_index("newer", content.clone())?;
         assert_eq!(project.open_index("newer", &index)?, content);

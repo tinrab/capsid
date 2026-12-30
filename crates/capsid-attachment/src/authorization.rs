@@ -18,9 +18,11 @@ pub fn ready(
             check_ledger(store, *project, *node, ledger)?;
             Ok(true)
         }
-        (Destination::Worker { .. }, _) | (Destination::Attempt(_), Access::Ledger(_)) => Err(
-            Error::denied("the attachment's operation does not fit its destination"),
-        ),
+        (Destination::Worker { .. }, Access::Offsite) => Ok(true),
+        (Destination::Worker { .. }, _)
+        | (Destination::Attempt(_), Access::Ledger(_) | Access::Offsite) => Err(Error::denied(
+            "the attachment's operation does not fit its destination",
+        )),
         (Destination::Attempt(target), _) => ready_attempt(store, target, access, now),
     }
 }

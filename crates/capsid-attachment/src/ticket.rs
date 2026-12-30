@@ -156,6 +156,9 @@ pub enum Operation {
     Ledger {
         ledger: LedgerId,
     },
+    // What the leader has a worker send to the bucket of the cluster's backups,
+    // or fetch from it.
+    Offsite,
 }
 
 impl Operation {
@@ -187,6 +190,7 @@ impl Operation {
             Self::Logs { .. } | Self::Result { .. } | Self::Stream { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
             Self::Ledger { ledger } => Access::Ledger(*ledger),
+            Self::Offsite => Access::Offsite,
             _ => Access::Application,
         }
     }
@@ -205,6 +209,7 @@ pub enum Access {
     Logs,
     Management,
     Ledger(LedgerId),
+    Offsite,
 }
 
 #[derive(Serialize, Deserialize)]

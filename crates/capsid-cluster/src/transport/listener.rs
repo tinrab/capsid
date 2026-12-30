@@ -192,8 +192,9 @@ impl Listener {
         let backups = {
             let (root, authority, keyring) =
                 (root.as_ref().clone(), authority.clone(), keyring.clone());
+            let broker = Arc::clone(&attachments);
             ServiceTask::spawn("backups of the cluster", move |_| async move {
-                offsite::run(root, authority, keyring).await;
+                offsite::run(root, authority, keyring, broker).await;
                 Ok(())
             })
         };

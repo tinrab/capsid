@@ -65,7 +65,7 @@ pub struct File {
 }
 
 impl File {
-    pub(crate) fn new(
+    pub fn new(
         space: Space,
         digest: ContentDigest,
         bytes: u64,

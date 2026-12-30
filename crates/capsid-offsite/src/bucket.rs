@@ -54,6 +54,8 @@ pub struct Bucket {
     keys: Keys,
 
     address: Address,
+
+    roots: Option<String>,
 }
 
 enum Content<'a> {
@@ -96,33 +98,29 @@ impl Bucket {
             location.region.clone(),
         )
         .map_err(|error| Error::invalid("not the address of a bucket").with_source(error))?;
-        let mut client = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(READ_TIMEOUT)
-            .redirect(Policy::none());
-        if let Some(roots) = &location.roots {
-            let roots = Certificate::from_pem_bundle(roots.as_bytes()).map_err(Error::Roots)?;
-            client = client.tls_certs_merge(roots);
-        }
         Ok(Self {
-            client: client.build().map_err(Error::Client)?,
+            client: client(location.roots.as_deref())?,
             signer,
             keys: Keys::new(&credentials.access_key, &credentials.secret_key),
             address: location.address.clone(),
+            roots: location.roots.clone(),
         })
+    }
+
+    // The certificates that its own is signed by, if they aren't public.
+    pub fn roots(&self) -> Option<&str> {
+        self.roots.as_deref()
     }
 
     // Nothing for one that isn't there.
     pub async fn get(&self, name: &str, limit: usize) -> Result<Option<Bytes>> {
-        let url = self.signed_get(name, SIGNED_TTL);
-        self.send("read an object", Method::GET, url, Content::Empty, limit)
-            .await
+        get(&self.client, self.signed_get(name).as_str(), limit).await
     }
 
     // Writes one object to `out`, and answers whether it is there. A broken
     // connection fails it, since what was written can't be taken back.
     pub async fn download(&self, name: &str, out: &mut (impl AsyncWrite + Unpin)) -> Result<bool> {
-        let request = self.client.get(self.signed_get(name, SIGNED_TTL));
+        let request = self.client.get(self.signed_get(name));
         let response = request.send().await.map_err(transport)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(false);
@@ -138,7 +136,7 @@ impl Bucket {
     }
 
     pub async fn put(&self, name: &str, content: Bytes) -> Result<()> {
-        self.write(name, Content::Bytes(content)).await
+        put(&self.client, self.signed_put(name).as_str(), content).await
     }
 
     pub async fn put_file(&self, name: &str, path: &Path) -> Result<()> {
@@ -149,27 +147,24 @@ impl Bucket {
                 length / MIB
             )));
         }
-        self.write(name, Content::File { path, length }).await
-    }
 
-    async fn write(&self, name: &str, content: Content<'_>) -> Result<()> {
-        let action = "write an object";
-        let url = self.signed_put(name, SIGNED_TTL);
-        self.send(action, Method::PUT, url, content, MAX_ERROR_BYTES)
-            .await?
-            .map(drop)
-            .ok_or_else(|| Error::not_found("the bucket isn't there"))
+        let url = self.signed_put(name);
+        write(&self.client, url.as_str(), Content::File { path, length }).await
     }
 
     // One that isn't there counts as deleted.
     pub async fn delete(&self, name: &str) -> Result<()> {
-        let action = "delete an object";
         let url = self
             .signer
             .delete_object(Some(&self.keys), &self.address.key(name))
             .sign(SIGNED_TTL);
-        self.send(action, Method::DELETE, url, Content::Empty, MAX_ERROR_BYTES)
-            .await?;
+        let request = Request {
+            action: "delete an object",
+            method: Method::DELETE,
+            url: url.as_str(),
+            limit: MAX_ERROR_BYTES,
+        };
+        request.send(&self.client, Content::Empty).await?;
         Ok(())
     }
 
@@ -187,14 +182,14 @@ impl Bucket {
             }
 
             let url = action.sign(SIGNED_TTL);
-            let body = self
-                .send(
-                    "list its objects",
-                    Method::GET,
-                    url,
-                    Content::Empty,
-                    MAX_LISTING_BYTES,
-                )
+            let request = Request {
+                action: "list its objects",
+                method: Method::GET,
+                url: url.as_str(),
+                limit: MAX_LISTING_BYTES,
+            };
+            let body = request
+                .send(&self.client, Content::Empty)
                 .await?
                 .ok_or_else(|| Error::not_found("the bucket isn't there"))?;
             let page = ListObjectsV2::parse_response(&String::from_utf8_lossy(&body)).map_err(
@@ -218,33 +213,79 @@ impl Bucket {
         }
     }
 
-    // A URL that writes the object for as long as `ttl`, for a host that has no
-    // credentials.
-    pub fn signed_put(&self, name: &str, ttl: Duration) -> Url {
+    // Whoever has the URL can write the object for a while.
+    pub(crate) fn signed_put(&self, name: &str) -> Url {
         self.signer
             .put_object(Some(&self.keys), &self.address.key(name))
-            .sign(ttl)
+            .sign(SIGNED_TTL)
     }
 
-    pub fn signed_get(&self, name: &str, ttl: Duration) -> Url {
+    pub(crate) fn signed_get(&self, name: &str) -> Url {
         self.signer
             .get_object(Some(&self.keys), &self.address.key(name))
-            .sign(ttl)
+            .sign(SIGNED_TTL)
     }
+}
 
-    // Sends a request until it is answered for good, and reads the answer. Nothing
-    // for what isn't there.
-    async fn send(
-        &self,
-        action: &'static str,
-        method: Method,
-        url: Url,
-        content: Content<'_>,
-        limit: usize,
-    ) -> Result<Option<Bytes>> {
+pub(crate) fn client(roots: Option<&str>) -> Result<Client> {
+    let mut client = Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .redirect(Policy::none());
+    if let Some(roots) = roots {
+        let roots = Certificate::from_pem_bundle(roots.as_bytes()).map_err(Error::Roots)?;
+        client = client.tls_certs_merge(roots);
+    }
+    client.build().map_err(Error::Client)
+}
+
+// Nothing for an object that isn't there.
+pub(crate) async fn get(client: &Client, url: &str, limit: usize) -> Result<Option<Bytes>> {
+    let request = Request {
+        action: "read an object",
+        method: Method::GET,
+        url,
+        limit,
+    };
+    request.send(client, Content::Empty).await
+}
+
+pub(crate) async fn put(client: &Client, url: &str, content: Bytes) -> Result<()> {
+    write(client, url, Content::Bytes(content)).await
+}
+
+async fn write(client: &Client, url: &str, content: Content<'_>) -> Result<()> {
+    let request = Request {
+        action: "write an object",
+        method: Method::PUT,
+        url,
+        limit: MAX_ERROR_BYTES,
+    };
+    request
+        .send(client, content)
+        .await?
+        .map(drop)
+        .ok_or_else(|| Error::not_found("the bucket isn't there"))
+}
+
+// A signed request, and the most that its answer may have.
+struct Request<'a> {
+    action: &'static str,
+
+    method: Method,
+
+    url: &'a str,
+
+    limit: usize,
+}
+
+impl Request<'_> {
+    // Sends it until it is answered for good, and reads the answer. Nothing for
+    // what isn't there.
+    async fn send(&self, client: &Client, content: Content<'_>) -> Result<Option<Bytes>> {
         let mut retries = 0;
         loop {
-            let request = self.client.request(method.clone(), url.clone());
+            let request = client.request(self.method.clone(), self.url);
             let request = match &content {
                 Content::Empty => request,
                 Content::Bytes(bytes) => request.body(bytes.clone()),
@@ -255,7 +296,7 @@ impl Bucket {
                         .body(Body::wrap_stream(pieces))
                 }
             };
-            match answered(action, request, limit).await {
+            match answered(self.action, request, self.limit).await {
                 Err(Error::Refused { status: 404, .. }) => return Ok(None),
                 Err(error) if retries < MAX_RETRIES && passes(&error) => {
                     sleep(RETRY_DELAY * 2_u32.pow(retries)).await;

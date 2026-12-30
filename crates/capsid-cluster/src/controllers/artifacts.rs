@@ -18,11 +18,10 @@ use capsid_model::{
     BackupId, CheckpointId, ProjectId,
     checkpoint::{self, Export, Manifest},
     image::{Image, ObjectSpec},
-    offsite::{BackupName, Location},
 };
 use capsid_offsite::{Reader, Space};
 use capsid_protocol::ContentDigest;
-use capsid_store::{ControllerStore, OffsiteAccess};
+use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Retention};
 use capsid_volume::backup as volume_backup;
 use serde::{Deserialize, Serialize};
@@ -31,7 +30,7 @@ use tokio::{task, time};
 use crate::{
     artifacts,
     controllers::{ControllerConnections, controller_address},
-    offsite::repository,
+    offsite::source::Source,
 };
 
 const REPLICATE_INTERVAL: Duration = Duration::from_secs(2);
@@ -115,9 +114,9 @@ pub(crate) async fn run(
     };
     let mut failure = Repeated::at(Level::Error);
     let mut swept = Every::new(SWEEP_INTERVAL);
-    let mut opened = None;
+    let mut source = Source::default();
     loop {
-        let replicated = replication.pass(swept.due(), &mut opened).await;
+        let replicated = replication.pass(swept.due(), &mut source).await;
         failure.update(
             "controller artifacts",
             replicated.err().map(|error| error.report().to_string()),
@@ -139,17 +138,8 @@ struct Replication {
 // A file that couldn't be fetched, with what each source answered.
 type Failed = (Missing, Vec<String>);
 
-// A backup in a bucket whose list of files this controller has read.
-struct Opened {
-    location: Location,
-
-    backup: BackupName,
-
-    reader: Reader,
-}
-
 impl Replication {
-    async fn pass(&self, sweep: bool, opened: &mut Option<Opened>) -> Result<()> {
+    async fn pass(&self, sweep: bool, source: &mut Source) -> Result<()> {
         let (missing, peers, backup) = {
             let (root, authority) = (self.root.clone(), self.authority.clone());
             let keyring = self.keyring.clone();
@@ -167,7 +157,7 @@ impl Replication {
         let identity = Identity::load(&self.root)?;
         let peers: Vec<_> = peers
             .iter()
-            .map(|address| Source::Controller {
+            .map(|address| Holder::Controller {
                 connections: &self.connections,
                 identity: &identity,
                 address,
@@ -185,22 +175,18 @@ impl Replication {
             && !left.is_empty()
         {
             left = self
-                .fetch_from_bucket(open(opened, access, backup).await?, left)
+                .fetch_from_bucket(source.open(access, backup).await?, left)
                 .await;
         }
 
         let nowhere = left
             .iter()
-            .filter(|(missing, _)| {
-                !opened
-                    .as_ref()
-                    .is_some_and(|opened| missing.is_in(&opened.reader))
-            })
+            .filter(|(missing, _)| !source.reader().is_some_and(|reader| missing.is_in(reader)))
             .filter_map(|(missing, _)| missing.digest().cloned())
             .collect();
         task::block_in_place(|| unheld::note(&self.root, &nowhere))?;
         if left.is_empty() {
-            *opened = None;
+            source.close();
             return Ok(());
         }
 
@@ -224,34 +210,13 @@ impl Replication {
     async fn fetch_from_bucket(&self, reader: &Reader, left: Vec<Failed>) -> Vec<Failed> {
         let mut failed = Vec::new();
         for (missing, mut reports) in left {
-            if let Err(report) = fetch(&self.root, &[Source::Bucket(reader)], &missing).await {
+            if let Err(report) = fetch(&self.root, &[Holder::Bucket(reader)], &missing).await {
                 reports.extend(report);
                 failed.push((missing, reports));
             }
         }
         failed
     }
-}
-
-async fn open(
-    opened: &mut Option<Opened>,
-    access: OffsiteAccess,
-    backup: BackupName,
-) -> Result<&Reader> {
-    opened.take_if(|opened| opened.backup != backup || opened.location != access.location);
-    if let Some(opened) = opened {
-        return Ok(&opened.reader);
-    }
-
-    let location = access.location.clone();
-    let repository = repository(access)?;
-    let files = repository.files(&repository.index(backup).await?).await?;
-    let opened = opened.insert(Opened {
-        location,
-        backup,
-        reader: Reader::new(repository, files),
-    });
-    Ok(&opened.reader)
 }
 
 // What the records name and this controller has no copy of. It also removes
@@ -409,7 +374,7 @@ impl fmt::Display for Missing {
 // all answered.
 async fn fetch(
     root: &StateRoot,
-    sources: &[Source<'_>],
+    sources: &[Holder<'_>],
     missing: &Missing,
 ) -> Result<(), Vec<String>> {
     let mut reports = Vec::new();
@@ -423,7 +388,7 @@ async fn fetch(
 }
 
 // What may have a file that this controller lacks.
-enum Source<'a> {
+enum Holder<'a> {
     Controller {
         connections: &'a ControllerConnections,
 
@@ -434,7 +399,7 @@ enum Source<'a> {
     Bucket(&'a Reader),
 }
 
-impl fmt::Display for Source<'_> {
+impl fmt::Display for Holder<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Controller { address, .. } => formatter.write_str(address),
@@ -443,7 +408,7 @@ impl fmt::Display for Source<'_> {
     }
 }
 
-impl Source<'_> {
+impl Holder<'_> {
     async fn request(&self, fetch: Fetch) -> Result<Vec<u8>> {
         match self {
             Self::Controller {

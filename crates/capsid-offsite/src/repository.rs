@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use crate::{
     bucket::Bucket,
+    courier::Pass,
     error::{Error, Result},
     index::{File, Files, Index, Space, check_format},
     key::{Key, PieceName},
@@ -40,7 +41,7 @@ use crate::{
 
 pub const PIECE_BYTES: u64 = 4 * MIB;
 
-const PIECE_LIMIT: usize = bytes_usize(PIECE_BYTES) + 64;
+pub(crate) const PIECE_LIMIT: usize = bytes_usize(PIECE_BYTES) + 64;
 
 const MARKER: &str = "capsid.json";
 
@@ -222,7 +223,7 @@ impl Repository {
             .get(&piece_object(piece.name), PIECE_LIMIT)
             .await?
             .ok_or_else(|| Error::not_found(format!("the bucket has no piece {}", piece.name)))?;
-        piece.open(sealed.into())
+        piece.open(sealed.into(), digest)
     }
 
     // The names of all pieces, with when each was written.
@@ -360,9 +361,37 @@ impl Repository {
         self.bucket
             .put(&piece_object(piece.name), sealed.into())
             .await?;
-        lock(&uploads.names).insert(piece.name);
-        uploads.sent.fetch_add(bytes, Ordering::Relaxed);
+        uploads.add(piece.name, bytes);
         Ok(digest)
+    }
+
+    // Lets another host send a piece; nothing if the bucket has it.
+    pub fn pass_to_put(
+        &self,
+        uploads: &Uploads,
+        space: Space,
+        digest: &ContentDigest,
+    ) -> Option<Pass> {
+        let piece = Key::new(&self.key, space).piece(digest);
+        let there = lock(&uploads.names).contains(&piece.name);
+        (!there).then(|| Pass {
+            url: self
+                .bucket
+                .signed_put(&piece_object(piece.name))
+                .to_string(),
+            piece,
+        })
+    }
+
+    pub fn pass_to_get(&self, space: Space, digest: &ContentDigest) -> Pass {
+        let piece = Key::new(&self.key, space).piece(digest);
+        Pass {
+            url: self
+                .bucket
+                .signed_get(&piece_object(piece.name))
+                .to_string(),
+            piece,
+        }
     }
 
     // Deletes the backups that `keep` and `keep_days` leave out, then the pieces
@@ -470,6 +499,12 @@ impl Uploads {
     // Starts counting what the next backup sends.
     pub fn reset(&self) {
         self.sent.store(0, Ordering::Relaxed);
+    }
+
+    // Takes note of a piece of `bytes` that was sent.
+    pub fn add(&self, name: PieceName, bytes: u64) {
+        lock(&self.names).insert(name);
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub fn sent_bytes(&self) -> u64 {

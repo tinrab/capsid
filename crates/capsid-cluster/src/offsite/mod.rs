@@ -1,10 +1,18 @@
+mod blobs;
+mod carriers;
 mod files;
+mod refill;
+pub(crate) mod source;
+mod wire;
+mod worker;
 
 use std::{
     fs,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use capsid_attachment::Broker;
 use capsid_authority::Authority;
 use capsid_core::{
     ErrorReport as _, diagnostic,
@@ -20,16 +28,17 @@ use capsid_model::{
     offsite::{Backup, BackupName, Location},
     time::UnixMillis,
 };
-use capsid_offsite::{Bucket, File, Files, Repository, Uploads, backups};
+use capsid_offsite::{Bucket, File, Files, Repository, Space, Uploads, backups};
 use capsid_protocol::reason;
-use capsid_store::{ControllerStore, OffsiteAccess, OffsitePlan};
+use capsid_store::{ControllerStore, NamedBlob, OffsiteAccess, OffsitePlan};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use tempfile::NamedTempFile;
 use tokio::{task, time};
+pub(crate) use worker::serve;
 
 use crate::{
     controllers::SnapshotSource,
-    offsite::files::{Named, named},
+    offsite::{carriers::Carriers, files::named},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -64,11 +73,21 @@ struct Known {
 }
 
 // Makes the backups that are due while this controller leads.
-pub(crate) async fn run(root: StateRoot, authority: Authority, keyring: Keyring) {
+pub(crate) async fn run(
+    root: StateRoot,
+    authority: Authority,
+    keyring: Keyring,
+    broker: Arc<Broker>,
+) {
+    let refilled = refill::run(authority.clone(), keyring.clone(), Arc::clone(&broker));
+    tokio::join!(back_up(root, authority, keyring, broker), refilled);
+}
+
+async fn back_up(root: StateRoot, authority: Authority, keyring: Keyring, broker: Arc<Broker>) {
     let mut known = None;
     let mut failure = Repeated::at(Level::Error);
     loop {
-        let made = pass(&root, &authority, &keyring, &mut known).await;
+        let made = pass(&root, &authority, &keyring, &broker, &mut known).await;
         failure.update(
             "backup of the cluster",
             made.err().map(|error| error.report().to_string()),
@@ -89,6 +108,7 @@ async fn pass(
     root: &StateRoot,
     authority: &Authority,
     keyring: &Keyring,
+    broker: &Arc<Broker>,
     known: &mut Option<Known>,
 ) -> Result<()> {
     if !authority.leadership().is_leader() {
@@ -112,6 +132,7 @@ async fn pass(
         root,
         authority,
         keyring,
+        broker,
         now,
     };
     let made = job.make(plan, known).await;
@@ -138,6 +159,8 @@ struct Job<'a> {
     authority: &'a Authority,
 
     keyring: &'a Keyring,
+
+    broker: &'a Arc<Broker>,
 
     now: UnixMillis,
 }
@@ -215,24 +238,25 @@ impl Job<'_> {
                         .await?
                 }
             };
-            Ok::<_, Error>((named, file))
+            Ok::<_, Error>((named.owner, file))
         });
-        let sent: Vec<(Named, Option<File>)> = stream::iter(sending)
+        let mut sent: Vec<(String, Option<File>)> = stream::iter(sending)
             .buffer_unordered(CONCURRENT_FILES)
             .try_collect()
             .await?;
+        sent.extend(self.send_blobs(repository, known).await?);
         let mut files = Files::default();
         let mut missing = 0;
         let mut lacks = Vec::new();
-        for (named, file) in sent {
+        for (owner, file) in sent {
             if let Some(file) = file {
                 files.insert(file);
                 continue;
             }
 
             missing += 1;
-            if lacks.len() < MAX_LACKS && !lacks.contains(&named.owner) {
-                lacks.push(named.owner);
+            if lacks.len() < MAX_LACKS && !lacks.contains(&owner) {
+                lacks.push(owner);
             }
         }
 
@@ -252,6 +276,49 @@ impl Job<'_> {
             .await?;
         known.files = files;
         Ok(backup)
+    }
+
+    // The workers send what the bucket lacks of the objects of buckets.
+    async fn send_blobs(
+        &self,
+        repository: &Repository,
+        known: &Known,
+    ) -> Result<Vec<(String, Option<File>)>> {
+        let named = with_store(self.authority, |store| Ok(store.named_blobs()?)).await?;
+        let owner = |named: &NamedBlob| format!("object {}", named.object);
+        let mut sent = Vec::new();
+        let mut lacking = Vec::new();
+        for named in named {
+            let there = known
+                .files
+                .get(Space::Project(named.blob.project), &named.blob.digest)
+                .filter(|file| repository.has(&known.uploads, file));
+            match there {
+                Some(file) => sent.push((owner(&named), Some(file.clone()))),
+                None => lacking.push(named),
+            }
+        }
+
+        let lacking = with_store(self.authority, |store| {
+            lacking
+                .into_iter()
+                .map(|named| Ok((store.live_blob_holders(&named.blob)?, named)))
+                .collect::<Result<Vec<_>>>()
+        })
+        .await?;
+        let carriers = &Carriers::new(Arc::clone(self.broker), repository);
+        let sending = lacking.into_iter().map(async |(holders, named)| {
+            let uploads = &known.uploads;
+            let file = blobs::send(carriers, repository, uploads, &named.blob, &holders).await;
+            (owner(&named), file)
+        });
+        sent.extend(
+            stream::iter(sending)
+                .buffer_unordered(CONCURRENT_FILES)
+                .collect::<Vec<_>>()
+                .await,
+        );
+        Ok(sent)
     }
 
     // Reads some files back, and has those that are damaged sent again with the
