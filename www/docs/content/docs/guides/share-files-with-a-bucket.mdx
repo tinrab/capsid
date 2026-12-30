@@ -149,11 +149,11 @@ capsid script rm files
 capsid stop bucket-setup
 capsid rm bucket-setup
 capsid bucket rm crawl --yes
+capsid image rm python-buckets
 ```
 
 `capsid bucket rm` removes the bucket with its objects.
 Capsid refuses that while a sandbox or a script still names the bucket.
-The image `python-buckets` stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 
 ## Next
 

@@ -148,9 +148,8 @@ capsid stop checkout && capsid rm checkout
 capsid stop billing && capsid rm billing
 capsid stop kms-setup && capsid rm kms-setup
 capsid kms rm card-tokens --yes
+capsid image rm kms-tools
 ```
-
-`capsid image prune --all` removes every image that nothing uses, in all projects.
 
 ## Next
 

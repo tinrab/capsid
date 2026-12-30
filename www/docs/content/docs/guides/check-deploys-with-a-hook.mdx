@@ -61,7 +61,7 @@ capsid --project factory hook put image-policy --script image-policy \
 `--on` names the operations that the hook sees:
 
 - `deploy`, `run`, `function`, and `pool` name an image, which the script checks.
-- `create` starts an instance directly through the [HTTP API](/docs/reference/http-api), from an image that's already prepared.
+- `create` starts an instance directly through the [HTTP API](/docs/reference/http-api), from an image that the project already has.
   Its `spec.image` is a digest, so this script refuses every `create`.
 - `object` isn't in the list, because the `spec` of an [object](/docs/reference/kinds) has the fields of its kind and no image.
   Without `--on`, the hook would see objects too, and refuse them all.

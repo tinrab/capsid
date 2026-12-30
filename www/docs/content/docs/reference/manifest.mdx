@@ -92,7 +92,7 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 | ------------------- | ----------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `image`             | required    |                                             | A registry reference, or an [image of the project](/docs/concepts/images), such as `web@3`      |
 | `build`             | none        | a directory or a table                      | How to [build](#build) the image before the deploy                                              |
-| `pull_policy`       | `"missing"` | `missing`, `never`                          | Whether to pull an image that isn't prepared                                                    |
+| `pull_policy`       | `"missing"` | `missing`, `never`                          | Whether to pull an image that the project doesn't have                                          |
 | `entrypoint`        | the image's | up to 4,096 bytes                           | One program that replaces the image's entrypoint                                                |
 | `argv`              | the image's | up to 128 arguments, each up to 4,096 bytes | The arguments that follow the entrypoint                                                        |
 | `environment`       | empty       | up to 128 variables                         | Variables to add to the image's                                                                 |

@@ -60,6 +60,7 @@ The quota is how much a project and every project below it can hold together.
 | `--ledger-size`     | `ledger_mib`      | none               | What ledgers store together, with their snapshots              |
 | `--buckets`         | `buckets`         | 512                | Buckets                                                        |
 | `--bucket-size`     | `bucket_mib`      | none               | What buckets hold together                                     |
+| `--image-size`      | `image_mib`       | none               | What images take together, compressed                          |
 | `--datasets`        | `datasets`        | 512                | Datasets                                                       |
 | `--dataset-size`    | `dataset_mib`     | none               | What datasets hold together                                    |
 | `--secrets`         | `secrets`         | 2,048              | Named secrets                                                  |
@@ -86,6 +87,8 @@ The quota is how much a project and every project below it can hold together.
   A stopped Docker container keeps counting its GPUs.
 - A sleeping sandbox counts its checkpoint under `--snapshots`.
   Waking it counts as a start, so it stays asleep while the project has no room for it.
+- `--image-size` counts a layer once, also if many images and versions of the project have it.
+  An image that a project shares counts only in the project that has it.
 - The copies of a [standby](/docs/reference/sleep-and-standby) count under `--snapshots` on both workers that keep them.
 - `--gpus 8` limits all GPUs together, and `--gpus h100-80gb=4` limits one kind.
   Repeat the option for more kinds.
@@ -115,7 +118,7 @@ For jobs, scripts, durable classes, and ledgers, the Default column says what an
 | `instance_gpus`         | 0 to 64                    | GPUs of an instance                                             |
 | `instance_priority`     | 0 to 100                   | [Priority](/docs/reference/manifest#placement) of an instance   |
 | `workload_replicas`     | 1 to 256                   | Replicas of a service, also the most that autoscaling can start |
-| `image_mib`             | 1 to 65,536 (64 GiB)       | An image, unpacked                                              |
+| `image_mib`             | 1 to 65,536 (64 GiB)       | One image, unpacked                                             |
 | `dataset_mib`           | 1 to 16,777,216 (16 TiB)   | One version of a dataset                                        |
 | `object_mib`            | 1 to 1,048,576 (1 TiB)     | One object of a bucket                                          |
 
@@ -272,6 +275,7 @@ capsid profile put team \
 | `instance_seconds`     | Running instances                                                              |
 | `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                          |
 | `snapshot_mib_seconds` | Backups and checkpoints                                                        |
+| `image_mib_seconds`    | Images, compressed; a layer that several images of a project have counts once  |
 | `dataset_mib_seconds`  | Datasets; equal files of a project count once, however many hosts have them    |
 | `bucket_mib_seconds`   | Buckets; equal objects of a project count once                                 |
 | `bucket_writes`        | Puts and copies of objects                                                     |

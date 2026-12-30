@@ -43,7 +43,11 @@ Programs on the same CPU can sometimes learn about each other from timing.
 If that matters to you, give a customer workers of its own, with labels and taints.
 
 A customer can't bring a kernel or a guest agent.
-Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of its own guest assets, or of [an earlier release's](/docs/architecture/images#whats-in-a-prepared-image).
+Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of [its own guest assets](/docs/architecture/images#the-kernel-and-the-agent).
+A restore also takes those of an earlier release that the worker had, if the checkpoint names them.
+
+A customer's image is unpacked only where it can't do harm: in a builder VM for Firecracker, and for gVisor in a process that can reach nothing but the image and the directory that it writes.
+A controller only reads the layers, in a helper process, to check their digests and count their files.
 
 ## What a role can reach
 
@@ -212,7 +216,7 @@ What a running sandbox uses is plain on its worker.
 | Databases of durables                                    | Up to three workers                       | No                 |                                       |
 | Objects of buckets                                       | Up to three workers                       | No                 |                                       |
 | Datasets, code bundles                                   | Controllers and the workers that use them | No                 |                                       |
-| Images and artifacts                                     | Controllers and the workers that use them | No                 |                                       |
+| Images, and what workers make of them                    | Controllers and the workers that use them | No                 |                                       |
 | Large inputs and results of functions                    | Controllers                               | No                 |                                       |
 | Logs                                                     | Workers, and controllers after the end    | No                 |                                       |
 | Routes and certificates of an edge, with their keys      | Edges                                     | No                 |                                       |

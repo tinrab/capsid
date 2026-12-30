@@ -1,0 +1,121 @@
+---
+title: Build and deploy from GitHub Actions
+description: Build an image in a sandbox for each push, name it after the commit, and deploy it, without Docker or a registry.
+---
+
+In this guide, each push to a repository's `main` branch builds its Dockerfile on your Capsid host and deploys the result.
+The runner sends only the files of the commit, so it needs neither Docker nor a registry.
+
+## Before you start
+
+- A host whose API [the runner can reach](/docs/guides/use-capsid-from-another-machine#connect-through-a-route), such as `https://capsid.example.com`.
+- A repository with a `Dockerfile` and a [manifest](/docs/reference/manifest) next to it.
+
+The manifest names no version, and `build` names the directory with the Dockerfile:
+
+```toml title="site.toml"
+name = "site"
+kind = "service"
+build = "."
+replicas = 2
+exposed_ports = [80]
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+```
+
+## Give the workflow a token
+
+Create a token that acts only in one project, and store its credentials file as a secret of the repository:
+
+```sh
+capsid project create shop
+capsid --project shop token create github --role member --ttl 90d \
+  --url https://capsid.example.com --credentials github.json
+gh secret set CAPSID_CREDENTIALS_JSON < github.json
+rm github.json
+```
+
+The role `member` can build, deploy, and read the build's output.
+After 90 days, make another token.
+
+## Write the workflow
+
+```yaml title=".github/workflows/deploy.yml"
+name: Deploy
+on:
+  push:
+    branches: [main]
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install capsid
+        run: |
+          curl -fsSL https://capsid.rabzelj.com/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Sign in
+        run: |
+          printf '%s' "$CREDENTIALS" > "$RUNNER_TEMP/capsid.json"
+          echo "CAPSID_CREDENTIALS=$RUNNER_TEMP/capsid.json" >> "$GITHUB_ENV"
+        env:
+          CREDENTIALS: ${{ secrets.CAPSID_CREDENTIALS_JSON }}
+      - name: Build and deploy
+        run: capsid deploy site.toml
+      - name: Name the image after the commit
+        run: capsid image tag site "site-${GITHUB_SHA::12}"
+      - name: Remove old images
+        run: capsid image prune --unused-for 30d
+```
+
+- `capsid deploy` builds the image, and waits until the new replicas are ready.
+  If the build or the update fails, the step fails, and the old replicas keep serving.
+- The steps of earlier builds are in the project's [cache](/docs/guides/build-an-image-from-a-dockerfile#what-the-cache-keeps), so the runner needs none of its own.
+- `concurrency` runs one deploy at a time, so an older commit can't replace a newer one.
+- The name with the commit keeps that image until nothing used it for 30 days.
+
+## Push
+
+After a push, look at what the service runs:
+
+```sh
+capsid --project shop image history site
+capsid --project shop workload revisions site
+```
+
+To go back to a commit, name its image in place of `build`, as in `image = "site-1a2b3c4d5e6f"`, or [roll the service back](/docs/guides/go-back-to-an-earlier-image#roll-a-service-back).
+
+## Test an image before the deploy
+
+To run the tests of an image first, build it under another name before the step that deploys:
+
+```yaml
+- name: Build
+  run: capsid build . -t site-test
+- name: Test
+  run: capsid run --rm site-test -- /app/run-tests
+```
+
+The deploy then finds all steps in the cache, and deploys the same image.
+In gVisor, each image has its own cache, so give both builds one: `--cache site` in the workflow, and `build = { context = ".", cache = "site" }` in the manifest.
+
+## Clean up
+
+```sh
+capsid --project shop token revoke github
+capsid --project shop workload rm site
+capsid --project shop image prune
+gh secret delete CAPSID_CREDENTIALS_JSON
+```
+
+## Next
+
+- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image)
+- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): refuse images from anywhere but this project.
+- [Roles](/docs/reference/roles): a narrower role for the token.

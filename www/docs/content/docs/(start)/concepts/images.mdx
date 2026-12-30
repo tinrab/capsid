@@ -1,6 +1,6 @@
 ---
 title: Images
-description: Where Capsid gets images from, why the first run of one is slow, and how to make an image from a sandbox or a file.
+description: Where Capsid gets images from, why the first run of one is slow, how a name keeps its versions, and how to make an image from a sandbox or a file.
 ---
 
 An image holds the files and settings that a sandbox starts from, and Capsid uses the same ones as Docker.
@@ -13,23 +13,21 @@ If your project has no image with the name you give, Capsid pulls it from its re
 A name without a registry, such as `alpine`, comes from Docker Hub.
 An image that you made yourself comes first: with one called `alpine`, Capsid never looks for `alpine` on Docker Hub.
 
+An image works in every [runtime](/docs/architecture/runtimes), on every host of a cluster.
+
 ## The first run is slow
 
-A VM needs a disk, and an image is a stack of compressed layers.
-The first time you use an image on a host, Capsid pulls it and builds a disk from it.
-Later instances start from that disk.
+An image is a stack of compressed layers, and Capsid downloads them the first time you use it.
+Then each host that runs the image unpacks it once, for a VM into a disk, and later instances there start from the result.
 
-To do this ahead of time, use `capsid pull`:
+To download it ahead of time, use `capsid pull`:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
 ```
 
-An instance keeps the exact image it was created with, even if the tag points to another one later.
-A new instance uses the image that the tag had when somebody last pulled it, and `capsid pull` gets the current one.
-
-A workload keeps its image too, and deploying the same file again changes nothing.
-To update it, give the new image a tag of its own, or name it by digest, and change the file.
+A sandbox uses the image that the tag had when somebody last pulled it, and `capsid pull` gets the current one.
+Layers that the project already has aren't downloaded again.
 
 The kernel and the guest agent of a VM come from Capsid.
 An image can't bring its own.
@@ -43,7 +41,7 @@ printf '%s' "$PASSWORD" | capsid secret put registry
 capsid registry login registry.example.com --username ci --secret registry
 ```
 
-All pulls of the project from that registry then use this login.
+All pulls and builds of the project from that registry then use this login.
 
 ## Images from a file
 
@@ -55,19 +53,31 @@ docker buildx build --output type=oci,dest=app.tar .
 capsid image import --name app app.tar
 ```
 
-Without Docker, `capsid build` [builds a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) in a sandbox and imports the result.
+Without Docker, `capsid build` [builds a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) in a sandbox.
 
-## The same name again
+## Versions
 
-You can import, build, or commit an image under a name that the project already uses.
-The name moves to the new image once that is ready, and until then it leads to the earlier one.
-If the new image fails, nothing changes.
+Each time you pull, import, build, or commit another image under the same name, the name gets a new version.
+`app` is the current one, and `app@3` is always the third:
 
-Instances that run keep the earlier image, and you can still commit them.
-`capsid image prune` removes it once nothing uses it.
+```sh
+capsid image history app
+capsid run --rm app@3
+```
 
-An image is made for one runtime, and a name can have one image for each.
-If you run a name with a runtime that it has no image for, Capsid refuses and says which runtimes it has.
+`capsid image rollback app` makes the version before the current one current again, and `capsid image rollback app@3` the third.
+No version is removed, and the next build becomes a version after the newest.
+
+What runs keeps the exact image it was created with, whatever happens to the name.
+A workload does too, so deploying the same file again changes nothing.
+To [update a service](/docs/guides/go-back-to-an-earlier-image), name the version in its file, or let `capsid deploy` build the image with [`build`](/docs/reference/manifest).
+
+A name keeps its newest 16 versions, the current one, and those that something uses.
+To keep one for longer, give it another name:
+
+```sh
+capsid image tag app@3 app-stable
+```
 
 ## Images from a sandbox
 
@@ -93,7 +103,7 @@ If a program copied a secret to another file, the image contains it.
 
 ## Images from steps
 
-`capsid image build-steps` runs shell scripts one after another on a base image, and saves the result of each as an image:
+`capsid image build-steps` runs shell scripts one after another on a base image, and saves the result of each:
 
 ```toml title="steps.toml"
 [[steps]]
@@ -105,14 +115,19 @@ inputs = ["requirements.txt"]
 ```
 
 ```sh
-capsid image build-steps --base docker.io/library/python:3.13-slim --steps steps.toml
+IMAGE=$(capsid image build-steps --base docker.io/library/python:3.13-slim --steps steps.toml)
+capsid image tag "$IMAGE" media
 ```
 
-The command prints the name of the last image, `step-` and a SHA-256.
-The name depends on the base image, the scripts so far, and the contents of their `inputs`.
-If your project already has an image with that name, the step doesn't run again, so a change to one step runs only that step and the ones after it.
+The command prints the digest of the last image, and `capsid image tag` gives it a name.
 
-A step that fails stops the build and leaves no image.
+A step doesn't run again while its base image, the scripts so far, and the contents of their `inputs` are the same.
+So a change to one step runs only that step and the ones after it.
+The project forgets a step that no build used for 30 days.
+`--refresh` runs all of them again, which gets newer packages from `apt-get`.
+
+A step that fails stops the build.
+With `--keep-failed`, its sandbox stays for an hour, so you can look inside.
 The other fields of a step are those of [`[[environment.steps]]`](/docs/reference/dev-file#environmentsteps).
 
 ## Code bundles
@@ -135,18 +150,25 @@ Put data in a [volume](/docs/concepts/storage) or a [dataset](/docs/concepts/dat
 ## Sharing with other projects
 
 An image name belongs to its project.
-`capsid image share NAME --with subtree` lets the projects below use it too.
+`capsid image share NAME --with subtree` lets the projects below use it too, with all of its versions.
 A cluster admin can share it with every project, using `--with cluster`.
 
 When you use a name, Capsid looks in your project first, then in the projects above it, and then in what is shared with the cluster.
 
 ## Remove images
 
-No command removes a single image.
-`capsid image prune` removes unused images without a name, and with `--all` also those with one.
+`capsid image rm app` removes a name with all of its versions, and `capsid image rm app@1` one version.
+Capsid refuses while something uses it, and lists what does.
+
+`capsid image prune` removes every name of the project that nothing uses, and the steps of its builds.
+`--unused-for 30d` spares what was used in the last 30 days.
+
+The layers of an image go about an hour after the last version that has them.
+A [limit on the project](/docs/concepts/profiles), `image_mib`, bounds what its images take, and counts a layer that several of them share once.
 
 ## Next
 
 - [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile)
+- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image)
 - [Commands for images](/docs/reference/cli/images)
 - [How an image becomes a disk](/docs/architecture/images)
