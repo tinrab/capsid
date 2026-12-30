@@ -88,6 +88,10 @@ pub(crate) struct ConfirmArgs {
 }
 
 impl ConfirmArgs {
+    pub(crate) fn given(self) -> bool {
+        self.yes
+    }
+
     // `loss` names what goes, such as "the bucket and every object in it".
     pub(crate) fn require(self, loss: &str) -> Result<()> {
         if self.yes {

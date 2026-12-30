@@ -6,6 +6,7 @@ use capsid_cluster_registry::placement::{
 use capsid_controller::Context;
 use capsid_core::{ErrorReport, units::mib};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint, Compatibility},
@@ -19,6 +20,7 @@ use capsid_model::{
 use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
+use capsid_volume::backup as volume_backup;
 
 // The state a move takes after a step fails: before it has found a worker,
 // nothing happened to the sandbox, and later it goes back to where it was.
@@ -473,7 +475,15 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         if volume.to.is_none()
             && context.store.find_volume(volume.from)?.state == volume::State::Lost
         {
-            volume.to = Some(restore_lost(context.store, volume, node, instance, context.wall)?.id);
+            let restored = restore_lost(
+                context.root,
+                context.store,
+                volume,
+                node,
+                instance,
+                context.wall,
+            )?;
+            volume.to = Some(restored.id);
             lost = true;
         }
     }
@@ -522,20 +532,23 @@ fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
 }
 
 // Fills a new volume on the target from the newest backup of a volume that
-// was lost with its worker.
+// was lost with its worker, and prefers one whose files are here.
 fn restore_lost(
+    root: &StateRoot,
     store: &mut ControllerStore,
     volume: &mut VolumeMove,
     node: NodeId,
     source: &Instance,
     now: UnixMillis,
 ) -> Result<Volume> {
-    let backup = store.newest_backup(volume.from)?.ok_or_else(|| {
-        Error::conflict(format!(
-            "volume {} was lost with its worker and has no backup",
-            volume.from
-        ))
-    })?;
+    let backup = store
+        .newest_backup(volume.from, |backup| volume_backup::present(root, backup))?
+        .ok_or_else(|| {
+            Error::conflict(format!(
+                "volume {} was lost with its worker and has no backup",
+                volume.from
+            ))
+        })?;
     volume.restored = Some(Restored {
         backup: backup.id,
         taken_at: backup.taken_at,

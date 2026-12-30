@@ -7,7 +7,7 @@ use capsid_image::Blobs;
 use capsid_model::image::Image;
 use capsid_protocol::ContentDigest;
 
-use crate::{Pieces, ensure_room, pieces::UNNAMED_GRACE, read_piece};
+use crate::{Pieces, ensure_room, pieces::UNNAMED_GRACE, read_piece, unheld};
 
 // The blobs of every image of the cluster, which each controller keeps.
 #[derive(Debug, Clone)]
@@ -40,22 +40,15 @@ impl ImageBlobs {
 
     // A new leader may still copy an image from the one before.
     pub fn require(&self, image: &Image) -> Result<()> {
-        if self.pieces.missing(image).is_empty() {
-            return Ok(());
+        match self.pieces.missing(image).first() {
+            Some(blob) => Err(unheld::absent(&self.root, &blob.digest, "the blob")),
+            None => Ok(()),
         }
-        Err(Error::busy(
-            "this controller is still copying the image; try again in a moment",
-        ))
     }
 
     pub fn read(&self, digest: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
         let file = File::open(self.pieces.path(digest)).ignore_not_found()?;
-        // A new leader may still copy it from the one before.
-        let file = file.ok_or_else(|| {
-            Error::busy(format!(
-                "this controller doesn't have the blob {digest} yet"
-            ))
-        })?;
+        let file = file.ok_or_else(|| unheld::absent(&self.root, digest, "the blob"))?;
         read_piece(file, offset, limit)
     }
 

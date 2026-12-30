@@ -307,6 +307,12 @@ pub enum Detail {
         generation: u64,
     },
 
+    // Too few of the workers that keep a ledger or a shard are left to tell
+    // whether they have its newest writes.
+    ReplicasForgotten {
+        left: usize,
+    },
+
     // An object's spec changed.
     Generation {
         generation: u64,
@@ -436,6 +442,10 @@ impl fmt::Display for Detail {
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
             }
+            Self::ReplicasForgotten { left } => write!(
+                formatter,
+                "replicas left={left}; the newest writes may be missing"
+            ),
             Self::FailedOver { worker, instance } => write!(
                 formatter,
                 "failover from worker={worker} instance={instance}"

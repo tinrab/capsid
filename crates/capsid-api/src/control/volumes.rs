@@ -1,3 +1,4 @@
+use capsid_artifact::unheld;
 use capsid_cluster_registry::placement;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
@@ -281,6 +282,16 @@ impl Request for Restore {
             .replay_restore_volume(&self.target, &self.request)?
         {
             return Ok(volume);
+        }
+
+        let backup = context.store.find_backup(&self.request.backup)?;
+        if let Some(content) = &backup.content
+            && unheld::contains(context.root, &content.manifest)?
+        {
+            return Err(Error::conflict(format!(
+                "no controller has the files of backup {}; restore another one",
+                backup.id
+            )));
         }
 
         let old = context.store.find_volume(&self.target)?;

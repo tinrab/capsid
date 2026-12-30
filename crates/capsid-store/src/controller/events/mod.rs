@@ -11,7 +11,7 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::{
-    controller::{ControllerStore, projects},
+    controller::{ControllerStore, projects, reach::Remains},
     conversion::to_u64,
     scope::{Scope, in_scope},
 };
@@ -20,6 +20,8 @@ pub(crate) const REMOVED: &str = "removed";
 
 // The state of a durable shard's event, which only an owner change writes.
 const OWNED: &str = "owned";
+
+const LOST: &str = "lost";
 
 const RESET: &str = "reset";
 
@@ -252,13 +254,42 @@ pub(crate) fn admission(
     )
 }
 
-// A shard of a durable class got a new owner. The event names the class
-// and the shard, as `CLASS/SHARD`.
+// A shard of a durable class got a new owner.
 pub(crate) fn shard_moved(
     connection: &Connection,
     class: &DurableClass,
     shard: u16,
     detail: Detail,
+    at: UnixMillis,
+) -> Result<()> {
+    about_shard(connection, class, shard, OWNED, vec![detail], at)
+}
+
+// Too few of the workers that keep a shard are left, or none.
+pub(crate) fn shard_forgotten(
+    connection: &Connection,
+    class: &DurableClass,
+    shard: u16,
+    remains: Remains,
+    at: UnixMillis,
+) -> Result<()> {
+    match remains {
+        Remains::Enough => Ok(()),
+        Remains::Few { left } => {
+            let details = vec![Detail::ReplicasForgotten { left }];
+            about_shard(connection, class, shard, OWNED, details, at)
+        }
+        Remains::Nothing => about_shard(connection, class, shard, LOST, Vec::new(), at),
+    }
+}
+
+// An event names the class and the shard, as `CLASS/SHARD`.
+fn about_shard(
+    connection: &Connection,
+    class: &DurableClass,
+    shard: u16,
+    state: &str,
+    details: Vec<Detail>,
     at: UnixMillis,
 ) -> Result<()> {
     append(
@@ -269,8 +300,8 @@ pub(crate) fn shard_moved(
             kind: Kind::DurableShard,
             object: class.id.to_string(),
             name: Some(format!("{}/{shard}", class.spec.name)),
-            state: OWNED.to_owned(),
-            details: vec![detail],
+            state: state.to_owned(),
+            details,
         },
         at,
     )

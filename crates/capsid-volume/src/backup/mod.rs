@@ -132,7 +132,11 @@ fn digest(piece: &[u8]) -> Option<ContentDigest> {
 // The backups of a project's volumes on this controller.
 pub fn stored(root: &StateRoot, project: ProjectId) -> Versions<Manifest> {
     let directory = root.volume_backups_of(project);
-    Versions::new(Pieces::new(directory.objects()), directory.manifests())
+    Versions::new(
+        root,
+        Pieces::new(directory.objects()),
+        directory.manifests(),
+    )
 }
 
 pub fn present(root: &StateRoot, backup: &Backup) -> bool {

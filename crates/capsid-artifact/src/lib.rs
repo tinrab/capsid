@@ -4,6 +4,7 @@ mod image_cache;
 mod import;
 pub mod payload;
 mod pieces;
+pub mod unheld;
 mod versions;
 
 pub use image_blobs::ImageBlobs;

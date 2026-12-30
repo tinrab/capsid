@@ -1,16 +1,16 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, StartupStage,
-    failure::{self, Loss, LostWorker, Phase, WORKER_LOST},
+    failure::{self, ForgetPreview, Loss, LostVolume, LostWorker, Phase, WORKER_LOST},
     time::UnixMillis,
     volume::{self, Volume, backup},
 };
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore,
+    ControllerStore, buckets,
     dispatch::departures,
-    durables, instances, ledgers, metering, relocations, saves,
+    durables, instances, ledgers, metering, reach, relocations, saves,
     volumes::{fail_backup, update_volume},
 };
 
@@ -123,6 +123,43 @@ impl ControllerStore {
         records::list(&self.connection, LIST_LOST_WORKERS, [])
     }
 
+    // What `forget_worker` would lose for good.
+    pub fn preview_forget(&self, node: NodeId) -> Result<ForgetPreview> {
+        let tx = self.connection.snapshot()?;
+        let instances: Vec<Instance> = records::list(&tx, LIST_INSTANCES_ON_WORKER, [node])?;
+        let volumes: Vec<Volume> = records::list(&tx, LIST_VOLUMES_ON_WORKER, [node])?;
+        let ledgers = ledgers::active(&tx)?
+            .into_iter()
+            .filter(|ledger| reach::keeps_alone(&ledger.replicas, &ledger.previous, node))
+            .map(|ledger| ledger.name)
+            .collect();
+        drop(tx);
+
+        let mut lost_volumes = Vec::new();
+        for volume in volumes {
+            if volume.spare || volume.state == volume::State::Deleting {
+                continue;
+            }
+
+            let backup = self.newest_backup(volume.id, |_| true)?;
+            lost_volumes.push(LostVolume {
+                name: volume.spec.name,
+                backed_up_at: backup.and_then(|backup| backup.taken_at),
+            });
+        }
+        Ok(ForgetPreview {
+            node,
+            instances: instances
+                .into_iter()
+                .map(|instance| instance.spec.name)
+                .collect(),
+            volumes: lost_volumes,
+            ledgers,
+            shards: durables::shards_kept_alone(&self.connection, node)?,
+            blobs: buckets::holders::held_alone(&self.connection, node)?,
+        })
+    }
+
     // Declares a worker gone: its executions count as terminated, its volumes
     // as lost, and its pending backups as failed. Forgetting a lost worker
     // again answers the first record.
@@ -157,7 +194,7 @@ impl ControllerStore {
             params![node, records::encode(&record)?],
         )?;
         metering::forget_worker(&tx, node)?;
-        durables::forget_shard_replicas(&tx, node)?;
+        durables::forget_shard_replicas(&tx, node, now)?;
         ledgers::forget(&tx, node, now)?;
         departures::forget_worker(&tx, node)?;
         for instance in &instances {

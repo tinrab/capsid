@@ -179,6 +179,8 @@ named_enum! {
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum State {
         Active = "active",
+        // Every worker that kept its entries was forgotten.
+        Lost = "lost",
         Removed = "removed",
     }
 }

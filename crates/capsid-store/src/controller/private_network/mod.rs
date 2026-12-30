@@ -796,7 +796,10 @@ impl ControllerStore {
         routes.removed_durables = durables.removed;
         routes.seats = durables.seats;
         routes.sleepers = self.sleeping_publishers(node)?;
-        (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
+        let ledgers = ledgers::ledger_routes(&self.connection, node)?;
+        routes.ledgers = ledgers.routes;
+        routes.held_ledgers = ledgers.held;
+        routes.lost_ledgers = ledgers.lost;
         let here: BTreeSet<InstanceId> = parties
             .iter()
             .filter(local)

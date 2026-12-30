@@ -86,6 +86,8 @@ directory! {
         // controller.
         image_blobs = "image-blobs";
         image_blobs_lock = "image-blobs.lock";
+        // The digests of what no controller has a copy of.
+        unheld = "unheld.json";
         // Image archives that people uploaded, one directory for each project.
         imports = "imports";
         // What pushes and pulls of the API work with, which goes with the daemon.

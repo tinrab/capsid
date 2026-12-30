@@ -199,7 +199,7 @@ pub(crate) fn update(connection: &Connection, ledger: &Ledger, now: UnixMillis) 
         UPDATE_LEDGER,
         params![
             ledger.id,
-            (ledger.state == State::Active).then_some(&ledger.name),
+            (ledger.state != State::Removed).then_some(&ledger.name),
             records::encode(ledger)?
         ],
         Resource::Ledger,

@@ -233,6 +233,7 @@ fn fixture(count: usize) -> Result<Fixture> {
         }),
         replicas: workers.iter().map(|worker| worker.node).collect(),
         previous: Vec::new(),
+        lost: false,
         clients: Vec::new(),
         storage_mib: 1,
         call_only: false,

@@ -29,7 +29,7 @@ const EXECUTABLE: u32 = 0o755;
 pub(crate) fn versions(root: &StateRoot, project: ProjectId) -> Versions<Manifest> {
     let directory = root.datasets_of(project);
     let objects = Pieces::new(directory.objects()).with_mode(REGULAR);
-    Versions::new(objects, directory.manifests())
+    Versions::new(root, objects, directory.manifests())
 }
 
 pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {

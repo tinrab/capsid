@@ -22,7 +22,7 @@ use capsid_model::{
     IdempotentRequest, LedgerId,
     access::ObjectKind,
     api::route,
-    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, Writer},
+    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, State, Writer},
 };
 
 use crate::{
@@ -50,6 +50,13 @@ impl Operator {
                 target: ledger.to_string(),
             })
             .await?;
+        if found.state == State::Lost {
+            return Err(Error::conflict(format!(
+                "ledger {} is lost: every worker that kept its entries is gone",
+                found.name
+            )));
+        }
+
         let node = found
             .sequencer
             .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", found.name)))?;

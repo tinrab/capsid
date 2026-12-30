@@ -562,12 +562,18 @@ impl ControllerStore {
         Ok(started)
     }
 
-    pub fn newest_backup(&self, volume: VolumeId) -> Result<Option<Backup>> {
+    // The newest backup of a volume, of those for which `prefer` holds if there
+    // are any.
+    pub fn newest_backup(
+        &self,
+        volume: VolumeId,
+        prefer: impl Fn(&Backup) -> bool,
+    ) -> Result<Option<Backup>> {
         Ok(self
             .list_backups(Some(volume))?
             .into_iter()
             .filter(|backup| backup.state == backup::State::Ready)
-            .max_by_key(|backup| backup.taken_at))
+            .max_by_key(|backup| (prefer(backup), backup.taken_at)))
     }
 
     // The backup that a worker's new volume imports.

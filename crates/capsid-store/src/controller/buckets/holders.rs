@@ -78,6 +78,14 @@ const PAGE_HELD: &str = "
     ORDER BY digest, project
     LIMIT ?6";
 
+// Those that `?1` holds and no other worker that wasn't forgotten.
+const COUNT_HELD_ALONE: &str = "
+    SELECT COUNT(*) FROM blob_holders h
+    WHERE h.node = ?1 AND h.held = 1 AND NOT EXISTS (
+        SELECT 1 FROM blob_holders o
+        WHERE o.project = h.project AND o.digest = h.digest AND o.held = 1 AND o.node <> ?1
+            AND o.node NOT IN (SELECT node FROM lost_workers))";
+
 const HELD_ON: &str = "
     SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM blob_holders WHERE node = ?1 AND held = 1";
 
@@ -185,6 +193,10 @@ pub(crate) fn record(
 
 fn json(nodes: &[NodeId]) -> Result<String> {
     Ok(serde_json::to_string(nodes)?)
+}
+
+pub(crate) fn held_alone(connection: &Connection, node: NodeId) -> Result<u64> {
+    records::count(connection, COUNT_HELD_ALONE, [node])
 }
 
 impl ControllerStore {

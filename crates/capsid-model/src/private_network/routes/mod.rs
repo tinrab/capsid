@@ -128,6 +128,10 @@ pub struct DurableRoute {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous: Vec<NodeId>,
 
+    // Every worker that kept the shard's storage was forgotten.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lost: bool,
+
     // The workers with a sandbox or a script that binds the class, which the
     // owner takes calls from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -313,6 +317,10 @@ pub struct Routes {
     // as after their sequencer's worker was forgotten. They have no route,
     // and the worker keeps their entries until they get one.
     pub held_ledgers: Vec<LedgerId>,
+
+    // The ledgers that the worker's sandboxes bind and whose entries are gone
+    // with every worker that kept them.
+    pub lost_ledgers: Vec<LedgerId>,
 
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.

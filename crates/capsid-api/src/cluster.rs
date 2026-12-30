@@ -21,7 +21,7 @@ use capsid_model::{
         AllowEdge,
         addresses::{AddressInspection, PutAddressRequest, SharedAddress},
     },
-    failure::LostWorker,
+    failure::{ForgetPreview, LostWorker},
     gpu::Withdrawal,
 };
 use capsid_placement::node::NodeAddress;
@@ -264,6 +264,10 @@ async fn revoke(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<Revoca
     Ok(Json(Revocation { revoked: node }))
 }
 
+async fn preview_forget(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<ForgetPreview>> {
+    state.reply(control::PreviewForget { node }).await
+}
+
 // Declares a worker lost: the registry refuses it from now on, and the
 // controllers stop waiting for its executions and volumes.
 async fn forget(
@@ -353,7 +357,11 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::CLUSTER_NODE_RESUME, CLUSTER_WIDE, post(resume_node))
         .route(route::CLUSTER_NODE_REVOKE, CLUSTER_WIDE, post(revoke))
-        .route(route::CLUSTER_NODE_FORGET, CLUSTER_WIDE, post(forget))
+        .route(
+            route::CLUSTER_NODE_FORGET,
+            CLUSTER_WIDE,
+            get(preview_forget).post(forget),
+        )
         .route(
             route::CLUSTER_NODE_PROXY_OWNERSHIP,
             CLUSTER_WIDE,

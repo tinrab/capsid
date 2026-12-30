@@ -61,6 +61,52 @@ pub(crate) struct Patience {
     pub(crate) leased: bool,
 }
 
+// What is left of the replicas that hold every acknowledged write, once one of
+// their workers is forgotten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Remains {
+    Enough,
+
+    // Fewer than a majority, so that writes which only the others held may be
+    // gone.
+    Few { left: usize },
+
+    Nothing,
+}
+
+// Takes a forgotten worker out of the replicas. `previous` are the replicas
+// before a change that isn't done, which hold everything until it is.
+pub(crate) fn forget(
+    replicas: &mut Vec<NodeId>,
+    previous: &mut Vec<NodeId>,
+    node: NodeId,
+) -> Remains {
+    let changing = !previous.is_empty();
+    let holders = if changing { &previous } else { &replicas };
+    let before = holders.len();
+    let left = holders.iter().filter(|holder| **holder != node).count();
+    replicas.retain(|replica| *replica != node);
+    previous.retain(|replica| *replica != node);
+    if left == before || left >= majority(before) {
+        Remains::Enough
+    } else if left > 0 {
+        Remains::Few { left }
+    } else {
+        Remains::Nothing
+    }
+}
+
+// Whether nobody would have what these replicas hold once a worker is
+// forgotten.
+pub(crate) fn keeps_alone(replicas: &[NodeId], previous: &[NodeId], node: NodeId) -> bool {
+    let holders = if previous.is_empty() {
+        replicas
+    } else {
+        previous
+    };
+    holders == [node]
+}
+
 // The workers as the leader sees them in one pass.
 pub(crate) struct Workers {
     reach: BTreeMap<NodeId, Reach>,

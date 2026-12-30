@@ -1,6 +1,6 @@
-use std::{fmt, fs, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, fmt, fs, sync::Arc, time::Duration};
 
-use capsid_artifact::{ImageBlobs, payload, sweep_imports};
+use capsid_artifact::{ImageBlobs, payload, sweep_imports, unheld};
 use capsid_authority::Authority;
 use capsid_bundle as bundle;
 use capsid_checkpoint::transfer as checkpoints;
@@ -129,10 +129,6 @@ async fn replicate(
         })
         .await??
     };
-    if missing.is_empty() {
-        return Ok(());
-    }
-
     let identity = Identity::load(root)?;
     let peers: Vec<_> = peers
         .iter()
@@ -144,17 +140,24 @@ async fn replicate(
         })
         .collect();
     // One that no peer holds does not hold back the others.
-    let mut unavailable = Vec::new();
+    let mut unheld = BTreeSet::new();
+    let mut failures = Vec::new();
     for missing in &missing {
-        if let Err(Unavailable { reports }) = fetch(&peers, missing).await {
-            unavailable.push(format!("{missing} ({})", reports.join("; ")));
+        if let Err(reports) = fetch(&peers, missing).await {
+            unheld.extend(missing.digest().cloned());
+            failures.push(if reports.is_empty() {
+                missing.to_string()
+            } else {
+                format!("{missing} ({})", reports.join("; "))
+            });
         }
     }
 
-    if !unavailable.is_empty() {
+    task::block_in_place(|| unheld::note(root, &unheld))?;
+    if !failures.is_empty() {
         return Err(Error::not_found(format!(
-            "unavailable from every peer: {}",
-            unavailable.join("; ")
+            "no other controller has {}",
+            failures.join("; ")
         )));
     }
     Ok(())
@@ -264,6 +267,18 @@ enum Missing {
     },
 }
 
+impl Missing {
+    fn digest(&self) -> Option<&ContentDigest> {
+        match self {
+            Self::ImageBlob(blob) => Some(&blob.digest),
+            Self::Bundle(digest) | Self::Payload(digest) => Some(digest),
+            Self::Dataset(version) => Some(&version.manifest),
+            Self::Checkpoint(_) => None,
+            Self::Backup { manifest, .. } => Some(manifest),
+        }
+    }
+}
+
 impl fmt::Display for Missing {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -279,7 +294,7 @@ impl fmt::Display for Missing {
 
 // Tries each peer in turn until one succeeds, and otherwise returns what they
 // all answered.
-async fn fetch(peers: &[Peer<'_>], missing: &Missing) -> Result<(), Unavailable> {
+async fn fetch(peers: &[Peer<'_>], missing: &Missing) -> Result<(), Vec<String>> {
     let mut reports = Vec::new();
     for peer in peers {
         match peer.fetch(missing).await {
@@ -287,12 +302,7 @@ async fn fetch(peers: &[Peer<'_>], missing: &Missing) -> Result<(), Unavailable>
             Err(error) => reports.push(format!("{}: {}", peer.address, error.report())),
         }
     }
-    Err(Unavailable { reports })
-}
-
-// What each peer answered.
-struct Unavailable {
-    reports: Vec<String>,
+    Err(reports)
 }
 
 struct Peer<'a> {

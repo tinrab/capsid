@@ -47,6 +47,9 @@ pub(crate) struct Packed {
     held_ledgers: Vec<LedgerId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lost_ledgers: Vec<LedgerId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sleepers: Vec<Sleeper>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -173,6 +176,7 @@ impl From<Routes> for Packed {
             seats: routes.seats,
             ledgers: routes.ledgers,
             held_ledgers: routes.held_ledgers,
+            lost_ledgers: routes.lost_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
         }
@@ -230,6 +234,7 @@ impl TryFrom<Packed> for Routes {
             seats: packed.seats,
             ledgers: packed.ledgers,
             held_ledgers: packed.held_ledgers,
+            lost_ledgers: packed.lost_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
         })

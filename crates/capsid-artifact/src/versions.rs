@@ -10,12 +10,12 @@ use std::{
 
 use capsid_core::{IgnoreNotFound, files, len_u64};
 use capsid_error::{Error, Result};
-use capsid_host::Entries;
+use capsid_host::{Entries, StateRoot};
 use capsid_model::dataset::{self, Missing};
 use capsid_protocol::{ContentDigest, HexDigest};
 use tokio::task;
 
-use crate::{Incoming, Pieces, read_piece};
+use crate::{Incoming, Pieces, read_piece, unheld};
 
 // What a version is made of: files that are named by the digest of their
 // content.
@@ -50,6 +50,8 @@ impl Listing for dataset::Manifest {
 // files that they share. A manifest is stored after all of its files.
 #[derive(Debug, Clone)]
 pub struct Versions<L> {
+    root: StateRoot,
+
     objects: Pieces,
 
     manifests: PathBuf,
@@ -58,8 +60,9 @@ pub struct Versions<L> {
 }
 
 impl<L: Listing> Versions<L> {
-    pub fn new(objects: Pieces, manifests: impl Into<PathBuf>) -> Self {
+    pub fn new(root: &StateRoot, objects: Pieces, manifests: impl Into<PathBuf>) -> Self {
         Self {
+            root: root.clone(),
             objects,
             manifests: manifests.into(),
             listing: PhantomData,
@@ -89,7 +92,7 @@ impl<L: Listing> Versions<L> {
     }
 
     pub fn read_manifest(&self, manifest: &ContentDigest) -> Result<Vec<u8>> {
-        fs::read(self.manifest(manifest)).map_err(absent)
+        fs::read(self.manifest(manifest)).map_err(|error| self.absent(manifest, error))
     }
 
     pub fn listing(&self, manifest: &ContentDigest) -> Result<L> {
@@ -97,7 +100,7 @@ impl<L: Listing> Versions<L> {
     }
 
     pub fn open(&self, file: &ContentDigest) -> Result<File> {
-        File::open(self.objects.path(file)).map_err(absent)
+        File::open(self.objects.path(file)).map_err(|error| self.absent(file, error))
     }
 
     // A piece of the manifest, or of a file, which the caller knows to be one of
@@ -111,7 +114,9 @@ impl<L: Listing> Versions<L> {
     ) -> Result<Vec<u8>> {
         let file = match file {
             Some(digest) => self.open(digest)?,
-            None => File::open(self.manifest(manifest)).map_err(absent)?,
+            None => {
+                File::open(self.manifest(manifest)).map_err(|error| self.absent(manifest, error))?
+            }
         };
         read_piece(file, offset, limit)
     }
@@ -164,7 +169,15 @@ impl<L: Listing> Versions<L> {
         } else {
             self.objects.path(manifest)
         };
-        L::decode(&fs::read(path).map_err(absent)?)
+        L::decode(&fs::read(path).map_err(|error| self.absent(manifest, error))?)
+    }
+
+    fn absent(&self, file: &ContentDigest, error: io::Error) -> Error {
+        if error.kind() == ErrorKind::NotFound {
+            unheld::absent(&self.root, file, "the file")
+        } else {
+            error.into()
+        }
     }
 
     // Copies a version from a holder. `request` reads the manifest without a
@@ -244,12 +257,4 @@ where
         bytes.extend(piece);
     }
     L::decode(&bytes)
-}
-
-fn absent(error: io::Error) -> Error {
-    if error.kind() == ErrorKind::NotFound {
-        Error::busy("the files have not reached this controller yet")
-    } else {
-        error.into()
-    }
 }

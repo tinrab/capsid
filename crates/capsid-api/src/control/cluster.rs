@@ -11,7 +11,7 @@ use capsid_model::{
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
     edge,
-    failure::{Loss, LostWorker},
+    failure::{ForgetPreview, Loss, LostWorker},
     gpu::Withdrawal,
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
@@ -120,6 +120,18 @@ impl Request for Forget {
         Ok(context
             .store
             .forget_worker(self.node, self.request.request_id, context.wall)?)
+    }
+}
+
+pub(crate) struct PreviewForget {
+    pub node: NodeId,
+}
+
+impl Request for PreviewForget {
+    type Reply = ForgetPreview;
+
+    fn run(self, context: Context<'_>) -> Result<ForgetPreview> {
+        Ok(context.store.preview_forget(self.node)?)
     }
 }
 

@@ -1,7 +1,7 @@
 use capsid_core::{named_enum, units::SECOND_MS};
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, time::UnixMillis};
+use crate::{AttemptId, InstanceId, Name, NodeId, RequestId, VolumeId, time::UnixMillis};
 
 pub const GRACE_MS: u64 = 30 * SECOND_MS;
 
@@ -58,6 +58,48 @@ pub const MISSING_AFTER_RESTORE: &str =
 
 // And of an attempt that the worker made and ended since the state it has.
 pub const UNKNOWN_AFTER_RESTORE: &str = "it ended after the state that the cluster came back from";
+
+// What goes with a worker that is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ForgetPreview {
+    pub node: NodeId,
+
+    // The instances there, by name.
+    pub instances: Vec<Name>,
+
+    pub volumes: Vec<LostVolume>,
+
+    // The ledgers whose last replica is there.
+    pub ledgers: Vec<Name>,
+
+    pub shards: Vec<LostShards>,
+
+    // How many contents of objects in buckets no other worker holds.
+    pub blobs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LostVolume {
+    pub name: Name,
+
+    // When the newest backup that can fill it again was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backed_up_at: Option<UnixMillis>,
+}
+
+// The shards of a durable class whose last replica is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LostShards {
+    pub class: Name,
+
+    pub shards: usize,
+}
 
 // A worker the operator declared gone for good. Its executions count as
 // terminated, its volumes as lost, and it never rejoins with this identity.

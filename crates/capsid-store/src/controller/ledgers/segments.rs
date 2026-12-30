@@ -2,7 +2,7 @@ use capsid_database::Result;
 use capsid_model::{
     NodeId,
     event::Detail,
-    ledger::{LEDGER_GONE_MS, Ledger, LedgerSettled, REPLICAS, Segment, SegmentReason},
+    ledger::{LEDGER_GONE_MS, Ledger, LedgerSettled, REPLICAS, Segment, SegmentReason, State},
     time::UnixMillis,
 };
 use capsid_placement::replicas::{self, same_set};
@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore, WorkerContact, events,
     ledgers::{active, get, update},
-    reach::{Patience, Workers, list},
+    reach::{self, Patience, Remains, Workers, list},
 };
 
 const PATIENCE: Patience = Patience {
@@ -121,16 +121,25 @@ fn assign(workers: &Workers, ledger: &mut Ledger, now: UnixMillis) {
     ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
 }
 
-// Drops a lost worker from every ledger's replicas.
+// Drops a lost worker from every ledger's replicas. A ledger that it was the
+// last to keep is lost.
 pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
     for mut ledger in active(connection)? {
-        ledger.replicas.retain(|replica| *replica != node);
-        ledger.previous.retain(|replica| *replica != node);
+        let remains = reach::forget(&mut ledger.replicas, &mut ledger.previous, node);
         if ledger.sequencer == Some(node) {
             ledger.sequencer = None;
         }
+        if remains == Remains::Nothing {
+            ledger.state = State::Lost;
+            ledger.sequencer = None;
+            ledger.replicas.clear();
+            ledger.waiting = None;
+        }
 
         update(connection, &ledger, now)?;
+        if let Remains::Few { left } = remains {
+            events::noted(connection, &ledger, Detail::ReplicasForgotten { left }, now)?;
+        }
     }
     Ok(())
 }

@@ -303,7 +303,7 @@ impl Shards {
     }
 
     fn find_route(&self, class: DurableClassId, shard: u16) -> Result<DurableRoute> {
-        lock(&self.0.table)
+        let route = lock(&self.0.table)
             .routes
             .get(&(class, shard))
             .cloned()
@@ -311,7 +311,9 @@ impl Shards {
                 Error::conflict(format!(
                     "this worker has no route to shard {shard} of durable class {class}"
                 ))
-            })
+            })?;
+        check_kept(&route)?;
+        Ok(route)
     }
 
     // The route of the shard that holds `key` of `class`, for a script host
@@ -339,6 +341,7 @@ impl Shards {
             .get(&(class, shard_of(key, shards)))
             .filter(|route| route.project == project)
             .ok_or_else(unknown)?;
+        check_kept(route)?;
         Ok(route.clone())
     }
 
@@ -1203,6 +1206,16 @@ fn gone(class: DurableClassId, shard: u16) -> Error {
 
 fn limit_bytes(route: &DurableRoute) -> u64 {
     u64::from(route.storage_mib) * MIB
+}
+
+fn check_kept(route: &DurableRoute) -> Result<()> {
+    if route.lost {
+        return Err(Error::conflict(format!(
+            "shard {} of durable class {} is lost: every worker that kept its storage is gone",
+            route.shard, route.class
+        )));
+    }
+    Ok(())
 }
 
 fn check_generation(route: &DurableRoute, generation: u64) -> Result<()> {

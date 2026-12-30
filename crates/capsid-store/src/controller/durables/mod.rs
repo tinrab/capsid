@@ -26,8 +26,8 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::shards::{
-    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes, owner,
-    report_objects, shard_routes, stored_mib,
+    class_sizes, durable_routes, forget as forget_shard_replicas, host_classes,
+    kept_alone as shards_kept_alone, owner, report_objects, shard_routes, stored_mib,
 };
 use self::shards::{gone, storage_class_exists};
 use crate::{

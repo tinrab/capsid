@@ -23,7 +23,7 @@ use capsid_model::{
     api::{self, Revocation, SshHostKey, route},
     cluster::{Endpoint, Labels, MarkRequest, Marks, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
-    failure::LostWorker,
+    failure::{ForgetPreview, LostWorker},
 };
 use capsid_p2p::PeerId;
 use capsid_placement::node::Capacity;
@@ -395,7 +395,12 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             confirm,
             request,
         } => {
-            confirm.require("the volumes of the worker and what runs on it")?;
+            if !confirm.given() {
+                let preview: ForgetPreview = client.get(&route::cluster_node_forget(node)).await?;
+                output.describe(&preview)?;
+            }
+
+            confirm.require("what only this worker has")?;
             forget(client, node, request, output).await
         }
         DaemonCommand::ProxyOwnership { node } => {

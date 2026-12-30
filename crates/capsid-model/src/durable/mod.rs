@@ -649,6 +649,11 @@ pub struct Shard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous: Vec<NodeId>,
 
+    // Every worker that kept its storage was forgotten, so that nothing may
+    // call its objects.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lost: bool,
+
     // Why the shard stays where it is although its owner is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
