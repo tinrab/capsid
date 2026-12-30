@@ -283,7 +283,9 @@ pub enum UpdatePhase {
     },
 
     Starting {
-        deadline_at: UnixMillis,
+        // None while the candidate's worker gets the files it starts from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline_at: Option<UnixMillis>,
 
         // When the candidate first answered ready, while it must stay ready
         // for `min_healthy_ms`.

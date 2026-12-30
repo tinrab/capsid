@@ -116,7 +116,11 @@ impl Update<'_> {
     }
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
-        let deadline_at = context.wall.after(self.rollout.settings.ready_timeout_ms);
+        let deadline = context.wall.after(self.rollout.settings.ready_timeout_ms);
+        self.starting(context, Some(deadline))
+    }
+
+    fn starting(&self, context: &mut Context<'_>, deadline_at: Option<UnixMillis>) -> Result<()> {
         let phase = UpdatePhase::Starting {
             deadline_at,
             ready_since: None,
@@ -278,7 +282,7 @@ fn watch(
     context: &mut Context<'_>,
     update: &Update<'_>,
     candidate: Option<Instance>,
-    deadline_at: UnixMillis,
+    deadline_at: Option<UnixMillis>,
     ready_since: Option<UnixMillis>,
 ) -> Result<()> {
     if update.blocked(context, "rollout_created")? {
@@ -286,7 +290,15 @@ fn watch(
     }
 
     let candidate = candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-    if ready_since.is_none() && deadline_at.reached_by(context.wall) {
+    match (deadline_at, candidate.observed.awaits_files()) {
+        (None, true) => return Ok(()),
+        (Some(_), true) => return update.starting(context, None),
+        (None, false) => return update.start(context),
+        (Some(_), false) => {}
+    }
+
+    let expired = deadline_at.is_some_and(|deadline| deadline.reached_by(context.wall));
+    if ready_since.is_none() && expired {
         return Err(Error::timed_out(format!(
             "candidate startup/readiness deadline expired; {}",
             candidate.observed

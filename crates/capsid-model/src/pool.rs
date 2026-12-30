@@ -325,6 +325,7 @@ pub struct Member {
 
     pub state: MemberState,
 
+    // None until its worker has the files it starts from.
     pub ready_deadline_at: Option<UnixMillis>,
 }
 

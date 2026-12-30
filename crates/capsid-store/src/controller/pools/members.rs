@@ -388,13 +388,10 @@ impl ControllerStore {
     pub fn pool_readiness_deadline(
         &mut self,
         old: &Member,
-        deadline: UnixMillis,
+        deadline: Option<UnixMillis>,
     ) -> Result<Member> {
         let mut next = old.clone();
-        if next.ready_deadline_at.is_none() {
-            next.ready_deadline_at = Some(deadline);
-        }
-
+        next.ready_deadline_at = deadline;
         let tx = self.connection.write()?;
         compare_member(&tx, old, &next)?;
         tx.commit()?;

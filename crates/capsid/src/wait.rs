@@ -83,21 +83,52 @@ pub(crate) async fn poll_changes<T>(
     timeout: Duration,
     mut probe: impl AsyncFnMut() -> Result<Option<T>>,
 ) -> Result<Option<T>> {
-    let deadline = Instant::now() + timeout;
-    let mut cursor = Cursor::now(client).await?;
+    let mut changes = Changes::create(client, timeout).await?;
     loop {
         if let Some(value) = probe().await? {
             return Ok(Some(value));
         }
 
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if !changes.next().await? {
             return Ok(None);
         }
+    }
+}
 
-        cursor.read(EVENT_TIMEOUT.min(remaining)).await?;
+// The changes in the caller's projects, for as long as someone waits for one.
+pub(crate) struct Changes<'a> {
+    cursor: Cursor<'a>,
+
+    timeout: Duration,
+
+    deadline: Instant,
+}
+
+impl<'a> Changes<'a> {
+    pub(crate) async fn create(client: &'a Client, timeout: Duration) -> Result<Self> {
+        Ok(Self {
+            cursor: Cursor::now(client).await?,
+            timeout,
+            deadline: Instant::now() + timeout,
+        })
+    }
+
+    // Leaves out of the wait the time that has passed.
+    pub(crate) fn start_over(&mut self) {
+        self.deadline = Instant::now() + self.timeout;
+    }
+
+    // Returns when it's time to look again, or false once the wait is over.
+    pub(crate) async fn next(&mut self) -> Result<bool> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+
+        self.cursor.read(EVENT_TIMEOUT.min(remaining)).await?;
         // Events come in groups, and one look covers them.
         sleep(SETTLE_DELAY.min(remaining)).await;
+        Ok(true)
     }
 }
 

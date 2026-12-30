@@ -44,7 +44,7 @@ use crate::{
     wait::{self, Progress},
 };
 
-const RUN_TIMEOUT: Duration = Duration::from_secs(420);
+const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 

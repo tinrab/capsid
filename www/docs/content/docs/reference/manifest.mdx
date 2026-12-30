@@ -586,7 +586,7 @@ With `ledger`, a scale-down, an update, or a drain that stops several replicas s
 | ---------------------- | ----------------- | ------------------------------ | -------------------------------------------------------------------------------------- |
 | `strategy`             | `"rolling"`       | `rolling`, `stop_before_start` | Whether the old replica stops after or before the new one starts                       |
 | `max_parallel`         | 1                 | 1 to 256                       | Replicas to replace at once                                                            |
-| `ready_timeout_ms`     | 60,000 (1 minute) | 100 to 600,000 (10 minutes)    | How long a new replica has to get ready                                                |
+| `ready_timeout_ms`     | 60,000 (1 minute) | 100 to 600,000 (10 minutes)    | How long a new replica has to get ready, once its worker has its files                 |
 | `min_healthy_ms`       | 0                 | 0 to 600,000 (10 minutes)      | How long it must stay ready before it replaces the old one                             |
 | `drain_timeout_ms`     | 5,000             | 0 to 300,000 (5 minutes)       | How long the old replica has to finish its connections                                 |
 | `canary`               | 0                 | 0 to 256                       | Replicas to replace before waiting for `capsid workload promote`                       |

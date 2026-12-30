@@ -346,14 +346,14 @@ class Link:
             self.sandbox.cli.client().call("POST", path)
 
 
-def _give_up(cli, name, request):
+def _give_up(cli, name, request, error):
     """Cancel a run that found no place, and say what it waited for."""
-    reason = "it took too long to start"
+    reason = str(error)
     for waiting in cli.json("pending"):
         if waiting["request_id"] == request:
             reason = waiting["blocked"]["reason"]
             cli.output("cancel", request)
-    return f"{name} didn't start within {START_TIMEOUT} s: {reason}"
+    return f"{name} didn't start: {reason}"
 
 
 def _egress_flags(egress, allow_hosts, brokers):
@@ -497,9 +497,9 @@ class Sandbox:
         command += [flag for port in allow for flag in ("--allow-service", port)]
         command += [image, "--", "-c", IDLE]
         try:
-            cli.output(*command, timeout=START_TIMEOUT)
+            cli.output(*command)
         except TimedOut as error:
-            raise SandboxError(_give_up(cli, name, request)) from error
+            raise SandboxError(_give_up(cli, name, request, error)) from error
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox

@@ -2884,7 +2884,7 @@ export type UpdatePhase = {
   blocked?: string | null;
   kind: "preparing";
 } | {
-  deadline_at: number;
+  deadline_at?: number | null;
   kind: "starting";
   ready_since?: number | null;
 } | {

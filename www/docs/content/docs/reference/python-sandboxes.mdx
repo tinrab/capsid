@@ -19,7 +19,7 @@ Without one, it runs until you call `remove()`.
 ## Creating a sandbox
 
 `Sandbox.create(image, ...)` starts a sandbox and waits until it's running.
-If it doesn't start in 300 seconds, `create` raises `SandboxError`.
+`create` raises `SandboxError` if no worker has room within 5 minutes, or if the sandbox doesn't start within 5 minutes after its worker has the image.
 The image has to have `/bin/sh`, which keeps the sandbox running in place of the image's own program.
 
 | Argument             | Default         | Range                                 | Meaning                                                                                                                                                                                                                 |

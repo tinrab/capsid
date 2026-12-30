@@ -445,6 +445,23 @@ impl ObservedState {
         matches!(self, Self::Stopped { .. })
     }
 
+    // The worker gets the files that the attempt starts from. That takes as long
+    // as they are large, so no limit on a start counts it.
+    pub fn awaits_files(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending {
+                reason: Some(
+                    PendingReason::FetchingImage
+                        | PendingReason::PreparingImage
+                        | PendingReason::FetchingBundle
+                        | PendingReason::FetchingDataset
+                ),
+                ..
+            }
+        )
+    }
+
     // Stopped or failed: nothing of the attempt runs, and its records remain.
     pub fn ended(&self) -> bool {
         matches!(self, Self::Stopped { .. } | Self::Failed { .. })

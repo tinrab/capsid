@@ -14019,7 +14019,10 @@
             "deadline_at": {
               "format": "uint64",
               "minimum": 0,
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "kind": {
               "const": "starting",
@@ -14035,8 +14038,7 @@
             }
           },
           "required": [
-            "kind",
-            "deadline_at"
+            "kind"
           ],
           "type": "object"
         },

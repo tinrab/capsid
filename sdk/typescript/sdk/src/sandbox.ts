@@ -86,15 +86,19 @@ function attachPatience(error: unknown): number {
   return error instanceof Busy || error instanceof QuotaExceeded ? SESSION_TIMEOUT : 0;
 }
 
-// Polls `probe` until it returns a value, for at most `timeout` seconds.
+// Polls `probe` until it returns a value, for at most `timeout` seconds, or as
+// many since `probe` last started over.
 export async function until<T>(
   timeout: number,
   what: string,
-  probe: () => Promise<T | undefined>,
+  probe: (startOver: () => void) => Promise<T | undefined>,
 ): Promise<T> {
-  const end = deadline(timeout);
+  let end = deadline(timeout);
+  const startOver = () => {
+    end = deadline(timeout);
+  };
   while (true) {
-    const found = await probe();
+    const found = await probe(startOver);
     if (found !== undefined) {
       return found;
     }
@@ -105,19 +109,37 @@ export async function until<T>(
   }
 }
 
-// Waits for an operation to complete, and throws the error of its failure.
+// An operation once it's complete; throws the error of one that failed.
+async function completed(transport: Transport, id: string): Promise<Operation | undefined> {
+  const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
+  if (operation.state.kind === 'failed') {
+    throw failure(operation.state.category ?? 'internal', operation.state.reason);
+  }
+  return operation.state.kind === 'complete' ? operation : undefined;
+}
+
 async function waitOperation(
   transport: Transport,
   id: string,
   timeout: number,
 ): Promise<Operation> {
-  return until(timeout, `operation ${id}`, async () => {
-    const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
-    if (operation.state.kind === 'failed') {
-      throw failure(operation.state.category ?? 'internal', operation.state.reason);
-    }
-    return operation.state.kind === 'complete' ? operation : undefined;
-  });
+  return until(timeout, `operation ${id}`, () => completed(transport, id));
+}
+
+// Whether the instance's worker still gets the files that it starts from.
+function awaitsFiles({ observed }: Instance): boolean {
+  if (observed.kind !== 'pending') {
+    return false;
+  }
+  switch (observed.reason) {
+    case 'fetching_image':
+    case 'preparing_image':
+    case 'fetching_bundle':
+    case 'fetching_dataset':
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Waits until every sandbox of a fork started; none is left when one didn't.
@@ -164,7 +186,17 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
     reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
     return undefined;
   });
-  await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+  const { instance, operation } = creation;
+  await until(START_TIMEOUT, `the start of ${run.name}`, async (startOver) => {
+    const done = await completed(transport, operation.id);
+    if (
+      done === undefined &&
+      awaitsFiles(await transport.call<Instance>('GET', `/instances/${segment(instance.id)}`))
+    ) {
+      startOver();
+    }
+    return done;
+  });
 }
 
 // What a checkpoint can do with the files that the guest has cached.
