@@ -118,12 +118,17 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         ));
     }
 
-    for (line, bytes) in images::sizes(connection)? {
-        stored.push((
-            Owner::new(line.project, "image", line.id, line.name, &untagged),
-            Meter::ImageMibSeconds,
-            bytes.div_ceil(MIB),
-        ));
+    for images::Stored {
+        project,
+        name,
+        bytes,
+    } in images::sizes(connection)?
+    {
+        let owner = match name {
+            Some((id, name)) => Owner::new(project, "image", id, name, &untagged),
+            None => Owner::new(project, "image-steps", project, "image steps", &untagged),
+        };
+        stored.push((owner, Meter::ImageMibSeconds, bytes.div_ceil(MIB)));
     }
 
     for (dataset, bytes) in datasets::sizes(connection)? {

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec,
-    RuntimeMode, SecretReference, Selector, bundle, execution, function, job::group, pool,
-    workload,
+    RuntimeMode, SecretReference, Selector, bundle, execution, function, image::steps::StepTarget,
+    job::group, pool, workload,
 };
 
 pub const VERSION: u32 = 4;
@@ -210,11 +210,9 @@ pub struct CommitRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NixLayerRequest {
-    pub request_id: RequestId,
-
     pub base: String,
 
-    pub name: String,
+    pub step: StepTarget,
 
     pub dataset: Selector,
 

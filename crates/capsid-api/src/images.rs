@@ -20,6 +20,7 @@ use capsid_model::{
     image::{
         ObjectSpec,
         request::{ImageOperation, ImageRequest},
+        steps::StepImage,
         version::{
             ImageHistory, ImageInspection, ImageList, NamedImage, PruneRequest, PushReceipt,
             PushRequest, RemoveRequest, RemovedImages, RollbackRequest, ShareRequest, TagRequest,
@@ -76,6 +77,10 @@ async fn inspect(state: ApiState, Path(image): Path<String>) -> Result<Json<Imag
 
 async fn history(state: ApiState, Path(name): Path<String>) -> Result<Json<ImageHistory>> {
     state.reply(control::History { name }).await
+}
+
+async fn step(state: ApiState, Path(key): Path<ContentDigest>) -> Result<Json<StepImage>> {
+    state.reply(control::GetStep { key }).await
 }
 
 // Sends an image as an OCI layout in a tar.
@@ -157,6 +162,7 @@ pub(crate) fn routes() -> Routes {
         .route(route::IMAGES, images(), get(list))
         .route(route::IMAGE, images(), get(inspect))
         .route(route::IMAGE_HISTORY, images(), get(history))
+        .route(route::IMAGE_STEP, images(), get(step))
         .route(route::IMAGE_UPLOAD, images(), put(upload))
         .route(route::IMAGE_REQUESTS, images(), post(request))
         .route(route::IMAGE_REQUEST, images(), get(status))

@@ -93,8 +93,8 @@ class Image:
         return Image(self.base, _steps=(*self.steps, step))
 
 
-def build(image: Image, runtime: str, cli: "Cli") -> str:
-    """The name of an image that holds every step, after running those that are missing.
+def build(image: Image, runtime: str, cli: "Cli", keep_failed: bool = False) -> str:
+    """The digest of an image that holds every step, after running those that are missing.
 
     `capsid image build-steps` pulls the base if the project lacks it and keys
     each step by the one before it and its script.
@@ -114,6 +114,7 @@ def build(image: Image, runtime: str, cli: "Cli") -> str:
             steps,
             "--runtime",
             runtime,
+            *(["--keep-failed"] if keep_failed else []),
             timeout=BUILD_TIMEOUT * (len(image.steps) + 1),
         )
     return built["image"]

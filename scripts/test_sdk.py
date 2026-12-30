@@ -352,7 +352,7 @@ def fake(argv):
         name = options["--base"]
         if steps:
             key = hashlib.sha256(json.dumps([name, steps]).encode()).hexdigest()
-            name = f"step-{key}"
+            name = f"sha256:{key}"
         with (state / "steps.jsonl").open("a") as built:
             built.write(json.dumps({"base": options["--base"], "steps": steps}) + "\n")
         print(json.dumps({"image": name, "built": len(steps), "kept": 0}))
@@ -1482,7 +1482,7 @@ class Sdk(unittest.TestCase):
         self.assertEqual({build["base"] for build in builds}, {"base:1"})
         self.assertEqual(len({json.dumps(build["steps"]) for build in builds}), 2)
         self.assertEqual(len(specs), 2)
-        self.assertTrue(all(spec.startswith("step-") for spec in specs))
+        self.assertTrue(all(spec.startswith("sha256:") for spec in specs))
         longest = max(builds, key=lambda build: len(build["steps"]))["steps"]
         self.assertTrue(longest[0]["run"].endswith(" pkg-b==2"))
         self.assertEqual(longest[0]["egress"], "public")

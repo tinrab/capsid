@@ -4,7 +4,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let list = dispatch(images::List, &mut world.core)?;
     assert!(list.requests.is_empty());
     cases.empty(&[route::IMAGES], Ok(list.images))?;
-    for image in ["local".to_owned(), image_id('a').to_string()] {
+    for image in [
+        "local".to_owned(),
+        image_id('a').to_string(),
+        image_id('b').to_string(),
+    ] {
         cases.hidden(
             &[route::IMAGE, route::IMAGE_ARCHIVE, route::IMAGE_PUSHES],
             dispatch(
@@ -66,6 +70,15 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 request: ImageRemoveRequest {
                     image: "local".into(),
                 },
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::IMAGE_STEP],
+        dispatch(
+            images::GetStep {
+                key: world.step.clone(),
             },
             &mut world.core,
         ),

@@ -5,21 +5,22 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{IgnoreNotFound, millis, units::KIB};
+use capsid_core::{Category, IgnoreNotFound, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, Launch, RequestId, Resources, Runtime, Validate as _,
-    api::CommitRequest,
+    api::{RunRequest, route},
     bundle::Mount,
-    image::steps::{MAX_INPUT_FILES, Step, Steps, step_image},
+    image::steps::{CommitStepRequest, MAX_INPUT_FILES, Step, StepImage, StepTarget, Steps},
 };
 use capsid_protocol::{ContentDigest, secrets};
+use futures_util::future::try_join_all;
 use globset::GlobBuilder;
 use serde::Serialize;
 
 use crate::{
     definition::read_toml_within,
-    image::{commit, find, latest},
+    image::latest,
     instance::{create, exec, shell},
     output::Output,
     runtime,
@@ -33,6 +34,21 @@ const INPUTS: &str = "/tmp/capsid-step";
 
 // The sandbox outlives a step's own timeout by this much, for the commit.
 const COMMIT_MARGIN: Duration = Duration::from_mins(10);
+
+// How long the sandbox of a step that failed stays with `--keep-failed`.
+const FAILED_TTL: Duration = Duration::from_hours(1);
+
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub(crate) struct StepOptions {
+    #[arg(long, help = "Run every step again, on the base image as it is now")]
+    refresh: bool,
+
+    #[arg(
+        long,
+        help = "Leave the sandbox of a step that fails running for an hour, and name it in the error"
+    )]
+    keep_failed: bool,
+}
 
 #[derive(clap::Args)]
 pub(crate) struct BuildStepsArgs {
@@ -53,19 +69,19 @@ pub(crate) struct BuildStepsArgs {
         help = "The runtime to run the steps in; firecracker by default, or gvisor if no worker has KVM"
     )]
     runtime: Option<Runtime>,
+
+    #[command(flatten)]
+    options: StepOptions,
 }
 
 #[derive(Serialize)]
 pub(crate) struct Built {
+    // The digest of the last step's image, or the base without any steps.
     pub(crate) image: String,
 
-    pub(crate) built: usize,
+    built: usize,
 
-    pub(crate) kept: usize,
-
-    // The images this build committed, in order.
-    #[serde(skip)]
-    pub(crate) committed: Vec<String>,
+    kept: usize,
 }
 
 // A chain of steps over an image: `source` is the image the first step runs
@@ -83,6 +99,11 @@ pub(crate) struct Chain<'a> {
     pub(crate) file: &'a Path,
 
     pub(crate) runtime: Runtime,
+
+    // Whether the projects below use the steps too.
+    pub(crate) shared: bool,
+
+    pub(crate) options: StepOptions,
 }
 
 struct Planned<'a> {
@@ -90,7 +111,7 @@ struct Planned<'a> {
 
     inputs: Vec<Input>,
 
-    image: String,
+    target: StepTarget,
 }
 
 struct Input {
@@ -121,17 +142,18 @@ pub(crate) async fn build_steps(
         directory: &directory,
         file: &args.steps,
         runtime,
+        shared: false,
+        options: args.options,
     };
     let built = build(client, chain, output).await?;
     output.line(&built, &built.image)?;
     Ok(())
 }
 
-// Builds what no image holds yet, from the last step that has one, and
-// returns the name of the image of the last step.
+// Runs the steps after the last one that the project already has.
 pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> Result<Built> {
     let mut planned = Vec::with_capacity(chain.steps.len());
-    let mut previous = chain.previous;
+    let mut previous = chain.previous.clone();
     for step in chain.steps {
         let inputs = inputs(chain.directory, &step.inputs)?;
         let pairs: Vec<(String, ContentDigest)> = inputs
@@ -143,28 +165,36 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
         planned.push(Planned {
             step,
             inputs,
-            image: step_image(&key),
+            target: StepTarget {
+                key,
+                shared: chain.shared,
+            },
         });
     }
 
-    let mut kept = planned.len();
-    while kept > 0 && find(client, &planned[kept - 1].image).await?.is_none() {
-        kept -= 1;
-    }
-
-    let mut source = match kept {
-        0 => chain.source,
-        _ => planned[kept - 1].image.clone(),
+    // Asks for every step, which notes that the build uses each of them.
+    let made = if chain.options.refresh {
+        Vec::new()
+    } else {
+        try_join_all(planned.iter().map(|step| find(client, &step.target.key))).await?
+    };
+    let last = made
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, made)| Some((index + 1, made?)));
+    let (kept, mut source) = match last {
+        Some((kept, made)) => (kept, made.image.to_string()),
+        None => (0, chain.source.clone()),
     };
     let total = planned.len();
-    let mut committed = Vec::new();
     for (index, planned) in planned.iter().enumerate().skip(kept) {
         output.progress(format_args!(
             "step {}/{total}: {}",
             index + 1,
             planned.step.run.lines().next().unwrap_or_default()
         ));
-        run_step(client, &source, planned, chain.runtime, output)
+        let made = run_step(client, &source, planned, &chain, output)
             .await
             .map_err(|error| {
                 Error::failure(
@@ -173,16 +203,23 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
                 )
                 .with_source(error)
             })?;
-        source.clone_from(&planned.image);
-        committed.push(planned.image.clone());
+        source = made.image.to_string();
     }
 
     Ok(Built {
         image: source,
         built: total - kept,
         kept,
-        committed,
     })
+}
+
+// What the project, or one above it that shares its steps, has for a step.
+pub(crate) async fn find(client: &Client, key: &ContentDigest) -> Result<Option<StepImage>> {
+    match client.get(&route::image_step(key)).await {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.category() == Category::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 // The files `patterns` name below `directory`, sorted, with their digests. A
@@ -271,15 +308,15 @@ fn walk(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-// Runs one step in a sandbox of `source` and commits it. The sandbox goes
-// whether the step passed or not, and a failed step leaves no image.
+// Runs one step in a sandbox of `source` and commits it. A failed step leaves
+// no image, and no sandbox unless the build keeps those.
 async fn run_step(
     client: &Client,
     source: &str,
     planned: &Planned<'_>,
-    runtime: Runtime,
+    chain: &Chain<'_>,
     output: Output,
-) -> Result<()> {
+) -> Result<StepImage> {
     let step = planned.step;
     let mut launch = Launch::new(source.to_owned());
     if !planned.inputs.is_empty() {
@@ -306,8 +343,13 @@ async fn run_step(
         environment: step.secrets.clone(),
         ..secrets::Delivery::default()
     };
-    launch.lifetime_ms = Some(millis(timeout + COMMIT_MARGIN));
-    launch.runtime = runtime;
+    let mut lifetime = timeout + COMMIT_MARGIN;
+    if chain.options.keep_failed {
+        lifetime += FAILED_TTL;
+    }
+
+    launch.lifetime_ms = Some(millis(lifetime));
+    launch.runtime = chain.runtime;
     launch.resources = Resources {
         vcpus: step.vcpus,
         memory_mib: step.memory_mib,
@@ -316,11 +358,26 @@ async fn run_step(
         ..Resources::default()
     };
     shell::idle(&mut launch);
-    let run = create::throwaway("step", launch)?;
-    create::with_sandbox(client, run, output, async |sandbox| {
-        commit_step(client, sandbox, planned, timeout).await
-    })
-    .await
+    let request = RunRequest {
+        request_id: RequestId::new(),
+        run: create::throwaway("step", launch)?,
+    };
+    let sandbox = create::start(client, request, output).await?;
+    let made = commit_step(client, &sandbox, planned, timeout).await;
+    match made {
+        Err(error) if chain.options.keep_failed => Err(kept(&sandbox, error)),
+        made => create::finish(client, &sandbox, made, output).await,
+    }
+}
+
+// Says where the sandbox of a failed step is, which goes with its lifetime.
+fn kept(sandbox: &Instance, failure: Error) -> Error {
+    let id = sandbox.id;
+    Error::failure(
+        failure.category(),
+        format!("its sandbox stays for an hour; look around with `capsid exec -it {id} sh`"),
+    )
+    .with_source(failure)
 }
 
 async fn commit_step(
@@ -328,7 +385,7 @@ async fn commit_step(
     sandbox: &Instance,
     planned: &Planned<'_>,
     timeout: Duration,
-) -> Result<()> {
+) -> Result<StepImage> {
     let script = if planned.inputs.is_empty() {
         planned.step.run.clone()
     } else {
@@ -345,11 +402,11 @@ async fn commit_step(
         }
     }
 
-    let request = CommitRequest {
-        request_id: RequestId::new(),
-        name: planned.image.clone(),
-        base_process: true,
+    let request = CommitStepRequest {
+        step: planned.target.clone(),
+        script: planned.step.run.clone(),
     };
-    commit(client, sandbox.id, &request).await?;
-    Ok(())
+    Ok(client
+        .post(&route::instance_commit_step(sandbox.id), &request)
+        .await?)
 }

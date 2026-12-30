@@ -58,6 +58,7 @@ use capsid_model::{
     image::{
         build::{Build, BuildRequest},
         request::{ImageRequest, Source},
+        steps::StepTarget,
         version::{
             Origin, PruneRequest, RemoveRequest as ImageRemoveRequest,
             RollbackRequest as ImageRollbackRequest, ShareRequest, TagRequest,
@@ -382,6 +383,8 @@ struct World {
     pull: ImageRequest,
 
     build: Build,
+
+    step: ContentDigest,
 
     token: Token,
 
@@ -734,6 +737,13 @@ impl World {
             Origin::Import,
             UnixMillis::now(),
         )?;
+        let step = StepTarget {
+            key: ContentDigest::of(b"step"),
+            shared: false,
+        };
+        let step = core
+            .store
+            .add_image_step(&step, &image('b', '0'), UnixMillis::now())?;
         let pull = ImageRequest {
             request_id: RequestId::new(),
             source: Source::Registry {
@@ -815,6 +825,7 @@ impl World {
             bundle,
             pull,
             build,
+            step: step.key,
             token,
             before,
             caller,

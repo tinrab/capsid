@@ -715,7 +715,6 @@ pub(crate) async fn wait_ready(
 }
 
 // Starts `run` for `work` to drive, then stops it, which removes a throwaway.
-// The work's error is reported ahead of the stop's.
 pub(crate) async fn with_sandbox<T>(
     client: &Client,
     run: RunSpec,
@@ -728,15 +727,19 @@ pub(crate) async fn with_sandbox<T>(
     };
     let sandbox = start(client, request, output).await?;
     let worked = work(&sandbox).await;
-    let stopped = change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
+    finish(client, &sandbox, worked, output).await
+}
+
+// Stops a sandbox after some work in it, whose error is reported ahead of the
+// stop's.
+pub(crate) async fn finish<T>(
+    client: &Client,
+    sandbox: &Instance,
+    worked: Result<T>,
+    output: Output,
+) -> Result<T> {
+    let request = RequestId::new();
+    let stopped = change(client, sandbox.id, Change::Stop, request, None, output).await;
     let value = worked?;
     stopped?;
     Ok(value)

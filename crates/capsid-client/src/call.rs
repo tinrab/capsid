@@ -70,7 +70,7 @@ fn answer_timeout(method: &Method, path: &str) -> Duration {
     match (method.as_str(), segments.as_slice()) {
         (
             "POST",
-            ["instances", _, "commit"]
+            ["instances", _, "commit" | "commit-step"]
             | [
                 "image-pushes" | "nix-layers" | "bundle-pushes" | "bundle-pulls" | "script-pushes"
                 | "script-pulls",

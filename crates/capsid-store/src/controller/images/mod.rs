@@ -1,5 +1,6 @@
 mod awaited;
 mod removal;
+mod steps;
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
@@ -18,7 +19,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row, params, types::FromSql};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -33,34 +34,40 @@ use crate::{
 // How far apart the times are that a name's last use is recorded at.
 const USE_INTERVAL_MS: u64 = HOUR_MS;
 
-// The names that project ?1 sees: its own, those that a project above it in ?2,
-// a JSON array from the nearest, shares with the projects below, and those that
-// are shared with every project. The lowest rank comes first.
+// The rows of a table that project ?1 sees: its own, those that a project above
+// it in ?2, a JSON array from the nearest, shares with the projects below, and
+// those that are shared with every project. The lowest rank comes first.
 macro_rules! with_seen {
-    ($query:literal) => {
+    ($table:literal, $query:literal) => {
         concat!(
             "
     WITH seen AS (
-        SELECT n.id, n.name, n.record, CASE
-            WHEN n.project = ?1 THEN 0
-            WHEN a.key IS NOT NULL AND n.share = 'subtree' THEN a.key + 1
+        SELECT s.*, CASE
+            WHEN s.project = ?1 THEN 0
+            WHEN a.key IS NOT NULL AND s.share = 'subtree' THEN a.key + 1
             ELSE 1000 END AS rank
-        FROM image_names n LEFT JOIN json_each(?2) a ON a.value = n.project
-        WHERE n.project = ?1 OR (a.key IS NOT NULL AND n.share = 'subtree')
-            OR n.share = 'cluster')",
+        FROM ",
+            $table,
+            " s LEFT JOIN json_each(?2) a ON a.value = s.project
+        WHERE s.project = ?1 OR (a.key IS NOT NULL AND s.share = 'subtree')
+            OR s.share = 'cluster')",
             $query
         )
     };
 }
 
+use with_seen;
+
 const LIST_NAMES: &str = "SELECT record, 0 FROM image_names ORDER BY name, project";
 
 const LIST_SEEN: &str = with_seen!(
+    "image_names",
     "
     SELECT record, MIN(rank) FROM seen GROUP BY name ORDER BY name"
 );
 
 const SEEN_BY_NAME: &str = with_seen!(
+    "image_names",
     "
     SELECT record, rank FROM seen WHERE name = ?3 ORDER BY rank LIMIT 1"
 );
@@ -68,6 +75,7 @@ const SEEN_BY_NAME: &str = with_seen!(
 // A pull records what its reference led to, which is an index for an image of
 // several platforms.
 const SEEN_BY_DIGEST: &str = with_seen!(
+    "image_names",
     "
     SELECT seen.record, seen.rank, v.record
     FROM seen JOIN image_versions v ON v.line = seen.id
@@ -75,10 +83,17 @@ const SEEN_BY_DIGEST: &str = with_seen!(
     ORDER BY seen.rank, v.number DESC LIMIT 1"
 );
 
-const SEEN_WITH_BLOB: &str = with_seen!(
+const SEEN_IMAGE: &str = with_seen!(
+    "project_images",
     "
-    SELECT i.record FROM seen JOIN image_versions v ON v.line = seen.id
-    JOIN image_blobs b ON b.image = v.image JOIN images i ON i.id = b.image
+    SELECT EXISTS(SELECT 1 FROM seen WHERE image = ?3)"
+);
+
+const SEEN_WITH_BLOB: &str = with_seen!(
+    "project_images",
+    "
+    SELECT i.record FROM seen JOIN image_blobs b ON b.image = seen.image
+    JOIN images i ON i.id = b.image
     WHERE b.digest = ?3 LIMIT 1"
 );
 
@@ -112,9 +127,8 @@ const PUT_BLOB: &str = "
 
 const PROJECT_HAS_BLOB: &str = "
     SELECT EXISTS(SELECT 1 FROM image_blobs b
-        JOIN image_versions v ON v.image = b.image
-        JOIN image_names n ON n.id = v.line
-        WHERE b.digest = ?1 AND n.project = ?2)";
+        JOIN project_images p ON p.image = b.image
+        WHERE b.digest = ?1 AND p.project = ?2)";
 
 const WORKER_NEEDS: &str = "
     SELECT EXISTS(SELECT 1 FROM instances
@@ -126,11 +140,10 @@ const HAS_BLOB: &str = "
 // A project's images share equal blobs, so each counts once for it.
 const STORED_BYTES: &str = concat!(
     "SELECT COALESCE(SUM(bytes), 0) FROM (
-        SELECT DISTINCT n.project, b.digest, b.bytes FROM image_names n
-        JOIN image_versions v ON v.line = n.id
-        JOIN image_blobs b ON b.image = v.image
+        SELECT DISTINCT p.project, b.digest, b.bytes FROM project_images p
+        JOIN image_blobs b ON b.image = p.image
         WHERE ",
-    in_projects!("n.project", "?1"),
+    in_projects!("p.project", "?1"),
     ")"
 );
 
@@ -139,6 +152,11 @@ const LIST_BLOBS: &str = "
     JOIN image_versions v ON v.line = n.id
     JOIN image_blobs b ON b.image = v.image
     ORDER BY n.id, b.digest";
+
+const LIST_STEP_BLOBS: &str = "
+    SELECT DISTINCT s.project, b.digest, b.bytes FROM image_steps s
+    JOIN image_blobs b ON b.image = s.image
+    ORDER BY s.project";
 
 // A name of a project, with the versions that it had.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,28 +364,51 @@ pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
     quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
-// Every name's size, for the meter. A blob that several names of a project have
-// counts for the first of them.
-pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Line, u64)>> {
-    let rows = records::rows(connection, LIST_BLOBS, [], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, u64>(2)?,
-        ))
-    })?;
-    let mut counted = BTreeSet::new();
-    let mut sizes: Vec<(Line, u64)> = Vec::new();
-    for (record, blob, bytes) in rows {
+// What a project keeps under a name, or as steps for no name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub(crate) project: ProjectId,
+
+    pub(crate) name: Option<(ImageNameId, String)>,
+
+    pub(crate) bytes: u64,
+}
+
+fn stored_blob<T: FromSql>(row: &Row<'_>) -> rusqlite::Result<(T, String, u64)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+// The sizes for the meter. A blob that several names of a project have counts
+// for the first of them, and for its steps if no name has it.
+pub(crate) fn sizes(connection: &Connection) -> Result<Vec<Stored>> {
+    let mut owned = Vec::new();
+    for (record, blob, bytes) in records::rows(connection, LIST_BLOBS, [], stored_blob::<String>)? {
         let line: Line = records::decode(&record)?;
-        if sizes.last().is_none_or(|(last, _)| last.id != line.id) {
-            sizes.push((line.clone(), 0));
+        owned.push((line.project, Some((line.id, line.name)), blob, bytes));
+    }
+
+    for (project, blob, bytes) in records::rows(connection, LIST_STEP_BLOBS, [], stored_blob)? {
+        owned.push((project, None, blob, bytes));
+    }
+
+    let mut counted = BTreeSet::new();
+    let mut sizes: Vec<Stored> = Vec::new();
+    for (project, name, blob, bytes) in owned {
+        if sizes
+            .last()
+            .is_none_or(|last| last.project != project || last.name != name)
+        {
+            sizes.push(Stored {
+                project,
+                name,
+                bytes: 0,
+            });
         }
 
-        if counted.insert((line.project, blob))
-            && let Some((_, size)) = sizes.last_mut()
+        if counted.insert((project, blob))
+            && let Some(size) = sizes.last_mut()
         {
-            *size += bytes;
+            size.bytes += bytes;
         }
     }
     Ok(sizes)
@@ -419,7 +460,7 @@ impl ControllerStore {
         let selector: ImageSelector = selector.parse()?;
         let tx = self.connection.snapshot()?;
         let Some((seen, version)) = select(&tx, self.project(), &selector)? else {
-            return Ok(None);
+            return steps::inspect(&tx, self.project(), &selector);
         };
         let current = find_version(&tx, &seen.line, seen.line.current)?;
         Ok(Some(ImageInspection {
@@ -472,10 +513,13 @@ impl ControllerStore {
         records::exists(&self.connection, HAS_BLOB, [image, blob])
     }
 
-    // Notes that something is launched by the name.
-    pub fn use_image(&mut self, name: ImageNameId, now: UnixMillis) -> Result<()> {
+    // Notes that something is launched from an image that the project sees.
+    pub fn use_image(&mut self, image: &ImageInspection, now: UnixMillis) -> Result<()> {
+        let Some(name) = &image.name else {
+            return self.use_step_image(image.image.id(), now);
+        };
         let tx = self.connection.write()?;
-        let Some(mut line) = records::get::<Line>(&tx, LINE_BY_ID, [name])? else {
+        let Some(mut line) = records::get::<Line>(&tx, LINE_BY_ID, [name.id])? else {
             return Ok(());
         };
         if line

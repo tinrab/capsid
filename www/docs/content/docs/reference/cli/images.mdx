@@ -119,7 +119,7 @@ capsid image share [OPTIONS] <NAME>
 
 ### capsid image build-steps
 
-Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`, then print the last step's image.
+Run the steps of a file that the project doesn't have yet, each on the image of the one before, and print the digest of the last one's image.
 
 ```txt
 capsid image build-steps [OPTIONS] --base <BASE> --steps <STEPS>
@@ -130,6 +130,8 @@ capsid image build-steps [OPTIONS] --base <BASE> --steps <STEPS>
 | `--base BASE`       | required |                                           | The image the first step starts from: a name the project sees, or a registry reference to pull  |
 | `--steps STEPS`     | required |                                           | A TOML file of \[\[steps\]\] tables; their inputs are paths and globs relative to its directory |
 | `--runtime RUNTIME` |          | `firecracker`, `gvisor`, `docker`, `host` | The runtime to run the steps in; firecracker by default, or gvisor if no worker has KVM         |
+| `--refresh`         | none     |                                           | Run every step again, on the base image as it is now                                            |
+| `--keep-failed`     | none     |                                           | Leave the sandbox of a step that fails running for an hour, and name it in the error            |
 
 ### capsid image builds
 
@@ -161,15 +163,15 @@ capsid image usage [OPTIONS]
 
 ### capsid image prune
 
-Remove the project's names that nothing uses, with all of their versions.
+Remove the project's names that nothing uses, with all of their versions, and the steps of its builds.
 
 ```txt
 capsid image prune [OPTIONS]
 ```
 
-| Option              | Meaning                                                                                              |
-| ------------------- | ---------------------------------------------------------------------------------------------------- |
-| `--unused-for TIME` | Spare the names that something was launched by, or that got a version, within this time, such as 30d |
+| Option              | Meaning                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--unused-for TIME` | Spare the names and steps that something used, and the names that got a version, within this time, such as 30d |
 
 ## capsid pull
 

@@ -11,10 +11,14 @@ use capsid_error::{Error, Result};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_image::{Addition, Process};
 use capsid_model::{
-    RequestId,
+    RequestId, Validate as _,
     access::ObjectKind,
     api::{CommitRequest, route},
-    image::{ObjectSpec, version::Tagged},
+    image::{
+        Image, ObjectSpec,
+        steps::{CommitStepRequest, StepImage},
+        version::Tagged,
+    },
 };
 use capsid_preparation::Staging;
 use capsid_protocol::{Hasher, copy};
@@ -30,7 +34,7 @@ use crate::{
     access::{Routes, record},
     control::{
         commits::{Base, Source},
-        images::{Add, Made},
+        images::{Add, AddStep, Made},
     },
     conversion::to_usize,
     layers,
@@ -43,8 +47,9 @@ const LAYER_BUFFER_BYTES: usize = bytes_usize(256 * KIB);
 // What the history of an image says about the layer of a commit.
 const CREATED_BY: &str = "capsid commit";
 
-// Reads the sandbox's changes as a layer while its guest keeps it paused, and
-// puts the layer on top of the sandbox's image.
+// How much of a step's script the history of its image keeps.
+const MAX_HISTORY_CHARS: usize = 1024;
+
 async fn commit(
     state: ApiState,
     Target(target): Target<String>,
@@ -55,14 +60,7 @@ async fn commit(
         name,
         base_process,
     } = request;
-    let permit = state.session(&state.uploads, "commit")?;
-    let caller = state.caller()?.clone();
-    let base = state
-        .call_worker(|| Source {
-            caller: caller.clone(),
-            target: target.clone(),
-        })
-        .await?;
+    let base = source(&state, &target).await?;
     let made = Made {
         request_id,
         name: name.clone(),
@@ -71,17 +69,73 @@ async fn commit(
         return Ok(Json(made));
     }
 
+    let origin = base.origin.clone();
+    let image = add_layer(
+        &state,
+        base,
+        request_id,
+        CREATED_BY.to_owned(),
+        base_process,
+    )
+    .await?;
+    state
+        .reply(Add {
+            request_id,
+            name,
+            image,
+            origin,
+        })
+        .await
+}
+
+async fn commit_step(
+    state: ApiState,
+    Target(target): Target<String>,
+    Json(request): Json<CommitStepRequest>,
+) -> Result<Json<StepImage>> {
+    request.validate()?;
+    let CommitStepRequest { step, script } = request;
+    let base = source(&state, &target).await?;
+    let ran = script.trim();
+    let mut created_by: String = ran.chars().take(MAX_HISTORY_CHARS).collect();
+    if created_by.len() < ran.len() {
+        created_by.push('…');
+    }
+
+    let image = add_layer(&state, base, RequestId::new(), created_by, true).await?;
+    state.reply(AddStep { step, image }).await
+}
+
+async fn source(state: &ApiState, target: &str) -> Result<Base> {
+    let caller = state.caller()?.clone();
+    state
+        .call_worker(|| Source {
+            caller: caller.clone(),
+            target: target.to_owned(),
+        })
+        .await
+}
+
+// Reads the sandbox's changes as a layer while its guest keeps it paused, and
+// puts the layer on top of the sandbox's image.
+async fn add_layer(
+    state: &ApiState,
+    base: Base,
+    request_id: RequestId,
+    created_by: String,
+    base_process: bool,
+) -> Result<Image> {
+    let _permit = state.session(&state.uploads, "commit")?;
     let staging = Staging::create(&state.root, CancellationToken::new())?;
     let layer = capsid_host::with_deadline(
         copy::LAYER_TIMEOUT,
         "sandbox layer transfer",
-        read_layer(&state, &base, request_id, &staging),
+        read_layer(state, &base, request_id, &staging),
     )
     .await??;
 
     let root = Arc::clone(&state.root);
-    let origin = base.origin.clone();
-    let image = task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
         let stop_signal = base.process.stop_signal.to_string();
         let process = Process {
             argv: &base.argv,
@@ -91,21 +145,12 @@ async fn commit(
         };
         let addition = Addition {
             layer: &layer,
-            created_by: CREATED_BY,
+            created_by: &created_by,
             process: (!base_process).then_some(process),
         };
         layers::compose(&root, &staging, &base.image, &addition)
     })
-    .await??;
-    drop(permit);
-    state
-        .reply(Add {
-            request_id,
-            name,
-            image,
-            origin,
-        })
-        .await
+    .await?
 }
 
 async fn read_layer(
@@ -203,9 +248,8 @@ async fn receive(
 // A commit reads the sandbox's files; its handler also checks that the
 // caller may write images.
 pub(crate) fn routes() -> Routes {
-    Routes::new().route(
-        route::INSTANCE_COMMIT,
-        record(ObjectKind::Instance).exec().on_leader(),
-        post(commit),
-    )
+    let sandbox = || record(ObjectKind::Instance).exec().on_leader();
+    Routes::new()
+        .route(route::INSTANCE_COMMIT, sandbox(), post(commit))
+        .route(route::INSTANCE_COMMIT_STEP, sandbox(), post(commit_step))
 }

@@ -575,7 +575,7 @@ const SECRET_SETTINGS: [&str; 2] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 21] = [
+const LEFTOVERS: [&str; 22] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
     "DELETE FROM screen_links WHERE project = ?1",
@@ -593,6 +593,7 @@ const LEFTOVERS: [&str; 21] = [
     "DELETE FROM image_versions
         WHERE line IN (SELECT id FROM image_names WHERE project = ?1)",
     "DELETE FROM image_names WHERE project = ?1",
+    "DELETE FROM image_steps WHERE project = ?1",
     "DELETE FROM checkpoint_keys WHERE project = ?1",
     "DELETE FROM checkpoint_volume_keys
         WHERE checkpoint IN (SELECT id FROM checkpoints WHERE project = ?1)",

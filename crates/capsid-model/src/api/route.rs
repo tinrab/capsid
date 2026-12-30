@@ -204,6 +204,7 @@ routes! {
         INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
         INSTANCE_CREDENTIALS, instance_credentials = "/v1/instances/{target}/credentials" (target);
         INSTANCE_COMMIT, instance_commit = "/v1/instances/{target}/commit" (target);
+        INSTANCE_COMMIT_STEP, instance_commit_step = "/v1/instances/{target}/commit-step" (target);
 
         VOLUME, volume = "/v1/volumes/{target}" (target);
         VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
@@ -219,6 +220,7 @@ routes! {
         NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
         IMAGE_REQUEST, image_request = "/v1/image-requests/{id}" (id);
+        IMAGE_STEP, image_step = "/v1/image-steps/{key}" (key);
         IMAGE_BUILD, image_build = "/v1/image-builds/{id}" (id);
         IMAGE_BUILD_CANCEL, image_build_cancel = "/v1/image-builds/{id}/cancel" (id);
         IMAGE_UPLOAD, image_upload = "/v1/image-uploads/{digest}" (digest);

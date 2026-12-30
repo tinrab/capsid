@@ -32,6 +32,8 @@ capsid dev build [OPTIONS]
 | Option                      | Meaning                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+| `--refresh`                 | Run every step again, on the base image as it is now                                                    |
+| `--keep-failed`             | Leave the sandbox of a step that fails running for an hour, and name it in the error                    |
 
 ### capsid dev run
 

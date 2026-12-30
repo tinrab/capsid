@@ -13,10 +13,7 @@ use capsid_image::Addition;
 use capsid_model::{
     access::ObjectKind,
     api::{NixLayerRequest, NixPath, route},
-    image::{
-        ObjectSpec,
-        version::{Origin, Tagged},
-    },
+    image::{ObjectSpec, steps::StepImage},
 };
 use capsid_nix::{STORE, StorePath, TarSink, decompress, read_nar, write_store_directories};
 use capsid_preparation::Staging;
@@ -28,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ApiState,
     access::{Routes, collection},
-    control::images::{Add, Get, Made},
+    control::images::{AddStep, Get},
     datasets, layers,
 };
 
@@ -44,11 +41,13 @@ const LAYER_FILE: &str = "layer.tar";
 // version into one layer, and puts it on top of the base image. The NARs are
 // read as bytes and written as tar entries; nothing of them is written to this
 // host's file system as a tree.
-async fn add_layer(state: ApiState, Json(request): Json<NixLayerRequest>) -> Result<Json<Tagged>> {
+async fn add_layer(
+    state: ApiState,
+    Json(request): Json<NixLayerRequest>,
+) -> Result<Json<StepImage>> {
     let NixLayerRequest {
-        request_id,
         base,
-        name,
+        step,
         dataset: selector,
         manifest,
         paths,
@@ -60,16 +59,7 @@ async fn add_layer(state: ApiState, Json(request): Json<NixLayerRequest>) -> Res
     }
 
     let permit = state.session(&state.uploads, "nix layer")?;
-    let made = Made {
-        request_id,
-        name: name.clone(),
-    };
-    if let Some(made) = state.call(made).await? {
-        return Ok(Json(made));
-    }
-
     let key = datasets::version(&state, selector.to_string(), manifest).await?;
-    let origin = Origin::Packages { base: base.clone() };
     let base = state.call(Get { image: base }).await?.image;
     let staging = Staging::create(&state.root, CancellationToken::new())?;
     let root = Arc::clone(&state.root);
@@ -84,14 +74,7 @@ async fn add_layer(state: ApiState, Json(request): Json<NixLayerRequest>) -> Res
     })
     .await??;
     drop(permit);
-    state
-        .reply(Add {
-            request_id,
-            name,
-            image,
-            origin,
-        })
-        .await
+    state.reply(AddStep { step, image }).await
 }
 
 // Writes every path, sorted, under the store, checking each archive's digest

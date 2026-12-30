@@ -1,7 +1,10 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::DAY_MS};
 use capsid_model::{
     OperationKind,
-    image::version::{KEPT_VERSIONS, NamedImage},
+    image::{
+        steps::StepTarget,
+        version::{KEPT_VERSIONS, NamedImage},
+    },
 };
 
 use super::*;
@@ -108,7 +111,8 @@ fn test_removal_spares_what_is_used_and_the_layers_of_others() -> Result {
         names(&store.list_images()?),
         [("app", 2, false), ("other", 1, false)]
     );
-    assert_eq!(store.prune_images(0, now)?.versions.len(), 1);
+    let pruned = store.prune_images(0, UnixMillis::now())?;
+    assert_eq!(pruned.versions.len(), 1);
 
     // The image that only went by its name goes too, with its own layer.
     let later = now.after(2 * HOUR_MS);
@@ -121,6 +125,45 @@ fn test_removal_spares_what_is_used_and_the_layers_of_others() -> Result {
         }
     }
     assert_eq!(kept.len(), 7);
+    Ok(())
+}
+
+#[test]
+fn test_steps_are_kept_for_those_who_use_them() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    let team = testing::project(&mut store, "team")?;
+    let shop = testing::project(&mut store, "team/shop")?;
+    let target = |step: &str, shared| StepTarget {
+        key: ContentDigest::of(step.as_bytes()),
+        shared,
+    };
+    let (own, shared) = (target("own", false), target("shared", true));
+    store.set_scope(Scope::Project(team));
+    store.add_image_step(&own, &image('1', '0'), now)?;
+    store.add_image_step(&shared, &image('2', '0'), now)?;
+    assert!(store.list_images()?.is_empty());
+
+    // A project below finds only what is shared, also by its digest.
+    store.set_scope(Scope::Project(shop));
+    assert!(store.use_image_step(&own.key, now)?.is_none());
+    assert!(store.get_image(&image_id('1').to_string())?.is_none());
+    let later = now.after(20 * DAY_MS);
+    let found = store.use_image_step(&shared.key, later)?.ok_or("no step")?;
+    assert_eq!(found.image, image_id('2'));
+    assert!(store.get_image(&found.image.to_string())?.is_some());
+
+    // The step that nobody used goes with its image, unless something runs it.
+    let month = now.after(31 * DAY_MS);
+    store.set_scope(Scope::Project(team));
+    store.expire_images(month)?;
+    assert!(store.use_image_step(&own.key, month)?.is_none());
+    assert!(store.find_image_record(&image_id('1')).is_err());
+    assert!(store.find_image_record(&image_id('2')).is_ok());
+    let mut spec = testing::spec("web");
+    spec.image = image_id('2');
+    store.create_instance(new_instance(RequestId::new(), spec))?;
+    assert_eq!(store.prune_images(0, month)?.steps, 0);
     Ok(())
 }
 

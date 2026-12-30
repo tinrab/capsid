@@ -7,8 +7,11 @@ sandbox keeps running. A sandbox of the committed image sees the same files,
 runs the source's command by default, and has the base image's environment
 without the values the source got at launch. A second commit stacks on the
 first. The committed image exports as an OCI layout that imports again, and
-pushes to a registry it pulls back from.
+pushes to a registry it pulls back from. `capsid image build-steps` commits what
+each script of a file did, and starts after the last one that it did before.
 """
+
+import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
@@ -26,6 +29,13 @@ CHANGES = (
     " && rm /state/hard-copy"
     " && rm -r /state/opaque && mkdir /state/opaque && echo fresh > /state/opaque/only"
 )
+
+STEP = """[[steps]]
+run = '''{run}'''
+egress = "none"
+memory_mib = 128
+writable_mib = 64
+"""
 
 
 def main():
@@ -128,6 +138,53 @@ def main():
             "a pushed image pulls back with its changes",
             shell("pulled", "cat /app/new.txt") == "changed\n",
         )
+
+        def build(*scripts, options=(), expected=0):
+            steps = report.root / "steps.toml"
+            steps.write_text("".join(STEP.format(run=run) for run in scripts))
+            built = session.execute(
+                "--json", "image", "build-steps", "--base", "hello", "--steps", steps,
+                *options, expected=expected,
+            )  # fmt: skip
+            return json.loads(built.stderr if expected else built.stdout)
+
+        def sandboxes():
+            names = [each["spec"]["name"] for each in session.json("ps")]
+            return [name for name in names if name.startswith("step-")]
+
+        random = "cat /proc/sys/kernel/random/uuid > /app/random"
+        first = build(random)
+        assert (first["built"], first["kept"]) == (1, 0), first
+        assert build(random) == {"image": first["image"], "built": 0, "kept": 1}
+        failed = build(random, "echo half > /app/half; exit 3", expected=2)
+        assert "step 2 of" in json.dumps(failed), failed
+        assert sandboxes() == [], sandboxes()
+        second = build(random, "echo done > /app/done")
+        assert (second["built"], second["kept"]) == (1, 1), second
+        idle("built", second["image"])
+        shell(
+            "built", "test -s /app/random && test -f /app/done && test ! -e /app/half"
+        )
+        report.check("a build of steps goes on after the last step that it has")
+
+        kept = build(
+            random,
+            "echo half > /app/half; exit 3",
+            options=["--keep-failed"],
+            expected=2,
+        )
+        report["kept"] = kept
+        [step] = sandboxes()
+        assert shell(step, "cat /app/half") == "half\n"
+        session.command("rm", "--force", step)
+        report.check("the sandbox of a failed step can stay to look around in")
+
+        again = build(random, options=["--refresh"])
+        assert again["built"] == 1 and again["image"] != first["image"], again
+        listed = {each["name"] for each in session.json("image", "ls")["images"]}
+        assert listed == {"hello", "snap", "reimported", target}, listed
+        session.refused("run", "-d", f"sha256:{'0' * 64}", contains="has no image")
+        report.check("steps run again when asked, and have no names")
         report.succeed()
 
 

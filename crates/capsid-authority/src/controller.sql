@@ -413,6 +413,22 @@ CREATE TABLE IF NOT EXISTS image_versions (
     PRIMARY KEY(line, number)
 );
 CREATE INDEX IF NOT EXISTS image_versions_image ON image_versions(image);
+-- What the steps of image builds made, by the digest of what each step does.
+CREATE TABLE IF NOT EXISTS image_steps (
+    project TEXT NOT NULL,
+    key TEXT NOT NULL,
+    image TEXT NOT NULL REFERENCES images(id),
+    share TEXT NOT NULL,
+    used_at INTEGER NOT NULL,
+    PRIMARY KEY(project, key)
+);
+CREATE INDEX IF NOT EXISTS image_steps_image ON image_steps(image);
+-- The images that each project has, as a version of a name or as a step.
+CREATE VIEW IF NOT EXISTS project_images AS
+SELECT n.project, n.share, v.image
+FROM image_names n JOIN image_versions v ON v.line = n.id
+UNION ALL
+SELECT project, share, image FROM image_steps;
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gpu_withdrawals (
     uuid TEXT PRIMARY KEY,

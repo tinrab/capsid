@@ -14,7 +14,7 @@ use capsid_model::{
     api::{NixLayerRequest, NixPath, route},
     dataset::{Dataset, Entry, Manifest, ShareRequest},
     dev::{Cache, LockedNix, LockedPath},
-    image::version::Tagged,
+    image::steps::{StepImage, StepTarget},
 };
 use capsid_nix::{NarInfo, PublicKey, StorePath, decompress, format_sha256, parse_sha256};
 use capsid_protocol::{ContentDigest, HashingReader, HashingWriter};
@@ -65,16 +65,6 @@ struct Archive {
 
     // Where it was fetched to, when the dataset's newest version lacked it.
     staged: Option<PathBuf>,
-}
-
-pub(crate) struct LayerRequest<'a> {
-    pub(crate) base: &'a str,
-
-    pub(crate) image: &'a str,
-
-    pub(crate) nix: &'a LockedNix,
-
-    pub(crate) stored: &'a Stored,
 }
 
 // The caches in the order they are asked: the file's, then the default.
@@ -351,16 +341,20 @@ async fn download(
 
 // The layer of the closure over `base`, made by the controller from the store
 // dataset's version and named `image`.
-pub(crate) async fn layer(client: &Client, request: LayerRequest<'_>) -> Result<()> {
-    let paths = request
-        .nix
+pub(crate) async fn layer(
+    client: &Client,
+    base: String,
+    step: StepTarget,
+    nix: &LockedNix,
+    stored: &Stored,
+) -> Result<StepImage> {
+    let paths = nix
         .paths
         .iter()
         .map(|path| {
             Ok(NixPath {
                 path: path.path.clone(),
-                file: request
-                    .stored
+                file: stored
                     .files
                     .get(&path.path)
                     .cloned()
@@ -372,13 +366,11 @@ pub(crate) async fn layer(client: &Client, request: LayerRequest<'_>) -> Result<
         })
         .collect::<Result<Vec<_>>>()?;
     let body = NixLayerRequest {
-        request_id: RequestId::new(),
-        base: request.base.to_owned(),
-        name: request.image.to_owned(),
+        base,
+        step,
         dataset: STORE_DATASET.parse()?,
-        manifest: request.stored.manifest.clone(),
+        manifest: stored.manifest.clone(),
         paths,
     };
-    let _: Tagged = client.post(route::NIX_LAYERS, &body).await?;
-    Ok(())
+    Ok(client.post(route::NIX_LAYERS, &body).await?)
 }

@@ -10,7 +10,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
-use super::{Line, find_version, own_line, versions};
+use super::{Line, find_version, own_line, steps, versions};
 use crate::controller::{
     ControllerStore,
     bindings::{self, Bound},
@@ -28,16 +28,17 @@ const DELETE_LINE: &str = "DELETE FROM image_names WHERE id = ?1";
 
 const DELETE_VERSION: &str = "DELETE FROM image_versions WHERE line = ?1 AND number = ?2";
 
-// Whether the project names an image by a version besides ?3@?4, or besides
-// every version of ?3 for NULL.
-const NAMED_OTHERWISE: &str = "
+// Whether the project has an image as a step, or by a version besides ?3@?4, or
+// besides every version of ?3 for NULL.
+const KEPT_OTHERWISE: &str = "
     SELECT EXISTS(SELECT 1 FROM image_versions v JOIN image_names n ON n.id = v.line
         WHERE n.project = ?1 AND v.image = ?2
-            AND NOT (v.line = ?3 AND (?4 IS NULL OR v.number = ?4)))";
+            AND NOT (v.line = ?3 AND (?4 IS NULL OR v.number = ?4)))
+        OR EXISTS(SELECT 1 FROM image_steps WHERE project = ?1 AND image = ?2)";
 
 const LIST_UNNAMED: &str = "
     SELECT id FROM images
-    WHERE added_at < ?1 AND id NOT IN (SELECT image FROM image_versions)";
+    WHERE added_at < ?1 AND id NOT IN (SELECT image FROM project_images)";
 
 const DELETE_BLOBS: &str = "DELETE FROM image_blobs WHERE image = ?1";
 
@@ -93,7 +94,7 @@ fn ensure_unused(
 ) -> Result<()> {
     if records::exists(
         connection,
-        NAMED_OTHERWISE,
+        KEPT_OTHERWISE,
         params![project, version.image, line.id, number],
     )? {
         return Ok(());
@@ -145,42 +146,46 @@ impl ControllerStore {
             }
         };
         tx.commit()?;
-        Ok(RemovedImages { versions })
+        Ok(RemovedImages { versions, steps: 0 })
     }
 
-    // Removes the names of the project that nothing uses and that nobody used
-    // for a while.
+    // Removes the names and the steps of the project that nothing uses and that
+    // nobody used for a while.
     pub fn prune_images(&mut self, unused_for_ms: u64, now: UnixMillis) -> Result<RemovedImages> {
         let project = self.project();
         let tx = self.connection.write()?;
+        let last = now.before(unused_for_ms);
         let used = bindings::images(&tx)?;
         let mut removed = Vec::new();
         for line in records::list::<Line>(&tx, LIST_PROJECT_LINES, [project])? {
             let versions = versions(&tx, line.id)?;
-            let last = versions
+            let young = versions
                 .iter()
                 .map(|version| version.created_at)
                 .chain(line.used_at)
-                .max();
-            let young =
-                unused_for_ms > 0 && last.is_some_and(|last| last > now.before(unused_for_ms));
+                .any(|used| used > last);
             if !young && !versions.iter().any(|version| used.contains(&version.image)) {
                 removed.extend(delete_line(&tx, &line)?);
             }
         }
 
+        let steps = steps::remove_unused(&tx, Some(project), last)?;
         tx.commit()?;
-        Ok(RemovedImages { versions: removed })
+        Ok(RemovedImages {
+            versions: removed,
+            steps,
+        })
     }
 
-    // Removes the old versions whose last user is gone, and the images that
-    // nothing names any more.
+    // Removes the old versions whose last user is gone, the steps that nobody
+    // used for a month, and the images that no project has any more.
     pub fn expire_images(&mut self, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         for line in records::list::<Line>(&tx, LIST_LINES, [])? {
             trim(&tx, &line, 0)?;
         }
 
+        steps::expire(&tx, now)?;
         let unnamed: BTreeSet<ContentDigest> =
             records::values(&tx, LIST_UNNAMED, [now.before(UNNAMED_MS)])?
                 .into_iter()

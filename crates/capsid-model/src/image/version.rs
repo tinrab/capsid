@@ -151,11 +151,6 @@ pub enum Origin {
         name: Name,
     },
 
-    // `capsid dev build`, on top of an image.
-    Packages {
-        base: String,
-    },
-
     // Another name's version, such as `app@3`, or an image by its digest.
     Tag {
         image: String,
@@ -176,7 +171,6 @@ impl fmt::Display for Origin {
             } => write!(formatter, "build of {context}"),
             Self::Build { context: None } => formatter.write_str("build"),
             Self::Commit { name, .. } => write!(formatter, "commit of {name}"),
-            Self::Packages { base } => write!(formatter, "packages on {base}"),
             Self::Tag { image, .. } => write!(formatter, "tag of {image}"),
         }
     }
@@ -338,24 +332,28 @@ pub struct RemoveRequest {
     pub image: String,
 }
 
-// Removes the names that nothing uses.
+// Removes the names and the steps that nothing uses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "ImagePruneRequest"))]
 pub struct PruneRequest {
-    // Spares a name that something was launched by, or that got a version,
-    // within this time.
+    // Spares a name that something was launched by, or that got a version, and
+    // a step that a build or a launch used, within this time.
     #[serde(default)]
     pub unused_for_ms: u64,
 }
 
-// The versions that a command removed.
+// What a command removed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RemovedImages {
     pub versions: Vec<Tagged>,
+
+    // How many steps of builds went.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub steps: usize,
 }
 
 #[cfg(test)]

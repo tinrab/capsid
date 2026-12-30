@@ -1,11 +1,12 @@
 use capsid_controller::{Context, Request};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
     ProjectId, RequestId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
         Image,
         request::{ImageOperation, ImageRequest},
+        steps::{StepImage, StepTarget},
         version::{
             ImageHistory, ImageInspection, ImageList, NamedImage, Origin, PruneRequest,
             RemoveRequest, RemovedImages, RollbackRequest, ShareRequest, TagRequest, Tagged,
@@ -14,6 +15,7 @@ use capsid_model::{
     },
     project,
 };
+use capsid_protocol::ContentDigest;
 
 use crate::tokens::Caller;
 
@@ -137,6 +139,38 @@ impl Request for Add {
             self.origin,
             context.wall,
         )?)
+    }
+}
+
+pub(crate) struct GetStep {
+    pub key: ContentDigest,
+}
+
+impl Request for GetStep {
+    type Reply = StepImage;
+
+    fn run(self, context: Context<'_>) -> Result<StepImage> {
+        context
+            .store
+            .use_image_step(&self.key, context.wall)?
+            .ok_or_else(|| Error::not_found(format!("the project has no step {}", self.key)))
+    }
+}
+
+// Keeps what a step made, whose blobs are stored.
+pub(crate) struct AddStep {
+    pub step: StepTarget,
+
+    pub image: Image,
+}
+
+impl Request for AddStep {
+    type Reply = StepImage;
+
+    fn run(self, context: Context<'_>) -> Result<StepImage> {
+        Ok(context
+            .store
+            .add_image_step(&self.step, &self.image, context.wall)?)
     }
 }
 

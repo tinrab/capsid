@@ -18,11 +18,12 @@ use capsid_model::{
     gpu,
 };
 use capsid_protocol::ContentDigest;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::{
     definition::read_text,
     dev::instance::{commands, prebuild},
+    image::steps::StepOptions,
     output::Output,
     runtime,
     tree::{Selection, Source},
@@ -53,7 +54,7 @@ pub(crate) enum Command {
     #[command(
         about = "Build the environment's image if the instance's project and those above it lack it, and print its name"
     )]
-    Build(instance::InstanceArgs),
+    Build(BuildArgs),
 
     #[command(about = "Run a command on a snapshot of the working tree, once or once per input")]
     Run(Box<run::RunArgs>),
@@ -101,6 +102,15 @@ pub(crate) enum Command {
     Open(commands::OpenArgs),
 }
 
+#[derive(Args)]
+pub(crate) struct BuildArgs {
+    #[command(flatten)]
+    selected: instance::InstanceArgs,
+
+    #[command(flatten)]
+    options: StepOptions,
+}
+
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     let found = Found::load()?;
     match command {
@@ -108,11 +118,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let instance = instance::enter(client, &found, selected.instance).await?;
             lock::lock(&instance, &found, output).await
         }
-        Command::Build(selected) => {
+        Command::Build(BuildArgs { selected, options }) => {
             let lock = found.lock()?;
             let instance = instance::enter(client, &found, selected.instance).await?;
             let runtime = found.runtime(&instance, false).await?;
-            let image = build::build(&instance, &found, &lock, runtime, output).await?;
+            let image = build::build(&instance, &found, &lock, runtime, options, output).await?;
             output.line(&image, &image)?;
             Ok(ExitCode::SUCCESS)
         }

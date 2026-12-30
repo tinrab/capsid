@@ -161,7 +161,7 @@ pub(crate) enum ImageCommand {
     },
 
     #[command(
-        about = "Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`, then print the last step's image"
+        about = "Run the steps of a file that the project doesn't have yet, each on the image of the one before, and print the digest of the last one's image"
     )]
     BuildSteps(steps::BuildStepsArgs),
 
@@ -179,13 +179,15 @@ pub(crate) enum ImageCommand {
     #[command(about = "Show what images take on the daemon's host")]
     Usage,
 
-    #[command(about = "Remove the project's names that nothing uses, with all of their versions")]
+    #[command(
+        about = "Remove the project's names that nothing uses, with all of their versions, and the steps of its builds"
+    )]
     Prune {
         #[arg(
             long,
             value_name = "TIME",
             value_parser = parse::duration,
-            help = "Spare the names that something was launched by, or that got a version, within this time, such as 30d"
+            help = "Spare the names and steps that something used, and the names that got a version, within this time, such as 30d"
         )]
         unused_for: Option<Duration>,
     },
@@ -470,7 +472,11 @@ fn show_removed(removed: &RemovedImages, output: Output) -> Result<()> {
         removed
             .versions
             .iter()
-            .try_for_each(|version| writeln!(out, "{version}"))
+            .try_for_each(|version| writeln!(out, "{version}"))?;
+        match removed.steps {
+            0 => Ok(()),
+            steps => writeln!(out, "{steps} steps"),
+        }
     })?;
     Ok(())
 }

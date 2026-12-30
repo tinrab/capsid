@@ -28,13 +28,16 @@ impl Context<'_> {
             return self.images.asset(self.store, asset, self.wall);
         }
 
-        let found = self.store.in_scope(Scope::Project(project), |store| {
-            store.get_image(&launch.image)
-        })?;
+        let found = self
+            .store
+            .in_scope(Scope::Project(project), |store| -> Result<_> {
+                let found = store.get_image(&launch.image)?;
+                if let Some(found) = &found {
+                    store.use_image(found, self.wall)?;
+                }
+                Ok(found)
+            })?;
         if let Some(found) = found {
-            if let Some(name) = &found.name {
-                self.store.use_image(name.id, self.wall)?;
-            }
             return Ok(Some(found.image));
         }
 
@@ -45,7 +48,10 @@ impl Context<'_> {
             )));
         }
 
-        launch.image.parse::<RegistryReference>()?;
+        launch.image.parse::<RegistryReference>().map_err(|error| {
+            Error::not_found(format!("the project has no image {}", launch.image))
+                .with_source(error)
+        })?;
         Ok(None)
     }
 
