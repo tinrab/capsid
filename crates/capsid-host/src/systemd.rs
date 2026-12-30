@@ -46,7 +46,7 @@ const LEAST_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 // disks and to say how it ended.
 const FLUSH_MARGIN: Duration = Duration::from_secs(30);
 
-// The digits of a state directory's digest that tell its shutdown unit apart.
+// The digits of a state directory's digest that tell its units apart.
 const UNIT_DIGITS: usize = 12;
 
 // Above the 200 of the user's own services, so an attempt goes first.
@@ -127,9 +127,20 @@ pub fn unit_name(attempt: AttemptId) -> String {
 
 // The unit that empties the host of what runs from `state_dir` before the host
 // goes down.
-pub fn shutdown_unit_name(state_dir: &Path) -> String {
+fn shutdown_unit_name(state_dir: &Path) -> String {
+    format!("capsid-shutdown-{}.service", state_digits(state_dir))
+}
+
+// The unit between the attempts of `state_dir` and its shutdown unit. Systemd
+// keeps a unit that a running one is ordered against, so the shutdown unit
+// could not be replaced if attempts named it.
+fn order_unit_name(state_dir: &Path) -> String {
+    format!("capsid-shutdown-{}-order.service", state_digits(state_dir))
+}
+
+fn state_digits(state_dir: &Path) -> String {
     let digest = ContentDigest::of(state_dir.as_os_str().as_encoded_bytes());
-    format!("capsid-shutdown-{}.service", &digest.hex()[..UNIT_DIGITS])
+    digest.hex()[..UNIT_DIGITS].to_owned()
 }
 
 // The unit that this process runs in.
@@ -358,7 +369,9 @@ impl Units {
             .args(["stop", &name])
             .stderr(Stdio::null())
             .status()?;
-        let mut after = own_unit()?.unwrap_or_default();
+        let order = order_unit_name(state_dir);
+        self.keep_active(&order)?;
+        let mut after = format!("{order} {}", own_unit()?.unwrap_or_default());
         if *self == Self::System {
             after = format!("{after} {NEEDED_UNITS}");
         }
@@ -386,6 +399,35 @@ impl Units {
             Err(Error::internal(
                 "systemd did not take the unit that empties this host before it goes down",
             ))
+        }
+    }
+
+    // Starts a unit that does nothing, unless it is active.
+    fn keep_active(&self, name: &str) -> Result<()> {
+        // It isn't there after a boot, which systemctl fails for.
+        let started = self
+            .command("systemctl")
+            .args(["start", name])
+            .stderr(Stdio::null())
+            .status()?
+            .success();
+        if started
+            || self
+                .command("systemd-run")
+                .args([
+                    "--quiet",
+                    "--collect",
+                    "--service-type=oneshot",
+                    "--remain-after-exit",
+                ])
+                .arg(format!("--unit={name}"))
+                .arg("true")
+                .status()?
+                .success()
+        {
+            Ok(())
+        } else {
+            Err(Error::internal(format!("systemd did not start {name}")))
         }
     }
 
@@ -508,7 +550,7 @@ fn forwarded_environment() -> impl Iterator<Item = OsString> {
 
 // Units stop in the reverse order, so this one stops once the host is empty.
 fn before_shutdown(state_dir: &Path) -> String {
-    format!("--property=Before={}", shutdown_unit_name(state_dir))
+    format!("--property=Before={}", order_unit_name(state_dir))
 }
 
 // File data waiting for a slow disk counts too, and can't be dropped. Close to
