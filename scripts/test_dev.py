@@ -156,18 +156,11 @@ def main():
         assert prebuilt.startswith("prebuild-"), prebuilt
         first = dev("build", *box).stdout.strip()
         again = dev("build", *box).stdout.strip()
-        assert first.startswith("step-") and first == again, (first, again)
-
-        def steps(who, *scope):
-            return [
-                image
-                for image in who.json(*scope, "image", "ls")
-                if str(image.get("name", "")).startswith("step-")
-            ]
-
-        assert len(steps(session)) == 1, steps(session)
-        seen = steps(developer, *instance)
-        assert seen and all(image.get("shared") for image in seen), seen
+        assert first.startswith("sha256:") and first == again, (first, again)
+        # The image of the team's step, which has no name.
+        for scope in ([], instance):
+            seen = developer.json(*scope, "image", "inspect", first)
+            assert "name" not in seen, seen
         report.check("the team builds the environment once and an instance reuses it")
 
         read = shell("cat /work/hello.txt; ls /work")

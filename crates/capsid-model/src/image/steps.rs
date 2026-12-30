@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use capsid_core::{
-    len_u64,
+    is_default, len_u64,
     units::{KIB, MIB_PER_GIB, MINUTE_MS},
 };
 use capsid_protocol::ContentDigest;
@@ -21,9 +21,6 @@ const MAX_INPUT_PATTERNS: usize = 64;
 
 pub const MAX_INPUT_FILES: usize = 4096;
 
-// The name of the image a step makes, from its key.
-const STEP_PREFIX: &str = "step-";
-
 const DEFAULT_VCPUS: u8 = 2;
 
 const DEFAULT_MEMORY_MIB: u32 = 2048;
@@ -32,7 +29,8 @@ const DEFAULT_WRITABLE_MIB: u32 = 16 * MIB_PER_GIB;
 
 const DEFAULT_TIMEOUT_MS: u64 = 30 * MINUTE_MS;
 
-// Scripts that run one after another on a base image, each saved as an image.
+// Scripts that run one after another on a base image, each saved as an image
+// that later builds go on from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -78,6 +76,48 @@ pub struct Step {
     pub timeout_ms: u64,
 }
 
+// What a step made, which a project keeps by the step's key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct StepImage {
+    pub key: ContentDigest,
+
+    pub image: ContentDigest,
+}
+
+// Where what a step made is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct StepTarget {
+    // A digest of the image that the step starts from and of all that it does,
+    // so equal steps have one key.
+    pub key: ContentDigest,
+
+    // Whether the projects below go on from it too.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub shared: bool,
+}
+
+// Saves the changes of the sandbox that a step ran in. The image keeps the
+// command, the working directory, and the user of the one below.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CommitStepRequest {
+    pub step: StepTarget,
+
+    // What ran, for the image's history.
+    pub script: String,
+}
+
+impl Validate for CommitStepRequest {
+    fn validate(&self) -> Result<()> {
+        validate_script(&self.script)
+    }
+}
+
 impl Validate for Steps {
     fn validate(&self) -> Result<()> {
         validate_steps(&self.steps)
@@ -86,12 +126,7 @@ impl Validate for Steps {
 
 impl Validate for Step {
     fn validate(&self) -> Result<()> {
-        if self.run.trim().is_empty() || len_u64(self.run.len()) > MAX_SCRIPT_BYTES {
-            return Err(Error::invalid(format!(
-                "`run` takes a script of 1 to {MAX_SCRIPT_BYTES} bytes"
-            )));
-        }
-
+        validate_script(&self.run)?;
         if self.inputs.len() > MAX_INPUT_PATTERNS {
             return Err(Error::invalid(format!(
                 "`inputs` takes at most {MAX_INPUT_PATTERNS} patterns"
@@ -158,8 +193,13 @@ pub(crate) fn validate_steps(steps: &[Step]) -> Result<()> {
     Ok(())
 }
 
-pub fn step_image(key: &ContentDigest) -> String {
-    format!("{STEP_PREFIX}{}", key.hex())
+fn validate_script(script: &str) -> Result<()> {
+    if script.trim().is_empty() || len_u64(script.len()) > MAX_SCRIPT_BYTES {
+        return Err(Error::invalid(format!(
+            "a step takes a script of 1 to {MAX_SCRIPT_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn default_egress() -> Egress {

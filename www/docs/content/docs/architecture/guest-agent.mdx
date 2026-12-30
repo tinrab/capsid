@@ -40,8 +40,8 @@ The supervisor asks, and the agent answers.
 Each message is JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
 
 The protocol has a version, and both sides must have the same one.
-A Firecracker guest boots the agent that its image was prepared with, so a worker accepts only [images prepared for its version of the protocol](/docs/architecture/images#whats-in-a-prepared-image).
-The other runtimes use the agent from the host's guest assets directly.
+Every guest gets the agent from the [guest assets](/docs/architecture/images#the-kernel-and-the-agent) of its worker, in Firecracker as a disk of its own.
+A restored VM has the agent that it was captured with, so its checkpoint can be restored only while the host has the same version.
 
 ### Streams that resume
 

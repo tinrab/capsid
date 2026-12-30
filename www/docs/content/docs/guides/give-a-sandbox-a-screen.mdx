@@ -50,7 +50,7 @@ exec blender
 Capsid connects from inside, and checks who may see the screen.
 
 ```sh
-capsid build . -t blender --egress public
+capsid build . -t blender
 ```
 
 The build downloads about 1 GiB of packages.
@@ -130,9 +130,8 @@ An app makes and ends such links for its visitors with `sandbox.link('view', { e
 ```sh
 capsid route rm screens
 capsid stop studio && capsid rm studio
+capsid image rm blender --yes
 ```
-
-The image `blender` stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 
 ## Next
 

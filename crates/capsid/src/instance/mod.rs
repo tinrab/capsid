@@ -10,7 +10,7 @@ pub(crate) mod local;
 pub(crate) mod logs;
 pub(crate) mod screen;
 pub(crate) mod shell;
-mod terminal;
+pub(crate) mod terminal;
 
 use std::{fmt::Display, io::Write, process::ExitCode, time::Duration};
 
@@ -37,7 +37,7 @@ use crate::{
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
 
-// A worker copies the image before the instance boots.
+// From when the worker has the files that the instance starts from.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 const MOVE_TIMEOUT: Duration = Duration::from_secs(600);
@@ -328,6 +328,7 @@ fn restored_from(record: &Relocation, now: UnixMillis) -> String {
 fn relocation_state(state: &State) -> String {
     match state {
         State::Placing => "placing".into(),
+        State::Preparing { node } => format!("preparing worker {node}"),
         State::Sleeping => "falling asleep".into(),
         State::Stopping => "stopping".into(),
         State::Copying => "copying".into(),
@@ -451,8 +452,7 @@ async fn start(
 
     let request_id = args.request.announce("start", output);
     let operation = request_change(client, args.target, Change::Start, request_id, None).await?;
-    let timeout = args.timeout.or(operation_timeout(&operation));
-    let operation = wait_operation_for(client, operation, timeout, output).await?;
+    let operation = wait_operation_for(client, operation, args.timeout.chosen(), output).await?;
     if attach {
         return logs::follow(
             client,
@@ -488,8 +488,7 @@ async fn show_change(
 ) -> Result<()> {
     let request_id = args.request.announce(what, output);
     let operation = request_change(client, &args.target, change, request_id, None).await?;
-    let timeout = args.timeout.or(operation_timeout(&operation));
-    let operation = wait_operation_for(client, operation, timeout, output).await?;
+    let operation = wait_operation_for(client, operation, args.timeout.chosen(), output).await?;
     output.line(&operation, &args.target)?;
     Ok(())
 }
@@ -546,46 +545,50 @@ pub(crate) async fn wait_operation(
     operation: Operation,
     output: Output,
 ) -> Result<Operation> {
-    let timeout = operation_timeout(&operation);
-    wait_operation_for(client, operation, timeout, output).await
+    wait_operation_for(client, operation, None, output).await
 }
 
-// Progress goes to stderr, except under --json.
+// Without a `timeout`, a launch has as long as its worker takes for the files it
+// starts from. Progress goes to stderr, except under --json.
 pub(crate) async fn wait_operation_for(
     client: &Client,
     operation: Operation,
-    timeout: Duration,
+    timeout: Option<Duration>,
     output: Output,
 ) -> Result<Operation> {
-    let id = operation.id;
-    let path = route::operation(id);
-    let mut observed = wait::Observed::new(client, path, operation);
+    let (id, instance) = (operation.id, operation.instance);
+    let limit = timeout.unwrap_or_else(|| operation_timeout(&operation));
+    let mut observed = wait::Observed::new(client, route::operation(id), operation);
     let mut previous = None;
-    wait::until_changed(
-        client,
-        timeout,
-        async || {
-            let operation: Operation = observed.next().await?;
-            let (launching, instance) = (launches(&operation), operation.instance);
-            match operation_progress(client, operation).await? {
-                Progress::Done(operation) => {
-                    if operation.action == OperationKind::Create {
-                        output.progress(format_args!("instance {instance}: creation complete"));
-                    }
-                    Ok(Some(operation))
+    let mut changes = wait::Changes::create(client, limit).await?;
+    loop {
+        match look_at(client, observed.next().await?).await? {
+            Look::Done(operation) => {
+                if operation.action == OperationKind::Create {
+                    output.progress(format_args!("instance {instance}: creation complete"));
                 }
-                Progress::Pending(status) => {
-                    if launching && previous.as_ref() != Some(&status) {
-                        output.progress(format_args!("instance {instance}: {status}"));
-                        previous = Some(status);
-                    }
-                    Ok(None)
+                return Ok(operation);
+            }
+            Look::Launching(state) => {
+                if timeout.is_none() && state.awaits_files() {
+                    changes.start_over();
+                }
+
+                let status = state.to_string();
+                if previous.as_ref() != Some(&status) {
+                    output.progress(format_args!("instance {instance}: {status}"));
+                    previous = Some(status);
                 }
             }
-        },
-        || format!("operation {id} remains pending; inspect the instance before retrying"),
-    )
-    .await
+            Look::Stopping => {}
+        }
+
+        if !changes.next().await? {
+            return Err(Error::timed_out(format!(
+                "operation {id} remains pending; inspect the instance before retrying"
+            )));
+        }
+    }
 }
 
 fn launches(operation: &Operation) -> bool {
@@ -599,8 +602,26 @@ pub(crate) async fn operation_progress(
     client: &Client,
     operation: Operation,
 ) -> Result<Progress<Operation>> {
+    Ok(match look_at(client, operation).await? {
+        Look::Done(operation) => Progress::Done(operation),
+        Look::Launching(state) => Progress::Pending(state.to_string()),
+        Look::Stopping => Progress::Pending("waiting for the instance to stop".into()),
+    })
+}
+
+// How far an operation is that hasn't failed.
+enum Look {
+    Done(Operation),
+
+    // With the state of its instance.
+    Launching(ObservedState),
+
+    Stopping,
+}
+
+async fn look_at(client: &Client, operation: Operation) -> Result<Look> {
     match &operation.state {
-        OperationState::Complete => Ok(Progress::Done(operation)),
+        OperationState::Complete => Ok(Look::Done(operation)),
         OperationState::Failed { reason, category } if launches(&operation) => {
             Err(launch_failure(client, &operation, reason, *category).await)
         }
@@ -610,15 +631,15 @@ pub(crate) async fn operation_progress(
         )),
         OperationState::Pending if launches(&operation) => {
             let instance: Instance = client.get(&route::instance(operation.instance)).await?;
-            match &instance.observed {
+            match instance.observed {
                 ObservedState::Unknown { reason } => Err(Error::internal(format!(
                     "whether the instance started is unknown: {reason}; inspect instance {} before retrying the original request",
                     operation.instance
                 ))),
-                observed => Ok(Progress::Pending(observed.to_string())),
+                observed => Ok(Look::Launching(observed)),
             }
         }
-        OperationState::Pending => Ok(Progress::Pending("waiting for the instance to stop".into())),
+        OperationState::Pending => Ok(Look::Stopping),
     }
 }
 

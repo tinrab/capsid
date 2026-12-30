@@ -1,12 +1,11 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    Instance, Name, NamedCreation, ObservedState, RequestId, RevisionId, Valid,
+    Instance, Name, ObservedState, RequestId, RevisionId, Valid,
     time::UnixMillis,
     workload::{
         AcquisitionState, Replica, Spec, State, UpdatePhase, UpdateState, UpdateStatus, Workload,
     },
 };
-use capsid_protocol::ContentDigest;
 use serde_json::json;
 
 use crate::{ControllerStore, testing, testing::new_instance};
@@ -28,12 +27,7 @@ fn ready(
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
     let created = store
-        .create_instance(
-            new_instance(request, testing::small_spec(run.name.as_str())).run(NamedCreation {
-                run,
-                manifest: ContentDigest::read(b"manifest".as_slice())?,
-            }),
-        )?
+        .create_instance(new_instance(request, testing::small_spec(run.name.as_str())).run(run))?
         .instance;
     store.observe_instance(
         created.id,
@@ -73,7 +67,6 @@ fn running(store: &mut ControllerStore, first: Spec) -> Result<Workload> {
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: ContentDigest::read(b"manifest".as_slice())?,
             resolved: Box::new(testing::small_spec("web")),
         },
     )?;

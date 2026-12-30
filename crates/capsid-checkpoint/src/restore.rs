@@ -17,7 +17,7 @@ use capsid_host::{
     userfault,
 };
 use capsid_model::{
-    RuntimeMode,
+    CheckpointId, RuntimeMode,
     checkpoint::{Manifest, RestoreSource},
 };
 use capsid_protocol::checkpoint::{Action, Phase};
@@ -73,6 +73,31 @@ pub struct Prepared {
     pub baseline: Option<Baseline>,
 }
 
+// Whether a restore starts while the checkpoint still arrives here.
+fn arrives(root: &StateRoot, checkpoint: CheckpointId) -> Result<bool> {
+    Ok(!transfer::present(root, checkpoint) && lazy::ready(root, checkpoint)?)
+}
+
+fn source_directory(root: &StateRoot, checkpoint: CheckpointId, arrives: bool) -> Result<PathBuf> {
+    if arrives {
+        return Ok(lazy::directory(root, checkpoint));
+    }
+
+    // One that is still being sealed has nothing but its opened copy.
+    let copy = opened::directory(root, checkpoint);
+    Ok(if copy.try_exists()? {
+        copy
+    } else {
+        root.checkpoint(checkpoint).to_path_buf()
+    })
+}
+
+// What the checkpoint is of, once this host has enough of it to say so.
+pub fn find_manifest(root: &StateRoot, checkpoint: CheckpointId) -> Result<Option<Manifest>> {
+    let directory = source_directory(root, checkpoint, arrives(root, checkpoint)?)?;
+    Ok(capsid_host::read_json_optional(&directory.join(MANIFEST))?)
+}
+
 // Puts what the restore needs where the attempt's runtime looks for it.
 pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> {
     let restore = config
@@ -81,18 +106,10 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> 
         .ok_or_else(|| Error::internal("missing restore intent"))?;
     validate(config)?;
     // A copy that is still arriving runs from its staging.
-    let lazy =
-        !transfer::present(root, restore.checkpoint) && lazy::ready(root, restore.checkpoint)?;
+    let lazy = arrives(root, restore.checkpoint)?;
     let lock = opened::lock(root, restore.checkpoint)?;
     let copy = opened::directory(root, restore.checkpoint);
-    // One that is still being sealed has nothing but its opened copy.
-    let directory = if lazy {
-        lazy::directory(root, restore.checkpoint)
-    } else if copy.try_exists()? {
-        copy.clone()
-    } else {
-        root.checkpoint(restore.checkpoint).to_path_buf()
-    };
+    let directory = source_directory(root, restore.checkpoint, lazy)?;
     let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
     if manifest.id != restore.checkpoint
         || (manifest.instance != config.instance) != restore.fork
@@ -127,7 +144,7 @@ pub fn prepare(root: &StateRoot, config: &SupervisorConfig) -> Result<Prepared> 
         }
     }
 
-    verify_manifest(&manifest, &directory, root, &config.runtime)?;
+    verify_manifest(&manifest, &directory, config)?;
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(restore.checkpoint))?;
     let layout = Layout::of(root, config)?;
     let disk = layout.directory.join(RESTORE_PRIVATE);

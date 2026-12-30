@@ -12,7 +12,7 @@ use crate::{
 // What whoever connects an agent decides about the sandboxes that its tools
 // start. The model can name another image, and no tool takes anything else of
 // these from it: a page or a file that it reads could talk it into them.
-#[derive(Clone, Default, Args)]
+#[derive(Clone, Args)]
 pub(crate) struct Settings {
     #[command(flatten)]
     pub(crate) egress: EgressArgs,
@@ -51,6 +51,14 @@ pub(crate) struct Settings {
         help = "The image of a sandbox that is started without one"
     )]
     pub(crate) image: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "PREFIX",
+        default_value = "agent-",
+        help = "What the names of the images that the tools make start with, so that they replace no others; an empty one allows every name"
+    )]
+    pub(crate) image_prefix: String,
 }
 
 #[derive(Parser)]

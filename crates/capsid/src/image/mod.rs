@@ -1,49 +1,51 @@
+pub(crate) mod builds;
 pub(crate) mod steps;
 
-use std::{fmt, io::Write, path::PathBuf, process::ExitCode, str::FromStr, time::Duration};
+use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{Category, units::MIB};
+use capsid_core::{IgnoreNotFound as _, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IMAGE_ALIAS, RegistryReference, RequestId, Runtime, Selector,
+    RegistryReference, RequestId, Selector,
     api::{CacheUsage, CommitRequest, route},
     image::{
-        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PushReceipt,
-        PushRequest, ShareRequest, State as PreparationState,
-        prune::{self, PruneOperation, PruneRequest},
-        pull::{self, PullOperation, PullRequest},
+        request::{ImageOperation, ImageRequest, Source, State},
+        version::{
+            ImageHistory, ImageInspection, ImageList, ImageSelector, NamedImage, PruneRequest,
+            PushReceipt, PushRequest, RemoveRequest, RemovedImages, RollbackRequest, ShareRequest,
+            TagRequest, Tagged, Version,
+        },
     },
     project::Share,
 };
+use capsid_protocol::ContentDigest;
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TimeoutArgs},
-    output::{Output, Table},
-    runtime, wait,
+    cli::{ConfirmArgs, RequestArgs, TimeoutArgs, parse},
+    output::{Output, Table, or_dash},
+    wait,
 };
 
 // The daemon itself ends a pull that is too slow for its size.
-pub(crate) const PULL_TIMEOUT: Duration = Duration::from_hours(1);
-
-pub(crate) const PREPARATION_TIMEOUT: Duration = Duration::from_secs(240);
-
-const PRUNE_TIMEOUT: Duration = Duration::from_secs(180);
+const REQUEST_TIMEOUT: Duration = Duration::from_hours(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
         subcommand,
-        about = "Images in the catalog, and the cache of what workers prepared from them"
+        about = "The project's images, which are names with numbered versions"
     )]
     Image(ImageCommand),
 
-    #[command(about = "Pull an image from a registry and prepare it for a runtime")]
+    #[command(
+        about = "Pull an image from a registry, which adds a version if the reference leads to another image than before"
+    )]
     Pull(PullArgs),
 
     #[command(
-        about = "Save a running Firecracker or gVisor sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's"
+        about = "Save a running Firecracker or gVisor sandbox's changes as a version of an image, with its command, working directory, and user; the environment stays the base image's"
     )]
     Commit(CommitArgs),
 }
@@ -53,12 +55,6 @@ pub(crate) struct CommitArgs {
     sandbox: Selector,
 
     name: String,
-
-    #[arg(
-        long,
-        help = "The runtime to prepare the image for; the sandbox's own by default"
-    )]
-    runtime: Option<Runtime>,
 
     #[arg(
         long,
@@ -77,12 +73,6 @@ pub(crate) struct CommitArgs {
 pub(crate) struct PullArgs {
     image: RegistryReference,
 
-    #[arg(
-        long,
-        help = "The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM"
-    )]
-    runtime: Option<Runtime>,
-
     #[command(flatten)]
     timeout: TimeoutArgs,
 
@@ -100,12 +90,6 @@ pub(crate) struct ImportArgs {
     #[arg(long, help = "The image to take from an archive with several")]
     reference: Option<String>,
 
-    #[arg(
-        long,
-        help = "The runtime to prepare the image for; firecracker by default, or gvisor if no worker has KVM"
-    )]
-    runtime: Option<Runtime>,
-
     #[command(flatten)]
     timeout: TimeoutArgs,
 
@@ -115,25 +99,61 @@ pub(crate) struct ImportArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum ImageCommand {
-    #[command(about = "Import an OCI layout archive under a name")]
+    #[command(about = "Import an OCI layout, a directory or a tar, as a version of a name")]
     Import(ImportArgs),
 
-    #[command(about = "List the images")]
+    #[command(about = "List the images with their current versions, and what is being pulled")]
     Ls,
 
-    #[command(about = "Show an image")]
-    Inspect { name: ImageName },
+    #[command(about = "List the versions of an image, from the newest")]
+    History { name: String },
+
+    #[command(about = "Show an image, such as `app`, `app@3`, or `sha256:…`")]
+    Inspect { image: String },
+
+    #[command(about = "Give an image another name, which keeps it for as long as that name does")]
+    Tag {
+        #[arg(help = "The image, such as app or app@3")]
+        image: String,
+
+        #[arg(help = "The name that gets a version of it")]
+        name: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
 
     #[command(
-        about = "Write an image's source, an OCI layout tar that `image import` and `docker load` read, to a new file"
+        about = "Move a name back to the version before its current one, or to the one you name; no version is removed"
     )]
-    Export { name: ImageName, file: PathBuf },
+    Rollback {
+        #[arg(help = "The name, or one of its versions, such as app@3")]
+        image: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    #[command(
+        about = "Remove a name with all of its versions, or one version, such as app@3, unless something uses it"
+    )]
+    Rm {
+        image: String,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+    },
+
+    #[command(
+        about = "Write an image to a new file, as an OCI layout tar that `image import` and `docker load` read"
+    )]
+    Export { image: String, file: PathBuf },
 
     #[command(
         about = "Push an image to a registry tag, with the project's login for that registry"
     )]
     Push {
-        name: ImageName,
+        image: String,
 
         reference: RegistryReference,
     },
@@ -142,259 +162,393 @@ pub(crate) enum ImageCommand {
         about = "Share a name of the selected project with the projects below it, or with every project, which takes a cluster admin; `private` stops sharing"
     )]
     Share {
-        name: ImageName,
+        name: String,
 
         #[arg(long, default_value = "subtree", help = "Who may use the name")]
         with: Share,
     },
 
     #[command(
-        about = "Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`, then print the last step's image"
+        about = "Run the steps of a file that the project doesn't have yet, each on the image of the one before, and print the digest of the last one's image"
     )]
     BuildSteps(steps::BuildStepsArgs),
 
-    #[command(about = "Show how much of the image cache is in use")]
+    #[command(
+        about = "List the builds of Dockerfiles: those that run, and those that ended within a day"
+    )]
+    Builds,
+
+    #[command(about = "Stop a build of a Dockerfile")]
+    CancelBuild {
+        #[arg(help = "The build's ID, which `capsid build` prints")]
+        id: RequestId,
+    },
+
+    #[command(about = "Show what images take on the daemon's host")]
     Usage,
 
-    #[command(about = "Remove the images that nothing uses and no name points to")]
+    #[command(
+        about = "Remove the project's names that nothing uses, with all of their versions, and the steps of its builds"
+    )]
     Prune {
-        #[arg(long, help = "Remove the named images that nothing uses too")]
-        all: bool,
+        #[arg(
+            long,
+            value_name = "TIME",
+            value_parser = parse::duration,
+            help = "Spare the names and steps that something used, and the names that got a version, within this time, such as 30d"
+        )]
+        unused_for: Option<Duration>,
 
         #[command(flatten)]
-        timeout: TimeoutArgs,
-
-        #[command(flatten)]
-        request: RequestArgs,
+        confirm: ConfirmArgs,
     },
-}
-
-// An image in the catalog: an alias, or the canonical form of the registry
-// reference it was pulled from.
-#[derive(Debug, Clone)]
-pub(crate) struct ImageName(String);
-
-impl FromStr for ImageName {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        if IMAGE_ALIAS.validate(value).is_ok() {
-            return Ok(Self(value.to_owned()));
-        }
-
-        let reference = value.parse::<RegistryReference>().map_err(|error| {
-            Error::invalid("invalid image name or reference").with_source(error)
-        })?;
-        Ok(Self(reference.to_string()))
-    }
-}
-
-impl fmt::Display for ImageName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
         Command::Pull(args) => {
             let request_id = args.request.announce("pull", output);
-            let timeout = args.timeout.or(PULL_TIMEOUT);
-            let runtime = runtime::choose(client, args.runtime, false).await?;
-            let pulled = fetch(client, &args.image, runtime, request_id, timeout, output).await?;
-            output.line(&pulled, &args.image)?;
+            let timeout = args.timeout.or(REQUEST_TIMEOUT);
+            let pulled = pull(client, args.image, request_id, timeout, output).await?;
+            output.line(&pulled, &pulled)?;
         }
-        Command::Commit(args) => commit(client, args, output).await?,
+        Command::Commit(args) => {
+            let request = CommitRequest {
+                request_id: args.request.announce("commit", output),
+                name: args.name,
+                base_process: args.base_process,
+            };
+            let timeout = args.timeout.or(REQUEST_TIMEOUT);
+            let committed = commit(client, &args.sandbox, &request, timeout, output).await?;
+            output.line(&committed, &committed)?;
+        }
         Command::Image(ImageCommand::Import(args)) => {
-            let runtime = runtime::choose(client, args.runtime, false).await?;
-            let request = Import {
+            let import = Import {
                 request_id: args.request.announce("image import", output),
                 archive: args.archive,
                 name: args.name,
                 reference: args.reference,
-                runtime,
-                timeout: args.timeout.or(PREPARATION_TIMEOUT),
+                timeout: args.timeout.or(REQUEST_TIMEOUT),
             };
-            import(client, request, output).await?;
+            let imported = self::import(client, import, output).await?;
+            output.line(&imported, &imported)?;
         }
         Command::Image(ImageCommand::Ls) => list(client, output).await?,
-        Command::Image(ImageCommand::Inspect { name }) => {
-            let image: ImageInspection = client.get(&route::image(&name)).await?;
+        Command::Image(ImageCommand::History { name }) => history(client, &name, output).await?,
+        Command::Image(ImageCommand::Inspect { image }) => {
+            let image: ImageInspection = client.get(&route::image(&image)).await?;
             output.describe(&image)?;
         }
-        Command::Image(ImageCommand::Export { name, file }) => {
-            let digest = client.export_image(&name.0, &file).await?;
+        Command::Image(ImageCommand::Tag {
+            image,
+            name,
+            request,
+        }) => {
+            let request = TagRequest {
+                request_id: request.announce("image tag", output),
+                image,
+                name,
+            };
+            let tagged: Tagged = client.post(route::IMAGE_TAGS, &request).await?;
+            output.line(&tagged, &tagged)?;
+        }
+        Command::Image(ImageCommand::Rollback { image, request }) => {
+            let request = RollbackRequest {
+                request_id: request.announce("image rollback", output),
+                image,
+            };
+            let current: Tagged = client.post(route::IMAGE_ROLLBACKS, &request).await?;
+            output.line(&current, &current)?;
+        }
+        Command::Image(ImageCommand::Rm { image, confirm }) => {
+            confirm.require(match image.parse()? {
+                ImageSelector::Name { version: None, .. } => "the name with every version",
+                _ => "the version",
+            })?;
+            let removed = client
+                .post(route::IMAGE_REMOVALS, &RemoveRequest { image })
+                .await?;
+            show_removed(&removed, output)?;
+        }
+        Command::Image(ImageCommand::Export { image, file }) => {
+            let digest = client.export_image(&image, &file).await?;
             output.line(&digest, &digest)?;
         }
-        Command::Image(ImageCommand::Push { name, reference }) => {
-            push(client, name.0, reference, output).await?;
+        Command::Image(ImageCommand::Push { image, reference }) => {
+            let receipt = push(client, image, reference).await?;
+            output.line(&receipt, &receipt)?;
         }
         Command::Image(ImageCommand::Share { name, with }) => {
-            let request = ShareRequest {
-                name: name.0,
-                share: with,
-            };
-            let image: ImageInspection = client.post(route::IMAGE_SHARES, &request).await?;
-            output.line(&image, &request.name)?;
+            let image = share(client, name, with).await?;
+            output.line(&image, &image.name)?;
         }
         Command::Image(ImageCommand::BuildSteps(args)) => {
             steps::build_steps(client, args, output).await?;
         }
+        Command::Image(ImageCommand::Builds) => builds::list(client, output).await?,
+        Command::Image(ImageCommand::CancelBuild { id }) => {
+            builds::cancel(client, id, output).await?;
+        }
         Command::Image(ImageCommand::Usage) => usage(client, output).await?,
         Command::Image(ImageCommand::Prune {
-            all,
-            timeout,
-            request,
+            unused_for,
+            confirm,
         }) => {
+            confirm.require("every name that nothing uses, and the steps of builds")?;
             let request = PruneRequest {
-                request_id: request.announce("cache prune", output),
-                all,
+                unused_for_ms: unused_for.map_or(0, millis),
             };
-            prune(client, &request, timeout.or(PRUNE_TIMEOUT), output).await?;
+            let removed = client.post(route::IMAGE_PRUNES, &request).await?;
+            show_removed(&removed, output)?;
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn commit(client: &Client, args: CommitArgs, output: Output) -> Result<()> {
-    let request = CommitRequest {
-        request_id: args.request.announce("commit", output),
-        name: args.name,
-        runtime: args.runtime,
-        base_process: args.base_process,
-    };
-    let preparation: Preparation = client
-        .post(&route::instance_commit(&args.sandbox), &request)
-        .await?;
-    output.progress(format_args!(
-        "image preparation {} attempt {}",
-        preparation.id, preparation.attempt
-    ));
-    let timeout = args.timeout.or(PREPARATION_TIMEOUT);
-    let preparation = wait_preparation(client, preparation, timeout, output).await?;
-    output.line(&preparation, &request.name)?;
-    Ok(())
+// The image that the project sees under a name, a version, or a digest.
+pub(crate) async fn find(client: &Client, image: &str) -> Result<Option<ImageInspection>> {
+    Ok(client.get(&route::image(image)).await.ignore_not_found()?)
 }
 
-// Pulls an image into the project and waits until it is prepared.
-pub(crate) async fn fetch(
+async fn commit(
     client: &Client,
-    reference: &RegistryReference,
-    runtime: Runtime,
+    sandbox: &Selector,
+    request: &CommitRequest,
+    timeout: Duration,
+    output: Output,
+) -> Result<Tagged> {
+    let path = route::instance_commit(sandbox);
+    let ask = async || Ok(client.post(&path, request).await?);
+    finish(client, request.request_id, ask, timeout, output).await
+}
+
+async fn share(client: &Client, name: String, share: Share) -> Result<NamedImage> {
+    Ok(client
+        .post(route::IMAGE_SHARES, &ShareRequest { name, share })
+        .await?)
+}
+
+// The reference that somebody pulled the image by, unless `image` is a name of
+// the project's own.
+pub(crate) fn pulled_by(found: &ImageInspection, image: &str) -> Option<RegistryReference> {
+    let reference = image.parse::<RegistryReference>().ok()?;
+    let name = found.name.as_ref()?;
+    (name.name == reference.to_string()).then_some(reference)
+}
+
+// The image that a name or a reference leads to now. It's pulled if the project
+// lacks it, and so is a tag, which may have moved since the last pull.
+pub(crate) async fn latest(client: &Client, image: &str, output: Output) -> Result<ContentDigest> {
+    let reference = match find(client, image).await? {
+        Some(found) => match pulled_by(&found, image) {
+            Some(reference) if reference.digest().is_none() => reference,
+            _ => return Ok(found.image.manifest.digest),
+        },
+        None => image.parse().map_err(|error| {
+            Error::not_found(format!(
+                "the project has no image {image}, and it is no registry reference"
+            ))
+            .with_source(error)
+        })?,
+    };
+    let pulled = pull(client, reference, RequestId::new(), REQUEST_TIMEOUT, output).await?;
+    Ok(pulled.image)
+}
+
+async fn pull(
+    client: &Client,
+    reference: RegistryReference,
     request_id: RequestId,
     timeout: Duration,
     output: Output,
-) -> Result<PullOperation> {
-    let request = PullRequest {
+) -> Result<Tagged> {
+    let request = ImageRequest {
         request_id,
-        reference: reference.clone(),
-        runtime,
+        source: Source::Registry { reference },
     };
-    let first = client.post(route::IMAGE_PULLS, &request).await?;
-    let path = route::image_pull(request.request_id);
-    let mut observed = wait::Observed::new(client, path, first);
+    request_image(client, &request, timeout, output).await
+}
+
+pub(crate) struct Import {
+    request_id: RequestId,
+
+    archive: PathBuf,
+
+    name: String,
+
+    reference: Option<String>,
+
+    timeout: Duration,
+}
+
+impl Import {
+    pub(crate) fn new(archive: PathBuf, name: String) -> Self {
+        Self {
+            request_id: RequestId::new(),
+            archive,
+            name,
+            reference: None,
+            timeout: REQUEST_TIMEOUT,
+        }
+    }
+}
+
+// Uploads an OCI archive or layout, and waits until its image is stored.
+pub(crate) async fn import(client: &Client, import: Import, output: Output) -> Result<Tagged> {
+    let archive = client.upload_image(&import.archive).await?;
+    let request = ImageRequest {
+        request_id: import.request_id,
+        source: Source::Archive {
+            archive,
+            name: import.name,
+            reference: import.reference,
+        },
+    };
+    request_image(client, &request, import.timeout, output).await
+}
+
+async fn request_image(
+    client: &Client,
+    request: &ImageRequest,
+    timeout: Duration,
+    output: Output,
+) -> Result<Tagged> {
+    let ask = async || Ok(client.post(route::IMAGE_REQUESTS, request).await?);
+    finish(client, request.request_id, ask, timeout, output).await
+}
+
+// Asks for a version of an image, and waits until it's made. A new leader
+// doesn't know the requests of the one before, so it's asked again.
+async fn finish(
+    client: &Client,
+    id: RequestId,
+    ask: impl AsyncFn() -> Result<ImageOperation>,
+    timeout: Duration,
+    output: Output,
+) -> Result<Tagged> {
+    let path = route::image_request(id);
+    let mut first = Some(ask().await?);
     let mut previous = String::new();
-    let operation = wait::until(
+    wait::until(
         timeout,
         async || {
-            let operation: PullOperation = observed.next().await?;
-            let stage = pull_stage(&operation);
+            let operation = match first.take() {
+                Some(operation) => operation,
+                None => match client.get(&path).await.ignore_not_found()? {
+                    Some(operation) => operation,
+                    None => ask().await?,
+                },
+            };
+            let stage = stage(&operation.state);
             if stage != previous {
-                output.progress(format_args!("pull {}: {stage}", request.request_id));
+                output.progress(format_args!("{}: {stage}", operation.name));
                 previous = stage;
             }
 
-            match &operation.state {
-                pull::State::Ready => Ok(Some(operation)),
-                pull::State::Failed { reason, category } => Err(Error::failure(
-                    Category::from(*category),
-                    category.diagnostic("image acquisition", reason),
-                )),
+            match operation.state {
+                State::Ready { image } => Ok(Some(image)),
+                State::Failed { category, reason } => Err(Error::failure(category, reason)),
                 _ => Ok(None),
             }
         },
-        || {
-            format!(
-                "pull {} is still pending; retry with the same --request-id",
-                request.request_id
-            )
-        },
+        || format!("image request {id} is still pending, and goes on without this command"),
     )
-    .await?;
-    let id = operation
-        .preparation
-        .ok_or_else(|| Error::internal("completed pull is missing its preparation"))?;
-    let preparation: Preparation = client.get(&route::image_preparation(id)).await?;
-    if preparation.availability == Availability::Evicted {
-        return Err(Error::conflict(
-            "this pull completed but its cache was evicted; use a new request ID to prepare it again",
-        ));
-    }
-
-    Ok(operation)
+    .await
 }
 
-fn pull_stage(operation: &PullOperation) -> String {
-    match &operation.state {
-        pull::State::Queued {
+pub(crate) fn stage(state: &State) -> String {
+    match state {
+        State::Queued {
             reason: Some(reason),
         } => format!("queued: {reason}"),
-        pull::State::Queued { reason: None } => "queued".into(),
-        pull::State::Resolving => "resolving".into(),
-        pull::State::Transferring => {
-            let bytes: u64 = operation
-                .selection
-                .iter()
-                .flat_map(|selection| &selection.objects)
-                .map(|object| object.bytes)
-                .sum();
-            format!("transferring {} MiB", bytes.div_ceil(MIB))
-        }
-        pull::State::Preparing => "preparing".into(),
-        pull::State::Ready => "ready".into(),
-        pull::State::Failed { .. } => "failed".into(),
+        state => state.kind().to_string(),
     }
 }
 
 pub(crate) async fn push(
     client: &Client,
-    name: String,
+    image: String,
     reference: RegistryReference,
-    output: Output,
-) -> Result<()> {
-    let receipt: PushReceipt = client
-        .post(route::IMAGE_PUSHES, &PushRequest { name, reference })
-        .await?;
-    show_receipt(&receipt, output)
+) -> Result<PushReceipt> {
+    Ok(client
+        .post(route::IMAGE_PUSHES, &PushRequest { image, reference })
+        .await?)
 }
 
-// Prints where a push of an image, a bundle, or a script went.
-pub(crate) fn show_receipt(receipt: &PushReceipt, output: Output) -> Result<()> {
-    output.line(
-        receipt,
-        format_args!("{}@{}", receipt.reference, receipt.manifest),
-    )?;
+fn show_removed(removed: &RemovedImages, output: Output) -> Result<()> {
+    output.show(removed, |out| {
+        removed
+            .versions
+            .iter()
+            .try_for_each(|version| writeln!(out, "{version}"))?;
+        match removed.steps {
+            0 => Ok(()),
+            steps => writeln!(out, "{steps} steps"),
+        }
+    })?;
     Ok(())
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
-    let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    let mut table = Table::listing(client, "NAME\tRUNTIME\tSTATE\tPREPARATION\tFROM").await?;
-    for entry in &images {
+    let list: ImageList = client.get(route::IMAGES).await?;
+    let mut table = Table::listing(client, "NAME\tVERSION\tMIB\tFROM\tSHARED\tCREATED").await?;
+    for NamedImage {
+        project,
+        name,
+        share,
+        current,
+        ..
+    } in &list.images
+    {
         table.project_row(
-            entry.project,
+            *project,
             format_args!(
-                "{}\t{}\t{}\t{}\t{}",
-                entry.name,
-                entry.preparation.request.runtime,
-                entry.preparation.state.kind(),
-                entry.preparation.id,
-                if entry.shared { "shared" } else { "project" }
+                "{name}\t{}\t{}\t{}\t{share}\t{}",
+                current.number,
+                current.bytes.div_ceil(MIB),
+                current.origin,
+                current.created_at.timestamp(),
             ),
         );
     }
 
-    output.table(&images, table)?;
+    for request in &list.requests {
+        table.project_row(
+            request.project,
+            format_args!("{}\t-\t-\t{}\t-\t-", request.name, stage(&request.state)),
+        );
+    }
+
+    output.table(&list, table)?;
+    Ok(())
+}
+
+async fn history(client: &Client, name: &str, output: Output) -> Result<()> {
+    let history: ImageHistory = client.get(&route::image_history(name)).await?;
+    let mut table = Table::new("VERSION\tCURRENT\tMIB\tFROM\tBY\tCREATED\tIMAGE");
+    for version in &history.versions {
+        let Version {
+            number,
+            image,
+            bytes,
+            origin,
+            created_at,
+            created_by,
+        } = version;
+        let current = if *number == history.name.current.number {
+            "yes"
+        } else {
+            "-"
+        };
+        table.row(format_args!(
+            "{number}\t{current}\t{}\t{origin}\t{}\t{}\t{image}",
+            bytes.div_ceil(MIB),
+            or_dash(created_by.as_ref()),
+            created_at.timestamp(),
+        ));
+    }
+
+    output.table(&history, table)?;
     Ok(())
 }
 
@@ -403,140 +557,25 @@ async fn usage(client: &Client, output: Output) -> Result<()> {
     output.show(&usage, |out| {
         writeln!(
             out,
-            "{} bytes stored, {} reserved, limit {}, {} leases",
-            usage.used_bytes, usage.reserved_bytes, usage.limit_bytes, usage.leases
+            "controller: {} MiB of layers",
+            usage.blob_bytes.div_ceil(MIB)
+        )?;
+        let Some(worker) = &usage.worker else {
+            return Ok(());
+        };
+        writeln!(
+            out,
+            "worker: {} images in {} MiB of at most {} MiB",
+            worker.images,
+            worker.used_bytes.div_ceil(MIB),
+            worker.limit_bytes / MIB
         )?;
         writeln!(
             out,
-            "{} boot snapshots, {} bytes",
-            usage.snapshots, usage.snapshot_bytes
+            "worker: {} boot snapshots in {} MiB",
+            worker.snapshots,
+            worker.snapshot_bytes.div_ceil(MIB)
         )
     })?;
     Ok(())
-}
-
-async fn prune(
-    client: &Client,
-    request: &PruneRequest,
-    timeout: Duration,
-    output: Output,
-) -> Result<()> {
-    let operation: PruneOperation = client.post(route::CACHE_PRUNES, request).await?;
-    let operation = wait_prune(client, operation, request.request_id, timeout).await?;
-    let prune::State::Complete {
-        images,
-        artifacts,
-        reclaimed_bytes,
-    } = &operation.state
-    else {
-        return Err(Error::internal("cache prune ended without completing"));
-    };
-    output.line(
-        &operation,
-        format_args!(
-            "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
-        ),
-    )?;
-    Ok(())
-}
-
-async fn wait_prune(
-    client: &Client,
-    operation: PruneOperation,
-    request: RequestId,
-    timeout: Duration,
-) -> Result<PruneOperation> {
-    let path = route::cache_prune(request);
-    let mut observed = wait::Observed::new(client, path, operation);
-    wait::until(
-        timeout,
-        async || {
-            let operation = observed.next().await?;
-            match &operation.state {
-                prune::State::Complete { .. } => Ok(Some(operation)),
-                prune::State::Failed { reason } => Err(Error::internal(reason.clone())),
-                prune::State::Running { .. } => Ok(None),
-            }
-        },
-        || format!("cache prune {request} is still pending; retry with the same --request-id"),
-    )
-    .await
-}
-
-pub(crate) struct Import {
-    pub(crate) request_id: RequestId,
-
-    pub(crate) archive: PathBuf,
-
-    pub(crate) name: String,
-
-    pub(crate) reference: Option<String>,
-
-    pub(crate) runtime: Runtime,
-
-    pub(crate) timeout: Duration,
-}
-
-// Uploads an OCI archive or layout and waits until the image is prepared.
-pub(crate) async fn import(client: &Client, import: Import, output: Output) -> Result<()> {
-    let archive = client.upload_image(&import.archive).await?;
-    let request = ImportRequest {
-        request_id: import.request_id,
-        archive,
-        name: import.name,
-        reference: import.reference,
-        manifest: None,
-        runtime: import.runtime,
-    };
-    let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;
-    output.progress(format_args!(
-        "image preparation {} attempt {}",
-        preparation.id, preparation.attempt
-    ));
-    let preparation = wait_preparation(client, preparation, import.timeout, output).await?;
-    output.line(&preparation, &request.name)?;
-    Ok(())
-}
-
-pub(crate) async fn wait_preparation(
-    client: &Client,
-    preparation: Preparation,
-    timeout: Duration,
-    output: Output,
-) -> Result<Preparation> {
-    let id = preparation.id;
-    let path = route::image_preparation(id);
-    let mut observed = wait::Observed::new(client, path, preparation);
-    let mut previous = String::new();
-    wait::until(
-        timeout,
-        async || {
-            let preparation = observed.next().await?;
-            let progress = match &preparation.state {
-                PreparationState::Preparing { stage } => stage.as_str(),
-                state => state.kind().as_str(),
-            };
-            if progress != previous {
-                output.progress(format_args!("image preparation {id}: {progress}"));
-                progress.clone_into(&mut previous);
-            }
-
-            match &preparation.state {
-                PreparationState::Ready { .. } if preparation.availability == Availability::Evicted => {
-                    Err(Error::conflict(
-                        "this import completed but its cache was evicted; use a new request ID to prepare it again",
-                    ))
-                }
-                PreparationState::Ready { .. } => Ok(Some(preparation)),
-                PreparationState::Failed { reason, category } => Err(Error::failure(
-                    Category::from(*category),
-                    category.diagnostic("image preparation", reason),
-                )),
-                PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),
-                _ => Ok(None),
-            }
-        },
-        || format!("preparation {id} is still pending; inspect the image before retrying"),
-    )
-    .await
 }

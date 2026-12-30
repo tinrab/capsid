@@ -1,19 +1,16 @@
-use capsid_artifact::ArtifactCache;
 use capsid_cluster_registry::placement::{placement_candidates, restore_candidates};
-use capsid_controller::Context;
+use capsid_controller::{Context, LaunchImage};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
+    InstanceSpec, Name, RequestId, VolumeMountRequest,
     api::Creation,
     checkpoint::{Checkpoint, State},
-    image::PreparedRecord,
-    run::RunStage,
+    image::Image,
     volume::Volume,
     workload::{Acquisition, AcquisitionState, Replica, Revision, Workload},
 };
-use capsid_preparation::acquisition::{self, Progress, Selection};
-use capsid_protocol::{ContentDigest, reason};
+use capsid_protocol::reason;
 use capsid_store::{ClaimVolumes, ClaimedVolume, ControllerStore, NewInstance};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -41,9 +38,9 @@ fn pin(
     store: &mut ControllerStore,
     revision: &Revision,
     source: &Acquisition,
-    image: PreparedRecord,
+    image: &Image,
 ) -> Result<()> {
-    let mut resolved = revision.spec.run(revision.id).resolve(&image)?;
+    let mut resolved = revision.spec.run(revision.id).resolve(image)?;
     resolved.mounts.clone_from(&revision.mounts);
     resolved.workspaces.clone_from(&revision.workspaces);
     // A replica restores its seed with the seed's mounts, which its claims fill.
@@ -59,7 +56,6 @@ fn pin(
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {
-            manifest: image.manifest,
             resolved: Box::new(resolved),
         },
     )?;
@@ -67,79 +63,13 @@ fn pin(
 }
 
 fn advance(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) -> Result<()> {
-    let selected = match &source.state {
-        AcquisitionState::Queued => return select(context, revision, source),
-        AcquisitionState::Acquiring { source, .. } => source,
-        _ => return Ok(()),
-    };
-    let runtime = revision.spec.launch.runtime;
     let project = context.store.find_workload(revision.workload)?.project;
-    let stage = match acquisition::preparation(
-        context.images,
-        context.pulls,
-        project,
-        selected,
-        runtime,
-    )? {
-        Progress::Ready(preparation) => {
-            let _guard = ArtifactCache::open(context.root).try_lock()?;
-            match acquisition::prepared(context.images.find(preparation)?)? {
-                Progress::Ready(image) => return pin(context.store, revision, source, *image),
-                Progress::Waiting(stage) => stage,
-            }
-        }
-        Progress::Waiting(stage) => stage,
-    };
-    context.store.observe_revision_source(
-        source,
-        AcquisitionState::Acquiring {
-            source: selected.clone(),
-            stage,
-        },
-    )?;
-    Ok(())
-}
-
-// Picks where a queued revision's image comes from: the local cache, a running
-// preparation, or a registry pull. A script host's image comes from the
-// daemon's assets, whatever its launch names.
-fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) -> Result<()> {
-    let launch = &revision.spec.launch;
-    let workload = context.store.find_workload(revision.workload)?;
-    // Its archive goes into the cache, which takes the cache's lock.
-    let provided = match workload.script_host {
-        Some(_) => Some(acquisition::script_host(
-            context.images,
-            workload.project,
-            launch.runtime,
-            source.request_id,
-        )?),
-        None => None,
-    };
-    let _guard = ArtifactCache::open(context.root).try_lock()?;
-    let selected = match provided {
-        Some(selected) => selected,
-        None => acquisition::select(
-            context.images,
-            &context.store.lineage(workload.project)?,
-            &launch.image,
-            launch.runtime,
-            launch.pull_policy.unwrap_or_default(),
-            source.request_id,
-        )?,
-    };
-    let selection = match selected {
-        Selection::Ready { image, .. } => return pin(context.store, revision, source, *image),
-        Selection::Pending(selection) => selection,
-    };
-    context.store.observe_revision_source(
-        source,
-        AcquisitionState::Acquiring {
-            source: selection,
-            stage: RunStage::Queued,
-        },
-    )?;
-    Ok(())
+    match context.launch_image(project, &revision.spec.launch, source.request_id)? {
+        LaunchImage::Ready(image) => pin(context.store, revision, source, &image),
+        LaunchImage::Waiting(stage) => Ok(context
+            .store
+            .observe_revision_source(source, AcquisitionState::Acquiring { stage })?),
+    }
 }
 
 // What a replica's launch came to.
@@ -203,20 +133,18 @@ pub fn launch(
         return Ok(Launched::Created(Box::new(creation)));
     }
 
-    let Some((manifest, mut spec)) = resolved(context, revision)? else {
+    let Some(mut spec) = resolved(context, revision)? else {
         return Ok(Launched::Waiting(None));
     };
     if fault::blocked(context.root, "run_prepared", request)? {
         return Ok(Launched::Waiting(None));
     }
 
-    let _guard = ArtifactCache::open(context.root).try_lock()?;
     spec.name.clone_from(&run.name);
     spec.environment.extend(identity);
     spec.mounts = mounts;
     fault::service_capacity(context.root, request)?;
-    let instance =
-        NewInstance::new(request, spec, context.wall).run(NamedCreation { run, manifest });
+    let instance = NewInstance::new(request, spec, context.wall).run(run);
     if let Some(seed) = seed {
         return seeded(context, revision, replica, instance, seed);
     }
@@ -279,16 +207,11 @@ fn seeded(
     Ok(Launched::Created(Box::new(creation)))
 }
 
-// The revision's image manifest and resolved spec, once its image is ready.
-fn resolved(
-    context: &mut Context<'_>,
-    revision: &Revision,
-) -> Result<Option<(ContentDigest, InstanceSpec)>> {
+// The revision's spec with the image it resolved to, once that one is there.
+fn resolved(context: &mut Context<'_>, revision: &Revision) -> Result<Option<InstanceSpec>> {
     let source = context.store.request_revision_source(revision.id)?;
     match source.state {
-        AcquisitionState::Ready {
-            manifest, resolved, ..
-        } => Ok(Some((manifest, *resolved))),
+        AcquisitionState::Ready { resolved } => Ok(Some(*resolved)),
         AcquisitionState::Failed { reason } => Err(Error::internal(reason)),
         _ => Ok(None),
     }
@@ -306,7 +229,7 @@ fn create_volumes(
     let worker = if let Some(volume) = existing.first() {
         volume.worker
     } else {
-        let Some((_, spec)) = resolved(context, revision)? else {
+        let Some(spec) = resolved(context, revision)? else {
             return Ok(Launched::Waiting(None));
         };
         let candidates = placement_candidates(context.root, context.store)?;

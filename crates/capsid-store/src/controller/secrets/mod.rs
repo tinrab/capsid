@@ -327,7 +327,7 @@ pub(crate) fn revisions(
     Ok(taken)
 }
 
-fn bound_by(secret: &SecretMetadata) -> Bound {
+fn bound_by(secret: &SecretMetadata) -> Bound<'_> {
     Bound::Secret(secret.reference.id)
 }
 

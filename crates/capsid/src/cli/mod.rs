@@ -230,10 +230,8 @@ pub(crate) enum DaemonCommands {
     )]
     Bundle(bundle::Command),
 
-    #[command(
-        about = "Build a Dockerfile with BuildKit in a sandbox of the project and import the result as an image"
-    )]
-    Build(build::BuildArgs),
+    #[command(about = "Build an image from a Dockerfile with BuildKit in a sandbox of the project")]
+    Build(Box<build::BuildArgs>),
 
     #[command(
         subcommand,
@@ -455,7 +453,7 @@ impl DaemonCommands {
             Self::Image(command) => image::run(command, client, output).await,
             Self::Volume(command) => volume::run(command, client, output).await,
             Self::Bundle(command) => bundle::run(command, client, output).await,
-            Self::Build(args) => build::run(args, client, output).await,
+            Self::Build(args) => build::run(*args, client, output).await,
             Self::Blender(command) => blender::run(command, client, output).await,
             Self::Browser(command) => browser::run(command, client, output).await,
             Self::Network(command) => private_network::run(command, client, output).await,

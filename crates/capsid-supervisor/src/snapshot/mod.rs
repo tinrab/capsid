@@ -233,8 +233,8 @@ pub(crate) struct Programs<'a> {
 impl<'a> Programs<'a> {
     pub(crate) fn of(files: &'a BootFiles) -> Self {
         Self {
-            run: vec![&files.kernel.digest, &files.runtime.digest],
-            application: &files.application.digest,
+            run: vec![&files.vm.kernel.digest, &files.vm.runtime_disk.digest],
+            application: &files.vm.application.digest,
         }
     }
 

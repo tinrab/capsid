@@ -43,21 +43,6 @@ const MAX_PENDING_COMMANDS: usize = 64;
 
 const MAX_PENDING_BYTES: usize = bytes_usize(2 * MIB);
 
-const LIST_REFERENCED_IMAGES: &str = "
-    SELECT json_extract(record, '$.spec.image') FROM instances
-    UNION
-    SELECT json_extract(record, '$.state.resolved.image') FROM workload_sources
-    WHERE json_extract(record, '$.state.kind') = 'ready'
-    UNION
-    SELECT json_extract(record, '$.sandbox.image') FROM sandbox_pools WHERE name IS NOT NULL
-    UNION
-    SELECT json_extract(record, '$.sandbox.image') FROM durable_classes
-    WHERE state <> 'removed'
-    UNION
-    SELECT json_extract(record, '$.sandbox.image') FROM function_revisions
-    UNION
-    SELECT image FROM image_names";
-
 const LIST_INSTANCE_IDS_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
@@ -269,21 +254,6 @@ pub(crate) fn recovery_ownership(
 }
 
 impl ControllerStore {
-    pub fn referenced_images(&self) -> Result<BTreeSet<ContentDigest>> {
-        let images: Vec<Option<String>> =
-            records::values(&self.connection, LIST_REFERENCED_IMAGES, [])?;
-        images
-            .into_iter()
-            .flatten()
-            .map(|image| {
-                image.parse::<ContentDigest>().map_err(|error| {
-                    StoreError::corrupt("a record names its image by something other than a digest")
-                        .with_source(error)
-                })
-            })
-            .collect()
-    }
-
     pub fn accepted_execution_instance(
         &self,
         node: NodeId,

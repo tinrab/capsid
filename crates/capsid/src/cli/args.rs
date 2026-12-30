@@ -49,6 +49,10 @@ pub(crate) struct TimeoutArgs {
 }
 
 impl TimeoutArgs {
+    pub(crate) fn chosen(self) -> Option<Duration> {
+        self.timeout
+    }
+
     pub(crate) fn or(self, default: Duration) -> Duration {
         self.timeout.unwrap_or(default)
     }

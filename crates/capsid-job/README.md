@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-job/badge.svg)](https://docs.rs/capsid-job)
 ![License](https://img.shields.io/crates/l/capsid-job.svg)
 
-Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish.
+Capsid jobs, job groups, function runs, and builds of images: placing them on workers and recording how they finish.

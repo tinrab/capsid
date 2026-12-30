@@ -1,5 +1,7 @@
 mod archive;
 pub mod artifact;
+mod blobs;
+mod check;
 mod commit;
 mod conversion;
 mod decode;
@@ -8,19 +10,17 @@ mod error;
 mod layout;
 mod limits;
 mod metadata;
-mod oci_layout;
 mod platform;
 mod root;
 pub mod selection;
 mod transport;
 
-pub use commit::{Layer, Process, Published, extend, published};
+pub use blobs::Blobs;
+pub use check::{check, open_layers};
+pub use commit::{Addition, Process, extend};
 pub use error::{Error, Limit, Result};
-pub use layout::VerifiedImage;
-pub use limits::{
-    ImageLimits, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
-};
-pub use oci_layout::{BLOBS_DIR, blob_path, descriptor, layout_files};
+pub use layout::{descriptor, select_from_layout, write_layout};
+pub use limits::{MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES};
 pub use platform::descriptor_matches;
 pub use root::{LayerFile, Owners, apply_layer, remove_root};
-pub use transport::{pack_layout, unpack_transport};
+pub use transport::{Archive, unpack_transport};

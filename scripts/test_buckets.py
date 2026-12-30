@@ -278,7 +278,7 @@ def objects_and_cli(report, session, root):
 
 def python_and_packages(session, root, args):
     """The gVisor Python image, and the dataset of boto3 and the SDK."""
-    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
+    session.import_image(args.python_layout, "python")
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
     shutil.copytree(REPO / "sdk/python/capsidpy", packages / "capsidpy")

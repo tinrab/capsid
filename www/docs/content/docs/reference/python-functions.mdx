@@ -228,6 +228,7 @@ Greeter(language="de").greet.remote("Ada")
 
 An `Image` is a base image and the steps that add to it.
 Without a base, it's `python:VERSION-slim`.
+Functions take one, and so does [`Sandbox.create`](/docs/reference/python-sandboxes).
 
 ```python
 image = (
@@ -261,6 +262,26 @@ Each method returns another `Image`:
 The steps run when you run or deploy the app, each in its own sandbox, as [Images from steps](/docs/concepts/images#images-from-steps) describes.
 A step runs again only if the base image, the step, or a step before it changes.
 A step that fails raises a [`CapsidError`](/docs/reference/python-sdk#errors).
+
+`Image.from_dockerfile(context, name, ...)` has the image of a Dockerfile as its base:
+
+```python
+image = capsidpy.Image.from_dockerfile("tools", "tools").pip("httpx==0.28.1")
+```
+
+It's [built](/docs/guides/build-an-image-from-a-dockerfile) each time you run or deploy the app, or start a sandbox of it, and BuildKit's output goes to your program's standard error.
+If the result differs from the current version of the image `name`, it becomes the next version.
+
+| Argument     | Default                  | Meaning                                                                                                  |
+| ------------ | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `context`    | required                 | The directory that the build gets, relative to the one your program runs in                              |
+| `name`       | required                 | The name of the project's image                                                                          |
+| `dockerfile` | the context's Dockerfile | Another path, relative to the directory that your program runs in                                        |
+| `target`     | the last                 | The stage to build                                                                                       |
+| `args`       | none                     | Build arguments, as a dictionary                                                                         |
+| `secrets`    | none                     | Maps the IDs that `RUN --mount=type=secret` names to [secrets](/docs/guides/pass-secrets) of the project |
+| `cache`      | the project's            | The name of a cache for the build's steps                                                                |
+| `egress`     | `"public"`               | `"none"` for a build without internet access                                                             |
 
 ## Datasets
 

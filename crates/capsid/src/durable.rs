@@ -15,13 +15,15 @@ use capsid_model::{
         ClassRequest, ClassSpec, Durable, DurableClass, Inspected, Inspection, Removed, Shard,
         parse_target,
     },
+    image::build,
 };
 use clap::Subcommand;
 use hyper::{Method, body::Bytes};
 
 use crate::{
+    build::build_manifest,
     cli::{ConfirmArgs, PlacementArgs, RequestArgs, TargetArgs},
-    definition::read_definition,
+    definition::read_manifest,
     http,
     instance::forward,
     output::{Output, Table, or_dash},
@@ -230,8 +232,9 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             placement,
             request,
         } => {
-            let mut spec: ClassSpec = read_definition(&file)?;
+            let (mut spec, build): (ClassSpec, _) = read_manifest(&file)?;
             spec.placement = placement.over(spec.placement)?;
+            build_image(client, &mut spec, build, output).await?;
             let request = ClassRequest {
                 spec,
                 request_id: request.announce("durable class creation", output),
@@ -244,8 +247,10 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             file,
             request,
         } => {
+            let (mut spec, build): (ClassSpec, _) = read_manifest(&file)?;
+            build_image(client, &mut spec, build, output).await?;
             let request = ClassRequest {
-                spec: read_definition(&file)?,
+                spec,
                 request_id: request.announce("durable class change", output),
             };
             let path = route::durable_class(&target);
@@ -280,6 +285,18 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             let class: DurableClass = client.post_empty(&path).await?;
             show_class(&class, output)?;
         }
+    }
+    Ok(())
+}
+
+async fn build_image(
+    client: &Client,
+    spec: &mut ClassSpec,
+    build: Option<build::Spec>,
+    output: Output,
+) -> Result<()> {
+    if let (Some(image), Some(build)) = (&mut spec.image, build) {
+        *image = build_manifest(client, image, build, output).await?;
     }
     Ok(())
 }

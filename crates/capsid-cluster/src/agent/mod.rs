@@ -36,7 +36,7 @@ use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::reason;
 use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
-use capsid_worker::{Host, HostBudget, Worker, WorkerConfig};
+use capsid_worker::{Host, HostBudget, Worker, WorkerConfig, prepare_images};
 use capsid_worker_journal::WorkerJournal;
 use capsid_workspace_host::{GatewayService, gateway as workspace};
 pub use host::HostWorker;
@@ -620,13 +620,15 @@ struct Services {
 
 impl Services {
     async fn start(
-        host: Host,
+        mut host: Host,
         link: MemberLink,
         reach: Reach,
         network: Option<Network>,
         budget: Option<HostBudget>,
         edge: Option<&Listen>,
     ) -> Result<Self> {
+        prepare_images(&mut host)?;
+        let builders = host.images.builders;
         let (root, mode) = (host.root.clone(), host.mode);
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
         let workspace_gateway = workspace::start(
@@ -683,8 +685,10 @@ impl Services {
         // A restore may start before its checkpoint has arrived only where a
         // page server can serve the memory as it arrives.
         let restores_lazily = userfault::available(worker.mode == RuntimeMode::Jailed);
+        let images = worker.images().clone();
         let sleepers = worker.sleepers().clone();
         if let Some(table) = table {
+            images.expect(table.images);
             sleepers.replace(table.routes.sleepers);
         }
 
@@ -700,14 +704,16 @@ impl Services {
                 shares: shares.clone(),
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),
+                images,
                 sleepers,
                 shortage,
             },
             TransferOptions {
                 beside_controller: matches!(reach, Reach::Controller),
                 restores_lazily,
+                images: builders.get(),
             },
-        )?;
+        );
         let attachments = Attachments::start(
             root.clone(),
             link.clone(),

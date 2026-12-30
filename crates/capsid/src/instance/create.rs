@@ -44,7 +44,7 @@ use crate::{
     wait::{self, Progress},
 };
 
-const RUN_TIMEOUT: Duration = Duration::from_secs(420);
+const RUN_TIMEOUT: Duration = Duration::from_secs(300);
 
 const REMOVAL_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -715,7 +715,6 @@ pub(crate) async fn wait_ready(
 }
 
 // Starts `run` for `work` to drive, then stops it, which removes a throwaway.
-// The work's error is reported ahead of the stop's.
 pub(crate) async fn with_sandbox<T>(
     client: &Client,
     run: RunSpec,
@@ -728,15 +727,19 @@ pub(crate) async fn with_sandbox<T>(
     };
     let sandbox = start(client, request, output).await?;
     let worked = work(&sandbox).await;
-    let stopped = change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
+    finish(client, &sandbox, worked, output).await
+}
+
+// Stops a sandbox after some work in it, whose error is reported ahead of the
+// stop's.
+pub(crate) async fn finish<T>(
+    client: &Client,
+    sandbox: &Instance,
+    worked: Result<T>,
+    output: Output,
+) -> Result<T> {
+    let request = RequestId::new();
+    let stopped = change(client, sandbox.id, Change::Stop, request, None, output).await;
     let value = worked?;
     stopped?;
     Ok(value)
@@ -776,22 +779,28 @@ async fn wait_run(
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);
     let mut previous = None;
-    wait::until_changed(
-        client,
-        RUN_TIMEOUT,
-        async || match run_progress(observed.next().await?)? {
-            Progress::Done(creation) => Ok(Some(creation)),
-            Progress::Pending(status) => {
-                if previous.as_ref() != Some(&status) {
-                    output.progress(format_args!("run request {request}: {status}"));
-                    previous = Some(status);
-                }
-                Ok(None)
+    let mut changes = wait::Changes::create(client, RUN_TIMEOUT).await?;
+    loop {
+        let response = observed.next().await?;
+        if response.awaits_image() {
+            changes.start_over();
+        }
+
+        match run_progress(response)? {
+            Progress::Done(creation) => return Ok(creation),
+            Progress::Pending(status) if previous.as_ref() != Some(&status) => {
+                output.progress(format_args!("run request {request}: {status}"));
+                previous = Some(status);
             }
-        },
-        || format!("run request {request} is still pending; retry with the same --request-id"),
-    )
-    .await
+            Progress::Pending(_) => {}
+        }
+
+        if !changes.next().await? {
+            return Err(Error::timed_out(format!(
+                "run request {request} is still pending; retry with the same --request-id"
+            )));
+        }
+    }
 }
 
 // The instance that a run request created.

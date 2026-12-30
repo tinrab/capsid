@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File, FileTimes},
     future::Future,
     io::{self, ErrorKind, Write},
@@ -21,10 +22,13 @@ use tokio::task;
 
 use crate::{Key, scan::Scanned};
 
-const READ_ONLY_EXECUTABLE: u32 = 0o555;
+// Programs see these modes in the versions that they mount.
+const REGULAR: u32 = 0o644;
+
+const EXECUTABLE: u32 = 0o755;
 
 pub(crate) fn pieces(root: &StateRoot, project: ProjectId) -> Pieces {
-    Pieces::new(root.datasets_of(project).objects())
+    Pieces::new(root.datasets_of(project).objects()).with_mode(REGULAR)
 }
 
 pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
@@ -113,6 +117,15 @@ pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
         return Err(Error::not_found(format!("the version has no file {file}")));
     }
     File::open(object(root, key.project, file)).map_err(absent)
+}
+
+// Where the file at `path` of the version is, for as long as the version stays.
+pub fn stored_path(root: &StateRoot, key: &Key, path: &str) -> Result<PathBuf> {
+    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    match manifest.entries.get(path) {
+        Some(Entry::File { digest, .. }) => Ok(object(root, key.project, digest)),
+        _ => Err(Error::not_found(format!("the version has no file {path}"))),
+    }
 }
 
 // A piece of the manifest, or of one of the files it lists.
@@ -298,7 +311,8 @@ pub(crate) fn checked_out(root: &StateRoot, key: &Key) -> PathBuf {
 }
 
 // Lays the version out as a directory, once for every sandbox on this host. Its
-// files are links to the stored ones and take no room.
+// files are links to the stored ones and take no room, but content that it has
+// twice is copied: to a sandbox, two links would be one file.
 pub fn check_out(root: &StateRoot, key: &Key) -> Result<PathBuf> {
     let tree = checked_out(root, key);
     if tree.is_dir() {
@@ -313,8 +327,28 @@ pub fn check_out(root: &StateRoot, key: &Key) -> Result<PathBuf> {
     files::private_directory(&key.directory(root).trees())?;
     let staging = Scratch::new(staging);
     fs::create_dir(staging.path())?;
+    let mut linked = BTreeSet::new();
     for (name, entry) in &manifest.entries {
-        lay_out(root, key.project, &staging.path().join(name), entry)?;
+        let path = staging.path().join(name);
+        match entry {
+            Entry::Directory => fs::create_dir(path)?,
+            Entry::Link { target } => symlink(target, path)?,
+            Entry::File {
+                digest, executable, ..
+            } => {
+                let stored = if *executable {
+                    runnable(root, key.project, digest)?
+                } else {
+                    object(root, key.project, digest)
+                };
+                if linked.contains(&stored) {
+                    fs::copy(&stored, path)?;
+                } else {
+                    fs::hard_link(&stored, path)?;
+                    linked.insert(stored);
+                }
+            }
+        }
     }
 
     readable(staging.path(), &manifest)?;
@@ -323,31 +357,16 @@ pub fn check_out(root: &StateRoot, key: &Key) -> Result<PathBuf> {
     Ok(tree)
 }
 
-fn lay_out(root: &StateRoot, project: ProjectId, path: &Path, entry: &Entry) -> Result<()> {
-    match entry {
-        Entry::Directory => fs::create_dir(path)?,
-        Entry::Link { target } => symlink(target, path)?,
-        Entry::File {
-            digest,
-            executable: true,
-            ..
-        } => {
-            let copy = executable(root, project, digest);
-            if !copy.is_file() {
-                let staging = Scratch::new(copy.with_extension(format!("{}.tmp", process::id())));
-                fs::copy(object(root, project, digest), staging.path())?;
-                fs::set_permissions(
-                    staging.path(),
-                    fs::Permissions::from_mode(READ_ONLY_EXECUTABLE),
-                )?;
-                staging.persist(&copy)?;
-            }
-
-            fs::hard_link(copy, path)?;
-        }
-        Entry::File { digest, .. } => fs::hard_link(object(root, project, digest), path)?,
+// The copy of a stored file that can be run, made the first time.
+fn runnable(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> Result<PathBuf> {
+    let copy = executable(root, project, digest);
+    if !copy.is_file() {
+        let staging = Scratch::new(copy.with_extension(format!("{}.tmp", process::id())));
+        fs::copy(object(root, project, digest), staging.path())?;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(EXECUTABLE))?;
+        staging.persist(&copy)?;
     }
-    Ok(())
+    Ok(copy)
 }
 
 // A sandbox may run as any user. Only a mount leads here, since the directories

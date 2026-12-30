@@ -18,6 +18,7 @@ use capsid_fault as fault;
 use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage, Validate,
+    checkpoint::RestoreSource,
     fault::InstanceFault,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
@@ -26,7 +27,7 @@ use capsid_model::{
 use capsid_protocol::reason;
 use capsid_runtime::host;
 
-use crate::Worker;
+use crate::{Missing, Worker};
 
 // The extension of an unpacked image that is being deleted.
 const REMOVED: &str = "removed";
@@ -129,7 +130,7 @@ impl Worker {
         Ok(engine.collect_images(&self.root)?)
     }
 
-    // Removes unpacked images whose prepared image and instances are gone.
+    // Removes unpacked images whose record and instances are gone.
     fn collect_gvisor_images(&self, instances: &[Instance]) -> Result<()> {
         if self.drivers.gvisor.is_none() {
             return Ok(());
@@ -422,16 +423,21 @@ impl Worker {
             return Ok(());
         }
 
-        if let Some(reason) = self.missing(instance)? {
-            return self.wait(instance, reason);
+        let restore = self
+            .journal
+            .checkpoint_restore_source(instance.id, instance.attempt)?;
+        if let Some(reason) = self.missing(instance, restore.as_ref())? {
+            let Some(failed) = self.images.failure(instance.attempt) else {
+                return self.wait(instance, reason);
+            };
+            self.journal
+                .observe_execution(instance.id, instance.attempt, failed)?;
+            return Ok(());
         }
 
         // A checkpoint that another worker captured counts once it is here or
         // a lazy copy has what a restore starts with, and its key, which the
         // supervisor opens it with.
-        let restore = self
-            .journal
-            .checkpoint_restore_source(instance.id, instance.attempt)?;
         if let Some(source) = &restore {
             if !checkpoints::present(&self.root, source.checkpoint)
                 && !lazy::ready(&self.root, source.checkpoint)?
@@ -499,11 +505,20 @@ impl Worker {
         Ok(())
     }
 
-    // What the delivery task has yet to fetch for the instance.
-    fn missing(&self, instance: &Instance) -> Result<Option<PendingReason>> {
+    // What the delivery task has yet to fetch or make for the instance.
+    fn missing(
+        &self,
+        instance: &Instance,
+        restore: Option<&RestoreSource>,
+    ) -> Result<Option<PendingReason>> {
         let spec = &instance.spec;
-        if !self.root.image(&spec.image).manifest().try_exists()? {
-            return Ok(Some(PendingReason::FetchingImage));
+        let checkpoint = restore.map(|source| source.checkpoint);
+        if let Some(missing) = self.images.missing(instance, checkpoint)? {
+            let shortage = self.images.shortage(&spec.image);
+            return Ok(Some(shortage.unwrap_or(match missing {
+                Missing::Blobs => PendingReason::FetchingImage,
+                Missing::Disk => PendingReason::PreparingImage,
+            })));
         }
 
         for mount in &spec.bundles {

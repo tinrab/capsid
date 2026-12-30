@@ -90,6 +90,22 @@ const [fork] = await box.fork(['ts-fork']);
 seen.fork = text(await fork.fs.read('/root/note.txt'));
 await fork.remove();
 
+const first = await box.commit('ts-tools');
+await box.fs.write('/root/note.txt', 'changed');
+const second = await box.commit('ts-tools');
+const copy = await client.images.tag(first, 'ts-copy');
+const old = await client.createSandbox(copy, { name: 'ts-old' });
+seen.committed = text(await old.fs.read('/root/note.txt'));
+await old.remove();
+const back = await client.images.rollback('ts-tools');
+const { versions } = await client.images.history('ts-tools');
+seen.versions = [first, second, copy, back, versions.map(({ number }) => number)];
+await client.images.remove('ts-tools');
+await client.images.remove('ts-copy');
+seen.images = (await client.images.list())
+  .map(({ name }) => name)
+  .filter((name) => name.startsWith('ts-'));
+
 seen.add = await client.function('ts-add').call([2, 3]);
 
 const counters = client.objects('tscounter');
@@ -174,6 +190,16 @@ def main():
         )
         report.check(
             "a fork has the sandbox's files", seen["fork"] == "from typescript"
+        )
+        report.check(
+            "a commit is a version of an image that a sandbox starts from",
+            seen["committed"] == "from typescript",
+        )
+        report.check(
+            "a name goes back to its earlier version and keeps both",
+            seen["versions"]
+            == ["ts-tools@1", "ts-tools@2", "ts-copy@1", "ts-tools@1", [2, 1]]
+            and seen["images"] == [],
         )
         report.check(
             "a function deployed from Python answers a call with JSON",

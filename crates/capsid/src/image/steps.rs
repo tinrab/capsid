@@ -5,24 +5,22 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{IgnoreNotFound, millis, units::KIB};
+use capsid_core::{IgnoreNotFound as _, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    IMAGE_ALIAS, Instance, Launch, RegistryReference, RequestId, Resources, Runtime, Validate as _,
-    api::{CommitRequest, route},
+    Instance, Launch, RequestId, Resources, Runtime, Validate as _,
+    api::{RunRequest, route},
     bundle::Mount,
-    image::{
-        CatalogEntry, Preparation, State as PreparationState,
-        steps::{MAX_INPUT_FILES, Step, Steps, step_image},
-    },
+    image::steps::{CommitStepRequest, MAX_INPUT_FILES, Step, StepImage, StepTarget, Steps},
 };
 use capsid_protocol::{ContentDigest, secrets};
+use futures_util::future::try_join_all;
 use globset::GlobBuilder;
 use serde::Serialize;
 
 use crate::{
     definition::read_toml_within,
-    image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
+    image::latest,
     instance::{create, exec, shell},
     output::Output,
     runtime,
@@ -36,6 +34,21 @@ const INPUTS: &str = "/tmp/capsid-step";
 
 // The sandbox outlives a step's own timeout by this much, for the commit.
 const COMMIT_MARGIN: Duration = Duration::from_mins(10);
+
+// How long the sandbox of a step that failed stays with `--keep-failed`.
+const FAILED_TTL: Duration = Duration::from_hours(1);
+
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub(crate) struct StepOptions {
+    #[arg(long, help = "Run every step again")]
+    refresh: bool,
+
+    #[arg(
+        long,
+        help = "Leave the sandbox of a step that fails running for an hour, and name it in the error"
+    )]
+    keep_failed: bool,
+}
 
 #[derive(clap::Args)]
 pub(crate) struct BuildStepsArgs {
@@ -53,22 +66,22 @@ pub(crate) struct BuildStepsArgs {
 
     #[arg(
         long,
-        help = "The runtime to prepare the images for; firecracker by default, or gvisor if no worker has KVM"
+        help = "The runtime to run the steps in; firecracker by default, or gvisor if no worker has KVM"
     )]
     runtime: Option<Runtime>,
+
+    #[command(flatten)]
+    options: StepOptions,
 }
 
 #[derive(Serialize)]
 pub(crate) struct Built {
+    // The digest of the last step's image, or the base without any steps.
     pub(crate) image: String,
 
-    pub(crate) built: usize,
+    built: usize,
 
-    pub(crate) kept: usize,
-
-    // The images this build committed, in order.
-    #[serde(skip)]
-    pub(crate) committed: Vec<String>,
+    kept: usize,
 }
 
 // A chain of steps over an image: `source` is the image the first step runs
@@ -86,6 +99,11 @@ pub(crate) struct Chain<'a> {
     pub(crate) file: &'a Path,
 
     pub(crate) runtime: Runtime,
+
+    // Whether the projects below use the steps too.
+    pub(crate) shared: bool,
+
+    pub(crate) options: StepOptions,
 }
 
 struct Planned<'a> {
@@ -93,7 +111,7 @@ struct Planned<'a> {
 
     inputs: Vec<Input>,
 
-    image: String,
+    target: StepTarget,
 }
 
 struct Input {
@@ -116,25 +134,26 @@ pub(crate) async fn build_steps(
         .ok_or_else(|| Error::invalid("the steps' file has no directory"))?
         .to_owned();
     let runtime = runtime::choose(client, args.runtime, false).await?;
-    let base = pulled(client, &args.base, runtime, output).await?;
+    let base = latest(client, &args.base, output).await?;
     let chain = Chain {
-        source: args.base,
+        source: base.to_string(),
         previous: base.hex().to_owned(),
         steps: &steps.steps,
         directory: &directory,
         file: &args.steps,
         runtime,
+        shared: false,
+        options: args.options,
     };
     let built = build(client, chain, output).await?;
     output.line(&built, &built.image)?;
     Ok(())
 }
 
-// Builds what no image holds yet, from the last step that has one, and
-// returns the name of the image of the last step.
+// Runs the steps after the last one that the project already has.
 pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> Result<Built> {
     let mut planned = Vec::with_capacity(chain.steps.len());
-    let mut previous = chain.previous;
+    let mut previous = chain.previous.clone();
     for step in chain.steps {
         let inputs = inputs(chain.directory, &step.inputs)?;
         let pairs: Vec<(String, ContentDigest)> = inputs
@@ -146,28 +165,36 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
         planned.push(Planned {
             step,
             inputs,
-            image: step_image(&key),
+            target: StepTarget {
+                key,
+                shared: chain.shared,
+            },
         });
     }
 
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    let kept = planned
-        .iter()
-        .rposition(|planned| ready(&catalog, &planned.image, chain.runtime).is_some())
-        .map_or(0, |index| index + 1);
-    let mut source = match kept {
-        0 => chain.source,
-        _ => planned[kept - 1].image.clone(),
+    // Asks for every step, which notes that the build uses each of them.
+    let made = if chain.options.refresh {
+        Vec::new()
+    } else {
+        try_join_all(planned.iter().map(|step| find(client, &step.target.key))).await?
+    };
+    let last = made
+        .into_iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, made)| Some((index + 1, made?)));
+    let (kept, mut source) = match last {
+        Some((kept, made)) => (kept, made.image.to_string()),
+        None => (0, chain.source.clone()),
     };
     let total = planned.len();
-    let mut committed = Vec::new();
     for (index, planned) in planned.iter().enumerate().skip(kept) {
         output.progress(format_args!(
             "step {}/{total}: {}",
             index + 1,
             planned.step.run.lines().next().unwrap_or_default()
         ));
-        run_step(client, &source, planned, chain.runtime, output)
+        let made = run_step(client, &source, planned, &chain, output)
             .await
             .map_err(|error| {
                 Error::failure(
@@ -176,72 +203,22 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
                 )
                 .with_source(error)
             })?;
-        source.clone_from(&planned.image);
-        committed.push(planned.image.clone());
+        source = made.image.to_string();
     }
 
     Ok(Built {
         image: source,
         built: total - kept,
         kept,
-        committed,
     })
 }
 
-// The manifest of an image: of the project's own under this name, or else of a
-// pulled one. A tag is pulled again each time, since it may have moved.
-pub(crate) async fn pulled(
-    client: &Client,
-    image: &str,
-    runtime: Runtime,
-    output: Output,
-) -> Result<ContentDigest> {
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    if IMAGE_ALIAS.validate(image).is_ok() && catalog.iter().any(|entry| entry.name == image) {
-        return ready(&catalog, image, runtime).ok_or_else(|| {
-            Error::conflict(format!(
-                "the project's image {image} isn't ready for {runtime}; build or import it with --runtime {runtime}"
-            ))
-        });
-    }
-
-    let reference: RegistryReference = image.parse().map_err(|error| {
-        Error::not_found(format!(
-            "the project sees no image {image} for {runtime}, and it is no registry reference"
-        ))
-        .with_source(error)
-    })?;
-    let normalized = reference.to_string();
-    // The catalog's name has no tag beside a digest.
-    if reference.digest().is_some()
-        && let Some(manifest) = ready(&catalog, &normalized, runtime)
-    {
-        return Ok(manifest);
-    }
-
-    let request = RequestId::new();
-    fetch(client, &reference, runtime, request, PULL_TIMEOUT, output).await?;
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    ready(&catalog, &normalized, runtime)
-        .ok_or_else(|| Error::internal(format!("{image} was pulled but is not in the catalog")))
-}
-
-// The manifest of an image the project sees under `name`, ready for `runtime`.
-pub(crate) fn ready(
-    catalog: &[CatalogEntry],
-    name: &str,
-    runtime: Runtime,
-) -> Option<ContentDigest> {
-    catalog
-        .iter()
-        .find_map(|entry| match &entry.preparation.state {
-            PreparationState::Ready { image, .. }
-                if entry.name == name && entry.preparation.request.runtime == runtime =>
-            {
-                Some(image.manifest.clone())
-            }
-            _ => None,
-        })
+// What the project, or one above it that shares its steps, has for a step.
+pub(crate) async fn find(client: &Client, key: &ContentDigest) -> Result<Option<StepImage>> {
+    Ok(client
+        .get(&route::image_step(key))
+        .await
+        .ignore_not_found()?)
 }
 
 // The files `patterns` name below `directory`, sorted, with their digests. A
@@ -330,15 +307,15 @@ fn walk(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-// Runs one step in a sandbox of `source` and commits it. The sandbox goes
-// whether the step passed or not, and a failed step leaves no image.
+// Runs one step in a sandbox of `source` and commits it. A failed step leaves
+// no image, and no sandbox unless the build keeps those.
 async fn run_step(
     client: &Client,
     source: &str,
     planned: &Planned<'_>,
-    runtime: Runtime,
+    chain: &Chain<'_>,
     output: Output,
-) -> Result<()> {
+) -> Result<StepImage> {
     let step = planned.step;
     let mut launch = Launch::new(source.to_owned());
     if !planned.inputs.is_empty() {
@@ -365,8 +342,13 @@ async fn run_step(
         environment: step.secrets.clone(),
         ..secrets::Delivery::default()
     };
-    launch.lifetime_ms = Some(millis(timeout + COMMIT_MARGIN));
-    launch.runtime = runtime;
+    let mut lifetime = timeout + COMMIT_MARGIN;
+    if chain.options.keep_failed {
+        lifetime += FAILED_TTL;
+    }
+
+    launch.lifetime_ms = Some(millis(lifetime));
+    launch.runtime = chain.runtime;
     launch.resources = Resources {
         vcpus: step.vcpus,
         memory_mib: step.memory_mib,
@@ -375,21 +357,34 @@ async fn run_step(
         ..Resources::default()
     };
     shell::idle(&mut launch);
-    let run = create::throwaway("step", launch)?;
-    create::with_sandbox(client, run, output, async |sandbox| {
-        commit_step(client, sandbox, planned, runtime, timeout, output).await
-    })
-    .await
+    let request = RunRequest {
+        request_id: RequestId::new(),
+        run: create::throwaway("step", launch)?,
+    };
+    let sandbox = create::start(client, request, output).await?;
+    let made = commit_step(client, &sandbox, planned, timeout).await;
+    match made {
+        Err(error) if chain.options.keep_failed => Err(kept(&sandbox, error)),
+        made => create::finish(client, &sandbox, made, output).await,
+    }
+}
+
+// Says where the sandbox of a failed step is, which goes with its lifetime.
+fn kept(sandbox: &Instance, failure: Error) -> Error {
+    let id = sandbox.id;
+    Error::failure(
+        failure.category(),
+        format!("its sandbox stays for an hour; look around with `capsid exec -it {id} sh`"),
+    )
+    .with_source(failure)
 }
 
 async fn commit_step(
     client: &Client,
     sandbox: &Instance,
     planned: &Planned<'_>,
-    runtime: Runtime,
     timeout: Duration,
-    output: Output,
-) -> Result<()> {
+) -> Result<StepImage> {
     let script = if planned.inputs.is_empty() {
         planned.step.run.clone()
     } else {
@@ -406,15 +401,11 @@ async fn commit_step(
         }
     }
 
-    let request = CommitRequest {
-        request_id: RequestId::new(),
-        name: planned.image.clone(),
-        runtime: Some(runtime),
-        base_process: true,
+    let request = CommitStepRequest {
+        step: planned.target.clone(),
+        script: planned.step.run.clone(),
     };
-    let preparation: Preparation = client
-        .post(&route::instance_commit(sandbox.id), &request)
-        .await?;
-    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
-    Ok(())
+    Ok(client
+        .post(&route::instance_commit_step(sandbox.id), &request)
+        .await?)
 }

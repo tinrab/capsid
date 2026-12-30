@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use capsid_protocol::ContentDigest;
+use capsid_core::units::MIB;
+use capsid_protocol::{ContentDigest, image::ImageDefaults};
 
 use crate::{
     AttemptId, InstanceId, InstanceSpec, Name, Resources, RevisionId, Runtime,
     gpu::{Gpu, Kind, State, Vendor},
+    image::{Image, Layer, ObjectSpec},
     publication::PublicationTarget,
     standby::Standby,
 };
@@ -14,7 +16,33 @@ pub fn valid_name(value: impl Into<String>) -> Name {
     Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
 }
 
-// A well-formed prepared image identity made of one repeated hex digit.
+// An image of two layers that has `image_id(digit)` as its ID. Images with the
+// same `base` share their first layer.
+pub fn image(digit: char, base: char) -> Image {
+    let blob = |digest: ContentDigest| ObjectSpec { digest, bytes: MIB };
+    let layer = |digest: ContentDigest| Layer {
+        blob: blob(digest.clone()),
+        diff_id: digest,
+        expanded_bytes: 2 * MIB,
+        files: 1,
+    };
+    let named = |part: &str| ContentDigest::of(format!("{part} {digit}").as_bytes());
+    Image {
+        manifest: blob(image_id(digit)),
+        configuration: blob(named("configuration")),
+        layers: vec![layer(image_id(base)), layer(named("layer"))],
+        defaults: ImageDefaults {
+            entrypoint: Vec::new(),
+            command: vec!["/app/hello".to_owned()],
+            environment: BTreeMap::new(),
+            working_directory: "/".to_owned(),
+            user: "0".to_owned(),
+            stop_signal: "SIGTERM".to_owned(),
+        },
+    }
+}
+
+// A well-formed image ID made of one repeated hex digit.
 pub fn image_id(digit: char) -> ContentDigest {
     ContentDigest::from_hex(&digit.to_string().repeat(64))
         .unwrap_or_else(|error| panic!("invalid test image digit {digit}: {error}"))

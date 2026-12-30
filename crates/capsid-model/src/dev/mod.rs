@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Name, Result, Runtime, Validate, checkpoint,
-    image::steps::{Step, validate_steps},
+    image::{
+        build,
+        steps::{Step, validate_steps},
+    },
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
     spec::validate_sleep_after,
@@ -294,8 +297,9 @@ impl File {
             .is_some_and(|table| table.contains_key("runtime"))
     }
 
-    // A service's manifest, as `capsid deploy` takes it.
-    pub fn service(&self, name: &Name) -> Result<Spec> {
+    // A service's manifest, as `capsid deploy` takes it, and how its image is
+    // built.
+    pub fn service(&self, name: &Name) -> Result<(Spec, Option<build::Spec>)> {
         let mut table = self
             .services
             .get(name)
@@ -316,12 +320,13 @@ impl File {
         table.insert("name".to_owned(), name.to_string().into());
         table.insert("kind".to_owned(), "service".into());
         let invalid = || Error::invalid(format!("services.{name} is not valid"));
+        let build = build::Spec::take(&mut table).map_err(|error| invalid().with_source(error))?;
         let spec: Spec = toml::Value::Table(table)
             .try_into()
             .map_err(|error| invalid().with_source(error))?;
         spec.validate()
             .map_err(|error| invalid().with_source(error))?;
-        Ok(spec)
+        Ok((spec, build))
     }
 
     // What the lock pins from the file: when it changes, the lock is stale.

@@ -62,31 +62,116 @@ BUILDKIT_DIRECTORIES = (
     "out",
 )
 CERTIFICATES = "etc/ssl/certs/ca-certificates.crt"
-BUSYBOX_APPLETS = ("sh", "cat", "kill", "mkdir", "sleep", "ls", "rm")
+BUSYBOX_APPLETS = (
+    "sh",
+    "base64",
+    "cat",
+    "cp",
+    "df",
+    "kill",
+    "ls",
+    "mkdir",
+    "mkfifo",
+    "rm",
+    "sleep",
+    "tail",
+    "tee",
+)
 
-# Starts buildkitd, runs one `buildctl build` with the wrapper's arguments, and
-# stops the daemon. The layers go where a sandbox with `containers` keeps those.
+# Runs one `buildctl build` with the wrapper's arguments on a buildkitd of its own.
+# A sandbox with a volume at /cache keeps BuildKit's files there, and otherwise
+# where one with `containers` keeps those; /cache-in and /cache-out have the
+# exported cache of the build before and after this one. BUILD_LOGINS says which
+# secret file has the password of which registry and user. A Dockerfile that
+# doesn't build isn't a failure of the sandbox, whose datasets would be dropped: it
+# leaves the end of BuildKit's output in place of the image, and the exported cache
+# as it was.
 BUILD_WRAPPER = """#!/bin/sh
 set -eu
 socket=unix:///run/buildkit/buildkitd.sock
-mkdir -p /run/buildkit
-buildkitd --addr "$socket" --root /var/lib/containers/buildkit \\
-  --oci-worker-snapshotter=overlayfs >/tmp/buildkitd.log 2>&1 &
-daemon=$!
-tries=0
-until buildctl --addr "$socket" debug workers >/dev/null 2>&1; do
-  tries=$((tries + 1))
-  if [ "$tries" -gt 300 ] || ! kill -0 "$daemon" 2>/dev/null; then
-    cat /tmp/buildkitd.log >&2
-    exit 1
+mkdir -p /run/buildkit/docker
+
+stop() {
+  kill "$daemon" 2>/dev/null || true
+  wait "$daemon" || true
+}
+
+start() {
+  buildkitd --addr "$socket" --root "$1" \\
+    --oci-worker-snapshotter=overlayfs >/tmp/buildkitd.log 2>&1 &
+  daemon=$!
+  tries=0
+  until buildctl --addr "$socket" debug workers >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 300 ] || ! kill -0 "$daemon" 2>/dev/null; then
+      stop
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+
+start_cached() {
+  start /cache/buildkit || return 1
+  # BuildKit updates its copy of the last context, whatever image that was for, and
+  # takes a file for unchanged if its size and time are. All files of a dataset or a
+  # bundle have the same time, so every build has to start without a copy.
+  buildctl --addr "$socket" prune --filter type==source.local >/dev/null || return 1
+  # BuildKit makes room itself only a while after a build.
+  size=$(df -Pm /cache | { read -r _; read -r _ size _; echo "$size"; })
+  buildctl --addr "$socket" prune \\
+    --keep-storage $((size * 3 / 4)) --free-storage $((size / 5)) >/dev/null || return 1
+}
+
+if [ -d /cache ]; then
+  if ! start_cached; then
+    echo "BuildKit can't use its cache, which starts over" >&2
+    stop
+    rm -rf /cache/buildkit
+    start_cached || { cat /tmp/buildkitd.log >&2; exit 1; }
   fi
-  sleep 0.1
-done
+else
+  start /var/lib/containers/buildkit || { cat /tmp/buildkitd.log >&2; exit 1; }
+fi
+
+logins=
+while read -r file registry user; do
+  [ -n "$file" ] || continue
+  [ "$registry" != docker.io ] || registry=https://index.docker.io/v1/
+  auth=$({ printf '%s:' "$user"; cat "/run/capsid/secrets/$file"; } | base64 -w 0)
+  logins="$logins${logins:+,}\\"$registry\\":{\\"auth\\":\\"$auth\\"}"
+done <<LOGINS
+${BUILD_LOGINS:-}
+LOGINS
+echo "{\\"auths\\":{$logins}}" >/run/buildkit/docker/config.json
+
+[ ! -f /cache-in/index.json ] || set -- "$@" --import-cache type=local,src=/cache-in
+[ ! -d /cache-out ] || set -- "$@" \\
+  --export-cache type=local,dest=/cache-out,mode=max,ignore-error=true
+
+mkfifo /tmp/output
+tee /tmp/build.log </tmp/output >&2 &
+tee=$!
+DOCKER_CONFIG=/run/buildkit/docker \\
+  buildctl --addr "$socket" build "$@" 2>/tmp/output &
+build=$!
+stopped=
+trap 'stopped=1; kill "$build"' TERM
 status=0
-buildctl --addr "$socket" build "$@" || status=$?
-kill "$daemon"
-wait "$daemon" || true
-exit "$status"
+wait "$build" || status=$?
+trap '' TERM
+wait "$tee"
+stop
+[ -z "$stopped" ] || exit "$status"
+
+if [ "$status" != 0 ]; then
+  rm -f /out/image.tar
+  tail -n 40 /tmp/build.log | tail -c 8192 >/out/failure.txt
+  if [ -d /cache-in ]; then
+    rm -rf /cache-out/*
+    cp -a /cache-in/. /cache-out/
+  fi
+fi
 """
 
 

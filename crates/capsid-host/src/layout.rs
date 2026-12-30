@@ -12,13 +12,11 @@ use capsid_core::{
 };
 use capsid_model::{
     AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId,
-    PreparationId, ProjectId, VolumeId, WorkloadId, image::ConversionKey, logs::LogStream,
+    ProjectId, VolumeId, WorkloadId, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
 use crate::error::Result;
-
-pub const IMAGE_MANIFEST: &str = "prepared.json";
 
 // The manifest that names the files of a transferred folder.
 pub const MANIFEST: &str = "manifest.json";
@@ -84,10 +82,22 @@ directory! {
         controller_staging = ".controller-staging";
         controller_ready = ".controller-ready";
         controller_placing = ".controller-placing";
-        pulls_db = "pulls.db";
-        images_db = "images.db";
-        artifacts = "artifacts";
+        // The manifests, configurations, and layers of every image, on a
+        // controller.
+        image_blobs = "image-blobs";
+        image_blobs_lock = "image-blobs.lock";
+        // Image archives that people uploaded, one directory for each project.
         imports = "imports";
+        // What pushes and pulls of the API work with, which goes with the daemon.
+        scratch = "scratch";
+        // Pulls, imports, and builders of disks, one directory each, which
+        // start over with the daemon.
+        image_work = "image-work";
+        // What a worker keeps of images: blobs, disks, and the kernels and
+        // runtime disks that its VMs booted.
+        artifacts = "artifacts";
+        image_options = "images.json";
+        images_lock = "images.lock";
         bundles = "bundles";
         // Versioned datasets, one directory for each project.
         datasets = "datasets";
@@ -97,20 +107,20 @@ directory! {
         // The blobs that objects of buckets name, one directory for each project.
         buckets = "buckets";
         payloads = "payloads";
+        // The images that this worker has, one directory each, which counts as
+        // used when it was last modified.
         images = "images";
         docker_images = "docker-images";
         // The NVIDIA driver's libraries, one directory for each version.
         gpu_drivers = "gpu-drivers";
         withdrawn_gpus = "withdrawn-gpus.json";
-        // Images unpacked for gVisor, one directory for each prepared image.
+        // Images unpacked for gVisor, one directory each.
         gvisor_images = "gvisor-images";
         // Where the daemon finds out on start whether gVisor can save a
         // sandbox.
         gvisor_trial = "gvisor-trial";
         // A mark for each instance whose files were made, kept apart from them.
         stored_instances = "stored-instances";
-        conversions = "conversions";
-        preparations = "preparations";
         publishers = "publishers";
         volumes = "volumes";
         volume_exports = "volume-exports";
@@ -152,7 +162,8 @@ directory! {
         controller_endpoints = "controllers.json";
         worker_connectivity = "worker-connectivity.json";
         agent_status = "agent-status.json";
-        // The guest bundles this worker had, whose images it still boots.
+        // The guest bundles this worker had, whose checkpoints it still
+        // restores.
         guest_bundles = "guest-bundles.json";
         peer_binding = "peer-binding.json";
         peer_binding_pending = "peer-binding.pending.json";
@@ -166,15 +177,6 @@ directory! {
         egress_socket = "egress.sock";
         private_socket = "private.sock";
         ingress_socket = "ingress.sock";
-    }
-
-    CacheDir {
-        config = "config.json";
-        lock = "budget.lock";
-        leases = "leases";
-        // Objects whose copy was interrupted, named by their digest.
-        partial = "partial";
-        prunes_db = "prunes.db";
     }
 
     ClusterDir {
@@ -248,18 +250,18 @@ directory! {
     }
 
     ImageDir {
-        manifest = IMAGE_MANIFEST;
+        record = "image.json";
+        // Names the disk that this worker's builder made of it.
+        disk = "disk.json";
     }
 
-    PreparationDir {
-        config = "config.json";
-        status = "status.json";
-        guard = "guard.json";
-        lock = "supervisor.lock";
-        launch_intent = "launch.intent";
-        serial = "serial.json";
-        input = "input";
+    ImageWorkDir {
+        request = "request.json";
+        result = "result.json";
+        // An OCI layout, with the blobs that are new.
         layout = "layout";
+        input = "input";
+        serial = "serial.json";
         vm = "vm";
     }
 
@@ -361,10 +363,6 @@ impl StateRoot {
         self.firecracker_jails().join(attempt.to_string())
     }
 
-    pub fn cache(&self) -> CacheDir {
-        CacheDir(self.0.join("cache"))
-    }
-
     pub fn artifact(&self, digest: &ContentDigest) -> PathBuf {
         self.artifacts().join(digest.hex())
     }
@@ -390,23 +388,24 @@ impl StateRoot {
         self.datasets_of(project).trees().join(manifest.hex())
     }
 
-    // A version of a dataset as a read-only ext4 disk, which VMs mount.
+    // A version of a dataset as a read-only disk, which VMs mount.
     pub fn dataset_disk(&self, project: ProjectId, manifest: &ContentDigest) -> PathBuf {
         self.datasets_of(project)
             .trees()
-            .join(format!("{}.ext4", manifest.hex()))
+            .join(format!("{}.erofs", manifest.hex()))
     }
 
     pub fn image(&self, id: &ContentDigest) -> ImageDir {
         ImageDir(self.images().join(id.hex()))
     }
 
-    pub fn conversion(&self, key: &ConversionKey) -> PathBuf {
-        self.conversions().join(key.hex())
+    pub fn image_work_of(&self, id: AttemptId) -> ImageWorkDir {
+        ImageWorkDir(self.image_work().join(id.to_string()))
     }
 
-    pub fn preparation(&self, id: PreparationId) -> PreparationDir {
-        PreparationDir(self.preparations().join(id.to_string()))
+    // An uploaded archive, which only its own project can name.
+    pub fn import(&self, project: ProjectId, archive: &ContentDigest) -> PathBuf {
+        self.imports().join(project.to_string()).join(archive.hex())
     }
 
     pub fn publisher(&self, id: WorkloadId) -> PublisherDir {
@@ -474,8 +473,22 @@ impl From<OsString> for StateRoot {
 }
 
 impl AttemptDir {
+    // Records durably that a supervisor was asked to start, before it is, so
+    // recovery knows the start may have happened; the supervisor must claim the
+    // work before it creates anything.
     pub fn write_launch_intent(&self) -> io::Result<()> {
-        write_launch_intent(&self.0, &self.launch_intent())
+        let mut file = match File::options()
+            .write(true)
+            .create_new(true)
+            .open(self.launch_intent())
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        file.write_all(b"a supervisor was requested\n")?;
+        file.sync_all()?;
+        File::open(&self.0)?.sync_all()
     }
 
     pub fn log(&self, stream: LogStream) -> PathBuf {
@@ -486,12 +499,6 @@ impl AttemptDir {
 impl InstanceDir {
     pub fn private_staging(&self, id: DiskStagingId) -> PathBuf {
         self.0.join(format!("private-{id}.ext4.tmp"))
-    }
-}
-
-impl PreparationDir {
-    pub fn write_launch_intent(&self) -> io::Result<()> {
-        write_launch_intent(&self.0, &self.launch_intent())
     }
 }
 
@@ -512,18 +519,4 @@ impl DurableShardDir {
     pub fn object_pending(&self, name: &str) -> PathBuf {
         self.objects().join(format!("{name}.commit"))
     }
-}
-
-// Records durably that a supervisor was asked to start, before it is, so
-// recovery knows the start may have happened; the supervisor must claim the
-// work before it creates anything.
-fn write_launch_intent(directory: &Path, path: &Path) -> io::Result<()> {
-    let mut file = match File::options().write(true).create_new(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    file.write_all(b"a supervisor was requested\n")?;
-    file.sync_all()?;
-    File::open(directory)?.sync_all()
 }

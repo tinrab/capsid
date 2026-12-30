@@ -140,13 +140,13 @@ pub(crate) fn moving(connection: &Connection, instance: InstanceId) -> Result<Op
     records::get(connection, ACTIVE_RELOCATION_BY_INSTANCE, [instance])
 }
 
-// The same once it found a worker: until it ends, nothing else starts, stops, or
-// removes the instance.
+// The same once it takes the instance away: until it ends, nothing else starts,
+// stops, or removes the instance.
 pub(crate) fn under_way(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<Option<Relocation>> {
-    Ok(moving(connection, instance)?.filter(|record| record.state != State::Placing))
+    Ok(moving(connection, instance)?.filter(|record| !record.state.undisturbed()))
 }
 
 // Whether a volume is on its way to another worker with its sandbox.
@@ -169,7 +169,7 @@ pub(crate) fn fail_over(connection: &Connection, instance: &Instance) -> Result<
     let pending = moving(connection, instance.id)?;
     if pending
         .as_ref()
-        .is_some_and(|record| record.state != State::Placing)
+        .is_some_and(|record| !record.state.undisturbed())
     {
         return Ok(());
     }

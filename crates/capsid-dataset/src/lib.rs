@@ -1,6 +1,8 @@
 mod archive;
 mod cache;
+mod conversion;
 mod disk;
+mod erofs;
 mod files;
 mod outputs;
 mod scan;
@@ -13,7 +15,8 @@ use serde::{Deserialize, Serialize};
 pub use cache::{limit, make_room, sweep};
 pub use disk::disk;
 pub use files::{
-    check_out, complete, fetch, holds, missing, open, read, receive, store_manifest, upload,
+    check_out, complete, fetch, holds, missing, open, read, receive, store_manifest, stored_path,
+    upload,
 };
 pub use outputs::{
     Output, Writer, collect, collect_archive, discard, expired, outputs, retain, settle,

@@ -4,7 +4,7 @@ use capsid_core::{
     is_default, named_enum, one, range,
     units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
-use capsid_protocol::{ContentDigest, Probe, claim::Settings};
+use capsid_protocol::{Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -87,7 +87,7 @@ named_enum! {
 pub struct Spec {
     pub name: Name,
 
-    // A prepared image; a pool never pulls.
+    // An image that the project has; a pool never pulls.
     pub image: String,
 
     #[serde(default = "one::<u16>")]
@@ -256,8 +256,6 @@ pub struct Pool {
 
     pub spec: Spec,
 
-    pub manifest: ContentDigest,
-
     pub sandbox: InstanceSpec,
 
     // Counts the deploys that changed what a member runs.
@@ -327,6 +325,7 @@ pub struct Member {
 
     pub state: MemberState,
 
+    // None until its worker has the files it starts from.
     pub ready_deadline_at: Option<UnixMillis>,
 }
 

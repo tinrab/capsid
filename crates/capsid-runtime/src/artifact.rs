@@ -15,16 +15,16 @@ pub enum ArtifactError {
     #[error("{path}")]
     Io { path: PathBuf, source: io::Error },
 
-    #[error("prepared image artifact paths must stay within the prepared directory")]
+    #[error("asset paths must stay within the bundle's directory")]
     Path,
 
-    #[error("prepared image artifact symlink escapes the prepared directory")]
+    #[error("an asset's symlink leaves the bundle's directory")]
     Escape,
 
-    #[error("{path}: prepared image artifact size or file type does not match")]
+    #[error("{path}: the size or the type of the file doesn't match")]
     Size { path: PathBuf },
 
-    #[error("{path}: prepared image artifact checksum mismatch")]
+    #[error("{path}: the content differs from its digest")]
     Checksum { path: PathBuf },
 }
 
@@ -55,23 +55,6 @@ pub struct Artifact {
 }
 
 impl Artifact {
-    // A cached artifact is stored under the hex form of its digest.
-    pub fn cached(digest: ContentDigest, size_bytes: u64) -> Self {
-        Self {
-            path: digest.hex().into(),
-            digest,
-            size_bytes,
-        }
-    }
-
-    pub fn transport(&self) -> Self {
-        Self::cached(self.digest.clone(), self.size_bytes)
-    }
-
-    pub fn is_cached(&self) -> bool {
-        self.path == Path::new(self.digest.hex())
-    }
-
     // Returns the artifact with its path resolved inside `root`, after checking
     // the file type and size but not the content.
     pub fn resolve(&self, root: &Path) -> Result<Self, ArtifactError> {

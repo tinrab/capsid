@@ -3,7 +3,8 @@ title: The life of a run
 description: What happens between typing capsid run and seeing your program's output, step by step, and why the first run is slow.
 ---
 
-`capsid run` sends a request to the daemon, which prepares the image, finds a worker with room, and has a supervisor boot a VM.
+`capsid run` sends a request to the daemon, which pulls the image and finds a worker with room.
+The worker makes a disk from the image, and a supervisor boots a VM.
 The guest agent in the VM starts your program, and its output returns through the supervisor and the daemon to your terminal.
 
 The example on this page is one command on one host:
@@ -19,8 +20,9 @@ sequenceDiagram
   participant Supervisor
   participant Agent as Guest agent
   CLI->>Daemon: run this image
-  Note over Daemon: pull and convert the image,<br/>if it's new
+  Note over Daemon: pull the image,<br/>if it's new
   Daemon->>Daemon: check for room, record the instance
+  Note over Daemon: make the image's disk,<br/>if the worker has none
   Daemon->>Supervisor: start
   Supervisor->>Supervisor: prepare disk and network
   Supervisor->>Agent: boot the VM
@@ -40,23 +42,10 @@ The daemon records the request before it does anything else, so the run continue
 If the CLI loses the answer, it can send the same request with the same ID again.
 It then gets the first result, and you don't end up with two instances.
 
-## The image becomes a disk
+## The daemon pulls the image
 
-This is the slow part, and it happens once for each image.
-
-Firecracker boots from disks, and a registry serves layers.
-The daemon downloads the layers into one archive and starts a **builder VM** with 2 vCPUs and 1 GiB of memory.
-The builder unpacks the layers and writes the result to a new ext4 disk.
-
-The unpacking happens in a VM because an image can come from anyone, and code that unpacks files is a common place for security bugs.
-An image that breaks the unpacker has broken into a VM that is thrown away, and hasn't reached your host.
-
-The finished disk is stored in a cache under the hash of its contents.
-The next run of the same image skips this step.
-To do it ahead of time, use `capsid pull`.
-
-While the image is prepared, the CLI prints what the run is waiting for.
-[Images](/docs/architecture/images) has the whole path.
+If the project has no image with this name, the daemon downloads its layers and checks them.
+To do that ahead of time, use `capsid pull`.
 
 ## The daemon finds room
 
@@ -64,7 +53,19 @@ The daemon looks for a worker with enough free memory, CPU, and disk.
 On a single host, that's the worker in the daemon itself.
 If no worker has room, the run waits, and the CLI prints why.
 
-When there is room, the daemon records the instance and its first attempt in the database, and the worker starts it.
+When there is room, the daemon records the instance and its first attempt in the database, and hands it to the worker.
+
+## The image becomes a disk
+
+Firecracker boots from disks, and an image is a stack of layers.
+The first time that a worker runs an image, it starts a **builder VM**, which unpacks the layers and writes the result to a new ext4 disk.
+With the pull, this is the slow part, and the next run of the image on that worker skips both.
+
+The unpacking happens in a VM because an image can come from anyone, and code that unpacks files is a common place for security bugs.
+An image that breaks the unpacker has broken into a VM that is thrown away, and hasn't reached your host.
+
+Meanwhile, the CLI prints what the run is waiting for.
+[Images](/docs/architecture/images) has the whole path.
 
 ## The supervisor boots the VM
 
@@ -125,12 +126,12 @@ From the supervisor on, every step is the same as on one host.
 
 ## Where the code is
 
-| Crate                | What it holds                                            |
-| -------------------- | -------------------------------------------------------- |
-| `capsid`             | The CLI, which sends the request and prints the output   |
-| `capsid-api`         | The daemon's end of the request                          |
-| `capsid-job`         | Runs, from the recorded request to the finished instance |
-| `capsid-preparation` | The pull and the builder VM                              |
-| `capsid-worker`      | The check for room and the start of the supervisor       |
-| `capsid-supervisor`  | The boot, the launch, and the exit                       |
-| `capsid-agent`       | The guest agent                                          |
+| Crate                | What it holds                                                         |
+| -------------------- | --------------------------------------------------------------------- |
+| `capsid`             | The CLI, which sends the request and prints the output                |
+| `capsid-api`         | The daemon's end of the request                                       |
+| `capsid-job`         | Runs, from the recorded request to the finished instance              |
+| `capsid-preparation` | The pull and the builder VM                                           |
+| `capsid-worker`      | The check for room, the image's disk, and the start of the supervisor |
+| `capsid-supervisor`  | The boot, the launch, and the exit                                    |
+| `capsid-agent`       | The guest agent                                                       |

@@ -19,6 +19,7 @@ pub(crate) mod functions;
 pub(crate) mod groups;
 pub(crate) mod hooks;
 pub(crate) mod identity;
+pub(crate) mod image_builds;
 pub(crate) mod images;
 pub(crate) mod instances;
 pub(crate) mod issuers;

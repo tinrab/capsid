@@ -3,6 +3,7 @@ mod browser;
 mod checkpoint;
 mod files;
 mod handle;
+mod image;
 mod input;
 pub(crate) mod remote;
 mod sandbox;
@@ -51,8 +52,9 @@ for what it starts. Longer work goes on by itself, and the answer has \"running\
 handle: pass it to wait until the result is there, or to cancel. A failed call returns \
 {\"failure\": CATEGORY, \"reason\": ...}; not_found, conflict, and invalid_input are worth \
 reading before a retry. To try something risky, checkpoint_create first and \
-checkpoint_restore after, or sandbox_fork to get copies to try things in parallel. Remove \
-what you started with sandbox_remove and checkpoint_remove when you are done.
+checkpoint_restore after, or sandbox_fork to get copies to try things in parallel. \
+image_commit keeps what you installed in a sandbox as an image to start others from, and \
+image_build makes one from a Dockerfile. Remove what you started with sandbox_remove and checkpoint_remove when you are done.
 
 For the web, browser_start starts a browser in a sandbox of its own. Work in a loop: look, \
 act, and look again. browser_run with `return page.locator('body').ariaSnapshot()` says what \
@@ -169,6 +171,7 @@ impl Tools {
         Self::sandbox_tools()
             + Self::file_tools()
             + Self::checkpoint_tools()
+            + Self::image_tools()
             + Self::browser_tools()
             + Self::blender_tools()
             + Self::screen_tools()
@@ -253,6 +256,18 @@ impl Call {
             )
             .with_source(elapsed)),
         }
+    }
+
+    // Refuses what can't work in a sandbox without a network.
+    fn require_network(&self, what: &str) -> Result<()> {
+        if self.settings.egress.has_network() {
+            return Ok(());
+        }
+        Err(Error::denied(format!(
+            "{what} needs a network, and this server gives sandboxes none; the person who set it \
+             up can allow it with `capsid mcp --egress public`, or with `?egress=public` at the \
+             end of the server's URL"
+        )))
     }
 }
 

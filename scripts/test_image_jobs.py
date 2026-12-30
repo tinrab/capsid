@@ -11,10 +11,9 @@ from committed_image import (
     RESOURCES,
     Fixture,
     commit,
-    image_disk,
+    disk_unchanged,
     python_suite,
 )
-from guest_images import digest
 from manifest import write_manifest
 
 TASK = """import json, os, pathlib, sys, time
@@ -84,15 +83,14 @@ class Jobs(Fixture):
         return self.session.request("GET", f"/v1/workloads/{target}")
 
     def pinned(self, target):
-        """The source a job resolved: its prepared image and manifest."""
+        """The image that a job's source resolved to."""
 
         def resolved():
             state = self.workload(target)["source"]["state"]
             assert state["kind"] != "failed", state
             return state if state["kind"] == "ready" else None
 
-        state = self.session.wait(resolved, timeout=60)
-        return state["resolved"]["image"], state["manifest"]
+        return self.session.wait(resolved, timeout=60)["resolved"]["image"]
 
     def create_group(self, name, concurrency):
         return self.session.json(
@@ -153,16 +151,8 @@ def main():
         lab = Jobs(session)
         files = {"job.py": TASK, "base": "prepared once"}
         source = lab.python_source(files, args.wheel)
-        committed = commit(session, source["id"], "python")
-        image = committed["state"]["image"]["id"]
-        disk = image_disk(root, image)
-        disk_digest = digest(disk)
+        image = commit(session, source["id"], "python")["image"]
         lab.remove(source)
-        session.command("image", "prune")
-        report.check(
-            "the committed Python image survives source removal and cache pruning",
-            disk.is_file(),
-        )
 
         timed = definition("timed", mode="timeout", timeout_ms=5000)
         path = write_manifest(root, timed)
@@ -202,8 +192,8 @@ def main():
         # A queued job resolves its image when it starts.
         active_pins = [lab.pinned(member["workload"]) for member in active]
         report.check(
-            "active jobs pin the committed image and its manifest",
-            all(pinned == image and manifest for pinned, manifest in active_pins),
+            "active jobs pin the committed image",
+            set(active_pins) == {image},
         )
         identities = {
             member["workload"]: (member["instance"], member["attempt"])
@@ -214,7 +204,7 @@ def main():
         lab.exec(second, "/bin/sh", "-c", "test ! -e /work/only-first")
         report.check(
             "active jobs own independent writable disks and leave the image's disk unchanged",
-            digest(disk) == disk_digest,
+            disk_unchanged(root, image),
         )
         session.crash_daemon()
         session.start()
@@ -229,8 +219,9 @@ def main():
                 if m["workload"] in identities
             },
         )
-        # The queued jobs have not resolved the image yet, so keep its name.
-        session.command("image", "prune")
+        # The queued jobs have not resolved the image yet, but the active ones
+        # keep its name.
+        session.command("image", "prune", "--yes")
         released = set()
 
         def batch_finished():
@@ -273,7 +264,7 @@ def main():
         pins = [lab.pinned(value[2]["workload"]["id"]) for value in submissions]
         report.check(
             "queued jobs pin the same committed image once they start",
-            all(pinned == image and manifest for pinned, manifest in pins),
+            set(pins) == {image},
         )
         final = session.json("job-group", "wait", group, "--timeout", "30s")
         session.wait(lambda: terminal(root), timeout=40)
@@ -297,7 +288,7 @@ def main():
         report.check(
             "successful jobs stop retrying and leave the image's disk unchanged",
             [member["run"]["attempts"] for member in members] == [1, 1, 2, 1]
-            and digest(disk) == disk_digest,
+            and disk_unchanged(root, image),
         )
         retained = members[0]
         retry = (

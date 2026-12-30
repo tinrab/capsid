@@ -78,10 +78,7 @@ fn setup_spec(
     let instance = store
         .create_instance(
             new_instance(workload.replicas[0].run_request, resolved)
-                .run(capsid_model::NamedCreation {
-                    run,
-                    manifest: capsid_protocol::ContentDigest::read(b"manifest".as_slice())?,
-                })
+                .run(run)
                 .on(worker.unwrap_or_else(node)),
         )?
         .instance;

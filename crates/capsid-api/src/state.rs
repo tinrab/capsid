@@ -10,11 +10,10 @@ use std::{
 use axum::{
     Extension, Json,
     extract::{ConnectInfo, connect_info::Connected},
-    http::{HeaderMap, header},
+    http::header,
     response::{IntoResponse, Response},
     serve,
 };
-use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_client::Stream;
 use capsid_cluster::Service;
@@ -22,7 +21,7 @@ use capsid_controller::{self as controller, Request};
 use capsid_core::OCTET_STREAM;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
-use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
+use capsid_model::{AttemptId, RuntimeMode};
 use hyper::upgrade;
 use hyper_util::rt;
 use tokio::{net::UnixListener, sync::Semaphore, time};
@@ -32,7 +31,6 @@ use crate::{
     mcp::{Loopback, Mcp},
     metrics, rates, sessions, sign_in,
     tokens::Caller,
-    transfers,
 };
 
 // The client's socket, or for a connection an edge opened, the client's
@@ -133,15 +131,11 @@ pub(crate) struct ApiState {
 
     pub(crate) mode: RuntimeMode,
 
-    pub(crate) cache: ArtifactCache,
-
     pub(crate) commits: Arc<Commits>,
 
     pub(crate) api_listen: Option<SocketAddr>,
 
     pub(crate) open_sessions: Arc<sessions::Sessions>,
-
-    pub(crate) transfers: Arc<transfers::Transfers>,
 
     pub(crate) delegations: Arc<delegations::Delegations>,
 
@@ -209,15 +203,6 @@ impl ApiState {
     // A control request's reply as the JSON body of the answer.
     pub(crate) async fn reply<R: Request>(&self, request: R) -> Result<Json<R::Reply>> {
         self.call(request).await.map(Json)
-    }
-
-    // The request's transfer, claimed for its caller.
-    pub(crate) fn transfer(&self, headers: &HeaderMap) -> Result<Option<TransferId>> {
-        let transfer = net::header(headers, TRANSFER_HEADER, "transfer session ID")?;
-        if let Some(transfer) = transfer {
-            self.transfers.claim(transfer, &self.caller()?.principal)?;
-        }
-        Ok(transfer)
     }
 }
 

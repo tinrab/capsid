@@ -1,5 +1,8 @@
 use std::{
-    collections::BTreeMap, fs, future, io, os::unix::net::UnixStream as StdUnixStream, sync::Mutex,
+    collections::{BTreeMap, BTreeSet},
+    fs, future, io,
+    os::unix::net::UnixStream as StdUnixStream,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -22,6 +25,7 @@ use capsid_model::{
     checkpoint::CheckpointRoute,
     cluster::Role,
     fault::CallFault,
+    image::RuntimeImage,
     private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
     publication,
     time::UnixMillis,
@@ -72,9 +76,9 @@ const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
 
 // What the leader compiled for a worker: the routes it calls and serves, how to
 // reach the workers of their backends, the copies and seats it has vouchers for,
-// its published ports, and whom it refuses. Both ends of a connection decide from
-// their own table, so a connection needs no controller, and a change applies as
-// soon as either worker has it.
+// its published ports, the images it gets ready, and whom it refuses. Both ends
+// of a connection decide from their own table, so a connection needs no
+// controller, and a change applies as soon as either worker has it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteTable {
@@ -94,6 +98,9 @@ pub(crate) struct RouteTable {
     pub seats: BTreeMap<InstanceId, Voucher>,
 
     pub published: Published,
+
+    // The images to have before an instance here needs them.
+    pub images: BTreeSet<RuntimeImage>,
 
     // Whom this worker takes no connection from, though their certificates are
     // still good.
@@ -186,6 +193,7 @@ impl RouteTable {
             seats,
             checkpoints: store.checkpoint_routes(node)?,
             published: Published::compile(store, openers, node)?,
+            images: store.awaited_images(node)?,
             revoked,
         })
     }

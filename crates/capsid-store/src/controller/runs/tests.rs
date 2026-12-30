@@ -1,10 +1,7 @@
-use std::io;
-
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-    RunSpec,
+    InstanceSpec, Launch, OperationKind, PullPolicy, RequestId, RunSpec,
     run::{self, RunSource},
     standby::Standby,
     time::UnixMillis,
@@ -27,9 +24,7 @@ fn input(name: &str) -> RunSpec {
 }
 
 fn source() -> RunSource {
-    RunSource::Preparation {
-        preparation: PreparationId::new(),
-    }
+    testing::pulled()
 }
 
 fn spec(run: &RunSpec) -> InstanceSpec {
@@ -39,13 +34,6 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         resources: run.launch.resources.clone(),
         ..testing::small_spec("run")
     }
-}
-
-fn named(run: &RunSpec) -> Result<NamedCreation, io::Error> {
-    Ok(NamedCreation {
-        run: run.clone(),
-        manifest: capsid_protocol::ContentDigest::read(b"source manifest".as_slice())?,
-    })
 }
 
 #[test]
@@ -98,7 +86,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     drop(store);
     let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(reopened.list_pending_runs()?, vec![original]);
-    let created = reopened.create_instance(new_instance(request, spec(&run)).run(named(&run)?))?;
+    let created = reopened.create_instance(new_instance(request, spec(&run)).run(run.clone()))?;
     assert_eq!(reopened.list_pending_runs()?, []);
     assert_eq!(
         reopened
@@ -119,7 +107,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     );
     assert_eq!(
         reopened
-            .create_instance(new_instance(request, spec(&run)).run(named(&run)?))?
+            .create_instance(new_instance(request, spec(&run)).run(run.clone()))?
             .operation
             .id,
         created.operation.id

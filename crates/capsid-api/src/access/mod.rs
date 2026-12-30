@@ -202,8 +202,8 @@ impl Entry {
         }
     }
 
-    // A route to what only the leader has: the image catalog with its builds,
-    // pulls, and archives, and the queue of what waits for room.
+    // A route to what only the leader has: images with their pulls, builds, and
+    // archives, and the queue of what waits for room.
     pub(crate) const fn on_leader(self) -> Self {
         Self {
             leader: true,

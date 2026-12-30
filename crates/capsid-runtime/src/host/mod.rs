@@ -11,7 +11,7 @@ use std::{
 use capsid_core::{IgnoreNotFound, files};
 use capsid_host::StateRoot;
 pub use capsid_image::remove_root;
-use capsid_image::{ImageLimits, Owners, VerifiedImage, apply_layer, unpack_transport};
+use capsid_image::{Blobs, Owners, apply_layer, open_layers};
 use capsid_model::InstanceId;
 use capsid_protocol::{
     ContentDigest,
@@ -34,8 +34,6 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, LaunchSpec, Result, boot_config, reset_channel};
 
 const RESOLVER: &str = "/etc/resolv.conf";
-
-const LAYOUT: &str = "layout";
 
 const ROOT: &str = "root";
 
@@ -120,13 +118,13 @@ pub fn prepare(state: &StateRoot, launch: &LaunchSpec<'_>) -> Result<()> {
     Ok(())
 }
 
-// Unpacks the image in `archive` into `staging/root`. It runs in a process of
-// its own that chroots into the new root before it writes a single layer, so
-// nothing in the image reaches outside it. Keeping the files' owners takes
-// root; otherwise the process enters a user namespace first.
+// Unpacks the image into `staging/root`. It runs in a process of its own that
+// chroots into the new root before it writes a single layer, so nothing in the
+// image reaches outside it. Keeping the files' owners takes root; otherwise the
+// process enters a user namespace first.
 pub fn unpack(
-    archive: &Path,
-    manifest: &ContentDigest,
+    state: &StateRoot,
+    image: &ContentDigest,
     staging: &Path,
     owners: Owners,
 ) -> Result<()> {
@@ -134,17 +132,7 @@ pub fn unpack(
         enter_user_namespace(CloneFlags::CLONE_NEWNS)?;
     }
 
-    let limits = ImageLimits::DIRECTORY;
-    let layout = staging.join(LAYOUT);
-    unpack_transport(File::open(archive)?, &layout, &limits)?;
-    let image = VerifiedImage::load(&layout, None, &limits)?;
-    if image.manifest != *manifest {
-        return Err(Error::conflict(
-            "the image archive selects another manifest than the prepared image",
-        ));
-    }
-
-    let layers = image.layers(&layout, &limits)?;
+    let layers = open_layers(&Blobs::new(state.artifacts()), image)?;
     let root = staging.join(ROOT);
     fs::create_dir(&root)?;
     chroot(&root)?;

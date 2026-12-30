@@ -49,7 +49,6 @@ named_enum! {
         Backup = "backup",
         Checkpoint = "checkpoint",
         Image = "image",
-        Artifact = "artifact",
         Bundle = "bundle",
         Network = "network",
         Route = "route",
@@ -260,7 +259,7 @@ pub const MAX_ROLES: u64 = 64;
 const MAX_ROLE_ACTIONS: usize = 64;
 
 // The kinds a project role reaches, each with every verb.
-const PROJECT_KINDS: [ObjectKind; 26] = [
+const PROJECT_KINDS: [ObjectKind; 25] = [
     ObjectKind::Instance,
     ObjectKind::Workload,
     ObjectKind::JobGroup,
@@ -274,7 +273,6 @@ const PROJECT_KINDS: [ObjectKind; 26] = [
     ObjectKind::Backup,
     ObjectKind::Checkpoint,
     ObjectKind::Image,
-    ObjectKind::Artifact,
     ObjectKind::Bundle,
     ObjectKind::Network,
     ObjectKind::Route,

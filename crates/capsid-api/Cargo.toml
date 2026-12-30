@@ -78,7 +78,6 @@ zeroize.workspace = true
 [dev-dependencies]
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
-capsid-preparation = { workspace = true, features = ["testing"] }
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

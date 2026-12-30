@@ -2,8 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    CallId, Instance, InstanceSpec, NamedCreation, ObservedState, ProjectId, RequestId, TokenId,
-    Valid,
+    CallId, Instance, InstanceSpec, ObservedState, ProjectId, RequestId, TokenId, Valid,
     access::{Object, Principal},
     function::{
         Call, CallState, Content, DEFAULT_KEEP_MS, DeployRequest, Format, NewCall, Next, Outcome,
@@ -13,7 +12,6 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{
     ControllerStore, Scope,
@@ -61,8 +59,7 @@ impl Fixture {
         let mut store = testing::store()?;
         let now = UnixMillis::now();
         let (request, sandbox) = definition(change)?;
-        let function =
-            store.deploy_function(&request, ContentDigest::of(b"manifest"), sandbox, now)?;
+        let function = store.deploy_function(&request, sandbox, now)?;
         Ok(Self {
             store,
             function,
@@ -102,13 +99,10 @@ impl Fixture {
             .store
             .get_run_intent(runner.run_request)?
             .ok_or("missing intent")?;
-        let RunSource::Resolved { manifest, spec } = intent.source else {
+        let RunSource::Resolved { spec } = intent.source else {
             return Err("wrong source".into());
         };
-        let creation = new_instance(runner.run_request, *spec).run(NamedCreation {
-            run: intent.run,
-            manifest,
-        });
+        let creation = new_instance(runner.run_request, *spec).run(intent.run);
         let instance = self.store.create_instance(creation)?.instance;
         let running = ObservedState::Running {
             application_ready: false,
@@ -270,14 +264,13 @@ fn test_projects_below_call_what_a_project_shares_and_see_their_own_calls() -> R
     let outside = create_project(&mut store, "outside", now)?;
     store.set_scope(Scope::Project(provider));
     let (request, sandbox) = definition(|_| {})?;
-    let manifest = ContentDigest::of(b"manifest");
-    store.deploy_function(&request, manifest.clone(), sandbox.clone(), now)?;
+    store.deploy_function(&request, sandbox.clone(), now)?;
     store.set_scope(Scope::Project(shop));
     assert!(store.submit_calls("square", &one_call(), now).is_err());
 
     store.set_scope(Scope::Project(provider));
     let (request, sandbox) = definition(|spec| spec.shared = true)?;
-    let function = store.deploy_function(&request, manifest, sandbox, now)?;
+    let function = store.deploy_function(&request, sandbox, now)?;
     let call = one_call();
     store.set_scope(Scope::Project(shop));
     store.submit_calls("square", &call, now)?;

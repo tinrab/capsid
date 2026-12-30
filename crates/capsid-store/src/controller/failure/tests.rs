@@ -4,7 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
+    DesiredState, Instance, InstanceSpec, Name, ObservedState, OperationKind, Valid,
     relocation::{self, MoveRequest, Relocation, Restored, VolumeMove},
     time::UnixMillis,
     volume::backup::{CreateRequest, RestoreRequest},
@@ -40,14 +40,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
         )?;
         spec.mounts = revision.mounts.clone();
         let created = store
-            .create_instance(
-                new_instance(replica.run_request, spec)
-                    .run(NamedCreation {
-                        run,
-                        manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-                    })
-                    .on(node),
-            )?
+            .create_instance(new_instance(replica.run_request, spec).run(run).on(node))?
             .instance;
         store.observe_replica(
             workload.id,
@@ -447,14 +440,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
         }))?;
         spec.mounts = mounts;
         let created = store
-            .create_instance(
-                new_instance(replica.run_request, spec)
-                    .run(NamedCreation {
-                        run,
-                        manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-                    })
-                    .on(lost),
-            )?
+            .create_instance(new_instance(replica.run_request, spec).run(run).on(lost))?
             .instance;
         store.observe_replica(
             workload.id,

@@ -3,6 +3,7 @@ mod budget;
 mod feed;
 mod gpu;
 mod grants;
+mod images;
 mod launch;
 pub mod management;
 mod reconcile;
@@ -60,9 +61,10 @@ use crate::{
 };
 pub use crate::{
     admission::reserved_memory,
-    budget::{HostBudget, MemoryOptions, Share, UploadAllocation},
+    budget::{HostBudget, MemoryOptions, Share},
     feed::InstanceFeed,
-    launch::validate_image,
+    images::{ImageOptions, Missing, WorkerImages, prepare_images},
+    launch::validate_launch,
     retention::admit_metadata,
     sleeping_ports::Sleepers,
 };
@@ -104,6 +106,8 @@ pub struct Host {
 
     pub storage: StorageOptions,
 
+    pub images: ImageOptions,
+
     pub gpus: Options,
 }
 
@@ -117,6 +121,7 @@ impl Host {
             cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
             memory: MemoryOptions::default(),
             storage: StorageOptions::default(),
+            images: ImageOptions::default(),
             gpus: Options::default(),
         }
     }
@@ -169,6 +174,8 @@ pub struct Worker {
     budget: HostBudget,
 
     keys: Arc<dyn Keys>,
+
+    images: WorkerImages,
 
     pub root: StateRoot,
 
@@ -263,6 +270,10 @@ impl Worker {
             }
             Lookup::Waiting | Lookup::Refused(_) => Ok(false),
         }
+    }
+
+    pub fn images(&self) -> &WorkerImages {
+        &self.images
     }
 
     pub fn watch_shortage(&self) -> watch::Receiver<Shortage> {
@@ -371,7 +382,11 @@ impl Worker {
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),
-            guest_assets: self.drivers.guest_assets.clone(),
+            guest_assets: self
+                .drivers
+                .guest_assets
+                .as_ref()
+                .map(|assets| assets.fingerprint.clone()),
             mode: self.mode,
             capacity: self.capacity()?,
             settled_at: self.journal.settled_at(UnixMillis::now())?,
@@ -390,6 +405,7 @@ impl Worker {
                     memory,
                     storage,
                     gpus,
+                    ..
                 },
             workspace_gateway,
             guest_gateway,
@@ -407,7 +423,6 @@ impl Worker {
         let root = StateRoot::new(fs::canonicalize(root)?);
         for directory in [
             root.artifacts(),
-            root.imports(),
             root.images(),
             root.attempts(),
             root.instances(),
@@ -448,6 +463,7 @@ impl Worker {
             _ => None,
         };
         let worker = Self {
+            images: WorkerImages::new(&root, &drivers, &budget),
             private_socket,
             egress,
             budget,

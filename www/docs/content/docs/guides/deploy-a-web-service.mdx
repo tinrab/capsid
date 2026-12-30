@@ -163,6 +163,20 @@ With `min_healthy_ms`, a new replica has to stay ready for 10 seconds before it 
 With `auto_revert`, an update that fails goes back to the last healthy revision without you.
 The [manifest reference](/docs/reference/manifest#updates) lists the other settings.
 
+## Deploy your own code
+
+Instead of `image`, the manifest can have `build`, which names a directory with a Dockerfile:
+
+```toml title="site.toml"
+name = "site"
+kind = "service"
+build = "."
+```
+
+`capsid deploy site.toml` then builds the image, shows the build's output, and updates the service with the version that came out, such as `site@2`.
+If the files and the manifest are the same as before, the deploy changes nothing.
+The [manifest reference](/docs/reference/manifest#build) has the fields for build arguments, secrets, and the stage to build.
+
 ## Give it a name and keys
 
 Anyone who can reach a published port can use it.

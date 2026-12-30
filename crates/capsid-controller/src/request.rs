@@ -1,7 +1,6 @@
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_model::RequestId;
-use capsid_preparation::pull::AcquisitionAdmission as _;
 use capsid_store::{PoolAccess, Requester};
 use tokio::sync::oneshot;
 
@@ -74,9 +73,6 @@ pub fn reject_internal(request: RequestId) -> Result<()> {
 }
 
 fn admit<R: Request>(request: &R, context: &mut Context<'_>) -> Result<()> {
-    context
-        .admission
-        .reserve_acquisitions(context.pulls.reservations());
     if let Some(id) = request.request_id() {
         reject_internal(id)?;
     }

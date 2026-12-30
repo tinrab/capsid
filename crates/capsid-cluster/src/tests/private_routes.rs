@@ -7,7 +7,7 @@ use capsid_durable_storage::KeySeat;
 use capsid_host::StateRoot;
 use capsid_identity::ControllerCredentials;
 use capsid_model::{
-    NamedCreation, NodeId, RequestId, Valid,
+    NodeId, RequestId, Valid,
     cluster::{Marks, Role},
     durable::ClassSpec,
     run::RunSource,
@@ -15,8 +15,7 @@ use capsid_model::{
     versions,
 };
 use capsid_placement::node::{Capability, Ingress, Report};
-use capsid_protocol::ContentDigest;
-use capsid_store::{ClassSource, ControllerStore, testing, testing::new_instance};
+use capsid_store::{ControllerStore, testing, testing::new_instance};
 
 use crate::{private_services::RouteTable, published_ports::Openers, testing::Cluster};
 
@@ -63,25 +62,18 @@ fn seated(store: &mut ControllerStore, now: UnixMillis) -> Result<NodeId> {
         "name": "chat", "image": "python", "port": 8080, "storage_mib": 8, "shards": 4,
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
     }))?;
-    let source = ClassSource {
-        manifest: ContentDigest::of(b"manifest"),
-        sandbox: testing::small_spec("chat"),
-    };
-    store.create_durable_class(RequestId::new(), Valid::create(spec)?, Some(source), now)?;
+    let sandbox = testing::small_spec("chat");
+    store.create_durable_class(RequestId::new(), Valid::create(spec)?, Some(sandbox), now)?;
     let worker = NodeId::new();
     let durable = store
         .activate_durable("chat", "room-1", now, &[testing::candidate(worker)])?
         .durable;
     let request = RequestId::derived(durable.request_id, "run/1");
     let intent = store.get_run_intent(request)?.ok_or("no run")?;
-    let RunSource::Resolved { manifest, spec } = intent.source else {
+    let RunSource::Resolved { spec } = intent.source else {
         return Err("the run isn't resolved".into());
     };
-    let creation = NamedCreation {
-        run: intent.run,
-        manifest,
-    };
-    let new = new_instance(request, *spec).on(worker).run(creation);
+    let new = new_instance(request, *spec).on(worker).run(intent.run);
     let instance = store.create_instance(new)?.instance;
     testing::sleepers::observe_running(store, &instance)?;
     store.advance_durables(now, &[testing::candidate(worker)], &[])?;

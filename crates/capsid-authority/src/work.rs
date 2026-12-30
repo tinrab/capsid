@@ -19,11 +19,17 @@ const ENDED: &str = "
     )";
 
 // The tables whose rows belong to a worker, with the worker of one row.
-const HOSTED: [(&str, &str); 2] = [
+const HOSTED: [(&str, &str); 3] = [
     ("volumes", "SELECT node FROM volumes WHERE id = ?1"),
     (
         "gpu_withdrawals",
         "SELECT node FROM gpu_withdrawals WHERE uuid = ?1",
+    ),
+    // The worker that is to get the image of a sandbox.
+    (
+        "relocations",
+        "SELECT json_extract(record, '$.state.node') FROM relocations
+         WHERE id = ?1 AND state = 'preparing'",
     ),
 ];
 

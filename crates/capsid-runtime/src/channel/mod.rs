@@ -122,7 +122,7 @@ impl Channel {
         }
     }
 
-    pub fn in_directory(directory: &Path) -> Self {
+    fn in_directory(directory: &Path) -> Self {
         Self::Vsock {
             socket: directory.join(VSOCK_SOCKET),
         }
@@ -266,7 +266,7 @@ impl Channel {
         let Versioned { version } = decode_frame(&body)?;
         if version != VERSION {
             return Err(Error::conflict(format!(
-                "the guest agent speaks guest protocol {version} and this host speaks {VERSION}; rebuild the guest image or prepared runtime with this build"
+                "the guest agent speaks guest protocol {version} and this host speaks {VERSION}; build the guest assets with this release"
             )));
         }
 
@@ -349,10 +349,6 @@ impl DeadlineStream {
         self.stream.set_write_timeout(None)?;
         self.stream.set_nonblocking(true)?;
         Ok(self.stream)
-    }
-
-    pub fn set_deadline(&mut self, deadline: Instant) {
-        self.deadline = deadline;
     }
 
     fn remaining(&self) -> io::Result<Duration> {

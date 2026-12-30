@@ -47,7 +47,6 @@ capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-publication.workspace = true
 capsid-recovery.workspace = true
-capsid-registry.workspace = true
 capsid-relocation.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true

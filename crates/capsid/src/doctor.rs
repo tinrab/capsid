@@ -11,7 +11,10 @@ use clap::Args;
 use rustix::process::geteuid;
 
 use crate::{
-    install::layout::{CONTROLLER_STATE, CURRENT_BIN, CURRENT_GUEST_ASSETS, WORKER_STATE},
+    install::{
+        layout::{CONTROLLER_STATE, CURRENT_BIN, CURRENT_GUEST_ASSETS, WORKER_STATE},
+        record::HostRecord,
+    },
     output::Output,
 };
 
@@ -22,6 +25,12 @@ pub(crate) struct DoctorArgs {
         help = "The directory a daemon would keep its state in; as root the installed daemon's by default, and otherwise the current one"
     )]
     storage_path: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Check only what a controller needs that runs no instances, as `daemon --no-worker`; the default where one is installed"
+    )]
+    no_worker: bool,
 
     #[arg(long, help = "The Docker socket to check")]
     docker_socket: Option<PathBuf>,
@@ -68,6 +77,17 @@ fn installed_state() -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+// Whether the daemon that `capsid install` set up runs instances, which only
+// root may ask; another host is checked for both.
+fn installed_worker() -> Result<bool> {
+    if !geteuid().is_root() {
+        return Ok(true);
+    }
+
+    let installed = HostRecord::load()?;
+    Ok(installed.is_none_or(|record| record.setup.worker))
+}
+
 fn installed_guest_assets() -> Result<Option<PathBuf>> {
     let assets = Path::new(CURRENT_GUEST_ASSETS);
     Ok(assets.try_exists()?.then(|| assets.to_owned()))
@@ -82,6 +102,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
         Some(assets) => Some(assets),
         None => installed_guest_assets()?,
     };
+    let worker = !args.no_worker && installed_worker()?;
     let own = env::current_exe()?;
     let release_directories = own
         .parent()
@@ -90,6 +111,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
         .map(Path::to_owned)
         .collect();
     let report = doctor::inspect(&DoctorOptions {
+        worker,
         release_directories,
         storage_path,
         docker_socket: args.docker_socket,

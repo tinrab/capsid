@@ -27,10 +27,9 @@ use capsid_model::{
     autoscale::{Action, queue},
     restart::Origin,
     time::UnixMillis,
-    workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
+    workload::{DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 use capsid_placement::reservation::PUBLISHER_MEMORY_MIB;
-use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +40,7 @@ use crate::{
             cancel_intent, find_operation, get_created, get_operation_for_request,
             request_in_transaction,
         },
-        job_groups, workload_sources,
+        job_groups,
     },
     named,
     receipts::{self, RequestKind},
@@ -95,12 +94,6 @@ const LIST_INSTANCES: &str = "
     JOIN instances i ON i.creation_request = l.request
     WHERE l.workload = ?1 AND i.state <> 'removed'
     ORDER BY i.id";
-
-const LIST_IMAGES: &str = "
-    SELECT DISTINCT json_extract(i.record, '$.spec.image') FROM instances i
-    JOIN workload_launches l ON l.request = i.creation_request
-    JOIN workloads w ON w.id = l.workload
-    WHERE w.name IS NOT NULL";
 
 const REVISION_BY_ID: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
 
@@ -456,17 +449,6 @@ impl ControllerStore {
 
     pub fn list_workload_instances(&self, id: WorkloadId) -> Result<Vec<Instance>> {
         records::list(&self.connection, LIST_INSTANCES, [id])
-    }
-
-    pub fn list_workload_images(&self) -> Result<Vec<ContentDigest>> {
-        let tx = self.connection.snapshot()?;
-        let mut images: Vec<ContentDigest> = records::values(&tx, LIST_IMAGES, [])?;
-        for source in workload_sources::list_live(&tx)? {
-            if let AcquisitionState::Ready { resolved, .. } = source.state {
-                images.push(resolved.image);
-            }
-        }
-        Ok(images)
     }
 
     pub fn is_workload_launch(&self, id: RequestId) -> Result<bool> {

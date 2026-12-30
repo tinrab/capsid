@@ -69,6 +69,7 @@ Most commands and flags are the same:
 | `docker commit NAME IMAGE`                 | `capsid commit NAME IMAGE`                          |
 | `docker save IMAGE -o file.tar`            | `capsid image export IMAGE file.tar`                |
 | `docker push IMAGE`                        | `capsid image push IMAGE REFERENCE`                 |
+| `docker tag`, `history`, `rmi`             | `capsid image tag`, `history`, `rm`                 |
 
 These things are different:
 
@@ -110,9 +111,6 @@ capsid registry login registry.example.com --username ci --secret registry-passw
 capsid image push py-requests registry.example.com/team/py-requests:1
 ```
 
-A commit or an export needs the base image as it came from the registry.
-If it fails because that is no longer in the cache, pull the base image again.
-
 ## Run the image in a container instead
 
 If the daemon can use [Docker](/docs/guides/add-a-runtime#docker) or [gVisor](/docs/guides/add-a-runtime#gvisor), you can run the same image in a container:
@@ -135,8 +133,12 @@ capsid stop requests-setup
 capsid rm requests-setup
 ```
 
-The images `listing` and `py-requests` stay.
-`capsid image prune --all` removes every image that nothing uses, in all projects.
+Then remove the images:
+
+```sh
+capsid image rm listing --yes
+capsid image rm py-requests --yes
+```
 
 If you logged in to a registry only for this guide, forget the login and its password:
 

@@ -211,7 +211,7 @@ capsid secret rm shipping-key
 ```
 
 Boxes that started from a prebuild keep running without it.
-The environment's image stays in the team's project until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
+`capsid image prune` in the team's project removes the steps of the environment's image, and every image of the project that nothing uses.
 
 ## Next
 

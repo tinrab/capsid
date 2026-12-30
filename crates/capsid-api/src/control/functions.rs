@@ -13,7 +13,6 @@ use capsid_model::{
     },
 };
 use capsid_store::Readable;
-use capsid_worker as worker;
 use capsid_workload::functions::{self, Step};
 
 use crate::{control::secrets::require_no_restart, tokens::Caller};
@@ -25,18 +24,17 @@ pub(crate) struct Deploy {
 impl Request for Deploy {
     type Reply = Function;
 
-    fn run(self, context: Context<'_>) -> Result<Function> {
+    fn run(self, mut context: Context<'_>) -> Result<Function> {
         let mut request = self.request;
         context.store.resolve_launch(&mut request.spec.launch)?;
         let request = Valid::create(request)?;
         let secrets = &request.spec.launch.secrets;
         require_no_restart(secrets)?;
         context.store.check_bindings(secrets)?;
-        let (manifest, sandbox) = context.resolve_prepared(&request.spec.run())?;
-        worker::validate_image(context.root, &sandbox)?;
+        let sandbox = context.resolve_stored(&request.spec.run())?;
         Ok(context
             .store
-            .deploy_function(&request, manifest, sandbox, context.wall)?)
+            .deploy_function(&request, sandbox, context.wall)?)
     }
 }
 

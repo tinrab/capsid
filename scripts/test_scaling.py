@@ -226,7 +226,7 @@ def main():
 
         registry.selected = registry.other
         before = len(registry.records)
-        session.command("image", "prune", "--all")
+        session.command("image", "prune", "--yes")
         session.crash_daemon()
         session.start()
         two = scale(2)
@@ -260,7 +260,7 @@ def main():
         )
 
         session.command("workload", "rm", "web")
-        session.wait(lambda: terminal(root, ["attempts", "publishers"]), timeout=20)
+        session.wait(lambda: terminal(root), timeout=20)
         report.check(
             "removing the workload ends every process it had", session.json("ps") == []
         )

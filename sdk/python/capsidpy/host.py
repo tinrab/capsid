@@ -143,6 +143,30 @@ class Cli:
         """Run a command and parse its `--json` output."""
         return json.loads(self.output(*argv, timeout=timeout) or b"null")
 
+    def follow(self, *argv: object) -> Any:
+        """Run a command and parse its `--json` output, with its standard error on this process's."""
+        import subprocess
+        import sys
+
+        failure = ""
+        with subprocess.Popen(
+            self._argv(argv),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=self._env(),
+        ) as process:
+            for line in process.stderr:
+                text = line.decode(errors="replace")
+                if text.startswith('{"failure"'):
+                    failure = text
+                else:
+                    sys.stderr.write(text)
+                    sys.stderr.flush()
+            output = process.stdout.read()
+        if process.returncode != 0:
+            raise cli_failure(failure, process.returncode)
+        return json.loads(output or b"null")
+
     def limits(self) -> dict[str, int]:
         """The daemon's limits, such as `replicas` and `pool_members`, asked for once."""
         if self._limits is None:

@@ -28,7 +28,7 @@ pub(crate) struct Cancel {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Run {
     #[schemars(
-        description = "An OCI image reference, such as docker.io/library/python:3.13-slim; without one, the image that the person who set up this server chose, if they did"
+        description = "An OCI image reference, such as docker.io/library/python:3.13-slim, or an image of the project, as image_list returns it; without one, the image that the person who set up this server chose, if they did"
     )]
     pub(crate) image: Option<String>,
 
@@ -346,6 +346,38 @@ pub(crate) struct CheckpointFork {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct Commit {
+    #[schemars(description = SANDBOX)]
+    pub(crate) sandbox: String,
+
+    #[schemars(description = IMAGE_NAME)]
+    pub(crate) name: String,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Build {
+    #[schemars(description = "The text of the Dockerfile")]
+    pub(crate) dockerfile: String,
+
+    #[schemars(description = IMAGE_NAME)]
+    pub(crate) name: String,
+
+    #[schemars(description = WAIT_MS)]
+    pub(crate) wait_ms: Option<u64>,
+
+    #[schemars(description = REQUEST_ID)]
+    pub(crate) request_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Browser {
     #[schemars(description = "A name for the browser's sandbox")]
     pub(crate) name: String,
@@ -558,6 +590,8 @@ pub(crate) struct Act {
 }
 
 const SANDBOX: &str = "The sandbox's name or ID";
+
+const IMAGE_NAME: &str = "The image's name, which starts with agent- unless the person who set up this server chose another prefix; an image that has it already gets a new version";
 
 const CHECKPOINT: &str = "The checkpoint's name or ID";
 

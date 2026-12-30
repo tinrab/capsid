@@ -16,7 +16,7 @@ use capsid_model::{
     api::route,
     durable::parse_target,
     event,
-    image::PushReceipt,
+    image::version::PushReceipt,
     script::{
         CONTROL_PORT, DeployRequest, HostSettings, HostStatus, Inspection, LimitRequest,
         MAX_MODULES, MAX_SOURCE_BYTES, Module, ModuleKind, PullRequest, PushRequest,
@@ -36,7 +36,7 @@ use crate::{
     cli::{RequestArgs, TargetArgs, WaitArgs},
     definition::read_toml,
     egress::EgressArgs,
-    http, image,
+    http,
     instance::logs::Log,
     output::{self, Output, Table, or_dash},
     wait,
@@ -348,7 +348,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     },
                 )
                 .await?;
-            image::show_receipt(&receipt, output)?;
+            output.line(&receipt, &receipt)?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {

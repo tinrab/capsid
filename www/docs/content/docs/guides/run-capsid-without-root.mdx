@@ -139,7 +139,7 @@ capsid context use rootless
 capsid run --rm --egress public docker.io/library/alpine:3.22 -- wget -qO- https://example.com
 ```
 
-The first run pulls and prepares the image.
+The first run pulls the image and makes a disk from it.
 Then it prints the HTML of the page.
 
 ## What differs from a root daemon

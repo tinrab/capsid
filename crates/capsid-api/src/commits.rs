@@ -1,6 +1,7 @@
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{Json, extract::Path as Target, routing::post};
+use capsid_artifact::ImageBlobs;
 use capsid_attachment::Operation;
 use capsid_core::{
     len_u64,
@@ -8,105 +9,156 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::net::{read_frame, write_frame};
-use capsid_image::Process;
+use capsid_image::{Addition, Process};
 use capsid_model::{
-    RequestId,
+    RequestId, Validate as _,
     access::ObjectKind,
     api::{CommitRequest, route},
-    image::{ImportRequest, Preparation},
+    image::{
+        Image, ObjectSpec,
+        request::ImageOperation,
+        steps::{CommitStepRequest, StepImage},
+    },
 };
-use capsid_protocol::{ContentDigest, Hasher, copy};
+use capsid_preparation::{
+    Staging,
+    requests::{Commit, Started, Stored},
+};
+use capsid_protocol::{Hasher, copy};
 use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     task,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     ApiState,
     access::{Routes, record},
-    control::commits::{Base, Source},
+    control::{
+        commits::{Base, Source},
+        images::{AddStep, StartCommit},
+    },
     conversion::to_usize,
-    layers, scratch,
+    layers,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LAYER_BUFFER_BYTES: usize = bytes_usize(256 * KIB);
 
-// Reads the sandbox's changes as a layer while its guest keeps it paused,
-// adds the layer to the base image's source archive, and imports the result,
-// which the builder then prepares like any other image.
+// What the history of an image says about the layer of a commit.
+const CREATED_BY: &str = "capsid commit";
+
+// How much of a step's script the history of its image keeps.
+const MAX_HISTORY_CHARS: usize = 1024;
+
 async fn commit(
     state: ApiState,
     Target(target): Target<String>,
     Json(request): Json<CommitRequest>,
-) -> Result<Json<Preparation>> {
+) -> Result<Json<ImageOperation>> {
+    let CommitRequest {
+        request_id,
+        name,
+        base_process,
+    } = request;
     let permit = state.session(&state.uploads, "commit")?;
+    let base = source(&state, &target).await?;
+    let commit = Commit {
+        instance: base.target.instance,
+        base_process,
+    };
+    let start = StartCommit {
+        request_id,
+        name,
+        commit,
+    };
+    let Started { operation, image } = state.call(start).await?;
+    if let Some(image) = image {
+        // The client asks for the request, and may leave.
+        task::spawn(async move {
+            let _permit = permit;
+            let origin = base.origin.clone();
+            let created_by = CREATED_BY.to_owned();
+            let made = add_layer(&state, base, request_id, created_by, base_process).await;
+            let _ = image.send(made.map(|image| Stored { image, origin }));
+        });
+    }
+    Ok(Json(operation))
+}
+
+async fn commit_step(
+    state: ApiState,
+    Target(target): Target<String>,
+    Json(request): Json<CommitStepRequest>,
+) -> Result<Json<StepImage>> {
+    request.validate()?;
+    let _permit = state.session(&state.uploads, "commit")?;
+    let CommitStepRequest { step, script } = request;
+    let base = source(&state, &target).await?;
+    let ran = script.trim();
+    let mut created_by: String = ran.chars().take(MAX_HISTORY_CHARS).collect();
+    if created_by.len() < ran.len() {
+        created_by.push('…');
+    }
+
+    let image = add_layer(&state, base, RequestId::new(), created_by, true).await?;
+    state.reply(AddStep { step, image }).await
+}
+
+async fn source(state: &ApiState, target: &str) -> Result<Base> {
     let caller = state.caller()?.clone();
-    let base = state
+    state
         .call_worker(|| Source {
             caller: caller.clone(),
-            target: target.clone(),
+            target: target.to_owned(),
         })
-        .await?;
-    let scratch = scratch::create(&state.root, "commit")?;
-    let (digest, bytes) = capsid_host::with_deadline(
+        .await
+}
+
+// Reads the sandbox's changes as a layer while its guest keeps it paused, and
+// puts the layer on top of the sandbox's image.
+async fn add_layer(
+    state: &ApiState,
+    base: Base,
+    request_id: RequestId,
+    created_by: String,
+    base_process: bool,
+) -> Result<Image> {
+    let staging = Staging::create(&state.root, CancellationToken::new())?;
+    let layer = capsid_host::with_deadline(
         copy::LAYER_TIMEOUT,
         "sandbox layer transfer",
-        read_layer(
-            &state,
-            &base,
-            request.request_id,
-            &layers::layer_path(scratch.path()),
-        ),
+        read_layer(state, &base, request_id, &staging),
     )
     .await??;
 
-    let runtime = request.runtime.unwrap_or(base.runtime);
     let root = Arc::clone(&state.root);
-    let directory = scratch.path().to_owned();
-    let base_process = request.base_process;
-    let object = task::spawn_blocking(move || {
+    task::spawn_blocking(move || {
+        let stop_signal = base.process.stop_signal.to_string();
         let process = Process {
             argv: &base.argv,
             working_directory: &base.process.working_directory,
             user: &base.process.user,
-            stop_signal: base.process.stop_signal.to_string(),
+            stop_signal: &stop_signal,
         };
-        let extended = layers::Base {
-            archive: &base.archive,
-            reference: base.reference.as_deref(),
-            manifest: &base.manifest,
+        let addition = Addition {
+            layer: &layer,
+            created_by: &created_by,
+            process: (!base_process).then_some(process),
         };
-        layers::compose(
-            &root,
-            &directory,
-            &extended,
-            &digest,
-            bytes,
-            (!base_process).then_some(&process),
-        )
+        layers::compose(&root, &staging, &base.image, &addition)
     })
-    .await??;
-
-    let request = ImportRequest {
-        request_id: request.request_id,
-        archive: object.digest.clone(),
-        name: request.name,
-        reference: None,
-        manifest: None,
-        runtime,
-    };
-    layers::import(&state, scratch.path(), object, permit, request).await
+    .await?
 }
 
 async fn read_layer(
     state: &ApiState,
     base: &Base,
     request_id: RequestId,
-    path: &Path,
-) -> Result<(ContentDigest, u64)> {
+    staging: &Staging,
+) -> Result<ObjectSpec> {
     let operation = Operation::Copy {
         request_id,
         action: copy::Action::Layer,
@@ -123,7 +175,7 @@ async fn read_layer(
     )
     .await??;
     match response {
-        copy::Response::Ready => receive(&mut channel, request_id, path).await,
+        copy::Response::Ready => receive(state, &mut channel, request_id, staging).await,
         response => Err(refused(response)),
     }
 }
@@ -139,13 +191,14 @@ fn refused(response: copy::Response) -> Error {
     }
 }
 
-// Writes the layer the guest measured to `path`, checks it against that
-// measure, and acknowledges the guest's receipt, which resumes the sandbox.
+// Stores the layer that the guest measured, checks it against that measure, and
+// acknowledges the guest's receipt, which resumes the sandbox.
 async fn receive(
+    state: &ApiState,
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     request_id: RequestId,
-    path: &Path,
-) -> Result<(ContentDigest, u64)> {
+    staging: &Staging,
+) -> Result<ObjectSpec> {
     let (bytes, digest) = match read_frame::<copy::Measured>(stream).await? {
         copy::Measured::Ready { bytes, digest } => (bytes, digest),
         copy::Measured::Rejected { message } => return Err(Error::conflict(message)),
@@ -156,7 +209,8 @@ async fn receive(
         ));
     }
 
-    let mut file = fs::File::create(path).await?;
+    ImageBlobs::of(&state.root).ensure_room(bytes)?;
+    let mut file = fs::File::create(staging.blobs()?.path(&digest)).await?;
     let mut hasher = Hasher::default();
     let mut buffer = vec![0; LAYER_BUFFER_BYTES];
     let mut remaining = bytes;
@@ -185,7 +239,7 @@ async fn receive(
         {
             write_frame(stream, &copy::Ack { request_id }).await?;
             stream.shutdown().await?;
-            Ok((digest, bytes))
+            Ok(ObjectSpec { digest, bytes })
         }
         response => Err(refused(response)),
     }
@@ -194,9 +248,8 @@ async fn receive(
 // A commit reads the sandbox's files; its handler also checks that the
 // caller may write images.
 pub(crate) fn routes() -> Routes {
-    Routes::new().route(
-        route::INSTANCE_COMMIT,
-        record(ObjectKind::Instance).exec().on_leader(),
-        post(commit),
-    )
+    let sandbox = || record(ObjectKind::Instance).exec().on_leader();
+    Routes::new()
+        .route(route::INSTANCE_COMMIT, sandbox(), post(commit))
+        .route(route::INSTANCE_COMMIT_STEP, sandbox(), post(commit_step))
 }

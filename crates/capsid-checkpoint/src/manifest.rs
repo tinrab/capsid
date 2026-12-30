@@ -2,7 +2,6 @@ use std::{env::consts::ARCH, fs, path::Path};
 
 use capsid_attempt::SupervisorConfig;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, CheckpointId, InstanceId,
     checkpoint::{self, Artifact, Attached, Compatibility, Manifest, PageCache, Programs},
@@ -85,17 +84,17 @@ capsid_host::versioned!(
     CaptureDone => versions::STATE_RECORD,
 );
 
-// Checks that this host can restore the checkpoint `manifest` describes from
-// the files in `directory`. They are not hashed: each piece's seal binds the
-// checkpoint, the file, the piece's place, and the file's length, so a
-// damaged file fails as it opens.
+// Checks that an attempt with `config` can be what the checkpoint `manifest`
+// describes, with the files in `directory`. The files are not hashed: each
+// piece's seal binds the checkpoint, the file, the piece's place, and the file's
+// length, so a damaged file fails as it opens.
 pub fn verify_manifest(
     manifest: &Manifest,
     directory: &Path,
-    root: &StateRoot,
-    runtime: &RuntimeConfig,
+    config: &SupervisorConfig,
 ) -> Result<()> {
-    if manifest.version != versions::CHECKPOINT || manifest.compatibility != compatibility(runtime)?
+    if manifest.version != versions::CHECKPOINT
+        || manifest.compatibility != compatibility(&config.runtime)?
     {
         return Err(Error::invalid(
             "checkpoint format, host, or runtime is incompatible",
@@ -113,10 +112,10 @@ pub fn verify_manifest(
     // What a gVisor sandbox reads of its image comes from the worker's unpacked
     // copy.
     if matches!(manifest.attached, Attached::Firecracker { .. })
-        && manifest.attached != firecracker::attached(root, &manifest.spec.image)?
+        && manifest.attached != firecracker::attached(config)?
     {
         return Err(Error::corrupt(
-            "the checkpoint was captured from another prepared image",
+            "the checkpoint was captured from another disk, kernel, or guest agent",
         ));
     }
     Ok(())

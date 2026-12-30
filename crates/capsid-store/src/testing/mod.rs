@@ -12,13 +12,14 @@ use std::collections::BTreeSet;
 use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
-pub use capsid_model::testing::{image_id, publication_target, valid_name};
+pub use capsid_model::testing::{image, image_id, publication_target, valid_name};
 use capsid_model::{
     Instance, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     cluster::{Labels, Marks},
     event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
+    run::RunSource,
     testing::instance_spec,
     time::{BootId, UnixMillis},
 };
@@ -39,6 +40,13 @@ pub fn node() -> NodeId {
 
 pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
     NewInstance::new(request, spec, UnixMillis::now()).on(node())
+}
+
+// A run whose image is still pulled.
+pub fn pulled() -> RunSource {
+    RunSource::Awaited {
+        request: RequestId::new(),
+    }
 }
 
 // Creates an instance, which its worker reports as running and ready.

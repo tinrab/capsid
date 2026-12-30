@@ -271,7 +271,7 @@ pub fn stage(
     }
 
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(intent.id))?;
-    let mut manifest = describe(root, config, intent)?;
+    let mut manifest = describe(config, intent)?;
     files::private_directory(&destination)?;
     let stage = source.create_stage()?;
     let mut saved = save(source, &stage, intent, baseline.as_ref())?;
@@ -451,11 +451,7 @@ pub fn discard_stage(root: &StateRoot, config: &SupervisorConfig) -> Result<()> 
 
 // What the checkpoint is of, as far as it is known before the sandbox stands
 // still.
-fn describe(
-    root: &StateRoot,
-    config: &SupervisorConfig,
-    intent: &CaptureIntent,
-) -> Result<Manifest> {
+fn describe(config: &SupervisorConfig, intent: &CaptureIntent) -> Result<Manifest> {
     Ok(Manifest {
         mode: config.mode,
         version: versions::CHECKPOINT,
@@ -467,7 +463,7 @@ fn describe(
         compatibility: compatibility(&config.runtime)?,
         attached: match config.runtime {
             RuntimeConfig::Gvisor(_) => Attached::Gvisor,
-            _ => firecracker::attached(root, &config.spec.image)?,
+            _ => firecracker::attached(config)?,
         },
         sealed: None,
         left_volumes: Vec::new(),

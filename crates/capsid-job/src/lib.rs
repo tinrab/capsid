@@ -1,3 +1,4 @@
+pub mod builds;
 mod controller;
 pub mod group;
 pub mod runs;

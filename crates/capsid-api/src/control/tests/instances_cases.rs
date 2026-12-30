@@ -272,7 +272,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::INSTANCE_COMMIT],
+        &[route::INSTANCE_COMMIT, route::INSTANCE_COMMIT_STEP],
         dispatch(
             commits::Source {
                 caller: world.caller.clone(),

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     fs::File,
     io::{self, SeekFrom},
     path::Path,
@@ -15,14 +14,12 @@ use capsid_image::{
     descriptor, descriptor_matches,
     selection::{self, Document, Documents},
 };
-use capsid_model::RegistryReference;
 use capsid_oci_spec::image::{Descriptor, ImageIndex, ImageManifest, MediaType};
 use capsid_protocol::ContentDigest;
 use reqwest::{
     StatusCode,
     header::{CONTENT_RANGE, CONTENT_TYPE},
 };
-use serde::{Deserialize, Serialize};
 use tokio::{
     fs::{self, File as AsyncFile, OpenOptions},
     io::{AsyncSeekExt, AsyncWriteExt},
@@ -40,121 +37,45 @@ const MAX_METADATA_OBJECTS: usize = 256;
 
 const DIGEST_HEADER: &str = "docker-content-digest";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// A document that a registry sent, compared with its descriptor.
+#[derive(Debug, Clone)]
 pub struct Metadata {
     pub descriptor: Descriptor,
 
-    #[serde(with = "capsid_core::encoding")]
     pub bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(try_from = "ResolutionWire", into = "ResolutionWire")]
+// The image that a reference leads to on this platform, without its layers.
+#[derive(Debug, Clone)]
 pub struct ResolvedImage {
-    reference: RegistryReference,
+    // What the reference names: an index, or the manifest itself.
+    pub root: ContentDigest,
 
-    root: Descriptor,
+    pub manifest: Metadata,
 
-    manifest: Descriptor,
+    pub configuration: Metadata,
 
-    metadata: Vec<Metadata>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResolutionWire {
-    reference: RegistryReference,
-
-    root: Descriptor,
-
-    manifest: Descriptor,
-
-    metadata: Vec<Metadata>,
+    pub layers: Vec<Descriptor>,
 }
 
 struct Collected<'a>(&'a [Metadata]);
+
+impl Collected<'_> {
+    fn find(&self, descriptor: &Descriptor) -> Result<&Metadata> {
+        self.0
+            .iter()
+            .find(|entry| entry.descriptor.digest == descriptor.digest)
+            .ok_or_else(|| Error::invalid("the image is missing metadata"))
+    }
+}
 
 impl Documents for Collected<'_> {
     type Error = Error;
 
     fn read(&self, descriptor: &Descriptor) -> Result<Vec<u8>> {
-        let entry = self
-            .0
-            .iter()
-            .find(|entry| entry.descriptor.digest == descriptor.digest)
-            .ok_or_else(|| Error::invalid("resolution is missing metadata"))?;
-        verify(descriptor, &entry.bytes)?;
-        Ok(entry.bytes.clone())
-    }
-}
-
-impl TryFrom<ResolutionWire> for ResolvedImage {
-    type Error = Error;
-
-    fn try_from(value: ResolutionWire) -> Result<Self> {
-        check_metadata_budget(&value.metadata)?;
-        for entry in &value.metadata {
-            verify(&entry.descriptor, &entry.bytes)?;
-        }
-
-        if value
-            .reference
-            .digest()
-            .is_some_and(|digest| digest != value.root.digest.as_str())
-        {
-            return Err(Error::integrity());
-        }
-
-        let collected = Collected(&value.metadata);
-        let manifest = selection::select(&collected, slice::from_ref(&value.root))?;
-        if manifest != value.manifest {
-            return Err(Error::integrity());
-        }
-
-        let image: ImageManifest = selection::decode(&collected, &manifest)?;
-        check_source_budget(&value.metadata, &image)?;
-        Ok(Self {
-            reference: value.reference,
-            root: value.root,
-            manifest,
-            metadata: value.metadata,
-        })
-    }
-}
-
-impl From<ResolvedImage> for ResolutionWire {
-    fn from(value: ResolvedImage) -> Self {
-        Self {
-            reference: value.reference,
-            root: value.root,
-            manifest: value.manifest,
-            metadata: value.metadata,
-        }
-    }
-}
-
-impl ResolvedImage {
-    pub fn reference(&self) -> &RegistryReference {
-        &self.reference
-    }
-
-    pub fn root(&self) -> &Descriptor {
-        &self.root
-    }
-
-    pub fn manifest(&self) -> &Descriptor {
-        &self.manifest
-    }
-
-    pub fn metadata(&self) -> &[Metadata] {
-        &self.metadata
-    }
-
-    pub fn layers(&self) -> Result<Vec<Descriptor>> {
-        let manifest: ImageManifest =
-            selection::decode(&Collected(&self.metadata), &self.manifest)?;
-        Ok(manifest.layers)
+        let bytes = &self.find(descriptor)?.bytes;
+        verify(descriptor, bytes)?;
+        Ok(bytes.clone())
     }
 }
 
@@ -165,14 +86,15 @@ impl RegistrySession {
         let descriptor = root.descriptor.clone();
         let mut metadata = vec![root];
         self.collect(&descriptor, &mut metadata).await?;
-        let manifest = selection::select(&Collected(&metadata), slice::from_ref(&descriptor))?;
-        ResolutionWire {
-            reference: self.reference.clone(),
-            root: descriptor,
-            manifest,
-            metadata,
-        }
-        .try_into()
+        let collected = Collected(&metadata);
+        let selected = selection::select(&collected, slice::from_ref(&descriptor))?;
+        let manifest: ImageManifest = selection::decode(&collected, &selected)?;
+        Ok(ResolvedImage {
+            root: selection::check_descriptor(&descriptor, MAX_DOCUMENT_BYTES)?,
+            manifest: collected.find(&selected)?.clone(),
+            configuration: collected.find(&manifest.config)?.clone(),
+            layers: manifest.layers,
+        })
     }
 
     pub(crate) async fn fetch_root(&mut self) -> Result<Metadata> {
@@ -394,29 +316,6 @@ fn check_metadata_budget(metadata: &[Metadata]) -> Result<()> {
     let bytes: usize = metadata.iter().map(|entry| entry.bytes.len()).sum();
     if bytes > MAX_METADATA_BYTES || metadata.len() > MAX_METADATA_OBJECTS {
         return Err(Error::Limit(Limit::MetadataEntries));
-    }
-    Ok(())
-}
-
-fn check_source_budget(metadata: &[Metadata], image: &ImageManifest) -> Result<()> {
-    let mut sizes = HashMap::new();
-    let mut total = 0_u64;
-    let descriptors = metadata
-        .iter()
-        .map(|entry| &entry.descriptor)
-        .chain(&image.layers);
-    for descriptor in descriptors {
-        let size = descriptor.size.get();
-        match sizes.insert(descriptor.digest.as_str(), size) {
-            Some(old) if old != size => return Err(Error::integrity()),
-            Some(_) => {}
-            None => {
-                total = total
-                    .checked_add(size)
-                    .filter(|total| *total <= MAX_SOURCE_BYTES)
-                    .ok_or(Error::Limit(Limit::SourceBytes))?;
-            }
-        }
     }
     Ok(())
 }

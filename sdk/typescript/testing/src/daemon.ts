@@ -8,7 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { EXEC_PROTOCOL, MAX_FRAME_BYTES, encodeFrame, readFrames } from '@capsidjs/sdk/protocol';
 
-type Json = Record<string, unknown>;
+import { type Json, Failure, conflict, invalid, notFound } from './failure.ts';
+import { FakeImages } from './images.ts';
 
 // What a command run in a fake sandbox gives back.
 export interface Ran {
@@ -39,26 +40,6 @@ export interface FakeOptions {
   exec?: Command;
   functions?: Record<string, Handler>;
   project?: string;
-}
-
-class Failure extends Error {
-  readonly category: string;
-
-  readonly status: number;
-
-  constructor(category: string, status: number, reason: string) {
-    super(reason);
-    this.category = category;
-    this.status = status;
-  }
-}
-
-function notFound(what: string): Failure {
-  return new Failure('not_found', 404, `${what} not found`);
-}
-
-function invalid(reason: string): Failure {
-  return new Failure('invalid_input', 400, reason);
 }
 
 // `echo` prints its arguments, `cat` its input, and `sh -c` runs those two;
@@ -193,8 +174,8 @@ function normalize(path: string): string {
 
 // A daemon on a Unix socket that answers the routes `@capsidjs/sdk` calls from
 // memory: sandboxes whose commands `exec` runs and whose files live in a map,
-// checkpoints and forks, functions with handlers, objects of custom kinds,
-// events, projects, tokens, and grants.
+// checkpoints and forks, images, functions with handlers, objects of custom
+// kinds, events, projects, tokens, and grants.
 export class FakeDaemon {
   readonly socket: string;
 
@@ -213,6 +194,10 @@ export class FakeDaemon {
 
   private readonly forks = new Map<string, Json>();
 
+  private readonly images: FakeImages;
+
+  private readonly commits = new Map<string, Json>();
+
   private readonly calls = new Map<string, Call>();
 
   private readonly objects = new Map<string, Json>();
@@ -227,6 +212,7 @@ export class FakeDaemon {
 
   private constructor(options: FakeOptions, socket: string, directory: string | undefined) {
     this.options = options;
+    this.images = new FakeImages(this.project);
     this.socket = socket;
     this.directory = directory;
     this.server = http.createServer((request, response) => {
@@ -301,7 +287,7 @@ export class FakeDaemon {
 
   private create(name: string, spec: Json, files = new Map<string, Buffer>()): Sandbox {
     if (this.sandboxes.get(name)?.state === 'running') {
-      throw new Failure('conflict', 409, `instance ${name} already exists`);
+      throw conflict(`instance ${name} already exists`);
     }
     const sandbox: Sandbox = {
       id: randomUUID(),
@@ -432,6 +418,23 @@ export class FakeDaemon {
         }
         return fork;
       }
+      case 'GET images':
+        return second === undefined ? this.images.list() : this.images.inspect(second);
+      case 'GET image-history':
+        return this.images.history(second ?? '');
+      case 'GET image-requests': {
+        const commit = this.commits.get(second ?? '');
+        if (commit === undefined) {
+          throw notFound(`image request ${second}`);
+        }
+        return commit;
+      }
+      case 'POST image-tags':
+        return this.images.tag(String(body.image), String(body.name));
+      case 'POST image-rollbacks':
+        return this.images.rollback(String(body.image));
+      case 'POST image-removals':
+        return this.images.remove(String(body.image));
       case 'POST functions':
         return this.functionAction(second ?? '', third ?? '', body);
       case 'GET functions':
@@ -526,7 +529,7 @@ export class FakeDaemon {
     if (typeof run?.name !== 'string' || typeof run.image !== 'string') {
       throw invalid('a run needs a name and an image');
     }
-    const sandbox = this.create(run.name, run);
+    const sandbox = this.create(run.name, run, this.images.files(run.image));
     return { instance: this.instance(sandbox), operation: this.operation(sandbox, 'create') };
   }
 
@@ -545,17 +548,15 @@ export class FakeDaemon {
         return this.operation(sandbox, 'stop');
       case 'remove':
         if (sandbox.state === 'running' && body.force !== true) {
-          throw new Failure(
-            'conflict',
-            409,
-            'stop the instance and confirm termination before removal',
-          );
+          throw conflict('stop the instance and confirm termination before removal');
         }
         sandbox.state = 'removed';
         this.event('instance', sandbox.id, sandbox.name, 'removed', 'removed');
         return this.operation(sandbox, 'remove');
       case 'fork':
         return this.fork(sandbox.files, body);
+      case 'commit':
+        return this.commit(sandbox, body);
       case 'exec':
         if (request !== undefined) {
           this.execution(sandbox, request).signal(Number(body.signal));
@@ -567,6 +568,19 @@ export class FakeDaemon {
       default:
         throw notFound(`instance action ${action}`);
     }
+  }
+
+  private commit(sandbox: Sandbox, body: Json): Json {
+    const name = String(body.name);
+    const origin = { kind: 'commit', instance: sandbox.id, name: sandbox.name };
+    const commit = {
+      request_id: body.request_id,
+      project: this.project,
+      name,
+      state: { kind: 'ready', image: this.images.add(name, origin, sandbox.files) },
+    };
+    this.commits.set(String(body.request_id), commit);
+    return commit;
   }
 
   private execution(sandbox: Sandbox, request: string): Execution {
@@ -826,11 +840,7 @@ export class FakeDaemon {
       body.if_revision !== null &&
       body.if_revision !== revision
     ) {
-      throw new Failure(
-        'conflict',
-        409,
-        `${key(name)} is at revision ${revision}, not ${body.if_revision}`,
-      );
+      throw conflict(`${key(name)} is at revision ${revision}, not ${body.if_revision}`);
     }
     const object = {
       id: existing?.id ?? randomUUID(),

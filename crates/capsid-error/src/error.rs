@@ -22,7 +22,7 @@ use hyper::http;
 use serde::{Serialize, Serializer};
 use tokio::task::JoinError;
 
-use crate::{ImageError, Result};
+use crate::Result;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -50,7 +50,14 @@ pub enum Error {
     Store(#[from] StoreError),
 
     #[error(transparent)]
-    Image(#[from] ImageError),
+    Image(#[from] capsid_image::Error),
+
+    // What a helper process or another host found wrong with an image.
+    #[error(transparent)]
+    ImageFailure(#[from] ImageFailure),
+
+    #[error(transparent)]
+    Artifact(#[from] ArtifactError),
 
     #[error(transparent)]
     Registry(capsid_registry::Error),
@@ -95,12 +102,6 @@ pub enum Error {
     Nix(capsid_nix::Error),
 }
 
-impl From<ArtifactError> for Error {
-    fn from(error: ArtifactError) -> Self {
-        Self::Image(error.into())
-    }
-}
-
 // An egress authority that `capsid` implements reports its failure to the
 // gateway with the category it had here.
 impl From<Error> for capsid_egress::Error {
@@ -110,18 +111,6 @@ impl From<Error> for capsid_egress::Error {
             Error::Egress(error) => error,
             error => Self::Failure(Failure::wrap(error)),
         }
-    }
-}
-
-impl From<capsid_image::Error> for Error {
-    fn from(error: capsid_image::Error) -> Self {
-        Self::Image(error.into())
-    }
-}
-
-impl From<ImageFailure> for Error {
-    fn from(failure: ImageFailure) -> Self {
-        Self::Image(failure.into())
     }
 }
 
@@ -206,6 +195,8 @@ impl Error {
             Self::Nix(error) => error.category(),
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
+            Self::ImageFailure(failure) => failure.category.into(),
+            Self::Artifact(error) => error.category(),
             Self::Registry(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Files(error) => error.category(),
@@ -227,7 +218,7 @@ impl Error {
 
     pub fn image_failure(&self, fallback: FailureCategory) -> ImageFailure {
         let failure = match self {
-            Self::Image(ImageError::Failure(failure)) => Some(failure),
+            Self::ImageFailure(failure) => Some(failure),
             error => find::<ImageFailure>(error),
         };
         if let Some(failure) = failure {
@@ -246,7 +237,7 @@ impl Error {
         }
 
         let image = match self {
-            Self::Image(ImageError::Archive(image))
+            Self::Image(image)
             | Self::Runtime(capsid_runtime::Error::Image(image))
             | Self::Client(capsid_client::Error::Image(image)) => Some(image),
             error => find::<capsid_image::Error>(error),

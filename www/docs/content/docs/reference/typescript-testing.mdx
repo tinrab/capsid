@@ -98,6 +98,8 @@ test('the report is written', async () => {
   A command's output arrives once it has ended.
 - A sandbox keeps only files.
   `mkdir` and `chmod` do nothing, and a directory exists while it has a file.
+- An image has only the files of the sandbox that it was committed from.
+  `createSandbox` takes any other name too, and starts without files.
 - A checkpoint copies the files, and forks start with that copy.
 - Objects have no schema and no reconciler, and `remove` removes them at once.
 - Tokens and grants are stored, but every request is allowed.

@@ -43,7 +43,7 @@ ENTRYPOINT ["/bin/capsid-workspace", "serve"]
 Copy the folder to the host if you built it elsewhere, and make an image from it there:
 
 ```sh
-capsid build workspace-storage -t workspace-storage --egress public
+capsid build workspace-storage -t workspace-storage
 ```
 
 ## Start the storage sandbox
@@ -149,9 +149,8 @@ Wait until `capsid workspace ls` no longer lists `handbook`, and remove the stor
 capsid stop file-store
 capsid rm file-store
 capsid volume rm shared-files --yes
+capsid image rm workspace-storage --yes
 ```
-
-The image `workspace-storage` stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 
 ## Next
 

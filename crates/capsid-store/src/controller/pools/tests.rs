@@ -4,8 +4,7 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
-    RequestId, Valid,
+    AttemptId, Instance, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, Valid,
     drain::{Blocker, DrainRequest, Phase},
     pool::{
         Claim, ClaimRequest, ClaimState, DeployRequest, End, Lease, LeaseState, Member,
@@ -14,7 +13,6 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{
     ControllerStore,
@@ -69,12 +67,7 @@ impl Fixture {
             &StateRoot::new(directory.path()).controller_db(),
         )?)?;
         let (request, sandbox) = deployment('a', change)?;
-        let pool = store.deploy_pool(
-            Valid::create(request)?,
-            manifest()?,
-            sandbox,
-            UnixMillis::now(),
-        )?;
+        let pool = store.deploy_pool(Valid::create(request)?, sandbox, UnixMillis::now())?;
         Ok(Self {
             directory,
             store,
@@ -92,12 +85,9 @@ impl Fixture {
     }
 
     fn deploy(&mut self, request: DeployRequest, sandbox: InstanceSpec) -> Result<Pool> {
-        Ok(self.store.deploy_pool(
-            Valid::create(request)?,
-            manifest()?,
-            sandbox,
-            UnixMillis::now(),
-        )?)
+        Ok(self
+            .store
+            .deploy_pool(Valid::create(request)?, sandbox, UnixMillis::now())?)
     }
 
     fn allocate(&mut self) -> Result<Option<Member>> {
@@ -121,17 +111,14 @@ impl Fixture {
             .store
             .get_run_intent(member.run_request)?
             .ok_or("missing member intent")?;
-        let RunSource::Resolved { manifest, spec } = intent.source else {
+        let RunSource::Resolved { spec } = intent.source else {
             return Err("wrong member source".into());
         };
         let instance = self
             .store
             .create_instance(
                 new_instance(member.run_request, *spec)
-                    .run(NamedCreation {
-                        run: intent.run,
-                        manifest,
-                    })
+                    .run(intent.run)
                     .on(node),
             )?
             .instance;
@@ -183,10 +170,6 @@ impl Fixture {
         let expires_at = UnixMillis::now().after(claim.lease_ms);
         self.report(claim, LeaseState::Held { expires_at })
     }
-}
-
-fn manifest() -> Result<ContentDigest> {
-    Ok(format!("sha256:{}", "c".repeat(64)).parse()?)
 }
 
 fn claim_request(wait_ms: u64) -> ClaimRequest {

@@ -370,8 +370,8 @@ impl Sandbox {
     }
 }
 
-// Where a worker keeps an image that it unpacked for gVisor. Removing it waits
-// until the prepared image and every instance of it are gone.
+// Where a worker keeps an image that it unpacked for gVisor, until nothing on
+// the worker uses it and the cache needs room.
 pub fn image_root(state: &StateRoot, image: &ContentDigest) -> PathBuf {
     state.gvisor_images().join(image.hex())
 }

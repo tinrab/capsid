@@ -124,6 +124,16 @@ def version():
 @app.function()
 def plain():
     return "plain"
+
+
+tools = capsidpy.Image.from_dockerfile(
+    "tools", "tools", target="run", args={"A": "1"}, secrets={"token": "hub"}
+)
+
+
+@app.function(image=tools.pip("pkg-c==3"))
+def built():
+    return "built"
 """
 
 CLASSES = """
@@ -346,13 +356,18 @@ def fake(argv):
         return 0
     if command == "bundle" and rest[0] == "import":
         return import_bundle(state, Path(rest[1]))
+    if command == "build":
+        (state / "build.json").write_text(json.dumps(rest))
+        print("#1 building", file=sys.stderr)
+        print(json.dumps({"name": "tools", "number": 2, "image": "sha256:tools"}))
+        return 0
     if command == "image" and rest[0] == "build-steps":
         options = dict(zip(rest[1::2], rest[2::2], strict=True))
         steps = tomllib.loads(Path(options["--steps"]).read_text()).get("steps", [])
         name = options["--base"]
         if steps:
             key = hashlib.sha256(json.dumps([name, steps]).encode()).hexdigest()
-            name = f"step-{key}"
+            name = f"sha256:{key}"
         with (state / "steps.jsonl").open("a") as built:
             built.write(json.dumps({"base": options["--base"], "steps": steps}) + "\n")
         print(json.dumps({"image": name, "built": len(steps), "kept": 0}))
@@ -872,6 +887,8 @@ class Daemon:
         environment |= {
             "PATH": os.environ["PATH"],
             "CAPSID_SOCKET": str(directory / "s"),
+            # One that a test left running writes nothing while the test ends.
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         try:
             process = subprocess.run(
@@ -1476,13 +1493,23 @@ class Sdk(unittest.TestCase):
         with packages.app.run():
             self.assertEqual(packages.version.remote(), "installed")
             self.assertEqual(packages.plain.remote(), "plain")
+            self.assertEqual(packages.built.remote(), "built")
             specs = {spec["spec"]["image"] for spec in self.daemon.functions.values()}
         lines = (self.state / "steps.jsonl").read_text().splitlines()
         builds = [json.loads(line) for line in lines]
-        self.assertEqual({build["base"] for build in builds}, {"base:1"})
-        self.assertEqual(len({json.dumps(build["steps"]) for build in builds}), 2)
-        self.assertEqual(len(specs), 2)
-        self.assertTrue(all(spec.startswith("step-") for spec in specs))
+        self.assertEqual(
+            {build["base"] for build in builds}, {"base:1", "sha256:tools"}
+        )
+        self.assertEqual(
+            json.loads((self.state / "build.json").read_text()),
+            [
+                *("--tag", "tools", "--egress", "public", "--target", "run"),
+                *("--build-arg", "A=1", "--secret", "token=hub", "tools"),
+            ],
+        )
+        self.assertEqual(len({json.dumps(build["steps"]) for build in builds}), 3)
+        self.assertEqual(len(specs), 3)
+        self.assertTrue(all(spec.startswith("sha256:") for spec in specs))
         longest = max(builds, key=lambda build: len(build["steps"]))["steps"]
         self.assertTrue(longest[0]["run"].endswith(" pkg-b==2"))
         self.assertEqual(longest[0]["egress"], "public")

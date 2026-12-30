@@ -80,6 +80,7 @@ impl Commands {
             shards,
             ledgers,
             sleepers,
+            images,
             ..
         } = &self.handles;
         if let Some(snapshot) = &polled.volumes {
@@ -100,6 +101,7 @@ impl Commands {
 
         if let Some(routes) = &polled.private_routes {
             routes.store(root)?;
+            images.expect(routes.images.clone());
             calls.routes_changed();
             shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;

@@ -3,10 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::{ArtifactCache, image};
 use capsid_attempt::{SupervisorConfig, private_network};
 use capsid_bundle as bundle;
-use capsid_core::files;
+use capsid_core::{IgnoreNotFound, files};
 use capsid_dataset as dataset;
 use capsid_disk::{Disk, DiskLease};
 use capsid_egress::gateway::{self, Proxied};
@@ -35,11 +34,10 @@ const SUPERVISOR_TASKS: u64 = 64;
 // gVisor backs the sandbox's threads with threads on the host.
 const GVISOR_TASKS: u64 = 8192;
 
-// Checks a spec against the prepared image it names and the limits of a
-// launch, which any host that holds the image can do.
-pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
+// Checks a spec against its bundles and the limits of a launch, which any host
+// that holds the bundles can do.
+pub fn validate_launch(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
     spec.validate()?;
-    image::check_prepared(root, &spec.image, spec.runtime)?;
     bundle::check(root, &spec.bundles)?;
     check_frame_size(spec)
 }
@@ -80,7 +78,7 @@ impl Worker {
     // `filled` are the volumes a fork's restore fills from its checkpoint, which
     // have no data until then.
     pub fn validate(&self, spec: &InstanceSpec, filled: &[VolumeId]) -> Result<()> {
-        validate_image(&self.root, spec)?;
+        validate_launch(&self.root, spec)?;
         self.drivers.runtime(spec.runtime)?;
         if spec.runtime == Runtime::Gvisor
             && !spec.mounts.is_empty()
@@ -146,8 +144,10 @@ impl Worker {
             &instance.startup_workspaces,
         )?;
         drop(validation);
-        // The cache evicts the images that were unused for the longest first.
-        ArtifactCache::open(&self.root).mark_used(&instance.spec.image)?;
+        // The cache evicts the images that were unused for the longest first. A
+        // restarted instance may not need the record of its image any more.
+        let image = &instance.spec.image;
+        self.images.cache().mark_used(image).ignore_not_found()?;
         // A VM mounts a version as a disk, a container as a directory.
         for key in instance.spec.datasets.iter().filter_map(dataset::Key::of) {
             if instance.spec.runtime == Runtime::Firecracker {
@@ -165,7 +165,17 @@ impl Worker {
         let directory = self.root.attempt(instance.attempt);
         files::private_directory(&directory)?;
         let private_context = self.private_context(instance)?;
+        let restore = self
+            .journal
+            .checkpoint_restore_source(instance.id, instance.attempt)?;
         let config = SupervisorConfig {
+            vm_files: match instance.spec.runtime {
+                Runtime::Firecracker => {
+                    let checkpoint = restore.as_ref().map(|source| source.checkpoint);
+                    Some(self.images.vm_files(image, checkpoint)?)
+                }
+                Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
+            },
             restricted_context: if instance.spec.egress.policy().is_some() {
                 let egress = self.egress()?;
                 let command = self.journal.accepted_execution_command(instance)?;
@@ -176,9 +186,7 @@ impl Worker {
             } else {
                 None
             },
-            restore: self
-                .journal
-                .checkpoint_restore_source(instance.id, instance.attempt)?,
+            restore,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,

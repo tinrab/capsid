@@ -73,12 +73,6 @@ named_enum! {
     }
 }
 
-impl FailureCategory {
-    pub fn diagnostic(self, stage: &str, reason: &str) -> String {
-        format!("{stage} [{}]: {reason}", self.as_str())
-    }
-}
-
 impl From<FailureCategory> for Category {
     fn from(category: FailureCategory) -> Self {
         match category {

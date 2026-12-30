@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Qualify the guest storage service with three real VMs and fixed fixture routes."""
 
-from acceptance_arguments import SSHFS, suite_parser
+from acceptance_arguments import WORKSPACE_VM, suite_parser
 from acceptance_suite import suite
 from guest_channel import connect, receive, send
 from guest_images import digest
@@ -119,10 +119,10 @@ def checks(report, storage, parent, child):
 
 
 def main():
-    args = suite_parser(__doc__, prepared=SSHFS).parse_args()
-    with suite(args, free_disk_gib=23, prepared_sha256=digest(args.prepared)) as report:
+    args = suite_parser(__doc__, guest=WORKSPACE_VM).parse_args()
+    with suite(args, free_disk_gib=23, guest_sha256=digest(args.guest)) as report:
         disk = quota_disk(report.root / "workspaces.ext4", size_mib=1024)
-        storage = storage_guest(report, args.prepared, disk)
+        storage = storage_guest(report, args.guest, disk)
 
         def diagnose(guest=storage):
             if report.passed or guest.process.poll() is not None:
@@ -133,13 +133,13 @@ def main():
             ]
 
         report.defer(diagnose)
-        parent = Guest(report, args.prepared, memory_mib=512)
-        child = Guest(report, args.prepared)
+        parent = Guest(report, args.guest, memory_mib=512)
+        child = Guest(report, args.guest)
         launch(parent, "parent")
         launch(child, "child")
         create = checks(report, storage, parent, child)
         stop_guest(storage)
-        storage = storage_guest(report, args.prepared, disk)
+        storage = storage_guest(report, args.guest, disk)
         assert rpc(storage, create)["state"] == "ready"
         for guest in (storage, parent, child):
             stop_guest(guest)

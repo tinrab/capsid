@@ -25,7 +25,7 @@ use crate::{
     durable::MAX_CLASSES,
     error::{Error, Result},
     event,
-    image::PreparedRecord,
+    image::Image,
     kms, ledger,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
@@ -607,8 +607,8 @@ impl RunSpec {
     }
 
     // The image's defaults apply where the run leaves a setting out.
-    pub fn resolve(&self, prepared: &PreparedRecord) -> Result<InstanceSpec> {
-        let defaults = &prepared.defaults;
+    pub fn resolve(&self, image: &Image) -> Result<InstanceSpec> {
+        let defaults = &image.defaults;
         let launch = &self.launch;
         let process = launch.process(process_defaults(defaults)?);
         process.validate()?;
@@ -618,8 +618,8 @@ impl RunSpec {
         environment.extend(launch.environment.clone());
         Ok(InstanceSpec {
             name: self.name.clone(),
-            image: prepared.id.clone(),
-            image_mib: prepared.stored_mib,
+            image: image.id().clone(),
+            image_mib: image.worker_mib(),
             argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
             environment,
             secrets: launch.secrets.clone(),
@@ -749,7 +749,7 @@ pub(crate) fn validate_sleep_after(after_ms: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
+fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
     let settings = ProcessSettings {
         user: defaults.user.clone(),
         working_directory: defaults.working_directory.clone(),
@@ -1027,15 +1027,6 @@ impl Validate for InstanceSpec {
         }
         .check()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct NamedCreation {
-    pub run: RunSpec,
-
-    pub manifest: ContentDigest,
 }
 
 #[cfg(test)]

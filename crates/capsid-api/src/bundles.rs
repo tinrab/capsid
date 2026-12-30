@@ -15,7 +15,7 @@ use capsid_model::{
     access::ObjectKind,
     api::route,
     bundle::{Bundle, PullRequest, PushRequest},
-    image::PushReceipt,
+    image::version::PushReceipt,
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::RemovedBundle;

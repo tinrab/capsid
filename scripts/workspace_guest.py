@@ -186,10 +186,10 @@ def quota_disk(path, size_mib):
     return path
 
 
-def storage_guest(report, prepared, disk):
+def storage_guest(report, manifest, disk):
     storage = Guest(
         report,
-        prepared,
+        manifest,
         memory_mib=512,
         extra_drives=[
             {
@@ -205,7 +205,7 @@ def storage_guest(report, prepared, disk):
         {
             "kind": "mount_volumes",
             "layout": {
-                "mounts": [{"device": 0, "target": "/storage", "read_only": False}]
+                "volumes": [{"device": 0, "target": "/storage", "read_only": False}]
             },
         }
     )

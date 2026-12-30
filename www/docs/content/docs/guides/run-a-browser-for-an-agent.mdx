@@ -219,10 +219,9 @@ capsid checkpoint rm signed-in
 for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
+capsid image rm browser --yes
 rm -r agent.py recordings venv
 ```
-
-The image `browser` stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 
 ## Next
 

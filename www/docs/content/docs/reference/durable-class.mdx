@@ -55,7 +55,8 @@ storage_mib = 1024
 
 | Field               | Default           | Range                                                | Meaning                                                                                                            |
 | ------------------- | ----------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `image`             | required          |                                                      | An image that's prepared already, because a class never pulls                                                      |
+| `image`             | required          |                                                      | An [image of the project](/docs/concepts/images), because a class never pulls                                      |
+| `build`             | none              | a directory or a table                               | How to [build](/docs/reference/manifest#build) the image before the class is created or changed                    |
 | `port`              | required          | 1 to 65,535                                          | The guest port that requests are sent to                                                                           |
 | `idle`              | `"stop"`          | `stop`, `checkpoint`                                 | Whether an idle sandbox only stops, or saves its memory and continues from it later                                |
 | `ready_timeout_ms`  | 60,000 (1 minute) | 100 to 600,000 (10 minutes)                          | How long a request waits for the sandbox to start                                                                  |

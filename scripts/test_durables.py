@@ -233,7 +233,6 @@ def cluster(args):
 
         session.start()
         session.command("pull", args.image, timeout=900)
-        session.wait(lambda: terminal(state, ["preparations"]), timeout=60)
         # The controller's own worker keeps no replica.
         pool = {"labels": ["pool=durables"]}
         nodes = cluster.up([pool, pool, {}], drain_controller=True)
@@ -354,7 +353,6 @@ def single(args):
 
         session.start()
         session.command("pull", args.image, timeout=900)
-        session.wait(lambda: terminal(root, ["preparations"]), timeout=60)
 
         created = session.json("durable", "class", "create", definition("counter.toml"))
         report.check("a class is created from the example", created["revision"] == 1)

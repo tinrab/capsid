@@ -82,11 +82,11 @@ def main():
             f"{port}-{port}",
         )
         session.command("project", "create", "dev", "--profile", "hosted")
-        session.import_image(args.layout, "base", *dev, runtime="host")
+        session.import_image(args.layout, "base", *dev)
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
         session.start()
-        session.import_image(args.layout, "base", runtime="host")
+        session.import_image(args.layout, "base")
         session.refused(
             *("run", *host, "base", "--", "-c", "true"),
             contains="capsid project set default --profile",

@@ -23,8 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    exit, home,
-    image::{self, PREPARATION_TIMEOUT},
+    exit, home, image,
     instance::{
         Change, change,
         create::{self, RunArgs},
@@ -144,15 +143,7 @@ async fn serve(
     let runtime = runtime::choose(&client, args.runtime, args.gpu.is_some()).await?;
     args.runtime = Some(runtime);
     if let Some(layout) = args.layout.take() {
-        let image = args.image.clone();
-        let import = image::Import {
-            request_id: RequestId::new(),
-            archive: layout,
-            name: image,
-            reference: None,
-            runtime,
-            timeout: PREPARATION_TIMEOUT,
-        };
+        let import = image::Import::new(layout, args.image.clone());
         image::import(&client, import, output).await?;
     }
 

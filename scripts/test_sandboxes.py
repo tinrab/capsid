@@ -391,7 +391,7 @@ def cluster(report, session, cli, args):
     report.defer(session.remove_everything)
     session.start()
     # No worker says yet what it runs.
-    session.command("pull", "--runtime", args.runtime, image, timeout=900)
+    session.command("pull", image, timeout=900)
     options = {"arguments": ["--guest-assets", args.assets]}
     nodes = cluster.up(drain_controller=True, **options)
     controller, first, second = [

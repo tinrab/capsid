@@ -24,10 +24,11 @@ use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 
 use crate::{
+    build::build_manifest,
     call_output::CallOutput,
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     conversion::to_usize,
-    definition::read_definition,
+    definition::read_manifest,
     instance::{
         create, exec,
         logs::{Log, Page},
@@ -181,8 +182,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             lease,
             placement,
         } => {
-            let mut spec: Spec = read_definition(&file)?;
+            let (mut spec, build): (Spec, _) = read_manifest(&file)?;
             spec.launch.placement = placement.over(spec.launch.placement)?;
+            if let Some(build) = build {
+                spec.launch.image =
+                    build_manifest(client, &spec.launch.image, build, output).await?;
+            }
+
             let request = DeployRequest {
                 spec,
                 lease_ms: lease.map(millis),

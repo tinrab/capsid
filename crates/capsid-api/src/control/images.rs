@@ -1,151 +1,151 @@
-use std::fs;
-
-use capsid_artifact::ArtifactCache;
 use capsid_controller::{Context, Request};
-use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    PreparationId, RequestId, TransferId,
+    ProjectId, RequestId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
-        AssetImage, BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec,
-        Preparation, ShareRequest, State,
-        prune::{PruneOperation, PruneRequest},
-        pull::{PullOperation, PullRequest},
+        Image,
+        request::{ImageOperation, ImageRequest},
+        steps::{StepImage, StepTarget},
+        version::{
+            ImageHistory, ImageInspection, ImageList, NamedImage, PruneRequest, RemoveRequest,
+            RemovedImages, RollbackRequest, ShareRequest, TagRequest, Tagged,
+        },
     },
     project,
 };
+use capsid_preparation::requests::{Commit, Started};
 use capsid_protocol::ContentDigest;
-use capsid_store::Scope;
 
 use crate::tokens::Caller;
 
-pub(crate) struct Pull {
-    pub request: PullRequest,
+// The project whose archives a caller uploads.
+pub(crate) struct Project;
+
+impl Request for Project {
+    type Reply = ProjectId;
+
+    fn run(self, context: Context<'_>) -> Result<ProjectId> {
+        Ok(context.store.project())
+    }
 }
 
-impl Request for Pull {
-    type Reply = PullOperation;
+pub(crate) struct Start {
+    pub request: ImageRequest,
+}
+
+impl Request for Start {
+    type Reply = ImageOperation;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        let project = context.store.project();
-        context.pulls.start(project, self.request, context.images)
+    fn run(self, context: Context<'_>) -> Result<ImageOperation> {
+        context.images.start(context.store, self.request)
     }
 }
 
-pub(crate) struct PullStatus {
-    pub request_id: RequestId,
+pub(crate) struct Status {
+    pub id: RequestId,
 }
 
-impl Request for PullStatus {
-    type Reply = PullOperation;
+impl Request for Status {
+    type Reply = ImageOperation;
 
-    fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        let operation = context.pulls.find(self.request_id)?;
-        // Another project's pull reads as missing.
-        if let Some(project) = context.store.scope().project()
-            && operation.project != project
-        {
-            return Err(Error::not_found("registry pull not found"));
-        }
-
-        Ok(operation)
+    fn run(self, context: Context<'_>) -> Result<ImageOperation> {
+        context.images.find(context.store, self.id)
     }
-}
-
-pub(crate) struct Prune {
-    pub request: PruneRequest,
-}
-
-impl Request for Prune {
-    type Reply = PruneOperation;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    // The cache is shared, so a prune protects what every project uses,
-    // whichever project the cluster admin selected.
-    fn run(self, context: Context<'_>) -> Result<PruneOperation> {
-        context.store.set_scope(Scope::All);
-        context
-            .pruner
-            .start(self.request, context.store, context.images)
-    }
-}
-
-pub(crate) struct PruneStatus {
-    pub request_id: RequestId,
-}
-
-impl Request for PruneStatus {
-    type Reply = PruneOperation;
-
-    fn run(self, context: Context<'_>) -> Result<PruneOperation> {
-        context.pruner.find(self.request_id)
-    }
-}
-
-pub(crate) struct Import {
-    pub request: ImportRequest,
-
-    pub transfer: TransferId,
-}
-
-impl Request for Import {
-    type Reply = Preparation;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    // A digest alone grants nothing: the archive must be in the caller's own
-    // transfer.
-    fn run(self, context: Context<'_>) -> Result<Preparation> {
-        let cache = ArtifactCache::open(context.root);
-        let archive = &self.request.archive;
-        let Some(metadata) = fs::metadata(context.root.artifact(archive)).ignore_not_found()?
-        else {
-            return Err(not_uploaded());
-        };
-        let object = ObjectSpec {
-            digest: archive.clone(),
-            bytes: metadata.len(),
-        };
-        if !cache.transfer_holds(self.transfer, &[object])? {
-            return Err(not_uploaded());
-        }
-
-        let mut guard = cache.try_lock()?;
-        let job = context
-            .images
-            .import(context.store.project(), self.request)?;
-        guard.consume(self.transfer)?;
-        Ok(job)
-    }
-}
-
-fn not_uploaded() -> Error {
-    Error::not_found("upload the image archive in this transfer before importing it")
 }
 
 pub(crate) struct List;
 
 impl Request for List {
-    type Reply = Vec<CatalogEntry>;
+    type Reply = ImageList;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<CatalogEntry>> {
-        let lineage = context
+    fn run(self, context: Context<'_>) -> Result<ImageList> {
+        Ok(ImageList {
+            images: context.store.list_images()?,
+            requests: context.images.list(context.store.scope()),
+        })
+    }
+}
+
+pub(crate) struct Get {
+    pub image: String,
+}
+
+impl Request for Get {
+    type Reply = ImageInspection;
+
+    fn run(self, context: Context<'_>) -> Result<ImageInspection> {
+        Ok(context.store.find_image(&self.image)?)
+    }
+}
+
+pub(crate) struct History {
+    pub name: String,
+}
+
+impl Request for History {
+    type Reply = ImageHistory;
+
+    fn run(self, context: Context<'_>) -> Result<ImageHistory> {
+        Ok(context.store.image_history(&self.name)?)
+    }
+}
+
+pub(crate) struct StartCommit {
+    pub request_id: RequestId,
+
+    pub name: String,
+
+    pub commit: Commit,
+}
+
+impl Request for StartCommit {
+    type Reply = Started;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Started> {
+        context
+            .images
+            .commit(context.store, self.request_id, self.name, self.commit)
+    }
+}
+
+pub(crate) struct GetStep {
+    pub key: ContentDigest,
+}
+
+impl Request for GetStep {
+    type Reply = StepImage;
+
+    fn run(self, context: Context<'_>) -> Result<StepImage> {
+        context
             .store
-            .scope()
-            .project()
-            .map(|project| context.store.lineage(project))
-            .transpose()?;
-        context.images.list(lineage.as_ref())
+            .use_image_step(&self.key, context.wall)?
+            .ok_or_else(|| Error::not_found(format!("the project has no step {}", self.key)))
+    }
+}
+
+// Keeps what a step made, whose blobs are stored.
+pub(crate) struct AddStep {
+    pub step: StepTarget,
+
+    pub image: Image,
+}
+
+impl Request for AddStep {
+    type Reply = StepImage;
+
+    fn run(self, context: Context<'_>) -> Result<StepImage> {
+        Ok(context
+            .store
+            .add_image_step(&self.step, &self.image, context.wall)?)
     }
 }
 
@@ -158,119 +158,73 @@ pub(crate) struct Share {
 }
 
 impl Request for Share {
-    type Reply = ImageInspection;
+    type Reply = NamedImage;
 
-    fn run(self, context: Context<'_>) -> Result<ImageInspection> {
+    fn run(self, context: Context<'_>) -> Result<NamedImage> {
         let ShareRequest { name, share } = self.request;
         if share == project::Share::Cluster {
             let write = Action::new(ObjectKind::Image, Verb::Write);
             self.caller
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
-
-        let project = context.store.project();
-        context.images.share(project, &name, share)?;
-        let lineage = context.store.lineage(project)?;
-        context.images.inspection(&lineage, &name)
+        Ok(context.store.share_image(&name, share)?)
     }
 }
 
-pub(crate) struct Get {
-    pub name: String,
+pub(crate) struct Tag {
+    pub request: TagRequest,
 }
 
-impl Request for Get {
-    type Reply = ImageInspection;
-
-    fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        let lineage = context.store.lineage(context.store.project())?;
-        context.images.inspection(&lineage, &self.name)
-    }
-}
-
-pub(crate) struct GetPreparation {
-    pub id: PreparationId,
-}
-
-impl Request for GetPreparation {
-    type Reply = Preparation;
-
-    fn run(self, context: Context<'_>) -> Result<Preparation> {
-        if let Some(project) = context.store.scope().project()
-            && !context
-                .images
-                .holds(&context.store.lineage(project)?, self.id)?
-        {
-            return Err(Error::not_found("image preparation not found"));
-        }
-        context.images.find(self.id)
-    }
-}
-
-// The source archive of a ready image the project sees by name, which an
-// export sends and a push uploads.
-pub(crate) struct Archive {
-    pub name: String,
-}
-
-pub(crate) struct ArchiveSource {
-    pub archive: ObjectSpec,
-
-    pub reference: Option<String>,
-
-    pub manifest: ContentDigest,
-}
-
-impl Request for Archive {
-    type Reply = ArchiveSource;
-
-    fn run(self, context: Context<'_>) -> Result<ArchiveSource> {
-        let lineage = context.store.lineage(context.store.project())?;
-        let preparation = context
-            .images
-            .inspection(&lineage, &self.name)?
-            .entry
-            .preparation;
-        let State::Ready { image, .. } = &preparation.state else {
-            return Err(Error::conflict("the image is not ready"));
-        };
-        let digest = preparation.request.archive.clone();
-        let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()?
-        else {
-            return Err(Error::conflict(
-                "the cache no longer holds the image's source archive; pull or import it again",
-            ));
-        };
-        Ok(ArchiveSource {
-            archive: ObjectSpec {
-                digest,
-                bytes: metadata.len(),
-            },
-            reference: preparation.request.reference.clone(),
-            manifest: image.manifest.clone(),
-        })
-    }
-}
-
-// The image `capsid build` runs, prepared in the caller's project from the
-// daemon's assets on first use.
-pub(crate) struct BuildImage {
-    pub request: BuildImageRequest,
-}
-
-impl Request for BuildImage {
-    type Reply = Preparation;
+impl Request for Tag {
+    type Reply = Tagged;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Preparation> {
-        context.images.asset_image(
-            AssetImage::Build,
-            context.store.project(),
-            self.request.runtime,
-            self.request.request_id,
-        )
+    fn run(self, context: Context<'_>) -> Result<Tagged> {
+        Ok(context.store.tag_image(&self.request, context.wall)?)
+    }
+}
+
+pub(crate) struct Rollback {
+    pub request: RollbackRequest,
+}
+
+impl Request for Rollback {
+    type Reply = Tagged;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Tagged> {
+        Ok(context.store.rollback_image(&self.request, context.wall)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub request: RemoveRequest,
+}
+
+impl Request for Remove {
+    type Reply = RemovedImages;
+
+    fn run(self, context: Context<'_>) -> Result<RemovedImages> {
+        Ok(context.store.remove_image(&self.request.image)?)
+    }
+}
+
+pub(crate) struct Prune {
+    pub request: PruneRequest,
+}
+
+impl Request for Prune {
+    type Reply = RemovedImages;
+
+    fn run(self, context: Context<'_>) -> Result<RemovedImages> {
+        Ok(context
+            .store
+            .prune_images(self.request.unused_for_ms, context.wall)?)
     }
 }

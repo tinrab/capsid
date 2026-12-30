@@ -21,17 +21,20 @@ import type {
   FsOperation,
   FsReply,
   GuestResult,
+  ImageOperation,
   Instance,
   LinkKind,
   Link as LinkRecord,
   Operation,
   RemoveRequest,
   RestoreReply,
+  RunIntent,
   RunResponse,
   RunSpec,
   Size,
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
+import { tagged } from './images.ts';
 import { segment } from './route.ts';
 import { usualRuntime } from './runtime.ts';
 import { Session } from './session.ts';
@@ -49,6 +52,9 @@ const CHECKPOINT_TIMEOUT = 300;
 
 // A fork on another worker waits while the checkpoint travels there.
 const FORK_TIMEOUT = 600;
+
+// The daemon has 30 minutes to read a sandbox's changes.
+const COMMIT_TIMEOUT = 2400;
 
 // How many forks that found no room ask for it, and how often: the daemon
 // forgets a fork's place in line once it isn't asked for anymore.
@@ -81,15 +87,19 @@ function attachPatience(error: unknown): number {
   return error instanceof Busy || error instanceof QuotaExceeded ? SESSION_TIMEOUT : 0;
 }
 
-// Polls `probe` until it returns a value, for at most `timeout` seconds.
+// Polls `probe` until it returns a value, for at most `timeout` seconds, or as
+// many since `probe` last started over.
 export async function until<T>(
   timeout: number,
   what: string,
-  probe: () => Promise<T | undefined>,
+  probe: (startOver: () => void) => Promise<T | undefined>,
 ): Promise<T> {
-  const end = deadline(timeout);
+  let end = deadline(timeout);
+  const startOver = () => {
+    end = deadline(timeout);
+  };
   while (true) {
-    const found = await probe();
+    const found = await probe(startOver);
     if (found !== undefined) {
       return found;
     }
@@ -100,19 +110,51 @@ export async function until<T>(
   }
 }
 
-// Waits for an operation to complete, and throws the error of its failure.
+// An operation once it's complete; throws the error of one that failed.
+async function completed(transport: Transport, id: string): Promise<Operation | undefined> {
+  const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
+  if (operation.state.kind === 'failed') {
+    throw failure(operation.state.category ?? 'internal', operation.state.reason);
+  }
+  return operation.state.kind === 'complete' ? operation : undefined;
+}
+
 async function waitOperation(
   transport: Transport,
   id: string,
   timeout: number,
 ): Promise<Operation> {
-  return until(timeout, `operation ${id}`, async () => {
-    const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
-    if (operation.state.kind === 'failed') {
-      throw failure(operation.state.category ?? 'internal', operation.state.reason);
-    }
-    return operation.state.kind === 'complete' ? operation : undefined;
-  });
+  return until(timeout, `operation ${id}`, () => completed(transport, id));
+}
+
+// Whether the leader still gets the image of the run.
+function awaitsImage({ state }: RunIntent): boolean {
+  if (state.kind !== 'pending') {
+    return false;
+  }
+  switch (state.stage) {
+    case 'capacity':
+    case 'quota':
+      return false;
+    default:
+      return true;
+  }
+}
+
+// Whether the instance's worker still gets the files that it starts from.
+function awaitsFiles({ observed }: Instance): boolean {
+  if (observed.kind !== 'pending') {
+    return false;
+  }
+  switch (observed.reason) {
+    case 'fetching_image':
+    case 'preparing_image':
+    case 'fetching_bundle':
+    case 'fetching_dataset':
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Waits until every sandbox of a fork started; none is left when one didn't.
@@ -146,7 +188,7 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
   let reply = await transport.call<RunResponse>('POST', '/runs', {
     body: { request_id: requestId, run },
   });
-  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async () => {
+  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async (startOver) => {
     if ('instance' in reply) {
       return reply;
     }
@@ -156,10 +198,23 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
     if (reply.state.kind === 'cancelled') {
       throw new Internal(`the run of ${run.name} was cancelled`);
     }
+    if (awaitsImage(reply)) {
+      startOver();
+    }
     reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
     return undefined;
   });
-  await waitOperation(transport, creation.operation.id, START_TIMEOUT);
+  const { instance, operation } = creation;
+  await until(START_TIMEOUT, `the start of ${run.name}`, async (startOver) => {
+    const done = await completed(transport, operation.id);
+    if (
+      done === undefined &&
+      awaitsFiles(await transport.call<Instance>('GET', `/instances/${segment(instance.id)}`))
+    ) {
+      startOver();
+    }
+    return done;
+  });
 }
 
 // What a checkpoint can do with the files that the guest has cached.
@@ -224,6 +279,12 @@ export interface CaptureOptions {
   name?: string;
   keepRunning?: boolean;
   pageCache?: PageCache;
+}
+
+export interface CommitOptions {
+  // Keeps the base image's command, working directory, and user instead of the
+  // sandbox's.
+  baseProcess?: boolean;
 }
 
 export interface ExecOptions {
@@ -863,6 +924,33 @@ export class Sandbox {
       return pending.includes(state.kind) ? undefined : true;
     });
     return checkpoint;
+  }
+
+  // Saves the sandbox's files as the next version of the image `name`, and
+  // returns that version, such as `tools@3`. The sandbox runs on.
+  async commit(name: string, options: CommitOptions = {}): Promise<string> {
+    const body = { request_id: randomUUID(), name, base_process: options.baseProcess ?? false };
+    const ask = () => this.transport.call<ImageOperation>('POST', this.route('/commit'), { body });
+    let operation = await ask();
+    return until(COMMIT_TIMEOUT, `the commit of ${this.name}`, async () => {
+      const { state } = operation;
+      if (state.kind === 'ready') {
+        return tagged(state.image);
+      }
+      if (state.kind === 'failed') {
+        throw failure(state.category, state.reason);
+      }
+      try {
+        operation = await this.transport.call('GET', `/image-requests/${body.request_id}`);
+      } catch (error) {
+        // Another controller leads, which doesn't know the request.
+        if (!(error instanceof NotFound)) {
+          throw error;
+        }
+        operation = await ask();
+      }
+      return undefined;
+    });
   }
 
   // New sandboxes with what this one has now, which goes on running. All of

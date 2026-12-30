@@ -321,6 +321,18 @@ impl ControllerStore {
         worker: NodeId,
         now: UnixMillis,
     ) -> Result<Volume> {
+        self.create_volume_with(request, input, worker, now, |_, _| Ok(()))
+    }
+
+    // The same, with what `keep` records of it.
+    pub(crate) fn create_volume_with(
+        &mut self,
+        request: RequestId,
+        input: impl Into<VolumeInput>,
+        worker: NodeId,
+        now: UnixMillis,
+        keep: impl FnOnce(&Connection, &Volume) -> Result<()>,
+    ) -> Result<Volume> {
         let project = self.project();
         let input = input.into();
         let tx = self.connection.write()?;
@@ -366,6 +378,7 @@ impl ControllerStore {
             },
             now,
         )?;
+        keep(&tx, &volume)?;
         tx.commit()?;
         Ok(volume)
     }

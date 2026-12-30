@@ -1,22 +1,15 @@
-pub mod acquisition;
 mod assets;
-mod builds;
-mod cache;
-mod catalog;
-mod conversion;
-mod executor;
-mod guard;
-mod inspection;
-pub mod pruning;
-pub mod pull;
-mod sweep;
+mod check;
+mod disk;
+mod registry;
+pub mod requests;
+mod staging;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod turns;
 
-pub use assets::{guest_assets, remember_bundles};
-pub use builds::BuilderConcurrency;
-pub use catalog::Controller;
-pub use executor::run_executor;
-pub use guard::{Blocker, recovery_blockers, run_guard};
-pub use sweep::sweep;
+pub use assets::{guest_assets, install_assets};
+pub use check::run_check;
+pub use disk::{BuilderConcurrency, DiskMaker, run_maker, sweep_image_work};
+pub use registry::{registry_login, registry_options};
+pub use staging::Staging;

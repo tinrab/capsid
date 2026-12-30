@@ -1,4 +1,5 @@
-use capsid_artifact::testing::manifest;
+use capsid_model::image::ObjectSpec;
+use capsid_protocol::ContentDigest;
 use capsid_store::testing::image_id;
 
 use super::*;
@@ -6,7 +7,7 @@ use super::*;
 #[test]
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result
 {
-    let (_root, mut worker, mut controller, spec, _) = admission_fixture()?;
+    let (_root, mut worker, mut controller, spec) = admission_fixture()?;
     let instance = controller.create(&mut worker, spec)?;
     worker.reserve_management(None);
     for _ in 0..3 {
@@ -46,7 +47,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 
 #[test]
 fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen() -> Result {
-    let (_root, mut worker, mut controller, spec, _) = admission_fixture()?;
+    let (_root, mut worker, mut controller, spec) = admission_fixture()?;
     let instance = controller.create(&mut worker, spec)?;
     worker.journal.observe_execution(
         instance.id,
@@ -81,7 +82,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
     Ok(())
 }
 
-fn admission_fixture() -> Result<(tempfile::TempDir, Worker, Controller, InstanceSpec, PathBuf)> {
+fn admission_fixture() -> Result<(tempfile::TempDir, Worker, Controller, InstanceSpec)> {
     let (root, worker, controller, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
     spec.name = valid_name("admitted");
@@ -90,8 +91,15 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, Controller, Instanc
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
-    let path = worker.root.image(&spec.image).manifest();
-    fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
-    fs::write(&path, manifest("unopened.ext4", &image_id('0'), 1, "/app")?)?;
-    Ok((root, worker, controller, spec, path))
+    let builder = &worker.drivers.guest_assets()?.builder_disk.digest;
+    let made = root.path().join("unopened.ext4");
+    fs::write(&made, b"disk")?;
+    let disk = ObjectSpec {
+        digest: ContentDigest::of(b"disk"),
+        bytes: 4,
+    };
+    files::private_directory(&worker.root.image(&spec.image))?;
+    let cache = worker.images.cache();
+    cache.publish_disk(&spec.image, builder, &disk, &made)?;
+    Ok((root, worker, controller, spec))
 }

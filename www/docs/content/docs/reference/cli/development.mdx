@@ -23,7 +23,7 @@ capsid dev lock [OPTIONS]
 
 ### capsid dev build
 
-Build the environment's image if the instance's project and those above it lack it, and print its name.
+Build the environment's image if the instance's project and those above it lack it, and print its digest.
 
 ```txt
 capsid dev build [OPTIONS]
@@ -32,6 +32,8 @@ capsid dev build [OPTIONS]
 | Option                      | Meaning                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+| `--refresh`                 | Run every step again                                                                                    |
+| `--keep-failed`             | Leave the sandbox of a step that fails running for an hour, and name it in the error                    |
 
 ### capsid dev run
 
@@ -258,16 +260,17 @@ Serve sandboxes, browsers, files, and checkpoints as MCP tools on standard input
 capsid mcp [OPTIONS]
 ```
 
-| Option                                      | Default | Values          | Meaning                                                                                                                                                                                                                                                            |
-| ------------------------------------------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--egress EGRESS`                           | none    |                 | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
-| `--egress-policy EGRESS_POLICY`             | none    |                 | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
-| `--allow-host HOST[:PORT]`                  | none    |                 | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
-| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none    |                 | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
-| `--secret NAME=SECRET@HOST`                 | none    |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several                                                                                                                                                             |
-| `--record[=BOOL]`                           | `false` | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                                                                                                                                                                                   |
-| `--sleep-after TIME`                        |         |                 | Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default                                                                                                                                                                |
-| `--image NAME`                              | none    |                 | The image of a sandbox that is started without one                                                                                                                                                                                                                 |
+| Option                                      | Default  | Values          | Meaning                                                                                                                                                                                                                                                            |
+| ------------------------------------------- | -------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--egress EGRESS`                           | none     |                 | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
+| `--egress-policy EGRESS_POLICY`             | none     |                 | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
+| `--allow-host HOST[:PORT]`                  | none     |                 | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
+| `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none     |                 | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
+| `--secret NAME=SECRET@HOST`                 | none     |                 | A secret of the project that `browser_fill` types as NAME, only into pages of HOST; repeat for several                                                                                                                                                             |
+| `--record[=BOOL]`                           | `false`  | `true`, `false` | Record the screens of the browsers that the tools start into /var/lib/recordings                                                                                                                                                                                   |
+| `--sleep-after TIME`                        |          |                 | Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default                                                                                                                                                                |
+| `--image NAME`                              | none     |                 | The image of a sandbox that is started without one                                                                                                                                                                                                                 |
+| `--image-prefix PREFIX`                     | `agent-` |                 | What the names of the images that the tools make start with, so that they replace no others; an empty one allows every name                                                                                                                                        |
 
 **Rules**
 

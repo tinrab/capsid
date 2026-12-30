@@ -1,13 +1,11 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    CheckpointId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId,
-    SleepReason, Valid,
+    CheckpointId, Instance, InstanceSpec, Name, ObservedState, RequestId, SleepReason, Valid,
     checkpoint::{Checkpoint, State as CheckpointState},
     time::UnixMillis,
     volume,
     workload::{AcquisitionState, Spec, State, Workload},
 };
-use capsid_protocol::ContentDigest;
 
 use crate::{
     ClaimVolumes, ControllerStore,
@@ -42,17 +40,15 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
         mounts,
         ..small_spec(run.name.as_str())
     };
-    let manifest = ContentDigest::read(b"manifest".as_slice())?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
         AcquisitionState::Ready {
-            manifest: manifest.clone(),
             resolved: Box::new(resolved.clone()),
         },
     )?;
     let created = store
-        .create_instance(new_instance(request, resolved).run(NamedCreation { run, manifest }))?
+        .create_instance(new_instance(request, resolved).run(run))?
         .instance;
     let instance = observe_running(store, &created)?;
     store.observe_replica(
@@ -80,11 +76,8 @@ pub fn bind_replica(
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(replica.run_request.as_uuid());
     let resolved = small_spec(run.name.as_str());
-    let manifest = ContentDigest::read(b"manifest".as_slice())?;
     let created = store
-        .create_instance(
-            new_instance(replica.run_request, resolved).run(NamedCreation { run, manifest }),
-        )?
+        .create_instance(new_instance(replica.run_request, resolved).run(run))?
         .instance;
     let instance = observe_running(store, &created)?;
     store.observe_replica(

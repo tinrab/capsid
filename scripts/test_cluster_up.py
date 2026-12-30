@@ -311,7 +311,7 @@ def main():
         member("stop", "box")
         member("start", "box")
         report.check(
-            "an image prepared before the upgrade boots after it",
+            "an image from before the upgrade boots after it",
             member("exec", "box", "--", "echo", "up").strip() == "up",
         )
         operator = upgrader

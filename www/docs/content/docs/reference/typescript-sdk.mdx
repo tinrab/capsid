@@ -44,6 +44,7 @@ In `@capsidjs/sdk` and `@capsidjs/testing`, durations are in seconds, except in 
 | `Files`                                                                                                                                                                                                             | [Files](#files)                                   |
 | `Browser`, `BrowserOptions`, `BrowserSecret`, `BrowserResult`, `BrowserError`                                                                                                                                       | [Browsers](#browsers)                             |
 | `Forward`                                                                                                                                                                                                           | [Ports](#ports)                                   |
+| `Images`, `CommitOptions`                                                                                                                                                                                           | [Images](#images)                                 |
 | `Checkpoint`                                                                                                                                                                                                        | [Checkpoints](#checkpoints)                       |
 | `RemoteFunction`, `Call`, `CallError`, `CallEnd`                                                                                                                                                                    | [Functions](#functions)                           |
 | `Objects`, `EventsOptions`                                                                                                                                                                                          | [Objects and events](#objects-and-events)         |
@@ -89,6 +90,7 @@ It takes the first of these ways that applies:
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `createSandbox(image, options)`, `sandbox(name)`, `sandboxes()` | Use [sandboxes](#sandboxes)                                                               |
 | `checkpoint(id)`, `checkpoints()`                               | Use [checkpoints](#checkpoints)                                                           |
+| `images`                                                        | Has the project's [images](#images)                                                       |
 | `function(name)`, `call(id)`                                    | Use [functions](#functions)                                                               |
 | `objects(kind)`, `events(options)`                              | Use [objects and events](#objects-and-events)                                             |
 | `createProject`, `createToken`, `grant`, `usage`, and more      | Manage [projects and access](#projects-and-access)                                        |
@@ -144,21 +146,22 @@ client.close();
 A `Sandbox` has [`fs`](#files), `name`, and the methods below.
 `name` is the name or ID that it was made with.
 
-| Method                                         | Meaning                                                                                                                                                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exec(argv, options)`                          | Runs a command, waits for it, and returns an `ExecResult`                                                                                                                                       |
-| `spawn(argv, options)`                         | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                                                                                          |
-| `shell(argv, options)`                         | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                                                                                              |
-| `logs({ offset, wait })`                       | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                                                                                                |
-| `follow({ offset })`                           | Yields the main process's output as text, until the process stops                                                                                                                               |
-| `checkpoint({ name, keepRunning, pageCache })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops                                                                          |
-| `fork(names, { gradually })`                   | Starts a copy of the running sandbox for each name, and returns them once they're running                                                                                                       |
-| `link(kind, { ttl, embed })`                   | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'`. The `Link` has `url`, `id`, `expiresAt`, and `remove()`, which ends it |
-| `forward(port)`                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                 |
-| `inspect()`                                    | Returns the sandbox's record, an `Instance`                                                                                                                                                     |
-| `waitRunning({ timeout })`                     | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                                                                                       |
-| `stop()`                                       | Stops the sandbox, and keeps its files                                                                                                                                                          |
-| `remove()`                                     | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                                                                                         |
+| Method                                         | Meaning                                                                                                                                                                                               |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec(argv, options)`                          | Runs a command, waits for it, and returns an `ExecResult`                                                                                                                                             |
+| `spawn(argv, options)`                         | Starts a command, and returns its [`Process`](#processes-and-sessions)                                                                                                                                |
+| `shell(argv, options)`                         | Starts a command with an open standard input, and returns its [`Session`](#processes-and-sessions)                                                                                                    |
+| `logs({ offset, wait })`                       | Returns a part of the main process's output as `text`, and `next`, the `offset` of the next part                                                                                                      |
+| `follow({ offset })`                           | Yields the main process's output as text, until the process stops                                                                                                                                     |
+| `checkpoint({ name, keepRunning, pageCache })` | Saves the memory, processes, and files as a [`Checkpoint`](#checkpoints). With `keepRunning: false`, the sandbox stops                                                                                |
+| `commit(name, { baseProcess })`                | Saves the changed files as the next version of the image `name`, and returns the version, such as `tools@3`. With `baseProcess: true`, it keeps the base image's command, working directory, and user |
+| `fork(names, { gradually })`                   | Starts a copy of the running sandbox for each name, and returns them once they're running                                                                                                             |
+| `link(kind, { ttl, embed })`                   | Makes a [link](/docs/reference/route#links) to its screen or DevTools: `kind` is `'view'`, `'control'`, or `'devtools'`. The `Link` has `url`, `id`, `expiresAt`, and `remove()`, which ends it       |
+| `forward(port)`                                | Gives the sandbox's `port` an address on this machine, as a [`Forward`](#ports)                                                                                                                       |
+| `inspect()`                                    | Returns the sandbox's record, an `Instance`                                                                                                                                                           |
+| `waitRunning({ timeout })`                     | Waits up to `timeout` seconds, 300 (5 minutes) by default, until the sandbox runs, and returns its record                                                                                             |
+| `stop()`                                       | Stops the sandbox, and keeps its files                                                                                                                                                                |
+| `remove()`                                     | Stops the sandbox, and removes it with its files. If it's already gone, nothing happens                                                                                                               |
 
 `exec`, `spawn`, and `shell` take the command as an array, and these options:
 
@@ -326,6 +329,37 @@ A `Checkpoint` has the memory, processes, and files of a sandbox at one moment.
 | `export()`                   | Copies the checkpoint to the controllers, so it outlives its worker                                                                                                                                                                                                |
 | `inspect()`                  | Returns the checkpoint's record                                                                                                                                                                                                                                    |
 | `remove()`                   | Removes the checkpoint, and returns once it's gone. Sandboxes that started from it keep running                                                                                                                                                                    |
+
+## Images
+
+`client.images` has the [images](/docs/concepts/images) of the project, which are names with numbered versions.
+
+```ts
+import { Client } from '@capsidjs/sdk';
+
+const client = await Client.connect();
+const setup = await client.createSandbox('docker.io/library/python:3.13-slim', {
+  egress: 'public',
+});
+await setup.exec(['pip', 'install', 'pillow']);
+const image = await setup.commit('tools');
+await setup.remove();
+
+const sandbox = await client.createSandbox(image);
+console.log(image, (await client.images.history('tools')).versions.length);
+client.close();
+```
+
+| Method             | Meaning                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `list()`           | Returns the names with their current versions, each a `NamedImage`                                                             |
+| `inspect(image)`   | Returns an image by its name, a version such as `tools@3`, or its digest                                                       |
+| `history(name)`    | Returns the name, and its versions from the newest                                                                             |
+| `tag(image, name)` | Makes the image the next version of another name, and returns that version                                                     |
+| `rollback(image)`  | Returns a name to the version before its current one, or with `tools@3` to that version. It returns the version, as `tag` does |
+| `remove(image)`    | Removes a name with all of its versions, or a single version, if nothing uses them                                             |
+
+To build a Dockerfile, use [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile), which sends a directory.
 
 ## Functions
 

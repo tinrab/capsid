@@ -1,11 +1,10 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     future,
     sync::Arc,
     time::Duration,
 };
 
-use capsid_artifact::{ArtifactCache, image::transfer_objects};
 use capsid_bundle as bundle;
 use capsid_checkpoint::{
     opened,
@@ -21,12 +20,14 @@ use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Runtime,
     checkpoint::CheckpointRoute,
     cluster::{Role, WorkerSession},
+    image::RuntimeImage,
     volume::Volume,
 };
 use capsid_protocol::{ContentDigest, reason};
 use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
+use capsid_worker::WorkerImages;
 use capsid_worker_journal::WorkerJournal;
 use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
 use tokio::{
@@ -40,8 +41,8 @@ use crate::{
     checkpoint_reads::HolderReads,
     delivery::{Handles, Loop, RETRY_INTERVAL, Status, TransferOptions},
     dispatch::{
-        Artifact, Asset, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
-        Image, ImageRequest, Subject, Upload, VolumeChunk,
+        Artifact, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
+        ImageChunk, ImageRequest, Subject, Upload, VolumeChunk,
     },
     polling::SessionWork,
     private_services::RouteTable,
@@ -83,20 +84,27 @@ impl Kind {
     ];
 
     // How many of them run at once.
-    fn width(self) -> usize {
+    fn width(self, options: TransferOptions) -> usize {
         match self {
+            Self::Image => options.images,
             Self::Restore | Self::Export => CHECKPOINTS,
             _ => 1,
         }
     }
 }
 
+// What no other transfer of a kind takes meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Object {
+    Image(ContentDigest),
+    Checkpoint(CheckpointId),
+}
+
 struct Transfer {
     // The instance a download is for; it stops once the instance isn't wanted.
     wanted: Option<InstanceId>,
 
-    // The checkpoint that no other transfer of the kind takes meanwhile.
-    checkpoint: Option<CheckpointId>,
+    object: Option<Object>,
 
     work: BoxFuture<'static, Result<()>>,
 }
@@ -108,13 +116,13 @@ impl Transfer {
     ) -> Self {
         Self {
             wanted,
-            checkpoint: None,
+            object: None,
             work: work.boxed(),
         }
     }
 
-    fn of(mut self, checkpoint: CheckpointId) -> Self {
-        self.checkpoint = Some(checkpoint);
+    fn of(mut self, object: Object) -> Self {
+        self.object = Some(object);
         self
     }
 }
@@ -127,7 +135,7 @@ struct Lane {
 
     wanted: Option<InstanceId>,
 
-    checkpoint: Option<CheckpointId>,
+    object: Option<Object>,
 
     error: Option<String>,
 }
@@ -138,7 +146,7 @@ impl Lane {
             kind,
             running: JoinSet::new(),
             wanted: None,
-            checkpoint: None,
+            object: None,
             error: None,
         }
     }
@@ -152,7 +160,7 @@ impl Lane {
     async fn join(&mut self) {
         if let Some(result) = self.running.join_next().await {
             self.wanted = None;
-            self.checkpoint = None;
+            self.object = None;
             self.error = result
                 .map_err(Error::from)
                 .flatten()
@@ -163,7 +171,7 @@ impl Lane {
 
     fn start(&mut self, transfer: Transfer) {
         self.wanted = transfer.wanted;
-        self.checkpoint = transfer.checkpoint;
+        self.object = transfer.object;
         self.running.spawn(async move {
             let result = transfer.work.await;
             if result.is_err() {
@@ -176,7 +184,7 @@ impl Lane {
     async fn stop(&mut self) {
         self.running.shutdown().await;
         self.wanted = None;
-        self.checkpoint = None;
+        self.object = None;
     }
 }
 
@@ -192,7 +200,10 @@ pub(crate) struct Transfers {
 
     lanes: Vec<Lane>,
 
-    // The new version and the checkpoint tried last.
+    // What was tried last: the instance whose image it was, the new version, and
+    // the checkpoint.
+    provided: Option<InstanceId>,
+
     sent: Option<Output>,
 
     restored: Option<CheckpointId>,
@@ -207,8 +218,9 @@ impl Transfers {
             swept: Every::new(bundle::SWEEP_INTERVAL),
             lanes: Kind::ALL
                 .into_iter()
-                .flat_map(|kind| (0..kind.width()).map(move |_| Lane::new(kind)))
+                .flat_map(|kind| (0..kind.width(options)).map(move |_| Lane::new(kind)))
                 .collect(),
+            provided: None,
             sent: None,
             restored: None,
         }
@@ -218,6 +230,7 @@ impl Transfers {
         Leader {
             root: self.handles.root.clone(),
             link: self.handles.link.clone(),
+            images: self.handles.images.clone(),
             session,
             options: self.options,
         }
@@ -235,16 +248,30 @@ impl Transfers {
             .lanes
             .iter()
             .filter(|lane| lane.kind == kind)
-            .filter_map(|lane| lane.checkpoint)
+            .filter_map(|lane| lane.object.clone())
             .collect();
-        let waits = |id: &CheckpointId| !running.contains(id);
+        let waits = |id: &CheckpointId| !running.contains(&Object::Checkpoint(*id));
         Ok(match kind {
-            Kind::Image => missing_image(root, journal)?.map(|instance| {
-                Transfer::new(
-                    Some(instance),
-                    async move { leader.fetch_image(instance).await },
-                )
-            }),
+            // One that this host has no room for is tried again after the others.
+            Kind::Image => {
+                let images = &self.handles.images;
+                let fetched =
+                    |image: &ContentDigest| running.contains(&Object::Image(image.clone()));
+                if let Some(instance) = missing_image(images, journal, self.provided, fetched)? {
+                    self.provided = Some(instance.id);
+                    let image = RuntimeImage::of(&instance.spec);
+                    let object = Object::Image(image.image.clone());
+                    let fetch = async move { leader.provide_image(&image).await };
+                    Some(Transfer::new(Some(instance.id), fetch).of(object))
+                } else {
+                    // An instance that waits goes before one that may come.
+                    images.next_awaited(fetched)?.map(|image| {
+                        let object = Object::Image(image.image.clone());
+                        let fetch = async move { leader.prepare_image(&image).await };
+                        Transfer::new(None, fetch).of(object)
+                    })
+                }
+            }
             Kind::Bundle => missing_bundle(root, journal)?.map(|(instance, id)| {
                 Transfer::new(Some(instance), async move {
                     leader.fetch_bundle(instance, &id).await
@@ -281,20 +308,23 @@ impl Transfers {
                     let lazily = self.options.restores_lazily
                         && instance.spec.runtime == Runtime::Firecracker;
                     let fetch = async move { leader.fetch_checkpoint(id, lazily).await };
-                    Some(Transfer::new(Some(instance.id), fetch).of(id))
+                    Some(Transfer::new(Some(instance.id), fetch).of(Object::Checkpoint(id)))
                 } else {
                     // A sandbox wakes sooner than another one's copy is needed.
                     let next = unfinished_copies(root)?.into_iter().find(waits);
                     next.map(|id| {
                         let copy = async move { leader.copy_checkpoint(id).await };
-                        Transfer::new(None, copy).of(id)
+                        Transfer::new(None, copy).of(Object::Checkpoint(id))
                     })
                 }
             }
             Kind::Export => {
                 let exports = journal.list_checkpoint_exports()?.into_iter();
                 let next = exports.map(|record| record.id).find(waits);
-                next.map(|id| Transfer::new(None, async move { leader.export(id).await }).of(id))
+                next.map(|id| {
+                    let export = async move { leader.export(id).await };
+                    Transfer::new(None, export).of(Object::Checkpoint(id))
+                })
             }
             Kind::Volume => {
                 if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
@@ -379,7 +409,7 @@ impl Transfers {
 
         opened::sweep(root)?;
         snapshot::sweep(root)?;
-        Ok(())
+        self.handles.images.sweep()
     }
 
     // Waits until a transfer ends.
@@ -429,28 +459,32 @@ fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> impl Iterator<Item = &T>
     rest.iter().chain(before)
 }
 
-fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
-    root.image(image).manifest().is_file()
-}
-
-// The images that instances here, stopped ones included, start from.
-fn used_images(journal: &WorkerJournal) -> Result<HashSet<ContentDigest>> {
-    Ok(journal
-        .list_execution_instances()?
+// An instance that waits for an image which no other transfer brings.
+fn missing_image(
+    images: &WorkerImages,
+    journal: &WorkerJournal,
+    tried: Option<InstanceId>,
+    fetched: impl Fn(&ContentDigest) -> bool,
+) -> Result<Option<Instance>> {
+    let restores: HashMap<_, _> = journal
+        .list_restore_sources()?
         .into_iter()
-        .filter(|instance| instance.observed != ObservedState::Removed)
-        .map(|instance| instance.spec.image)
-        .collect())
-}
-
-fn missing_image(root: &StateRoot, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
-    Ok(journal
-        .list_execution_instances()?
-        .into_iter()
-        .find(|instance| {
-            instance.desired == DesiredState::Running && !prepared(root, &instance.spec.image)
-        })
-        .map(|instance| instance.id))
+        .map(|(instance, source)| (instance.id, source.checkpoint))
+        .collect();
+    let instances = journal.list_execution_instances()?;
+    for instance in after(&instances, |instance| Some(instance.id) == tried) {
+        if instance.desired == DesiredState::Running
+            && matches!(instance.observed, ObservedState::Pending { .. })
+            && !fetched(&instance.spec.image)
+            && images.failure(instance.attempt).is_none()
+            && images
+                .missing(instance, restores.get(&instance.id).copied())?
+                .is_some()
+        {
+            return Ok(Some(instance.clone()));
+        }
+    }
+    Ok(None)
 }
 
 fn missing_bundle(
@@ -574,45 +608,67 @@ struct Leader {
 
     link: MemberLink,
 
+    images: WorkerImages,
+
     session: WorkerSession,
 
     options: TransferOptions,
 }
 
 impl Leader {
-    async fn fetch_image(&self, instance: InstanceId) -> Result<()> {
-        let request = ImageRequest {
-            session: self.session,
-            instance,
-        };
-        // The instance may have stopped since.
-        let Some(image) = self.link.call(&request).await? else {
-            return Ok(());
-        };
-        let journal = WorkerJournal::open(&self.root.worker_db())?;
-        check_image_ownership(&journal, &image)?;
-        // A controller on this host prunes the cache they share.
-        if !self.options.beside_controller {
-            let objects = transfer_objects(&image.id, &image.manifest)?;
-            let keep = used_images(&journal)?;
-            let cache = ArtifactCache::open(&self.root);
-            task::block_in_place(|| cache.make_room(&keep, &objects))?;
-        }
-        self.install(&image).await
+    // Gets an image that no instance here waits for yet.
+    async fn prepare_image(&self, image: &RuntimeImage) -> Result<()> {
+        let provided = self.provide_image(image).await;
+        self.images.note(image, provided.as_ref().err());
+        provided
     }
 
-    async fn install(&self, image: &Image) -> Result<()> {
-        artifacts::fetch_image(&self.root, &image.id, &image.manifest, |object, offset| {
-            let request = Artifact::Image(Asset {
+    // Fetches an image, and makes the disk that a VM boots of it.
+    async fn provide_image(&self, image: &RuntimeImage) -> Result<()> {
+        let RuntimeImage { image: id, runtime } = image;
+        let cache = self.images.cache();
+        let image = if let Some(image) = cache.find(id)? {
+            image
+        } else {
+            let request = ImageRequest {
                 session: self.session,
-                instance: image.instance,
-                image: image.id.clone(),
-                digest: object.clone(),
-                offset,
-            });
-            async move { self.artifact(&request).await }
-        })
-        .await
+                image: id.clone(),
+            };
+            // What needed it may have been removed since.
+            let Some(image) = self.link.call(&request).await? else {
+                return Ok(());
+            };
+            if image.id() != id {
+                return Err(Error::denied("the leader answered with another image"));
+            }
+            image
+        };
+        let missing = task::block_in_place(|| -> Result<_> {
+            cache.add(&image)?;
+            self.images.make_room(&image, *runtime)?;
+            Ok(cache.pieces().missing(&image))
+        })?;
+        for blob in missing {
+            if cache.link_blob(&blob.digest)? {
+                continue;
+            }
+
+            artifacts::fetch_blob(&cache.pieces(), &blob, |offset| {
+                let request = Artifact::Image(ImageChunk {
+                    session: self.session,
+                    image: id.clone(),
+                    blob: blob.digest.clone(),
+                    offset,
+                });
+                async move { self.artifact(&request).await }
+            })
+            .await?;
+        }
+
+        if *runtime == Runtime::Firecracker {
+            self.images.make_disk(&image).await?;
+        }
+        Ok(())
     }
 
     async fn fetch_bundle(&self, instance: InstanceId, id: &ContentDigest) -> Result<()> {
@@ -845,16 +901,6 @@ impl Leader {
             .request_bytes(&member, Route::Artifact, request)
             .await
     }
-}
-
-fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
-    let expected = journal.find_execution_instance(image.instance)?.spec.image;
-    if expected != image.id || !wanted(journal, image.instance)? {
-        return Err(Error::denied(
-            "artifact reply is outside accepted worker image ownership",
-        ));
-    }
-    Ok(())
 }
 
 fn wanted(journal: &WorkerJournal, instance: InstanceId) -> Result<bool> {

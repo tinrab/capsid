@@ -64,7 +64,7 @@ Where older code differs, change it to match when you touch it.
   A user-chosen name is a `capsid_model::Name`, which validates when it is created.
   An enum of unit variants with wire or text names, also when only serde uses them, is a `capsid_core::named_enum!`, which generates the serde names, `as_str`, `ALL`, `Display`, and a `FromStr` that lists the accepted names; a validated string type is a `capsid_core::string_newtype!` with a `create` constructor.
   State names come from the model's `kind()` methods, not from serializing a value to read its tag.
-  A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
+  An image is identified by the `ContentDigest` of its manifest: JSON and URLs carry the `sha256:<hex>` form, and names of files and directories use the bare hex.
   The store looks a record up by ID or name through `capsid_database::target::Target<Id>`; its methods take `impl Into<Target<Id>>`.
 - **Validation.** `capsid_model::Validate` is the one form of validation in the model, with no inherent `validate` methods beside it. A spec that implements it is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
   Control messages and store methods take `Valid<T>` and do not validate it again.
@@ -89,7 +89,7 @@ Where older code differs, change it to match when you touch it.
   Help text is imperative, as `#[arg(help = "...")]` and `#[command(about = "...")]`, not `//` comments.
   Output goes through `Output { json }`: `show`, `describe`, `table`, and `progress`.
   Host logic belongs in `capsid-daemon`, not in the CLI crate.
-- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`, `boot`).
+- **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the admission of its host, the requests for images, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`).
   Each operation has its own request type with a typed reply.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
@@ -100,7 +100,7 @@ Where older code differs, change it to match when you touch it.
   Statements that select a project subtree use the `in_scope!` and `in_projects!` clauses, whatever belongs to a project is counted by `quota::admit_record`, which also refuses a project that is being purged, caps of the cluster go through `records::ensure_capacity`, and the events of a record come from its `Evented` implementation through one generic `record` writer.
   A helper takes `&Connection`; only the callers of the commit hooks (`ledger_appended`, `secret_changed`) hold a `Transaction`.
   A method that reads several tables reads them inside one `connection.snapshot()` read transaction.
-- **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `ImageWorkDir`, and `PublisherDir`.
   A function that reads the layout takes `&StateRoot`; the daemon, the CLI, and test fixtures build the `StateRoot` once.
   Do not join literal file or directory names onto the root.
   Lock files are taken through `capsid_host::try_lock_file` and its siblings, which return a `FileLock` guard and refuse links, FIFOs, and loose permissions.

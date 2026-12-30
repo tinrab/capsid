@@ -13,13 +13,15 @@ pub(crate) const WAKE_TIMEOUT: Duration = waiting(WAKE_WAIT_MS);
 // majority of the replicas before the next.
 pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
-// As long as the daemon takes the body of an image, a bundle, or a piece of a
-// file.
+// As long as the daemon takes the body of a bundle or a piece of a file.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-// A commit reads the sandbox's layer and packs the image before it answers,
-// and a push uploads every layer.
-const COMMIT_TIMEOUT: Duration = copy::LAYER_TIMEOUT.saturating_add(Duration::from_secs(300));
+// The daemon takes the archive of an image for as long as it goes on arriving.
+const IMAGE_UPLOAD_TIMEOUT: Duration = Duration::from_hours(1);
+
+// A step's commit and the packages of an environment make their layer before
+// they answer, and a push uploads every layer.
+const LAYER_TIMEOUT: Duration = copy::LAYER_TIMEOUT.saturating_add(Duration::from_secs(300));
 
 // The parts of a request that stay the same when it is sent again.
 #[derive(Debug, Clone)]
@@ -68,17 +70,17 @@ fn answer_timeout(method: &Method, path: &str) -> Duration {
     match (method.as_str(), segments.as_slice()) {
         (
             "POST",
-            ["instances", _, "commit"]
+            ["instances", _, "commit-step"]
             | [
-                "image-pushes" | "bundle-pushes" | "bundle-pulls" | "script-pushes"
+                "image-pushes" | "nix-layers" | "bundle-pushes" | "bundle-pulls" | "script-pushes"
                 | "script-pulls",
             ],
-        ) => COMMIT_TIMEOUT,
+        ) => LAYER_TIMEOUT,
         ("POST", ["instances", _, ..]) => WAKE_TIMEOUT,
-        (
-            "PUT",
-            ["artifacts" | "bundles", _] | ["datasets", _, "files"] | ["buckets", _, "blobs"],
-        ) => UPLOAD_TIMEOUT,
+        ("PUT", ["bundles", _] | ["datasets", _, "files"] | ["buckets", _, "blobs"]) => {
+            UPLOAD_TIMEOUT
+        }
+        ("PUT", ["image-uploads", _]) => IMAGE_UPLOAD_TIMEOUT,
         ("POST", ["durable-classes", _, "durables", _, "activate"]) => {
             waiting(durable::MAX_READY_TIMEOUT_MS)
         }

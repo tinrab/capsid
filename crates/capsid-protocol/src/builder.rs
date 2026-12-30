@@ -1,17 +1,9 @@
-use capsid_core::{
-    named_enum,
-    units::{KIB, MIB},
-};
+use capsid_core::units::KIB;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AttemptId, ContentDigest,
-    image::{ImageDefaults, ImageFailure},
-};
+use crate::{AttemptId, ContentDigest, image::ImageFailure};
 
-pub const VERSION: u32 = 3;
-
-pub const KERNEL_ARGUMENT: &str = "capsid.builder";
+pub const VERSION: u32 = 4;
 
 pub const BUNDLE_SCHEMA_VERSION: u32 = 12;
 
@@ -19,71 +11,36 @@ pub const PREPARER: &str = "capsid-builder-0.1.0/umoci-0.6.0/ext4-10";
 
 pub const BLOCK_SIZE: u64 = 4 * KIB;
 
-pub const MIN_OUTPUT_MIB: u64 = 32;
+// What the builder's input disk has: the request, and the image as an OCI
+// layout in which it's named `LAYOUT_REFERENCE`.
+pub const INPUT_REQUEST: &str = "request.json";
 
-pub const MAX_OUTPUT_MIB: u64 = 8192;
+pub const INPUT_LAYOUT: &str = "layout";
 
-pub const MAX_OUTPUT_BYTES: u64 = MAX_OUTPUT_MIB * MIB;
+pub const LAYOUT_REFERENCE: &str = "capsid";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Resolution {
+pub struct Request {
     pub version: u32,
 
     pub attempt: AttemptId,
 
-    pub manifest: ContentDigest,
-
-    pub defaults: ImageDefaults,
+    pub image: ContentDigest,
 }
 
+// The builder prints it once the output disk is whole.
 #[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Decision {
-    pub version: u32,
-
-    pub attempt: AttemptId,
-
-    pub action: Action,
-}
-
-named_enum! {
-    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum Action {
-        Materialize = "materialize",
-        Reuse = "reuse",
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Outcome {
-    Materialized { output_bytes: u64, files: u64 },
-
-    Reused,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Report {
-    pub resolution: Resolution,
+    pub request: Request,
 
-    pub outcome: Outcome,
-
-    pub preparer: String,
+    pub output_bytes: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FailureReport {
-    pub version: u32,
-
     pub attempt: AttemptId,
 
     pub failure: ImageFailure,

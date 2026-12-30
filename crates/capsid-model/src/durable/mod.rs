@@ -158,7 +158,7 @@ impl Default for Limits {
 pub struct ClassSpec {
     pub name: Name,
 
-    // A prepared image; a class never pulls.
+    // An image that the project has; a class never pulls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 
@@ -516,10 +516,6 @@ pub struct DurableClass {
     pub last_generation: u64,
 
     pub spec: ClassSpec,
-
-    // The manifest an image class's image was selected with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manifest: Option<ContentDigest>,
 
     // What an image class's sandboxes run.
     #[serde(default, skip_serializing_if = "Option::is_none")]

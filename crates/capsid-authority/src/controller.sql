@@ -220,6 +220,20 @@ CREATE TABLE IF NOT EXISTS forks (
 );
 CREATE INDEX IF NOT EXISTS forks_state ON forks(state);
 CREATE INDEX IF NOT EXISTS forks_removed ON forks(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS image_builds (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    state TEXT NOT NULL,
+    record TEXT NOT NULL,
+    removed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS image_builds_state ON image_builds(state);
+CREATE INDEX IF NOT EXISTS image_builds_removed ON image_builds(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS build_storage (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('volume', 'cache', 'images')),
+    used_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sandbox_pools (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -370,14 +384,51 @@ CREATE TABLE IF NOT EXISTS autoscale_queues (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     record TEXT NOT NULL
 );
+-- The images whose blobs the leader stored and checked, by the digest of their
+-- manifest.
+CREATE TABLE IF NOT EXISTS images (
+    id TEXT PRIMARY KEY,
+    added_at INTEGER NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS image_blobs (
+    image TEXT NOT NULL REFERENCES images(id),
+    digest TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY(image, digest)
+);
 CREATE TABLE IF NOT EXISTS image_names (
+    id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     name TEXT NOT NULL,
-    runtime TEXT NOT NULL,
-    image TEXT NOT NULL,
+    share TEXT NOT NULL,
     record TEXT NOT NULL,
-    PRIMARY KEY(project, name, runtime)
+    UNIQUE(project, name)
 );
+CREATE TABLE IF NOT EXISTS image_versions (
+    line TEXT NOT NULL REFERENCES image_names(id),
+    number INTEGER NOT NULL,
+    image TEXT NOT NULL REFERENCES images(id),
+    record TEXT NOT NULL,
+    PRIMARY KEY(line, number)
+);
+CREATE INDEX IF NOT EXISTS image_versions_image ON image_versions(image);
+-- What the steps of image builds made, by the digest of what each step does.
+CREATE TABLE IF NOT EXISTS image_steps (
+    project TEXT NOT NULL,
+    key TEXT NOT NULL,
+    image TEXT NOT NULL REFERENCES images(id),
+    share TEXT NOT NULL,
+    used_at INTEGER NOT NULL,
+    PRIMARY KEY(project, key)
+);
+CREATE INDEX IF NOT EXISTS image_steps_image ON image_steps(image);
+-- The images that each project has, as a version of a name or as a step.
+CREATE VIEW IF NOT EXISTS project_images AS
+SELECT n.project, n.share, v.image
+FROM image_names n JOIN image_versions v ON v.line = n.id
+UNION ALL
+SELECT project, share, image FROM image_steps;
 CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS gpu_withdrawals (
     uuid TEXT PRIMARY KEY,

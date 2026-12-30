@@ -7,8 +7,8 @@ use capsid_model::{
     access::{ADMIN, Object, Principal, Relationship, Subject},
     profile::{self, Level, LimitsUpdate, Terms},
     project::{
-        CreateRequest, Limit, Lineage, MAX_DEPTH, MAX_PROJECTS, Project, Removal, Skipped,
-        Suspension, Transition, UpdateRequest, Usage, path_names,
+        CreateRequest, Limit, MAX_DEPTH, MAX_PROJECTS, Project, Removal, Skipped, Suspension,
+        Transition, UpdateRequest, Usage, path_names,
     },
     time::UnixMillis,
 };
@@ -269,15 +269,6 @@ impl ControllerStore {
     pub fn find_project(&self, target: impl Into<Target<ProjectId>>) -> Result<Project> {
         let project = self.lookup(target.into())?;
         self.present(project)
-    }
-
-    pub fn project_exists(&self, project: ProjectId) -> Result<bool> {
-        Ok(get(&self.connection, project)?.is_some())
-    }
-
-    // The project and the projects above it, for finding what they share.
-    pub fn lineage(&self, project: ProjectId) -> Result<Lineage> {
-        Ok(Lineage::create(path_ids(&self.connection, project)?)?)
     }
 
     // The project's parent, which `present` hides from a caller whose own

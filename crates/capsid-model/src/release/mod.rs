@@ -47,10 +47,6 @@ pub struct Formats {
 
     pub artifact_cache: u32,
 
-    pub preparation_storage: u32,
-
-    pub preparation_guard: u32,
-
     pub disk_record: u32,
 
     pub segment_log: u32,
@@ -64,10 +60,6 @@ pub struct Formats {
     pub peer_network: u32,
 
     pub host_record: u32,
-
-    pub prepared_image: u32,
-
-    pub container_image: u32,
 
     pub workspace_journal: u32,
 
@@ -137,7 +129,7 @@ impl NamedFormats {
 }
 
 impl Formats {
-    fn named(&self) -> [(&'static str, u32); 22] {
+    fn named(&self) -> [(&'static str, u32); 18] {
         [
             ("api", self.api),
             ("cluster_protocol", self.cluster_protocol),
@@ -147,8 +139,6 @@ impl Formats {
             ("checkpoint", self.checkpoint),
             ("snapshot", self.snapshot),
             ("artifact_cache", self.artifact_cache),
-            ("preparation_storage", self.preparation_storage),
-            ("preparation_guard", self.preparation_guard),
             ("disk_record", self.disk_record),
             ("segment_log", self.segment_log),
             ("durable_storage", self.durable_storage),
@@ -156,8 +146,6 @@ impl Formats {
             ("builder_protocol", self.builder_protocol),
             ("peer_network", self.peer_network),
             ("host_record", self.host_record),
-            ("prepared_image", self.prepared_image),
-            ("container_image", self.container_image),
             ("workspace_journal", self.workspace_journal),
             ("peer_identity", self.peer_identity),
             ("peer_memory", self.peer_memory),

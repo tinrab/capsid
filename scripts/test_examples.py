@@ -107,9 +107,7 @@ def chat(report, state, args):
 
     session.command("dataset", "create", "smollm2")
     session.command("dataset", "put", "smollm2", FIXTURES / "models/smollm2")
-    session.import_image(
-        FIXTURES / "oci/llama", "llama", runtime="gvisor", timeout=1800
-    )
+    session.import_image(FIXTURES / "oci/llama", "llama", timeout=1800)
     manifest = example("chat/chat.toml", image="llama")
     session.command("deploy", "-d", write_manifest(report.root, manifest))
     route = session.json(
@@ -179,7 +177,7 @@ def batch(report, state, args):
     session.start()
     session.command("dataset", "create", "potion")
     session.command("dataset", "put", "potion", FIXTURES / "models/potion")
-    session.import_image(FIXTURES / "oci/batch.oci.tar", "batch", runtime="gvisor")
+    session.import_image(FIXTURES / "oci/batch.oci.tar", "batch")
     output = python(report, session, "batch/batch.py")
     session.wait(lambda: not session.json("ps"), timeout=120)
     found = {
@@ -210,7 +208,7 @@ def platform(report, state, args):
     )
     report["kinds"] = kinds
     a100, h100 = kinds
-    session.command("pull", "--runtime", "gvisor", DEFAULT_IMAGE, timeout=900)
+    session.command("pull", DEFAULT_IMAGE, timeout=900)
     output = python(
         report,
         session,

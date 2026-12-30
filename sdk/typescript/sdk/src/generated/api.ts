@@ -12,11 +12,9 @@ export type AcquisitionState = {
   kind: "queued";
 } | {
   kind: "acquiring";
-  source: RunSource;
   stage: RunStage;
 } | {
   kind: "ready";
-  manifest: string;
   resolved: InstanceSpec;
 } | {
   kind: "failed";
@@ -450,6 +448,12 @@ export type CommandStatus = {
   stderr: string;
   stdout: string;
   timed_out: boolean;
+};
+
+export type CommitRequest = {
+  base_process?: boolean;
+  name: string;
+  request_id: RequestId;
 };
 
 export type Compatibility = {
@@ -1205,6 +1209,115 @@ export type IdentityDelivery = {
   tokens?: TokenFile[];
 };
 
+export type Image = {
+  configuration: ObjectSpec;
+  defaults: ImageDefaults;
+  layers: ImageLayer[];
+  manifest: ObjectSpec;
+};
+
+export type ImageDefaults = {
+  command: string[];
+  entrypoint: string[];
+  environment: Record<string, string>;
+  stop_signal: string;
+  user: string;
+  working_directory: string;
+};
+
+export type ImageHistory = {
+  name: NamedImage;
+  versions: ImageVersion[];
+};
+
+export type ImageInspection = {
+  image: Image;
+  name?: NamedImage | null;
+  version?: ImageVersion | null;
+};
+
+export type ImageLayer = {
+  blob: ObjectSpec;
+  diff_id: string;
+  expanded_bytes: number;
+  files: number;
+};
+
+export type ImageList = {
+  images: NamedImage[];
+  requests: ImageOperation[];
+};
+
+export type ImageNameId = string;
+
+export type ImageOperation = {
+  name: string;
+  project: ProjectId;
+  request_id: RequestId;
+  state: ImageRequestState;
+};
+
+export type ImageOrigin = {
+  digest: string;
+  kind: "pull";
+  reference: string;
+} | {
+  kind: "import";
+} | {
+  context?: string | null;
+  kind: "build";
+} | {
+  instance: InstanceId;
+  kind: "commit";
+  name: string;
+} | {
+  image: string;
+  kind: "tag";
+  project?: ProjectId | null;
+};
+
+export type ImageRemoveRequest = {
+  image: string;
+};
+
+export type ImageRequestState = {
+  kind: "queued";
+  reason?: PendingReason | null;
+} | {
+  kind: "resolving";
+} | {
+  kind: "transferring";
+} | {
+  kind: "checking";
+} | {
+  image: Tagged;
+  kind: "ready";
+} | {
+  category: Category;
+  kind: "failed";
+  reason: string;
+};
+
+export type ImageRollbackRequest = {
+  image: string;
+  request_id: RequestId;
+};
+
+export type ImageTagRequest = {
+  image: string;
+  name: string;
+  request_id: RequestId;
+};
+
+export type ImageVersion = {
+  bytes: number;
+  created_at: number;
+  created_by?: Principal | null;
+  image: string;
+  number: number;
+  origin: ImageOrigin;
+};
+
 export type InitStep = {
   argv: string[];
   environment?: Record<string, string>;
@@ -1231,7 +1344,7 @@ export type Instance = {
   attempt: AttemptId;
   completion?: Completion | null;
   created_by?: Principal | null;
-  creation_input?: NamedCreation | null;
+  creation_input?: RunSpec | null;
   desired: DesiredState;
   fault?: InstanceFault | null;
   gpu_kind?: string | null;
@@ -1504,7 +1617,7 @@ export type Measured = {
   waiting: number;
 };
 
-export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
+export type Meter = "vcpu_seconds" | "memory_mib_seconds" | "gpu_seconds" | "instance_seconds" | "disk_mib_seconds" | "snapshot_mib_seconds" | "image_mib_seconds" | "dataset_mib_seconds" | "script_invocations" | "script_cpu_ms" | "function_calls" | "route_requests" | "route_mib" | "durable_mib_seconds" | "durable_requests" | "ledger_mib_seconds" | "ledger_append_mib" | "ledger_appends" | "bucket_mib_seconds" | "bucket_writes";
 
 export type Migration = {
   node: NodeId;
@@ -1533,9 +1646,14 @@ export type MountStatus = {
 
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
 
-export type NamedCreation = {
-  manifest: string;
-  run: RunSpec;
+export type NamedImage = {
+  current: ImageVersion;
+  foreign?: boolean;
+  id: ImageNameId;
+  name: string;
+  project: ProjectId;
+  share: Share;
+  used_at?: number | null;
 };
 
 export type NetworkId = string;
@@ -1554,7 +1672,12 @@ export type Object = {
   kind: ObjectKind;
 };
 
-export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "artifact" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+
+export type ObjectSpec = {
+  bytes: number;
+  digest: string;
+};
 
 export type ObjectTarget = {
   kind: ObjectKind;
@@ -1681,7 +1804,7 @@ export type PayloadOutcome = {
   kind: "cancelled";
 };
 
-export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
+export type PendingReason = "cpu_capacity" | "memory_capacity" | "gpu_capacity" | "gpu_unusable" | "disk_capacity" | "reservations_unavailable" | "resource_capacity" | "authority_unavailable" | "fetching_image" | "preparing_image" | "fetching_bundle" | "fetching_dataset" | "preparation_unavailable" | "checkpoint_key" | "volume_key";
 
 export type Period = "day" | "month";
 
@@ -1715,8 +1838,6 @@ export type Preference = {
   labels: Labels;
   weight: number;
 };
-
-export type PreparationId = string;
 
 export type Principal = {
   kind: "root";
@@ -1931,6 +2052,7 @@ export type Quota = {
     durable_mib?: number;
     functions?: number;
     gpus?: number;
+    image_mib?: number;
     instances?: number;
     job_groups?: number;
     ledger_mib?: number;
@@ -2037,6 +2159,11 @@ export type RemoveRequest = {
   expected_attempt?: AttemptId | null;
   force?: boolean;
   request_id: RequestId;
+};
+
+export type RemovedImages = {
+  steps?: number;
+  versions: Tagged[];
 };
 
 export type Replica = {
@@ -2291,15 +2418,10 @@ export type RunResponse = Creation | RunIntent;
 
 export type RunSource = {
   kind: "resolved";
-  manifest: string;
   spec: InstanceSpec;
 } | {
-  kind: "registry";
-  pull_request: RequestId;
-  reference: string;
-} | {
-  kind: "preparation";
-  preparation: PreparationId;
+  kind: "awaited";
+  request: RequestId;
 };
 
 export type RunSpec = {
@@ -2353,7 +2475,7 @@ export type RunSpec = {
   workspaces?: WorkspaceMountRequest[];
 };
 
-export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "preparing";
+export type RunStage = "capacity" | "quota" | "queued" | "resolving" | "transferring" | "checking";
 
 export type RunState = {
   blocked?: Blocked | null;
@@ -2484,6 +2606,8 @@ export type Settings = {
   timeout_ms?: number | null;
   timezone?: string | null;
 };
+
+export type Share = "private" | "subtree" | "cluster";
 
 export type Sidecar = {
   argv: string[];
@@ -2635,6 +2759,12 @@ export type Suspension = {
   until?: number | null;
 };
 
+export type Tagged = {
+  image: string;
+  name: string;
+  number: number;
+};
+
 export type Tail = {
   epoch: number;
   first: number;
@@ -2754,7 +2884,7 @@ export type UpdatePhase = {
   blocked?: string | null;
   kind: "preparing";
 } | {
-  deadline_at: number;
+  deadline_at?: number | null;
   kind: "starting";
   ready_since?: number | null;
 } | {

@@ -18,7 +18,7 @@ from capsidpy.errors import Conflict
 from capsidpy.forward import Forward
 from capsidpy.guest import _milliseconds
 from capsidpy.host import Cli, cli_failure
-from capsidpy.sandbox import START_TIMEOUT, Sandbox, _egress_flags
+from capsidpy.sandbox import Sandbox, _egress_flags
 
 DEVTOOLS_PORT = 9222
 
@@ -132,7 +132,7 @@ class Browser(Sandbox):
             command.append("--record")
         if url is not None:
             command += ["--", url]
-        cli.json(*command, timeout=START_TIMEOUT)
+        cli.json(*command)
         return cls(cli, name)
 
     def __repr__(self) -> str:

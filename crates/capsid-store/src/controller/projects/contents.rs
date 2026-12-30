@@ -123,6 +123,24 @@ const CONTENTS: &[Content] = &[
         record: None,
         purge: |_, _| Ok(()),
     },
+    // One whose sandbox is done adds its image in a moment, which goes too.
+    Content {
+        one: "image build",
+        many: "image builds",
+        held: held!(
+            "image_builds",
+            "json_extract(record, '$.request.name')",
+            "state IN ('waiting', 'running', 'storing')"
+        ),
+        record: None,
+        purge: |store, purge| {
+            purge.each(
+                store,
+                ids!("image_builds", "id", "state IN ('waiting', 'running')"),
+                |store, id: RequestId, _| store.cancel_image_build(id),
+            )
+        },
+    },
     // A run keeps its name only while it is pending.
     Content {
         one: "run",
@@ -556,7 +574,7 @@ const SECRET_SETTINGS: [&str; 2] = [
 ];
 
 // What a project keeps that is not a record of its own, deleted with it.
-const LEFTOVERS: [&str; 20] = [
+const LEFTOVERS: [&str; 22] = [
     "DELETE FROM api_keys WHERE project = ?1",
     "DELETE FROM route_passes WHERE project = ?1",
     "DELETE FROM screen_links WHERE project = ?1",
@@ -571,7 +589,10 @@ const LEFTOVERS: [&str; 20] = [
         WHERE call IN (SELECT id FROM function_calls WHERE project = ?1)",
     "DELETE FROM function_calls WHERE project = ?1",
     "DELETE FROM bundles WHERE project = ?1",
+    "DELETE FROM image_versions
+        WHERE line IN (SELECT id FROM image_names WHERE project = ?1)",
     "DELETE FROM image_names WHERE project = ?1",
+    "DELETE FROM image_steps WHERE project = ?1",
     "DELETE FROM checkpoint_keys WHERE project = ?1",
     "DELETE FROM checkpoint_volume_keys
         WHERE checkpoint IN (SELECT id FROM checkpoints WHERE project = ?1)",

@@ -91,11 +91,11 @@ pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,
     ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId,
-    EgressId, FaultId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
-    LeaseId, LeaseToken, LedgerId, LinkId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId,
-    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
-    RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId, TransferId,
-    UploadId, VolumeId, VolumeKeyId, WorkloadId,
+    EgressId, FaultId, FunctionId, HookId, ImageNameId, IssuerId, JobGroupId, JobRunId, KindId,
+    KmsKeyId, LeaseId, LeaseToken, LedgerId, LinkId, NetworkId, NodeId, OidcId, OperationId,
+    PassId, PoolId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
+    RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId, UploadId,
+    VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,
@@ -108,8 +108,8 @@ pub use registry::RegistryReference;
 pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
 pub use secrets::{SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings};
 pub use spec::{
-    ChildBudget, DEVTOOLS_RELAY_PORT, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec,
-    SCREEN_PORT, WAKE_WAIT_MS, process_defaults,
+    ChildBudget, DEVTOOLS_RELAY_PORT, InstanceSpec, Launch, PullPolicy, RunSpec, SCREEN_PORT,
+    WAKE_WAIT_MS,
 };
 pub use valid::{Valid, Validate};
 

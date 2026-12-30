@@ -1,0 +1,123 @@
+---
+title: Go back to an earlier image
+description: See what each version of an image is, run an old one, roll a name or a service back, and keep or remove versions.
+---
+
+Each build, import, commit, or pull of another image under a name gives the name a new version.
+In this guide, a build broke an image, and you go back to the version before it.
+
+## Before you start
+
+You need an image with two versions.
+The guide [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile#build-and-run) makes one, `greeting`.
+
+## Find the version
+
+```sh
+capsid image history greeting
+```
+
+```txt
+VERSION	CURRENT	MIB	FROM	BY	CREATED	IMAGE
+2	yes	42	build of build-src-greeting:2	ana	2027-01-12T09:55:44Z	sha256:6b9d…
+1	-	42	build of build-src-greeting:1	ana	2027-01-11T16:20:26Z	sha256:3c42…
+```
+
+`FROM` says how a version was made.
+A build names the version of the [dataset](/docs/concepts/datasets) with its files, and Capsid keeps the newest five of these.
+
+`greeting` is the current version, and `greeting@1` is always the first.
+Run it to see whether it's the one you want:
+
+```sh
+capsid run --rm greeting@1
+```
+
+```txt
+hello from a build
+```
+
+## Roll the name back
+
+```sh
+capsid image rollback greeting
+```
+
+```txt
+greeting@1
+```
+
+New sandboxes of `greeting` start from the first version again.
+Without a number, `rollback` takes the version before the current one, and `capsid image rollback greeting@1` takes the one you name.
+
+No version is removed.
+The next build becomes `greeting@3`.
+
+## Roll a service back
+
+What runs keeps its image, so a rollback of the name changes no service.
+A service has revisions of its own, each with its image and all of its settings:
+
+```sh
+capsid workload revisions site
+capsid workload rollback site REVISION
+```
+
+```txt
+REVISION	IMAGE	DIGEST
+4b1c…	site@1	sha256:3a9f…
+e07d…	site@2	sha256:b2c6…
+```
+
+The replicas are [replaced one at a time](/docs/guides/deploy-a-web-service#update-the-service-without-downtime).
+
+To go back only to the image and keep the newer settings, name the version in the service's file instead, and deploy it:
+
+```toml title="site.toml"
+name = "site"
+kind = "service"
+image = "site@1"
+```
+
+## Keep a version
+
+A name keeps its newest 16 versions, the current one, and those that a sandbox, a service, or another object uses.
+When a new version comes, Capsid removes the others.
+
+Another name keeps a version for as long as that name exists:
+
+```sh
+capsid image tag greeting@1 greeting-stable
+```
+
+## Remove versions
+
+Remove one version, or the name with all of them:
+
+```sh
+capsid image rm greeting@2 --yes
+capsid image rm greeting --yes
+```
+
+If something still uses a version, Capsid removes nothing and says what does:
+
+```txt
+capsid: image site@1 is still used by instances wl-92b0dbd6-00f5-40c7-95ac-d2279052f3ae; workloads site; remove them first
+```
+
+You can't remove the current version alone while the name has others.
+Roll back to another one first.
+
+`capsid image prune --unused-for 30d --yes` removes all names of the project that nothing used for 30 days.
+
+## Clean up
+
+```sh
+capsid image rm greeting-stable --yes
+```
+
+## Next
+
+- [Images](/docs/concepts/images#versions): what gets a version, and how names are looked up.
+- [Deploy a web service](/docs/guides/deploy-a-web-service#go-back-to-an-earlier-version): updates, rollbacks, and canaries.
+- [Build and deploy from GitHub Actions](/docs/guides/deploy-from-github-actions): a version for each push.

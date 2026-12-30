@@ -74,10 +74,10 @@ Only the holder can write, so the other replicas forward the writes they get.
 ## Build the image
 
 The image has Python, Node.js, both SDKs, and the two programs.
-`capsid build` makes it in a sandbox, which needs a network for the base images and the packages:
+`capsid build` makes it in a sandbox:
 
 ```sh
-capsid build examples/databases -t database-examples --egress public
+capsid build examples/databases -t database-examples
 ```
 
 ## Deploy the two services
@@ -232,10 +232,10 @@ capsid workload rm sql
 capsid ledger rm kv --yes
 capsid ledger rm sql --yes
 capsid network rm store
+capsid image rm database-examples --yes
 ```
 
 Then delete the `capsid-source` directory.
-The image stays until `capsid image prune --all`, which removes every image that nothing uses, in all projects.
 
 ## Next
 

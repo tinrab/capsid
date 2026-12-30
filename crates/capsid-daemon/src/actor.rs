@@ -15,12 +15,10 @@ use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_guest_gateway::children;
 use capsid_host::StateRoot;
-use capsid_job::{self as job, group, runs};
+use capsid_job::{self as job, builds, group, runs};
 use capsid_model::{NodeId, WorkloadId, cluster::Labels};
-use capsid_preparation::{
-    self as preparation,
-    pull::{self, AcquisitionAdmission as _},
-};
+use capsid_placement::reservation::Reservations;
+use capsid_preparation::requests::{ImageAdmission as _, Turn};
 use capsid_relocation::{self as relocation, capture, fork, pressure, removal, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
@@ -39,55 +37,55 @@ const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
 // A pass handles what changed since the last one. A sweep looks at everything,
 // for what no commit announces: time that passed, files, and reports of workers.
-pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 // Requests that wait are answered before the next pass, unless they keep coming
 // for this long.
 const REQUESTS_TIMEOUT: Duration = Duration::from_millis(250);
 
 // How often the leader deletes records whose removal or work ended a day ago.
-pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
+const REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 // How often the leader asks again for the removals a purge needs; each pass
 // opens a write for every record left, so it does not run every tick.
-pub(crate) const PURGE_INTERVAL: Duration = Duration::from_secs(1);
+const PURGE_INTERVAL: Duration = Duration::from_secs(1);
 
 // How often the leader moves durable sandboxes along: starting, stopping idle
 // ones, and removing.
-pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
+const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
-    pub(crate) core: Core,
+    core: Core,
 
-    pub(crate) publishers: Publishers,
+    publishers: Publishers,
 
-    pub(crate) workspaces: workspace::Controller,
+    workspaces: workspace::Controller,
 
-    pub(crate) autoscale: autoscale::Controller,
+    autoscale: autoscale::Controller,
 
-    pub(crate) turn: workload::Turn,
+    turn: workload::Turn,
 
-    pub(crate) sealing: Sealing,
+    sealing: Sealing,
 
-    pub(crate) leading: bool,
+    leading: bool,
 
-    pub(crate) swept: Every,
+    swept: Every,
 
-    pub(crate) bundles_swept: Every,
+    bundles_swept: Every,
 
-    pub(crate) reaped: Every,
+    reaped: Every,
 
-    pub(crate) purged: Every,
+    purged: Every,
 
-    pub(crate) durables: Every,
+    durables: Every,
 
-    pub(crate) contacts: Contacts,
+    contacts: Contacts,
 
-    pub(crate) issuers: Issuers,
+    issuers: Issuers,
 
-    pub(crate) certificates: Certificates,
+    certificates: Certificates,
 
-    pub(crate) addresses: Addresses,
+    addresses: Addresses,
 }
 
 // Logs a failed step of the control loop, which goes on with the next one.
@@ -149,6 +147,31 @@ fn sweep_bundles(context: &Context<'_>) -> Result<()> {
 }
 
 impl Actor {
+    pub(crate) fn new(
+        core: Core,
+        publishers: Publishers,
+        workspaces: workspace::Controller,
+    ) -> Self {
+        Self {
+            core,
+            publishers,
+            workspaces,
+            autoscale: autoscale::Controller::new(),
+            turn: Default::default(),
+            sealing: Default::default(),
+            leading: false,
+            swept: Every::new(SWEEP_INTERVAL),
+            bundles_swept: Every::new(bundle::SWEEP_INTERVAL),
+            reaped: Every::new(REAP_INTERVAL),
+            purged: Every::new(PURGE_INTERVAL),
+            durables: Every::new(DURABLE_INTERVAL),
+            contacts: Default::default(),
+            issuers: Default::default(),
+            certificates: Default::default(),
+            addresses: Default::default(),
+        }
+    }
+
     pub(crate) fn run(mut self, receiver: mpsc::Receiver<Job>) {
         let mut reconciled = Instant::now();
         loop {
@@ -188,9 +211,9 @@ impl Actor {
             self.addresses.clear();
             self.core.pool_claims.clear();
             report("service publications", self.publishers.withdraw());
-            // Builds and pulls it started as a leader may still run beside
-            // this host's worker.
-            report("shared resource reservations", self.follow());
+            self.core.images.abandon();
+            self.core.admission.hold_images(Reservations::default());
+            self.core.admission.reserve_publications(Some(0));
             return;
         }
 
@@ -202,17 +225,6 @@ impl Actor {
         }
 
         self.lead();
-    }
-
-    fn follow(&mut self) -> Result<()> {
-        let core = &mut self.core;
-        core.admission.reserve_images(None);
-        core.admission.reserve_publications(0);
-        core.admission
-            .reserve_acquisitions(core.pulls.reservations());
-        core.admission
-            .reserve_images(Some(core.images.reservations()?));
-        Ok(())
     }
 
     fn lead(&mut self) {
@@ -244,12 +256,13 @@ impl Actor {
             due = Changed::All;
         }
 
-        let refreshed = if due.is_empty() {
-            context.refresh_images()
-        } else {
-            context.refresh_admission()
-        };
-        report("shared resource reservations", refreshed);
+        if !due.is_empty() {
+            report(
+                "memory of service publications",
+                context.refresh_publications(),
+            );
+        }
+
         report("service publications", publishers.poll(&mut context, &due));
         if sweep {
             report(
@@ -267,18 +280,12 @@ impl Actor {
             report("shared edge addresses", addresses.observe(&context));
         }
 
-        report("cache pruning", context.pruner.poll(context.images));
-        report("image names", context.images.sync_names(context.store));
         if bundles_swept.due() {
             report("unused bundles and snapshots", sweep_bundles(&context));
             report("blobs of buckets on this host", sweep_local_blobs(&context));
         }
 
-        report("registry acquisition", poll_pulls(&mut context));
-        context
-            .admission
-            .reserve_acquisitions(context.pulls.reservations());
-
+        report("pulls and imports of images", poll_images(&mut context));
         if sweep {
             report("script hosts", script_hosts(&mut context));
         }
@@ -328,17 +335,10 @@ impl Actor {
 
         if reaped.due() {
             report("removed records", context.store.reap_removed(context.wall));
-            report("ended image work", sweep_images(&mut context));
-        }
-
-        // Nothing starts while this host's reservations are unknown.
-        if let Some(beside) = context.admission.beside_images() {
+            report("unused images", context.store.expire_images(context.wall));
             report(
-                "image reconciliation",
-                context
-                    .admission
-                    .room()
-                    .and_then(|room| context.images.reconcile(beside, room)),
+                "unused build caches",
+                context.store.expire_build_storage(context.wall),
             );
         }
     }
@@ -452,6 +452,7 @@ fn reconcile_controllers(
     report("checkpoint reconciliation", capture::poll(context));
     report("removals", removal::poll(context));
     report("forks", fork::poll(context));
+    report("image builds", builds::poll(context));
     report("sandbox moves", relocation::poll(context));
 }
 
@@ -471,21 +472,11 @@ fn reconcile_pools(context: &mut Context<'_>) {
     }
 }
 
-fn sweep_images(context: &mut Context<'_>) -> Result<()> {
-    preparation::sweep(
-        context.store,
-        context.images,
-        context.pulls,
-        context.pruner,
-        context.wall,
-    )
-}
-
-fn poll_pulls(context: &mut Context<'_>) -> Result<()> {
-    let launch = pull::Launch {
+fn poll_images(context: &mut Context<'_>) -> Result<()> {
+    context.images.poll(&mut Turn {
         store: context.store,
         admission: context.admission,
         keyring: context.keyring,
-    };
-    context.pulls.poll(context.images, launch)
+        now: context.wall,
+    })
 }

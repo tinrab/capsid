@@ -1,6 +1,6 @@
 [package]
 name = "capsid-artifact"
-description = "The content-addressed cache where a Capsid host keeps prepared images and other artifacts."
+description = "The content-addressed cache where a Capsid host keeps images and other artifacts."
 version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
@@ -12,25 +12,22 @@ keywords = ["capsid", "cache", "content-addressed", "artifact"]
 categories = ["caching", "filesystem"]
 include.workspace = true
 
-[features]
-testing = []
-
 [dependencies]
 capsid-core.workspace = true
 capsid-error.workspace = true
-capsid-fault.workspace = true
 capsid-host.workspace = true
+capsid-image.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
 futures-util.workspace = true
 hyper.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

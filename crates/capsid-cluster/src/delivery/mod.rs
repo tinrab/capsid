@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use capsid_artifact::ArtifactCache;
 use capsid_core::{ErrorReport, diagnostic::Repeated, sync};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
@@ -17,7 +16,7 @@ use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
 use capsid_model::{cluster::WorkerSession, load::Shortage};
 use capsid_protocol::reason;
-use capsid_worker::Sleepers;
+use capsid_worker::{Sleepers, WorkerImages};
 use tokio::sync::watch;
 
 use crate::{
@@ -37,6 +36,9 @@ pub(crate) struct TransferOptions {
     // A restore here may start while its checkpoint still arrives from the
     // worker that holds it.
     pub restores_lazily: bool,
+
+    // How many images are fetched and made at once.
+    pub images: usize,
 }
 
 // How long a loop waits after an error.
@@ -95,6 +97,8 @@ pub(crate) struct Handles {
 
     pub(crate) ledgers: Ledgers,
 
+    pub(crate) images: WorkerImages,
+
     pub(crate) sleepers: Sleepers,
 
     pub(crate) shortage: watch::Receiver<Shortage>,
@@ -113,10 +117,9 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
-    pub(crate) fn start(handles: Handles, options: TransferOptions) -> Result<Self> {
-        ArtifactCache::create(&handles.root, None)?;
+    pub(crate) fn start(handles: Handles, options: TransferOptions) -> Self {
         let status = Status::default();
-        Ok(Self {
+        Self {
             commands: SessionPoller::start(
                 "worker commands",
                 Commands::new(handles.clone(), status.clone()),
@@ -130,7 +133,7 @@ impl Delivery {
                 Transfers::new(handles, status.clone(), options),
             ),
             status,
-        })
+        }
     }
 
     pub(crate) fn update(&self, session: Option<WorkerSession>) {

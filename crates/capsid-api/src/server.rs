@@ -13,7 +13,6 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use capsid_artifact::ArtifactCache;
 use capsid_authority::{Commits, Leadership};
 use capsid_cluster::Service;
 use capsid_controller::Channel;
@@ -38,10 +37,10 @@ use crate::{
     activity, authorities, buckets, bundles, cache, checkpoints, cluster, commits,
     control::cluster::{ApiEndpoints, MemberNode},
     datasets, durables, edge, egress, events, faults, file_links, forks, functions, grants, groups,
-    health, hooks, identity, images, instances, issuers, keyring, kinds, kms, ledgers, log_sinks,
-    mcp, metrics, networks, nix_layers, oauth, oidc, pools, profiles, project_api, projects,
-    registry_logins, relocations, scratch, scripts, secrets, sign_in, ssh, tls, top, usage,
-    volumes, workloads, workspaces,
+    health, hooks, identity, image_builds, images, instances, issuers, keyring, kinds, kms,
+    ledgers, log_sinks, mcp, metrics, networks, nix_layers, oauth, oidc, pools, profiles,
+    project_api, projects, registry_logins, relocations, scratch, scripts, secrets, sign_in, ssh,
+    tls, top, usage, volumes, workloads, workspaces,
 };
 
 const MAX_REQUEST_BODY_BYTES: usize = bytes_usize(64 * KIB);
@@ -58,8 +57,6 @@ pub struct Config {
     pub cluster: Arc<Service>,
 
     pub controller: Channel,
-
-    pub cache: ArtifactCache,
 
     pub commits: Arc<Commits>,
 
@@ -92,11 +89,9 @@ pub async fn serve(
         copies: Arc::new(Semaphore::new(MAX_COPIES)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode: config.mode,
-        cache: config.cache,
         commits: config.commits,
         api_listen: config.api_listen,
         open_sessions: Arc::default(),
-        transfers: Arc::default(),
         delegations: Arc::default(),
         rates: Arc::default(),
         requests: Arc::default(),
@@ -248,6 +243,7 @@ pub(crate) fn routes() -> Routes {
         health::routes(),
         volumes::routes(),
         images::routes(),
+        image_builds::routes(),
         bundles::routes(),
         instances::routes(),
         cache::routes(),

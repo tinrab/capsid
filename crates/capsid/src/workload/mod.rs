@@ -21,8 +21,9 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
+    build::{build_manifest, image_to_plan},
     cli::{ConfirmArgs, MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs, parse},
-    definition::read_definition,
+    definition::read_manifest,
     egress::EgressArgs,
     instance::{self, exec},
     output::{Output, Table},
@@ -236,17 +237,26 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 }
 
 async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
-    let mut spec: Spec = read_definition(&args.file)?;
+    let (mut spec, build): (Spec, _) = read_manifest(&args.file)?;
+    let launch = &mut spec.template.launch;
     if let Some(egress) = args.egress.choice(client).await? {
-        spec.template.launch.egress = egress;
+        launch.egress = egress;
     }
 
     if args.plan {
+        if build.is_some() {
+            launch.image = image_to_plan(client, &launch.image, output).await?;
+        }
+
         let plan: DeployPlan = client
             .post(route::WORKLOAD_PLANS, &PlanRequest { spec })
             .await?;
         display::plan(&plan, &args.file, output)?;
         return Ok(ExitCode::SUCCESS);
+    }
+
+    if let Some(build) = build {
+        launch.image = build_manifest(client, &launch.image, build, output).await?;
     }
 
     let request = DeployRequest {

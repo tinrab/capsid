@@ -7,7 +7,7 @@ In this guide, you back up what the controllers know: projects, workloads, secre
 Then you restore it, on the same host or another one.
 
 A snapshot has no volumes, images, checkpoints, datasets, or objects of buckets.
-[Backups of volumes](/docs/guides/run-postgresql#back-up-the-volume) and datasets are files on the controllers' disks, and you copy those too.
+[Backups of volumes](/docs/guides/run-postgresql#back-up-the-volume), datasets, and images are files on the controllers' disks, and you copy those too.
 
 ## Before you start
 
@@ -66,20 +66,22 @@ Only the leader can save a snapshot, so the command fails on the others.
 
 Copy `/var/backups/capsid` to another host after that, and delete files that you don't need.
 
-## Copy backups of volumes and datasets
+## Copy backups of volumes, datasets, and images
 
-Every controller has all of them, in two directories.
+Every controller has all of them, in three directories.
 Copy these from one controller, after the snapshot, so that the copy has every file that the snapshot names:
 
 ```sh
-sudo rsync -aHS /var/lib/capsid/volume-backups /var/lib/capsid/datasets operator@backup.example:capsid/
+cd /var/lib/capsid
+sudo rsync -aHS volume-backups datasets image-blobs operator@backup.example:capsid/
 ```
 
-Leave out a directory that isn't there: Capsid creates it with the first backup or dataset.
+Leave out a directory that isn't there: Capsid creates it with the first backup, dataset, or image.
+If you can pull or build all of your images again, you don't need `image-blobs`.
 `-S` keeps the empty parts of a volume from taking room.
 
 Backups of Firecracker volumes are encrypted, and only a restored snapshot can open them.
-Those of gVisor volumes and the datasets are readable to whoever has the copy.
+Those of gVisor volumes, the datasets, and the images are readable to whoever has the copy.
 
 ## Before you restore
 
@@ -152,7 +154,7 @@ sudo capsid-VERSION/bin/capsid cluster snapshot restore first.snapshot \
   --state-dir /var/lib/capsid --seal-file /etc/capsid/seal.key
 ```
 
-Put the backups of volumes and the datasets beside it, while no daemon runs yet:
+Put the other files beside it, while no daemon runs yet:
 
 ```sh
 sudo rsync -aHS --chown=root:root operator@backup.example:capsid/ /var/lib/capsid/
@@ -180,6 +182,7 @@ sudo capsid cluster forget NODE --yes
 
 `NODE` is the old host in `capsid cluster nodes`.
 A volume without a backup in your copy is gone, and so is a dataset that isn't in it.
+Pull, import, or build an image again if its files aren't in the copy.
 
 The controller has another ID on this host, and its certificate names it by that.
 So contexts that were made from a credentials file no longer connect: [make them again](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).

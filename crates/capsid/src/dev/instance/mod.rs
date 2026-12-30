@@ -29,6 +29,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
+    build::build_manifest,
     cli::{ConfirmArgs, WaitArgs},
     dev::{
         Found, TAG_ENVIRONMENT, build,
@@ -37,6 +38,7 @@ use crate::{
         push::{GIT_DIRECTORY, VERSION_FILE, git, version_mark},
         quote, tags,
     },
+    image::steps::StepOptions,
     instance::shell,
     output::{Output, Table, or_dash},
     project::{PURGE_TIMEOUT, purged},
@@ -161,7 +163,15 @@ pub(crate) async fn up(
     let target = target(client, args.name.map(|name| name.to_string())).await?;
     ensure_project(client, found, &target).await?;
     let runtime = found.runtime(&target.client, args.gpu.is_some()).await?;
-    let image = build::build(&target.client, found, &lock, runtime, output).await?;
+    let image = build::build(
+        &target.client,
+        found,
+        &lock,
+        runtime,
+        StepOptions::default(),
+        output,
+    )
+    .await?;
     let version = tree::take(&target.client, &found.tree()?, output).await?;
     // Forks below mount the instance's snapshots.
     share_sources(&target.client, found).await?;
@@ -178,7 +188,7 @@ pub(crate) async fn up(
     };
     // The box starts from a prebuild with the snapshot of the current project
     // that it took, and the push below brings the tree up to date.
-    let seed = prebuild::seed(client, &target, &boxed, output).await?;
+    let seed = prebuild::seed(client, &target, &boxed).await?;
     deploy_box(
         &target,
         &boxed,
@@ -225,7 +235,13 @@ async fn deploy_services(
     let usual = runtime::choose(&target.client, None, false).await?;
     let mut services = Vec::new();
     for name in found.file.services.keys() {
-        let mut spec = found.file.service(name)?;
+        let (mut spec, build) = found.file.service(name)?;
+        if let Some(build) = build {
+            let launch = &mut spec.template.launch;
+            let build = build.within(&found.root);
+            launch.image = build_manifest(&target.client, &launch.image, build, output).await?;
+        }
+
         if !found.file.names_runtime(name) {
             spec.template.launch.runtime = usual;
         }

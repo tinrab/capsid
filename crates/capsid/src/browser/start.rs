@@ -6,10 +6,9 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Egress, Instance, Launch, Name, PullPolicy, Resources, RunSpec, Runtime, Validate as _,
     VolumeMountRequest,
-    api::{RunRequest, route},
+    api::RunRequest,
     bundle::Mount,
     edge,
-    image::CatalogEntry,
     volume::{Filesystem, Spec as VolumeSpec},
 };
 use capsid_protocol::{Probe, secrets::SecretBinding};
@@ -21,7 +20,7 @@ use crate::{
     browser::build::NAME,
     cli::{RequestArgs, parse},
     egress::EgressArgs,
-    image::steps::ready,
+    image::find,
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
@@ -64,7 +63,7 @@ const MIN_WINDOW_SIDE: u16 = 200;
 
 const MAX_LANGUAGE_BYTES: usize = 35;
 
-const START_TIMEOUT: Duration = Duration::from_secs(120);
+const START_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Args)]
 #[command(mut_arg("egress", |arg| arg.help(
@@ -241,7 +240,7 @@ pub(crate) async fn prepare(
     output: Output,
 ) -> Result<RunRequest> {
     let runtime = runtime::choose(client, args.runtime, false).await?;
-    require_image(client, &args.image, runtime).await?;
+    require_image(client, &args.image).await?;
     if let Some(profile) = &args.profile {
         let spec = VolumeSpec {
             name: profile.clone(),
@@ -259,11 +258,10 @@ pub(crate) async fn prepare(
     Ok(RunRequest { request_id, run })
 }
 
-async fn require_image(client: &Client, name: &str, runtime: Runtime) -> Result<()> {
-    let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
-    if ready(&catalog, name, runtime).is_none() {
+async fn require_image(client: &Client, name: &str) -> Result<()> {
+    if find(client, name).await?.is_none() {
         return Err(Error::not_found(format!(
-            "the project has no image {name} for the {runtime} runtime; `capsid browser build` makes it"
+            "the project has no image {name}; `capsid browser build` makes it"
         )));
     }
     Ok(())

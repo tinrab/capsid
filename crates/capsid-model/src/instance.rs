@@ -5,9 +5,9 @@ use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::R
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId,
-    OperationId, ProjectId, WorkloadId, access::Principal, fault::InstanceFault, gpu,
-    relocation::VolumeMove, restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
+    AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NodeId, OperationId, ProjectId,
+    RunSpec, WorkloadId, access::Principal, fault::InstanceFault, gpu, relocation::VolumeMove,
+    restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
 };
 
 named_enum! {
@@ -92,6 +92,9 @@ pub enum PendingReason {
 
     #[error("the worker is fetching the image")]
     FetchingImage,
+
+    #[error("the worker is making the image's disk")]
+    PreparingImage,
 
     #[error("the worker is fetching a code bundle")]
     FetchingBundle,
@@ -372,7 +375,7 @@ pub struct Instance {
     pub spec: InstanceSpec,
 
     #[serde(default)]
-    pub creation_input: Option<NamedCreation>,
+    pub creation_input: Option<RunSpec>,
 
     pub desired: DesiredState,
 
@@ -440,6 +443,23 @@ pub struct Completion {
 impl ObservedState {
     pub fn stopped(&self) -> bool {
         matches!(self, Self::Stopped { .. })
+    }
+
+    // The worker gets the files that the attempt starts from. That takes as long
+    // as they are large, so no limit on a start counts it.
+    pub fn awaits_files(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending {
+                reason: Some(
+                    PendingReason::FetchingImage
+                        | PendingReason::PreparingImage
+                        | PendingReason::FetchingBundle
+                        | PendingReason::FetchingDataset
+                ),
+                ..
+            }
+        )
     }
 
     // Stopped or failed: nothing of the attempt runs, and its records remain.

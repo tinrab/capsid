@@ -88,6 +88,11 @@ impl FromStr for RegistryReference {
             return Err(Error::invalid("invalid registry reference"));
         }
 
+        // It would name a repository `sha256` with a tag.
+        if value.parse::<ContentDigest>().is_ok() {
+            return Err(Error::invalid("a digest alone names no repository"));
+        }
+
         let reference = value.parse::<Reference>()?;
         if let Some(digest) = reference.digest() {
             ContentDigest::try_from(digest)?;

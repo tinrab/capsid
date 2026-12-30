@@ -6,6 +6,7 @@ import json
 
 from acceptance_suite import suite
 from cli_session import CliSession
+from guest_images import digest
 from node_observer import NodeObserver
 
 # The name the Python layout is imported under; commits extend it.
@@ -14,10 +15,7 @@ IDLE = ["/bin/sh", "-c", "while :; do sleep 1; done"]
 PYTHON = "/usr/local/bin/python3"
 RESOURCES = {"vcpus": 1, "memory_mib": 512, "writable_mib": 128}
 SIZE = ("--memory-mib", "512", "--writable-mib", "128", "--egress", "none")
-# A commit pauses the sandbox, writes its layer, and prepares the image in the
-# builder VM.
-COMMIT_TIMEOUT = 900
-# How many VMs a suite may run at once, the builder's included.
+# How many sandboxes a suite may run at once.
 MAX_VMS = 3
 
 
@@ -51,7 +49,7 @@ def python_suite(args, **session_options):
 
 def commit(session, sandbox, name, written=None):
     """Commit a sandbox as the image `name` once it runs, and once it has
-    written the file `written` when one is given; return the preparation."""
+    written the file `written` when one is given; return the image's version."""
     session.wait(lambda: session.inspect(sandbox)["observed"]["kind"] == "running", 120)
     if written is not None:
         session.wait(
@@ -63,9 +61,7 @@ def commit(session, sandbox, name, written=None):
             ),
             60,
         )
-    preparation = session.json("commit", sandbox, name, timeout=COMMIT_TIMEOUT)
-    assert preparation["state"]["kind"] == "ready", preparation
-    return preparation
+    return session.json("commit", sandbox, name)
 
 
 class Fixture:
@@ -129,8 +125,8 @@ class Fixture:
         return self.exec(instance, PYTHON, *argv)
 
 
-def image_disk(root, image):
-    """The application disk of a prepared image, which no sandbox writes to."""
-    directory = root / "images" / image.removeprefix("sha256:")
-    manifest = json.loads((directory / "prepared.json").read_text())
-    return directory / manifest["application"]["path"]
+def disk_unchanged(root, image):
+    """Whether the disk that the worker made of an image is still what it made."""
+    record = root / "images" / image.removeprefix("sha256:") / "disk.json"
+    disk = json.loads(record.read_text())["disk"]["digest"].removeprefix("sha256:")
+    return digest(root / "artifacts" / disk) == disk

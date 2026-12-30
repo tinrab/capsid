@@ -28,7 +28,7 @@ It has a [screen](/docs/guides/give-a-sandbox-a-screen), reaches the public inte
 
 It runs in a VM, or [in gVisor if no worker has KVM](/docs/architecture/runtimes).
 In gVisor, it needs a worker whose daemon runs as root, since its programs run as several users.
-The image and the volume of a profile belong to one runtime, so `--runtime` has to name the same one in `build` and `start`.
+The volume of a profile belongs to one runtime, so every `start` with that profile needs the same `--runtime`.
 
 ## The image
 

@@ -223,6 +223,8 @@ impl Reports {
             changes.durables.clone_from(&taken.durables);
             changes.alarms.clone_from(&taken.alarms);
             changes.busy = busy(root, &instances, &self.handles.shortage.borrow())?;
+            changes.images =
+                Some(self.handles.images.prepared()?).filter(|images| !images.is_empty());
         }
 
         if changes == Changes::default() {

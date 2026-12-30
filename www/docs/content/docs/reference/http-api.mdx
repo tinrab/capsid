@@ -65,7 +65,6 @@ curl -s --cacert ca.pem --resolve controller-NODE.capsid.invalid:7443:203.0.113.
 | `x-capsid-request-id`      | Requests | The [request ID](#request-ids) of a write to a ledger                                  |
 | `x-capsid-secret-request`  | Requests | The request ID of a new secret value                                                   |
 | `x-capsid-secret-expected` | Requests | Store the secret only if this is its current reference                                 |
-| `x-capsid-transfer`        | Requests | The ID of an upload, from its receipt, so that the import finds the file               |
 | `x-capsid-next`            | Answers  | The `after` of the [next page](#pages)                                                 |
 | `x-capsid-follower`        | Answers  | Set by a controller that isn't the leader. The value is the leader's address, if known |
 | `x-capsid-leader-node`     | Answers  | The node ID of the leader, from such a controller                                      |
@@ -162,7 +161,7 @@ Some requests fail before the API reads them, and their answer isn't JSON:
 
 With several controllers, only the leader makes changes.
 Another controller refuses them with `busy` and names the leader in `x-capsid-leader-node`, whose address is in `servers`.
-It answers most reads itself, and refuses those of images, uploads, prunes, pending work, and `/v1/top` in the same way.
+It answers most reads itself, and refuses those of images, uploads, pending work, and `/v1/top` in the same way.
 
 ## Limits
 
@@ -212,7 +211,7 @@ Instead of an action, some routes have one of these:
 
 #### Runs
 
-A run request pulls and prepares its image first, then creates the instance.
+A run request pulls its image first, unless the project has it, then creates the instance.
 Until then, the answer is the request's state; afterwards, it is the instance with its first operation.
 
 | Route                     | Input        | Returns       | Action           | Meaning                                             |
@@ -227,7 +226,7 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 | ------------------------------------------- | ------------------------- | ---------------------------- | ---------------- | ----------------------------------------------------------------------- |
 | `GET /v1/runtimes`                          |                           | List of `Runtime`            | bearer           | List the runtimes that the online workers offer and the project allows  |
 | `GET /v1/instances`                         | Query: `after`            | List of `Instance`           | `instance.read`  | List the instances                                                      |
-| `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that is already prepared               |
+| `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that the project has                   |
 | `GET /v1/instances/TARGET`                  |                           | `Instance`                   | `instance.read`  | Read an instance                                                        |
 | `POST /v1/instances/TARGET/start`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Start a stopped instance, or wake a sleeping one                        |
 | `POST /v1/instances/TARGET/stop`            | `InstanceRequest`         | `Operation`                  | `instance.write` | Stop an instance; its files stay                                        |
@@ -262,7 +261,8 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 | `GET /v1/file-links/LINK`                  |                                                         | The bytes                                       | open              | Download the file of a link                                       |
 | `PUT /v1/file-links/LINK`                  | The bytes                                               | `files::Uploaded`                               | open              | Upload the file of a link                                         |
 | `POST /v1/instances/TARGET/files`          | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                                    | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
-| `POST /v1/instances/TARGET/commit`         | `api::CommitRequest`                                    | `image::Preparation`                            | `instance.exec`   | Save the sandbox's files as an image                              |
+| `POST /v1/instances/TARGET/commit`         | `api::CommitRequest`                                    | `image::request::ImageOperation`                | `instance.exec`   | Save the sandbox's files as an image                              |
+| `POST /v1/instances/TARGET/commit-step`    | `image::steps::CommitStepRequest`                       | `image::steps::StepImage`                       | `instance.exec`   | Save the sandbox's files as what a step made                      |
 | `GET /v1/instances/TARGET/credentials`     |                                                         | List of `issuer::Credential`                    | `instance.read`   | List the database users issued for the sandbox, without passwords |
 | `GET /v1/instances/TARGET/egress`          |                                                         | `capsid_egress::grants::inspection::Inspection` | `instance.read`   | Read what the sandbox may reach, and what it used                 |
 
@@ -324,22 +324,38 @@ Its request ID names the command in the other routes, and the same ID never star
 
 #### Images
 
-An image's name, such as `docker.io/library/alpine:3.22`, goes into the path as it is, with its slashes.
+Where a route takes `NAME`, a version such as `app@3` or an image's digest works too, except for its history.
+A name such as `docker.io/library/alpine:3.22` goes into the path as it is, with its slashes.
 
-| Route                           | Input                                            | Returns                                              | Action           | Meaning                                          |
-| ------------------------------- | ------------------------------------------------ | ---------------------------------------------------- | ---------------- | ------------------------------------------------ |
-| `GET /v1/image-catalog`         |                                                  | List of `image::CatalogEntry`                        | `image.read`     | List the images                                  |
-| `GET /v1/image-catalog/NAME`    |                                                  | `image::ImageInspection`                             | `image.read`     | Read an image                                    |
-| `POST /v1/image-pulls`          | `image::pull::PullRequest`                       | `image::pull::PullOperation`                         | `image.write`    | Pull and prepare an image                        |
-| `GET /v1/image-pulls/ID`        |                                                  | `image::pull::PullOperation`                         | `image.read`     | Read a pull                                      |
-| `POST /v1/build-images`         | `image::BuildImageRequest`                       | `image::Preparation`                                 | `image.write`    | Prepare the image that `capsid build` runs in    |
-| `GET /v1/image-preparations/ID` |                                                  | `image::Preparation`                                 | `image.read`     | Read a preparation                               |
-| `PUT /v1/artifacts/ID`          | The file, with `x-capsid-transfer`               | `api::ArtifactReceipt`                               | `artifact.write` | Upload a file under its digest                   |
-| `POST /v1/image-imports`        | `image::ImportRequest`, with `x-capsid-transfer` | `image::Preparation`                                 | `image.write`    | Prepare an image from an uploaded archive        |
-| `GET /v1/image-archives/NAME`   |                                                  | A tar, with its SHA-256 in `x-capsid-archive-digest` | `image.read`     | Read an image as an OCI archive                  |
-| `POST /v1/image-pushes`         | `image::PushRequest`                             | `image::PushReceipt`                                 | `image.write`    | Push an image to a registry                      |
-| `POST /v1/image-shares`         | `image::ShareRequest`                            | `image::ImageInspection`                             | `image.write`    | Share an image with other projects, or stop that |
-| `POST /v1/nix-layers`           | `api::NixLayerRequest`                           | `image::Preparation`                                 | `image.write`    | Add Nix packages to an image as a layer          |
+A pull or an import answers at once with its state, and the client asks for the request's ID until it's `ready` or `failed`.
+The leader keeps a request in memory: after another controller took over, its ID isn't found, and the client sends the same request again.
+
+A build reads a version of a dataset, and its Dockerfile is a path there or in a bundle.
+One whose Dockerfile didn't build has the last lines of the output in `state.output`.
+It runs in a sandbox, whose logs are the build's output, so the caller needs `instance.write` too.
+Another controller that takes over continues with it, and its record stays for a day after it ended.
+
+| Route                             | Input                             | Returns                           | Action        | Meaning                                          |
+| --------------------------------- | --------------------------------- | --------------------------------- | ------------- | ------------------------------------------------ |
+| `GET /v1/images`                  |                                   | `image::version::ImageList`       | `image.read`  | List the images, and what is still being fetched |
+| `GET /v1/images/NAME`             |                                   | `image::version::ImageInspection` | `image.read`  | Read an image                                    |
+| `GET /v1/image-history/NAME`      |                                   | `image::version::ImageHistory`    | `image.read`  | Read the versions of a name                      |
+| `PUT /v1/image-uploads/DIGEST`    | The archive                       | Nothing                           | `image.write` | Upload an OCI archive under its SHA-256          |
+| `POST /v1/image-requests`         | `image::request::ImageRequest`    | `image::request::ImageOperation`  | `image.write` | Pull an image, or import an uploaded archive     |
+| `GET /v1/image-requests/ID`       |                                   | `image::request::ImageOperation`  | `image.read`  | Read a pull or an import                         |
+| `GET /v1/image-archives/NAME`     |                                   | A tar                             | `image.read`  | Read an image as an OCI archive                  |
+| `POST /v1/image-builds`           | `image::build::BuildRequest`      | `image::build::Build`             | `image.write` | Build an image from a Dockerfile                 |
+| `GET /v1/image-builds`            |                                   | List of `image::build::Build`     | `image.read`  | List the builds of the last day                  |
+| `GET /v1/image-builds/ID`         |                                   | `image::build::Build`             | `image.read`  | Read a build                                     |
+| `POST /v1/image-builds/ID/cancel` |                                   | `image::build::Build`             | `image.write` | Stop a build                                     |
+| `GET /v1/image-steps/KEY`         |                                   | `image::steps::StepImage`         | `image.read`  | Find what a step made, which counts as a use     |
+| `POST /v1/image-pushes`           | `image::version::PushRequest`     | `image::version::PushReceipt`     | `image.write` | Push an image to a registry                      |
+| `POST /v1/image-tags`             | `image::version::TagRequest`      | `image::version::Tagged`          | `image.write` | Give an image another name                       |
+| `POST /v1/image-rollbacks`        | `image::version::RollbackRequest` | `image::version::Tagged`          | `image.write` | Move a name back to an earlier version           |
+| `POST /v1/image-shares`           | `image::version::ShareRequest`    | `image::version::NamedImage`      | `image.write` | Share an image with other projects, or stop that |
+| `POST /v1/image-removals`         | `image::version::RemoveRequest`   | `image::version::RemovedImages`   | `image.write` | Remove a name, or one version of it              |
+| `POST /v1/image-prunes`           | `image::version::PruneRequest`    | `image::version::RemovedImages`   | `image.write` | Remove the names and steps that nothing uses     |
+| `POST /v1/nix-layers`             | `api::NixLayerRequest`            | `image::steps::StepImage`         | `image.write` | Add Nix packages to an image as a layer          |
 
 #### Bundles
 
@@ -806,14 +822,12 @@ Each tool needs the actions of the routes that it calls.
 
 #### Moves and storage
 
-| Route                     | Input                        | Returns                          | Action          | Meaning                                               |
-| ------------------------- | ---------------------------- | -------------------------------- | --------------- | ----------------------------------------------------- |
-| `GET /v1/relocations`     |                              | List of `relocation::Relocation` | `cluster.read`  | List the moves between workers                        |
-| `GET /v1/relocations/ID`  |                              | `relocation::Relocation`         | `cluster.read`  | Read a move                                           |
-| `GET /v1/cache`           |                              | `api::CacheUsage`                | `cluster.read`  | Read how much the artifact cache holds                |
-| `POST /v1/cache/prunes`   | `image::prune::PruneRequest` | `image::prune::PruneOperation`   | `cluster.write` | Delete what nothing uses from the cache               |
-| `GET /v1/cache/prunes/ID` |                              | `image::prune::PruneOperation`   | `cluster.read`  | Read a prune                                          |
-| `GET /v1/metrics`         |                              | Prometheus text                  | `metrics.read`  | Read the cluster's [metrics](/docs/reference/metrics) |
+| Route                    | Input | Returns                          | Action         | Meaning                                                 |
+| ------------------------ | ----- | -------------------------------- | -------------- | ------------------------------------------------------- |
+| `GET /v1/relocations`    |       | List of `relocation::Relocation` | `cluster.read` | List the moves between workers                          |
+| `GET /v1/relocations/ID` |       | `relocation::Relocation`         | `cluster.read` | Read a move                                             |
+| `GET /v1/cache`          |       | `api::CacheUsage`                | `cluster.read` | Read what images take on the controller and the workers |
+| `GET /v1/metrics`        |       | Prometheus text                  | `metrics.read` | Read the cluster's [metrics](/docs/reference/metrics)   |
 
 #### Addresses and certificates
 

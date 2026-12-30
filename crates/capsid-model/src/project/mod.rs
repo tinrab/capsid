@@ -245,35 +245,6 @@ named_enum! {
 
 capsid_core::sql_text!(Share);
 
-// A project and the projects above it, top first: what finds the image names
-// its ancestors share with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lineage(Vec<ProjectId>);
-
-impl Lineage {
-    // `path` runs from the top down to the project, which comes last.
-    pub fn create(path: Vec<ProjectId>) -> Result<Self> {
-        if path.is_empty() {
-            return Err(Error::invalid("a lineage names its project"));
-        }
-        Ok(Self(path))
-    }
-
-    // A project at the top, with nothing above it.
-    pub fn top(project: ProjectId) -> Self {
-        Self(vec![project])
-    }
-
-    pub fn project(&self) -> ProjectId {
-        self.0[self.0.len() - 1]
-    }
-
-    // The projects above, nearest first.
-    pub fn ancestors(&self) -> impl Iterator<Item = ProjectId> + '_ {
-        self.0[..self.0.len() - 1].iter().rev().copied()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

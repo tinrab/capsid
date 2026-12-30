@@ -17,7 +17,7 @@ mod volumes_cases;
 mod workloads_cases;
 mod workspaces_cases;
 
-use std::{collections::BTreeSet, fs};
+use std::collections::BTreeSet;
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
@@ -29,9 +29,10 @@ use capsid_egress::access::{
 };
 use capsid_error::Error;
 use capsid_host::StateRoot;
+use capsid_job::builds::Sandbox;
 use capsid_model::{
     ApiKeyId, CallId, IdempotentRequest, Instance, JobRunId, Launch, Name, ObservedState,
-    ReporterId, RequestId, RunSpec, Runtime, RuntimeMode, TransferId, Valid, VolumeMount,
+    ReporterId, RequestId, Resources, RunSpec, Valid, VolumeMount,
     access::{
         ADMIN, AccessQuery, CreateTokenRequest, GrantRequest, MEMBER, ObjectKind, ObjectTarget,
         RevokeRequest, SubjectTarget, Token,
@@ -54,7 +55,15 @@ use capsid_model::{
     fault,
     fork::ForkRequest,
     function,
-    image::{ImportRequest, Preparation, ShareRequest, pull::PullRequest},
+    image::{
+        build::{Build, BuildRequest},
+        request::{ImageRequest, Source},
+        steps::StepTarget,
+        version::{
+            Origin, PruneRequest, RemoveRequest as ImageRemoveRequest,
+            RollbackRequest as ImageRollbackRequest, ShareRequest, TagRequest,
+        },
+    },
     issuer::{IssuerKind, IssuerSpec},
     job::{RetryRequest, group},
     kind,
@@ -69,6 +78,7 @@ use capsid_model::{
     registry::{RegistryLogin, RegistryLogoutRequest},
     relocation::MoveRequest,
     script,
+    testing::{image, image_id},
     time::UnixMillis,
     volume::{
         self, Filesystem,
@@ -80,11 +90,9 @@ use capsid_model::{
     },
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
-use capsid_preparation::{self as preparation, BuilderConcurrency, testing::guest_assets};
 use capsid_protocol::{ContentDigest, copy, identity::IssueRequest};
-use capsid_runtime::testing::drivers;
 use capsid_store::{
-    ClassSource, Scope,
+    Scope, VersionRequest,
     testing::{keyring, new_instance, node, oidc, spec, valid_name},
 };
 use serde_json::json;
@@ -93,10 +101,10 @@ use crate::{
     access::Rule,
     control::{
         access, authorities, buckets, bundles, checkpoints, commits, datasets, durables, egress,
-        events, faults, forks, functions, groups, hooks, images, instances, issuers, kinds,
-        kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools, profiles,
-        projects, registry_logins, relocations, scripts, secrets, tokens, top, usage, volumes,
-        workloads, workspaces,
+        events, faults, forks, functions, groups, hooks, image_builds, images, instances, issuers,
+        kinds, kms as kms_keys, ledgers, log_sinks, networks, oidc as oidc_providers, pools,
+        profiles, projects, registry_logins, relocations, scripts, secrets, tokens, top, usage,
+        volumes, workloads, workspaces,
     },
     server,
     testing::{caller, root},
@@ -133,16 +141,12 @@ const EXEMPT: &[(&str, &str)] = &[
         "names no record; it reads and writes the script host settings of the caller's own project",
     ),
     (
-        route::ARTIFACT,
-        "content-addressed bytes, not a record; using them needs the transfer that carried them",
+        route::IMAGE_UPLOAD,
+        "an archive for the caller's own project, which only that project imports",
     ),
     (
         route::BUNDLE,
         "an import carries the bytes, which capsid-bundle checks against the digest",
-    ),
-    (
-        route::BUILD_IMAGES,
-        "names no record; it prepares the build image in the caller's own project",
     ),
     (
         route::SCRIPT_PULLS,
@@ -279,6 +283,15 @@ fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
     }
 }
 
+fn build_request(dockerfile: &ContentDigest) -> Result<BuildRequest> {
+    Ok(serde_json::from_value(json!({
+        "request_id": RequestId::new(),
+        "name": "app",
+        "dockerfile": {"path": "Dockerfile", "bundle": dockerfile},
+        "resources": Resources::default(),
+    }))?)
+}
+
 // Every route a project token reaches.
 fn scoped_routes() -> Vec<&'static str> {
     let rules = server::routes().into_parts().1;
@@ -367,11 +380,11 @@ struct World {
 
     bundle: Bundle,
 
-    import: ImportRequest,
+    pull: ImageRequest,
 
-    preparation: Preparation,
+    build: Build,
 
-    pull: PullRequest,
+    step: ContentDigest,
 
     token: Token,
 
@@ -385,14 +398,6 @@ impl World {
         let temporary = tempfile::tempdir()?;
         let state_root = StateRoot::new(temporary.path().join("node"));
         let mut core = testing::core(&state_root)?;
-        let assets = guest_assets(&temporary.path().join("assets"))?;
-        core.images = preparation::Controller::open(
-            &state_root,
-            RuntimeMode::Confined,
-            drivers(),
-            Some(&assets),
-            BuilderConcurrency::default(),
-        )?;
         let a = project(&mut core, "team-a")?;
         let b = project(&mut core, "team-b")?;
         core.keyring = keyring(&mut core.store)?;
@@ -541,7 +546,6 @@ impl World {
                 spec: function_spec.clone(),
                 lease_ms: None,
             })?,
-            format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("square"),
             UnixMillis::now(),
         )?;
@@ -573,7 +577,6 @@ impl World {
                 spec: pool_spec.clone(),
                 recreate: false,
             })?,
-            format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("agents"),
             UnixMillis::now(),
         )?;
@@ -594,10 +597,7 @@ impl World {
         core.store.create_durable_class(
             RequestId::new(),
             Valid::create(class_spec.clone())?,
-            Some(ClassSource {
-                manifest: format!("sha256:{}", "c".repeat(64)).parse()?,
-                sandbox: spec("chat"),
-            }),
+            Some(spec("chat")),
             UnixMillis::now(),
         )?;
         core.store
@@ -730,25 +730,38 @@ impl World {
             size_bytes: 4,
         };
         core.store.record_bundle(&bundle)?;
-        let archive = ContentDigest::read(&b"opaque archive"[..])?;
-        fs::write(state_root.artifact(&archive), b"opaque archive")?;
-        let import = ImportRequest {
-            request_id: RequestId::new(),
-            archive,
-            name: "local".into(),
-            reference: None,
-            manifest: None,
-            runtime: Runtime::Firecracker,
+        core.store.add_image_version(
+            RequestId::new(),
+            "local",
+            VersionRequest::Build,
+            &image('a', '0'),
+            Origin::Import,
+            UnixMillis::now(),
+        )?;
+        let step = StepTarget {
+            key: ContentDigest::of(b"step"),
+            shared: false,
         };
-        let preparation = core.images.import(a.id, import.clone())?;
-        let pull = PullRequest {
+        let step = core
+            .store
+            .add_image_step(&step, &image('b', '0'), UnixMillis::now())?;
+        let pull = ImageRequest {
             request_id: RequestId::new(),
-            reference: "registry.example/app:1".parse()?,
-            runtime: Runtime::Firecracker,
+            source: Source::Registry {
+                reference: "registry.example/app:1".parse()?,
+            },
         };
         dispatch(
-            images::Pull {
+            images::Start {
                 request: pull.clone(),
+            },
+            &mut core,
+        )?;
+        let request = build_request(&bundle.id)?;
+        let build = dispatch(
+            image_builds::Accept {
+                sandbox: Sandbox::compose(&core.store, &request)?,
+                request,
             },
             &mut core,
         )?;
@@ -811,9 +824,9 @@ impl World {
             workspace,
             attachment,
             bundle,
-            import,
-            preparation,
             pull,
+            build,
+            step: step.key,
             token,
             before,
             caller,
@@ -844,6 +857,11 @@ impl World {
         );
         assert!(self.core.store.find_job_group("batch").is_ok());
         assert!(self.core.store.find_checkpoint(self.checkpoint.id).is_ok());
+        assert!(self.core.store.find_image("local").is_ok());
+        assert_eq!(
+            self.core.store.find_image_build(self.build.id())?,
+            self.build
+        );
         assert!(self.core.store.find_pool("agents").is_ok());
         assert!(self.core.store.inspect_function("square").is_ok());
         assert_eq!(

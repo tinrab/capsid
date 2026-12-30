@@ -5,7 +5,6 @@ mod lent;
 
 use std::{
     fs::{self, File, OpenOptions},
-    iter,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -17,10 +16,7 @@ pub use api::{
 use capsid_core::files;
 use capsid_host::{StateRoot, systemd::Units, userfault};
 use capsid_model::{AttemptId, RuntimeMode};
-use capsid_protocol::{
-    ContentDigest,
-    boot::{Network, Platform},
-};
+use capsid_protocol::boot::{Network, Platform};
 use capsid_task::{Invocation, Task};
 pub use config::{Drive, VmConfig};
 pub use confine::confine;
@@ -31,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Artifact, BootFiles, Error, LaunchSpec, Result, boot_config};
 
-// The Firecracker release that prepared images and `capsid doctor` expect.
+// The Firecracker release that `capsid doctor` expects.
 pub const VERSION: &str = "1.17.0";
 
 // File names inside a VM root, which a jailed VMM sees at its chroot root.
@@ -82,13 +78,11 @@ pub struct Firecracker {
     // A confined host needs no jailer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jailer: Option<PathBuf>,
-
-    pub guest: Guest,
 }
 
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
-    pub(crate) fn locate(guest: Guest, mode: RuntimeMode) -> Result<Self> {
+    pub(crate) fn locate(mode: RuntimeMode) -> Result<Self> {
         // The device can be there on a host that has no virtualization, and
         // then doesn't open.
         OpenOptions::new()
@@ -105,50 +99,27 @@ impl Firecracker {
                 RuntimeMode::Jailed => Some(executable("jailer")?),
                 RuntimeMode::Confined => None,
             },
-            guest,
         })
     }
 }
 
-// The kernel and runtime disk of the host's own guest asset bundle, and those
-// of the bundles it had before under the same guest protocol: the only ones
-// its Firecracker guests boot, since the runtime disk holds the agent that the
-// host talks to.
+// What a VM runs from: the kernel, the disk with the guest agent, and the disk
+// of its image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Guest {
-    pub own: GuestBundle,
+pub struct VmFiles {
+    pub kernel: Artifact,
 
-    // Images prepared before an upgrade name these.
-    pub earlier: Vec<GuestBundle>,
+    pub runtime_disk: Artifact,
+
+    pub application: Artifact,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GuestBundle {
-    pub kernel: ContentDigest,
-
-    pub runtime: ContentDigest,
-}
-
-impl Guest {
-    pub fn new(own: GuestBundle) -> Self {
-        Self {
-            own,
-            earlier: Vec::new(),
+impl VmFiles {
+    pub fn verify(&self) -> Result<()> {
+        for file in [&self.kernel, &self.runtime_disk, &self.application] {
+            file.verify()?;
         }
-    }
-
-    pub fn check(&self, kernel: &Artifact, runtime: &Artifact) -> Result<()> {
-        let trusted = iter::once(&self.own)
-            .chain(&self.earlier)
-            .any(|bundle| kernel.digest == bundle.kernel && runtime.digest == bundle.runtime);
-        if !trusted {
-            return Err(Error::conflict(
-                "the image was prepared with guest assets this worker never had; prepare it again",
-            ));
-        }
-
         Ok(())
     }
 }
@@ -178,9 +149,9 @@ pub fn stage(state: &StateRoot, launch: &LaunchSpec<'_>, files: &BootFiles) -> R
     let root = directory(state, launch);
     files::private_directory(&root)?;
     for (artifact, name) in [
-        (&files.kernel, KERNEL),
-        (&files.runtime, RUNTIME_DISK),
-        (&files.application, APPLICATION_DISK),
+        (&files.vm.kernel, KERNEL),
+        (&files.vm.runtime_disk, RUNTIME_DISK),
+        (&files.vm.application, APPLICATION_DISK),
     ] {
         let target = root.join(name);
         if !target.try_exists()? {
@@ -346,7 +317,7 @@ pub fn volume_disk(index: usize) -> String {
 }
 
 fn dataset_disk(index: usize) -> String {
-    format!("dataset-{index}.ext4")
+    format!("dataset-{index}.erofs")
 }
 
 pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {

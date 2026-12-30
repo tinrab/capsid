@@ -9,9 +9,7 @@ use std::{
 
 use capsid_core::named_enum;
 use capsid_host::StateRoot;
-use capsid_model::{
-    AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
-};
+use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity, VolumeId, WorkloadId};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -92,8 +90,8 @@ named_enum! {
     // The names of the other tasks.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     enum TaskKind {
-        PrepareImage = "prepare-image",
-        PrepareImageWorker = "prepare-image-worker",
+        CheckImage = "check-image",
+        MakeImageDisk = "make-image-disk",
         FormatPrivateDisk = "format-private-disk",
         PrepareVolume = "prepare-volume",
         PublishService = "publish-service",
@@ -113,13 +111,16 @@ pub struct Invocation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
-    PrepareImage {
-        id: PreparationId,
+    // Reads the layers of a new image, which are a stranger's, and compares them
+    // with their digests.
+    CheckImage {
+        id: AttemptId,
+        owner: ProcessIdentity,
     },
 
-    PrepareImageWorker {
-        id: PreparationId,
-        owner: ProcessIdentity,
+    // Runs the builder VM that turns an image into a disk.
+    MakeImageDisk {
+        id: AttemptId,
     },
 
     FormatPrivateDisk {
@@ -172,8 +173,8 @@ pub enum Task {
 impl Task {
     pub(crate) fn name(&self) -> &'static str {
         let kind = match self {
-            Self::PrepareImage { .. } => TaskKind::PrepareImage,
-            Self::PrepareImageWorker { .. } => TaskKind::PrepareImageWorker,
+            Self::CheckImage { .. } => TaskKind::CheckImage,
+            Self::MakeImageDisk { .. } => TaskKind::MakeImageDisk,
             Self::FormatPrivateDisk { .. } => TaskKind::FormatPrivateDisk,
             Self::PrepareVolume { .. } => TaskKind::PrepareVolume,
             Self::PublishService { .. } => TaskKind::PublishService,
@@ -194,8 +195,8 @@ impl Task {
             ]
         };
         match self {
-            Self::PrepareImage { id } => vec![(ID, id.to_string().into())],
-            Self::PrepareImageWorker { id, owner: process } => {
+            Self::MakeImageDisk { id } => vec![(ID, id.to_string().into())],
+            Self::CheckImage { id, owner: process } => {
                 let mut flags = vec![(ID, id.to_string().into())];
                 flags.extend(owner(process));
                 flags
@@ -252,12 +253,12 @@ impl Task {
         }
 
         Ok(match TaskKind::from_name(name).ok_or_else(unknown)? {
-            TaskKind::PrepareImage => Self::PrepareImage {
-                id: flags.take(ID)?,
-            },
-            TaskKind::PrepareImageWorker => Self::PrepareImageWorker {
+            TaskKind::CheckImage => Self::CheckImage {
                 id: flags.take(ID)?,
                 owner: flags.owner()?,
+            },
+            TaskKind::MakeImageDisk => Self::MakeImageDisk {
+                id: flags.take(ID)?,
             },
             TaskKind::FormatPrivateDisk => Self::FormatPrivateDisk {
                 instance: flags.take(INSTANCE)?,

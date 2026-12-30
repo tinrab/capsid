@@ -16,7 +16,7 @@ use crate::{
             CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT, HOST_RECORD, RELEASES, SYSTEM_PATH, UNITS,
             WORKER_UNIT,
         },
-        packages::{KVM, NO_ISOLATION, OS_RELEASE, RUNSC, SYSTEMD, TOOLS, debian_like},
+        packages::{KVM, OS_RELEASE, RUNSC, SYSTEMD, TOOLS, debian_like},
         record::HostRecord,
         request::membership,
     },
@@ -34,6 +34,9 @@ const RELEASE: &str = "current-release";
 pub(crate) struct Probe {
     // What the host lacks for Capsid, in the operator's words.
     pub(crate) problems: Vec<String>,
+
+    // It has neither KVM nor gVisor, one of which a worker needs.
+    pub(crate) lacks_isolation: bool,
 
     // The version `/opt/capsid/current` points at.
     pub(crate) current: Option<String>,
@@ -145,6 +148,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
             "" => None,
             installed => Some(serde_json::from_str(installed)?),
         },
+        lacks_isolation: true,
         ..Probe::default()
     };
     // The record of another release may be one this program can't read; the
@@ -163,7 +167,6 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
 
     let mut arch = "";
     let mut systemd = false;
-    let mut isolation = false;
     let mut debian = false;
     let mut missing = Vec::new();
     for line in lines.lines() {
@@ -173,7 +176,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
         match key {
             "arch" => arch = value,
             "systemd" => systemd = true,
-            "isolation" => isolation = true,
+            "isolation" => probe.lacks_isolation = false,
             "os" => debian |= debian_like(value),
             "missing" => missing.push(value),
             "current" => probe.current = Some(printable(value.as_bytes())),
@@ -201,7 +204,6 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
     };
     problem(arch != ARCHITECTURE, "it isn't an x86-64 host".to_owned());
     problem(!systemd, "it doesn't run systemd".to_owned());
-    problem(!isolation, format!("it {NO_ISOLATION}"));
     problem(
         !debian && !missing.is_empty(),
         format!(

@@ -20,6 +20,7 @@ import type {
   Whoami,
 } from './generated/api.ts';
 import { NEXT_HEADER } from './generated/constants.ts';
+import { Images } from './images.ts';
 import { segment } from './route.ts';
 import { Checkpoint, type CreateOptions, Sandbox } from './sandbox.ts';
 import { milliseconds } from './time.ts';
@@ -80,9 +81,12 @@ export class Client {
 
   private readonly connection: Connection;
 
+  readonly images: Images;
+
   constructor(connection: Connection) {
     this.connection = connection;
     this.transport = connection.transport;
+    this.images = new Images(this.transport);
   }
 
   static async connect(options: ConnectOptions = {}): Promise<Client> {
@@ -102,7 +106,8 @@ export class Client {
     return this.transport.call('GET', '/whoami');
   }
 
-  // Starts a sandbox and returns it once it runs.
+  // Starts a sandbox of an image, such as `tools`, `tools@3`, or a registry
+  // reference, and returns it once it runs.
   createSandbox(image: string, options: CreateOptions = {}): Promise<Sandbox> {
     return Sandbox.create(this.transport, image, options);
   }

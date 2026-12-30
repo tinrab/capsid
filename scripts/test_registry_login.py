@@ -56,7 +56,7 @@ def main():
         ], logins
         report.check("login names a secret without its value")
 
-        session.command("pull", "--runtime", "docker", image, timeout=600)
+        session.command("pull", image, timeout=600)
         basic = "Basic " + base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()
         token_requests = [r for r in registry.records if r["path"] == "/token"]
         other = [r for r in registry.records if r["path"] != "/token"]
@@ -103,7 +103,7 @@ def main():
             30,
         )
         registry.records.clear()
-        session.command("pull", "--runtime", "docker", image, timeout=600)
+        session.command("pull", image, timeout=600)
         token_requests = [r for r in registry.records if r["path"] == "/token"]
         assert any(r["auth"] == basic for r in token_requests), token_requests
         report.check("rotation reseals keys and values that still open")

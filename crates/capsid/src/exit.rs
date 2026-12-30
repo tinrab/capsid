@@ -1,9 +1,10 @@
 use std::{
     os::unix::process::ExitStatusExt,
-    process::{ExitCode, ExitStatus},
+    process::{self, ExitCode, ExitStatus},
 };
 
 use capsid_protocol::ExitOutcome;
+use tokio::{signal::unix::Signal, task};
 
 // `EX_TEMPFAIL` of sysexits.h: the daemon stopped for a reason that a restart
 // clears.
@@ -16,6 +17,19 @@ pub(crate) const INTERRUPTED: u8 = 130;
 const SIGNAL_BASE: i32 = 128;
 
 const SIGTERM: i32 = 15;
+
+pub(crate) fn interrupted() -> ! {
+    process::exit(INTERRUPTED.into())
+}
+
+// For a command that has nothing to undo any more. A process that listened for
+// interrupts once has to end itself: the default action doesn't come back.
+pub(crate) fn on_interrupt(mut interrupts: Signal) {
+    task::spawn(async move {
+        interrupts.recv().await;
+        interrupted();
+    });
+}
 
 pub(crate) fn outcome(outcome: ExitOutcome) -> ExitCode {
     ExitCode::from(status_code(outcome))

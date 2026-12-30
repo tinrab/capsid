@@ -69,6 +69,14 @@ struct QuotaArgs {
     #[arg(long)]
     secrets: Option<u64>,
 
+    #[arg(
+        long,
+        value_parser = parse_mib,
+        value_name = "SIZE",
+        help = "What images hold together, equal layers of a project once, such as 200GiB"
+    )]
+    image_size: Option<u64>,
+
     #[arg(long)]
     datasets: Option<u64>,
 
@@ -154,6 +162,7 @@ impl QuotaArgs {
             (Limit::Buckets, self.buckets),
             (Limit::BucketMib, self.bucket_size),
             (Limit::Secrets, self.secrets),
+            (Limit::ImageMib, self.image_size),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
             (Limit::LogMib, self.logs),

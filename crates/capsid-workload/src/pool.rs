@@ -108,15 +108,18 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
         return Ok(());
     }
 
-    if member.ready_deadline_at.is_none() {
-        let deadline = context.wall.after(record.spec.ready_timeout_ms);
+    let deadline = if instance.observed.awaits_files() {
+        None
+    } else {
+        member
+            .ready_deadline_at
+            .or_else(|| Some(context.wall.after(record.spec.ready_timeout_ms)))
+    };
+    if member.ready_deadline_at != deadline {
         member = context.store.pool_readiness_deadline(&member, deadline)?;
     }
 
-    let expired = member
-        .ready_deadline_at
-        .as_ref()
-        .is_some_and(|deadline| deadline.reached_by(context.wall));
+    let expired = deadline.is_some_and(|deadline| deadline.reached_by(context.wall));
     if expired
         || member.state == MemberState::Ready
         || !matches!(

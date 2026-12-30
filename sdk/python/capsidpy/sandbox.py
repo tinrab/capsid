@@ -23,6 +23,7 @@ from capsidpy.errors import CapsidError, Internal, NotFound, TimedOut
 from capsidpy.forward import Forward
 from capsidpy.guest import _milliseconds, _segment
 from capsidpy.host import Cli, cli_failure
+from capsidpy.image import Image, build
 
 # The main process waits until it is stopped, with any image's /bin/sh.
 IDLE = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
@@ -33,7 +34,7 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
-# The CLI waits for the sandbox's layer, then for the image build.
+# The CLI waits for the sandbox's layer.
 COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
@@ -345,14 +346,14 @@ class Link:
             self.sandbox.cli.client().call("POST", path)
 
 
-def _give_up(cli, name, request):
+def _give_up(cli, name, request, error):
     """Cancel a run that found no place, and say what it waited for."""
-    reason = "it took too long to start"
+    reason = str(error)
     for waiting in cli.json("pending"):
         if waiting["request_id"] == request:
             reason = waiting["blocked"]["reason"]
             cli.output("cancel", request)
-    return f"{name} didn't start within {START_TIMEOUT} s: {reason}"
+    return f"{name} didn't start: {reason}"
 
 
 def _egress_flags(egress, allow_hosts, brokers):
@@ -377,7 +378,7 @@ class Sandbox:
     @classmethod
     def create(
         cls,
-        image: str,
+        image: str | Image,
         *,
         name: str | None = None,
         cpus: int = 1,
@@ -410,7 +411,7 @@ class Sandbox:
         allow: Iterable[str] = (),
         cli: Cli | None = None,
     ) -> Self:
-        """Start a sandbox from an image and wait until it runs.
+        """Start a sandbox from an image, which an `Image` builds first, and wait until it runs.
 
         `secrets` maps environment names, and `secret_files` file names under
         /run/capsid/secrets, to secrets of the project by name (`NAME`, or
@@ -445,6 +446,8 @@ class Sandbox:
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         request = str(uuid.uuid4())
+        if isinstance(image, Image):
+            image = build(image, runtime, cli)
         command: list[object] = ["run", "-d", "--name", name]
         command += ["--request-id", request]
         command += ["--entrypoint", "/bin/sh", "--pull", "missing", "--cpus", cpus]
@@ -494,9 +497,9 @@ class Sandbox:
         command += [flag for port in allow for flag in ("--allow-service", port)]
         command += [image, "--", "-c", IDLE]
         try:
-            cli.output(*command, timeout=START_TIMEOUT)
+            cli.output(*command)
         except TimedOut as error:
-            raise SandboxError(_give_up(cli, name, request)) from error
+            raise SandboxError(_give_up(cli, name, request, error)) from error
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox
@@ -615,14 +618,15 @@ class Sandbox:
         self.cli.output("cp", f"{self.name}:{self._path(remote)}", local)
 
     def commit(self, name: str) -> str:
-        """Save the sandbox's file changes as an image named `name`, and return the name.
+        """Save the sandbox's file changes as a version of the image `name`, and return it,
+        such as `tools@3`.
 
         The sandbox pauses while its changes are read, then resumes. The
         image runs the sandbox's command and keeps its base image's
-        environment; the build that prepares it runs before this returns.
+        environment.
         """
-        self.cli.output("commit", self.name, name, timeout=COMMIT_TIMEOUT)
-        return name
+        made = self.cli.json("commit", self.name, name, timeout=COMMIT_TIMEOUT)
+        return f"{made['name']}@{made['number']}"
 
     def checkpoint(
         self,

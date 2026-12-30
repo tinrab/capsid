@@ -276,11 +276,16 @@ impl Controller {
             ));
         }
 
+        let vm_files = match spec.runtime {
+            Runtime::Firecracker => Some(worker.images.management_files(instance)?),
+            Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
+        };
         let job = Job {
             schema_version: versions::STATE_RECORD,
             source_attempt: instance.attempt,
             request: boot.request,
             config: SupervisorConfig {
+                vm_files,
                 restricted_context: None,
                 restore: None,
                 startup_workspaces: Vec::new(),

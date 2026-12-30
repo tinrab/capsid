@@ -164,7 +164,7 @@ fn start(context: &mut Context<'_>, fork: &mut Fork, record: &Checkpoint) -> Res
         return Err(Error::conflict("checkpoint is not ready to fork"));
     }
 
-    worker::validate_image(context.root, &template)?;
+    worker::validate_launch(context.root, &template)?;
     let candidates = restore_candidates(context.root, context.store, record, manifest)?;
     if candidates.is_empty() {
         return Err(Error::busy(if record.state == checkpoint::State::Sealing {

@@ -635,8 +635,6 @@ pub struct Revision {
 
     pub spec: Spec,
 
-    pub manifest: ContentDigest,
-
     pub sandbox: InstanceSpec,
 }
 

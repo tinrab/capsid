@@ -96,7 +96,7 @@ These fields choose where `packages` come from.
 ## `[[environment.steps]]`
 
 Each step is a shell script that runs in a sandbox of the image so far.
-Capsid commits the result as an image, which the next step starts from.
+Capsid commits the result, and the next step starts from it.
 
 | Field          | Default                | Range                                                           | Meaning                                            |
 | -------------- | ---------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
@@ -124,9 +124,12 @@ Capsid commits the result as an image, which the next step starts from.
 - The tree covers `working_directory` in runs and boxes, so files that a step writes there aren't visible.
 - Steps run in the environment's runtime.
   A step with `gpu` needs `runtime = "gvisor"` or `"docker"`, or a build that a command with `--gpu` starts.
-- Images are built for each runtime, so the first run or box with `--gpu` builds the steps again for gVisor.
-- The image is named `step-` and a SHA-256 digest, and the projects below the one that built it can use it.
+- The result works in every runtime, so a run with `--gpu` uses the steps that were built for one without.
+- The projects below the one that built a step can use it.
   A secret that a step writes to disk is in the image, where they can read it.
+- A project forgets a step that nothing used for 30 days, and builds it again when it's needed.
+- `capsid dev build --refresh` runs every step again.
+  With `--keep-failed`, the sandbox of a step that fails stays for an hour, and the error names it.
 
 ## `[sync]`
 
@@ -147,6 +150,8 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 **Rules**
 
 - A file has at most 16 services, and none can be named `box`.
+- `capsid dev up` builds the image of a service with [`build`](/docs/reference/manifest#build) in the instance's project.
+  The context is relative to the file's directory.
 - Without `runtime`, a service runs in Firecracker, or in gVisor if no online worker has KVM.
 - The box and the other services reach a service as `NAME:PORT`, on the ports in its `exposed_ports`.
 - `sleep_after_ms = 0` keeps the service awake whatever `[dev]` sets.

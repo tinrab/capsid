@@ -3,7 +3,10 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{Valid, time::UnixMillis, workload::Spec};
 
-use crate::{controller::workload_sources::*, testing};
+use crate::{
+    controller::{bindings, workload_sources::*},
+    testing,
+};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -11,11 +14,10 @@ fn definition() -> Result<Spec, serde_json::Error> {
     )
 }
 
-fn ready(revision: &Revision) -> Result<AcquisitionState> {
-    Ok(AcquisitionState::Ready {
-        manifest: capsid_protocol::ContentDigest::read(b"pinned manifest".as_slice())?,
+fn ready(revision: &Revision) -> AcquisitionState {
+    AcquisitionState::Ready {
         resolved: Box::new(testing::small_spec(revision.spec.run(revision.id).name)),
-    })
+    }
 }
 
 #[test]
@@ -30,7 +32,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     assert_ne!(source.request_id, workload.replicas[0].run_request);
-    let pin = ready(&revision)?;
+    let pin = ready(&revision);
     store.observe_revision_source(&source, pin.clone())?;
     // No VM was ever needed to select and retain this image.
     workload.replicas.clear();
@@ -43,11 +45,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let selected = store.request_revision_source(revision.id)?;
     assert_eq!(selected.request_id, source.request_id);
     assert_eq!(selected.state, pin);
-    assert!(
-        store
-            .list_workload_images()?
-            .contains(&testing::image_id('a'))
-    );
+    assert!(bindings::images(&store.connection)?.contains(&testing::image_id('a')));
     assert_eq!(
         store.deploy_workload(receipt, Valid::create(definition()?)?, UnixMillis::now())?,
         workload
@@ -56,7 +54,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert_eq!(store.list_workload_images()?, []);
+    assert_eq!(bindings::images(&store.connection)?, Default::default());
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     Ok(())
 }

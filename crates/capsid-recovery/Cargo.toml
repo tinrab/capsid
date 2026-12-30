@@ -18,9 +18,7 @@ capsid-core.workspace = true
 capsid-disk.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
-capsid-image-catalog.workspace = true
 capsid-model.workspace = true
-capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-publication.workspace = true
@@ -34,7 +32,6 @@ serde.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 rusqlite.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

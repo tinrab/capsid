@@ -77,8 +77,7 @@ A role can also list another pair, such as `volume.exec`, which allows nothing.
 | `volume`     | Volumes, with their moves, backups, and restores                                                                                  |
 | `backup`     | Listing and removing backups                                                                                                      |
 | `checkpoint` | Checkpoints, with their creation, restores, forks, and exports                                                                    |
-| `image`      | Images, with pulls, builds, imports, and package layers                                                                           |
-| `artifact`   | Uploads of image archives and other files                                                                                         |
+| `image`      | Images, with their versions, pulls, builds, imports, and package layers                                                           |
 | `bundle`     | Code bundles, with pushes and pulls                                                                                               |
 | `network`    | Private networks                                                                                                                  |
 | `route`      | Routes                                                                                                                            |
@@ -115,16 +114,18 @@ A role can also list another pair, such as `volume.exec`, which allows nothing.
 
 These work only in a role that is granted on the cluster.
 
-| Kind      | What `read` and `write` cover                                                                                         |
-| --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `cluster` | Nodes, drains, GPUs, addresses, certificates, the keyring, the identity issuer, egress grants, and the artifact cache |
-| `metrics` | The cluster's metrics                                                                                                 |
+| Kind      | What `read` and `write` cover                                                                                      |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `cluster` | Nodes, drains, GPUs, addresses, certificates, the keyring, the identity issuer, egress grants, and the image cache |
+| `metrics` | The cluster's metrics                                                                                              |
 
 ### Requests that need more than one action
 
 | Request                                                 | Needs                                                                        |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Commit a sandbox to an image                            | `instance.exec` and `image.write`                                            |
+| Build an image                                          | `image.write`, `instance.write`, and `dataset.write` for the files           |
+| Follow a build's output                                 | `instance.output`                                                            |
 | Share an image with the whole cluster                   | `image.write` on the cluster                                                 |
 | Put a route in front of a durable class                 | `route.write` and `durable.read` on the class                                |
 | Put a route in front of a sandbox                       | `route.write` and `instance.exec` on the sandbox                             |
@@ -150,7 +151,7 @@ These work only in a role that is granted on the cluster.
 **Rules**
 
 - Without `--on`, a grant is on the current project.
-- `KIND` is `hook`, `api_key`, or any kind [in a project](#in-a-project) except `image`, `artifact`, and `bundle`.
+- `KIND` is `hook`, `api_key`, or any kind [in a project](#in-a-project) except `image` and `bundle`.
 - Someone with grants only on some objects sees only those in lists.
 - Opening a route for people needs `route.act` on the project, because one sign-in opens every page of the host.
   If the project has a [route to screens](/docs/reference/route#screens), `route.act` also gives the control of its sandboxes that have a screen.

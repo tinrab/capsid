@@ -1,6 +1,6 @@
 use std::{
     fmt::Display,
-    io::Write,
+    io::{self, Write},
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -158,20 +158,22 @@ fn print(page: &Page, sink: Sink) -> Result<()> {
         eprintln!("log history was truncated before the requested offset");
     }
 
-    let mut stdout = output::stdout();
-    if sink == Sink::Events {
-        if !page.bytes.is_empty() {
+    match sink {
+        Sink::Events if page.bytes.is_empty() => {}
+        Sink::Events => {
             let offset = page.next - len_u64(page.bytes.len());
             terminal::write_event(
-                &mut stdout,
+                &mut output::stdout(),
                 &OutputEvent::data(false, offset, page.bytes.clone()),
             )?;
         }
-        return Ok(());
+        Sink::Streams => {
+            let mut stdout = output::stdout();
+            stdout.write_all(&page.bytes)?;
+            stdout.flush()?;
+        }
+        Sink::Stderr => io::stderr().write_all(&page.bytes)?,
     }
-
-    stdout.write_all(&page.bytes)?;
-    stdout.flush()?;
     Ok(())
 }
 

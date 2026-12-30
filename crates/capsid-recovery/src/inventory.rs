@@ -14,16 +14,13 @@ use capsid_core::{IgnoreNotFound, units::MIB};
 use capsid_disk::{self as disk, Disk, RecoveryInventory};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot};
-use capsid_image_catalog::offline_preparations;
 use capsid_model::{
-    AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
-    image::Preparation,
+    AttemptId, InstanceId, NodeId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,
     versions,
     volume::{Ownership, State},
     worker::CleanupState,
 };
-use capsid_preparation as preparation;
 use capsid_protocol::read_bounded;
 use capsid_proxy::routes;
 use capsid_publication as publication;
@@ -102,16 +99,6 @@ pub enum Blocker {
         attempt: AttemptId,
     },
 
-    Preparation {
-        id: PreparationId,
-
-        reason: String,
-    },
-
-    PendingPreparation {
-        id: PreparationId,
-    },
-
     PendingAttempt {
         instance: InstanceId,
 
@@ -165,7 +152,6 @@ pub fn inspect(root: &StateRoot) -> Result<Inventory> {
     let remote_instances = remote::inspect(&root, &mut blockers)?;
     attempt_blockers(&root, &mut blockers)?;
     let disks = disk_blockers(&root, &mut blockers)?;
-    preparation_blockers(&root, &mut blockers)?;
     blockers.extend(
         management::recovery_blockers(&root)?
             .into_iter()
@@ -251,25 +237,6 @@ fn disk_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<usize>
             .map(|attempt| Blocker::DiskGroup { attempt }),
     );
     Ok(count)
-}
-
-fn preparation_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<()> {
-    blockers.extend(
-        preparation::recovery_blockers(root)?
-            .into_iter()
-            .map(|(id, blocker)| Blocker::Preparation {
-                id,
-                reason: blocker.to_string(),
-            }),
-    );
-    let preparations = offline_preparations(root, |preparation: &Preparation| preparation.id)?;
-    blockers.extend(
-        preparations
-            .into_iter()
-            .filter(|job| job.cleanup != CleanupState::ResourcesRemoved)
-            .map(|job| Blocker::PendingPreparation { id: job.id }),
-    );
-    Ok(())
 }
 
 fn publisher_blockers(root: &StateRoot, blockers: &mut Vec<Blocker>) -> Result<()> {

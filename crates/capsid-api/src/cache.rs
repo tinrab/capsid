@@ -1,6 +1,8 @@
 use axum::{Json, routing::get};
-use capsid_error::{Error, Result};
-use capsid_model::api::{CacheUsage, route};
+use capsid_artifact::{ImageCache, Usage};
+use capsid_error::Result;
+use capsid_host::StateRoot;
+use capsid_model::api::{CacheUsage, WorkerCache, route};
 use capsid_supervisor::snapshot;
 use tokio::task;
 
@@ -10,23 +12,34 @@ use crate::{
 };
 
 async fn usage(state: ApiState) -> Result<Json<CacheUsage>> {
-    let (cache, root) = (state.cache, state.root);
-    let usage = task::spawn_blocking(move || {
-        let usage = cache.lock()?.usage()?;
-        let (snapshots, snapshot_bytes) = snapshot::usage(&root)?;
-        Ok::<_, Error>(CacheUsage {
-            limit_bytes: usage.limit_bytes,
-            used_bytes: usage.used_bytes,
-            reserved_bytes: usage.reserved_bytes,
-            leases: usage.leases,
-            objects: usage.objects,
-            reserved_objects: usage.reserved_objects,
-            snapshots,
-            snapshot_bytes,
-        })
+    task::spawn_blocking(move || measure(&state.root).map(Json)).await?
+}
+
+fn measure(root: &StateRoot) -> Result<CacheUsage> {
+    let worker = root
+        .image_options()
+        .try_exists()?
+        .then(|| measure_worker(root));
+    Ok(CacheUsage {
+        blob_bytes: capsid_host::allocated_in(&root.image_blobs())?,
+        worker: worker.transpose()?,
     })
-    .await??;
-    Ok(Json(usage))
+}
+
+fn measure_worker(root: &StateRoot) -> Result<WorkerCache> {
+    let Usage {
+        limit_bytes,
+        used_bytes,
+        images,
+    } = ImageCache::open(root).usage()?;
+    let (snapshots, snapshot_bytes) = snapshot::usage(root)?;
+    Ok(WorkerCache {
+        limit_bytes,
+        used_bytes,
+        images,
+        snapshots,
+        snapshot_bytes,
+    })
 }
 
 pub(crate) fn routes() -> Routes {

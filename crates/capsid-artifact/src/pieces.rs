@@ -1,18 +1,28 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64, units::GIB};
+use capsid_core::{
+    IgnoreNotFound, files, len_u64,
+    units::{GIB, MIB},
+};
 use capsid_error::{Error, Result};
-use capsid_protocol::ContentDigest;
+use capsid_model::image::{Image, ObjectSpec};
+use capsid_protocol::{ContentDigest, HexDigest};
 
 // What arrives leaves this much of the disk to everything else.
 const MIN_FREE_BYTES: u64 = GIB;
 
-const READ_ONLY: u32 = 0o444;
+// Nothing changes a complete file, whose links may be in the directory of a VM.
+const MODE: u32 = 0o444;
+
+// A file is here before what names it, and stays this long without a name.
+pub(crate) const UNNAMED_GRACE: Duration = Duration::from_hours(1);
 
 const PARTIAL: &str = "partial";
 
@@ -21,6 +31,8 @@ const PARTIAL: &str = "partial";
 #[derive(Debug, Clone)]
 pub struct Pieces {
     directory: PathBuf,
+
+    mode: u32,
 }
 
 // A file that arrives in pieces, and where the next one starts.
@@ -37,7 +49,13 @@ impl Pieces {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            mode: MODE,
         }
+    }
+
+    // Gives complete files another mode than 0444.
+    pub fn with_mode(self, mode: u32) -> Self {
+        Self { mode, ..self }
     }
 
     pub fn path(&self, digest: &ContentDigest) -> PathBuf {
@@ -51,6 +69,13 @@ impl Pieces {
 
     pub fn holds(&self, digest: &ContentDigest) -> bool {
         self.path(digest).is_file()
+    }
+
+    // The blobs of an image that aren't here.
+    pub fn missing(&self, image: &Image) -> Vec<ObjectSpec> {
+        let mut blobs = image.blobs();
+        blobs.retain(|blob| !self.holds(&blob.digest));
+        blobs
     }
 
     // How much of a file of `bytes` a sender of its pieces finds here.
@@ -124,22 +149,41 @@ impl Pieces {
         Ok(file.bytes)
     }
 
-    // Moves a complete copy of a file into place, read-only, where nothing
-    // changes it again.
+    // Moves a complete copy of a file into place, where nothing changes it
+    // again.
     pub fn publish(&self, copy: &Path, digest: &ContentDigest) -> Result<()> {
-        fs::set_permissions(copy, fs::Permissions::from_mode(READ_ONLY))?;
+        fs::set_permissions(copy, fs::Permissions::from_mode(self.mode))?;
         Ok(capsid_host::rename_durable(copy, &self.path(digest))?)
+    }
+
+    // Removes the files outside `named`, whole or not, that nothing touched for a
+    // while.
+    pub(crate) fn sweep(&self, named: &BTreeSet<ContentDigest>) -> Result<()> {
+        for path in capsid_host::sorted_entries(&self.directory)? {
+            let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
+            let kept = digest.is_some_and(|HexDigest(digest)| named.contains(&digest));
+            if !kept && capsid_host::older_than(&path, UNNAMED_GRACE)? {
+                fs::remove_file(&path).ignore_not_found()?;
+            }
+        }
+        Ok(())
     }
 }
 
 // Refuses `added` bytes that the disk under `directory` has no room for.
 pub fn ensure_room(directory: &Path, added: u64) -> Result<()> {
-    if added > 0
-        && capsid_host::available_disk_bytes(directory)? < MIN_FREE_BYTES.saturating_add(added)
-    {
-        return Err(Error::storage_full("the host has no room for the file"));
+    if added == 0 {
+        return Ok(());
     }
 
+    let available = capsid_host::available_disk_bytes(directory)?.saturating_sub(MIN_FREE_BYTES);
+    if added > available {
+        return Err(Error::storage_full(format!(
+            "{} MiB more don't fit on the host's disk, which has {} MiB for them",
+            added.div_ceil(MIB),
+            available / MIB
+        )));
+    }
     Ok(())
 }
 

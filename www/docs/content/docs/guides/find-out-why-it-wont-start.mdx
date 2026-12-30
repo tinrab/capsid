@@ -19,8 +19,7 @@ Look for your message here, and follow the link:
 | `placement blocked: …`                                                  | No worker can take it now. See [Waiting for room](#its-waiting-for-room)    |
 | `placement blocked: no online worker has enough GPUs`                   | See [Waiting for a GPU](#its-waiting-for-a-gpu)                             |
 | `placement blocked: compatible workers lack free GPUs…`                 | See [Waiting for a GPU](#its-waiting-for-a-gpu)                             |
-| `image acquisition […]: …`                                              | [The image can't be pulled](#the-image-cant-be-pulled)                      |
-| `the image was prepared with guest assets this worker never had; …`     | [Prepare the image again](#the-image-is-from-another-release)               |
+| `the pull of IMAGE failed: …`                                           | [The image can't be pulled](#the-image-cant-be-pulled)                      |
 | The state `failed` or `stopped` in `capsid ps`                          | [The program exits](#the-program-exits)                                     |
 | `candidate startup/readiness deadline expired; …`                       | The program runs, but [never gets ready](#it-never-gets-ready)              |
 | `the keyring is sealed; …`                                              | The controller can't open secrets. See [It's not allowed](#its-not-allowed) |
@@ -73,22 +72,12 @@ capsid node gpus
 ## The image can't be pulled
 
 ```txt
-capsid: rollout failed: replica 0 failed: image acquisition [content_unavailable]: registry returned HTTP 404
+capsid: the pull of docker.io/library/python:3.99 failed: registry returned HTTP 404
 ```
 
 A 404 means that the name or the tag doesn't exist.
 Some registries also answer 404 or 401 if you're [not logged in](/docs/concepts/images#private-registries).
 `capsid pull IMAGE` tries only the pull again.
-
-## The image is from another release
-
-```txt
-the image was prepared with guest assets this worker never had; prepare it again
-```
-
-The disk of a prepared image fits the [guest assets](/docs/architecture/images#whats-in-a-prepared-image) that it was made with.
-This worker doesn't have those and never had them, for example because it runs another release than the host that prepared the image.
-Install the same release on every host, then pull or import the image again.
 
 ## The program exits
 

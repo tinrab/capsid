@@ -7,7 +7,7 @@ use capsid_model::{
 
 use crate::{
     controller::workspaces::tests::RequestId,
-    testing::{new_instance, spec, valid_name, workspace::Fixture},
+    testing::{self, new_instance, spec, valid_name, workspace::Fixture},
 };
 
 fn requested(access: Access) -> capsid_model::WorkspaceMountRequest {
@@ -70,7 +70,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 
 #[test]
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
-    use capsid_model::{PreparationId, RunSpec, run::RunSource};
+    use capsid_model::RunSpec;
 
     let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({
@@ -78,9 +78,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
         "workspaces":[requested(Access::ReadOnly)], "egress":"none"
     }))?;
     let id = RequestId::new();
-    let source = RunSource::Preparation {
-        preparation: PreparationId::new(),
-    };
+    let source = testing::pulled();
     let accepted = f
         .store
         .begin_run(id, run.clone(), source.clone(), UnixMillis::now())?;

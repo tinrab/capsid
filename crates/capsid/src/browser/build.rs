@@ -2,11 +2,13 @@ use std::process::ExitCode;
 
 use capsid_client::Client;
 use capsid_error::Result;
-use capsid_model::Runtime;
 use clap::Args;
 use tokio::fs;
 
-use crate::{build, egress::EgressArgs, output::Output};
+use crate::{
+    build::{self, Options},
+    output::Output,
+};
 
 pub(crate) const NAME: &str = "browser";
 
@@ -29,18 +31,12 @@ pub(crate) struct BuildArgs {
         short = 't',
         long = "tag",
         default_value = NAME,
-        help = "The name to import the built image under"
+        help = "The name that gets the image as its next version"
     )]
     name: String,
 
     #[command(flatten)]
-    egress: EgressArgs,
-
-    #[arg(
-        long,
-        help = "The runtime to build in and for; firecracker by default, or gvisor if no worker has KVM"
-    )]
-    runtime: Option<Runtime>,
+    options: Options,
 }
 
 pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
@@ -49,7 +45,5 @@ pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Res
         fs::write(context.path().join(name), content).await?;
     }
 
-    let directory = context.path().to_owned();
-    let args = build::BuildArgs::new(directory, args.name, args.egress.or_public(), args.runtime);
-    build::run(args, client, output).await
+    build::build_own(client, args.name, context.path(), args.options, output).await
 }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, InstanceId, NodeId, WorkloadId,
     error::{Error, Result},
+    image::RuntimeImage,
     time::UnixMillis,
 };
 
@@ -116,6 +117,17 @@ pub struct Shortage {
 
     // Those that stand still until they get more, since when.
     pub stalled: BTreeMap<AttemptId, UnixMillis>,
+}
+
+// An image that a worker got ready before an instance needs it there, or failed to
+// when it last tried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreparedImage {
+    pub image: RuntimeImage,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 impl Load {

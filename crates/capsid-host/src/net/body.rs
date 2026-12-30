@@ -1,11 +1,19 @@
-use std::{error::Error as StdError, io};
+use std::{
+    error::Error as StdError,
+    io::{self, Read},
+};
 
+use capsid_core::units::{KIB, bytes_usize};
+use futures_util::{Stream, stream};
 use http_body_util::{
     BodyExt as _, Empty, Full, LengthLimitError, Limited, combinators::UnsyncBoxBody,
 };
 use hyper::body::{Body as HttpBody, Bytes};
+use tokio::task;
 
 use crate::error::{Error, Result};
+
+const PIECE_BYTES: usize = bytes_usize(64 * KIB);
 
 // The body of a request or a response, whatever it is made of.
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -27,6 +35,22 @@ where
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
     body.map_err(io::Error::other).boxed_unsync()
+}
+
+// What `source` holds, read away from the threads that serve connections.
+pub fn read_pieces(
+    source: impl Read + Send + 'static,
+) -> impl Stream<Item = io::Result<Bytes>> + Send {
+    stream::try_unfold(source, |mut source| async {
+        let (piece, source) = task::spawn_blocking(move || {
+            let mut piece = vec![0; PIECE_BYTES];
+            let count = source.read(&mut piece)?;
+            piece.truncate(count);
+            io::Result::Ok((piece, source))
+        })
+        .await??;
+        Ok((!piece.is_empty()).then(|| (Bytes::from(piece), source)))
+    })
 }
 
 // Reads a whole body of at most `limit` bytes. `what` names it in errors, such

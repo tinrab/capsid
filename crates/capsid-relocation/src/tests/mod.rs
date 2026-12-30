@@ -17,6 +17,8 @@ use capsid_host::{BootTime, StateRoot, boot_time};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, NodeId, RequestId, SleepReason, Valid, VolumeMount,
     failure::GRACE_MS,
+    image::RuntimeImage,
+    load::PreparedImage,
     placement::Class,
     relocation::{MoveRequest, State},
     standby::STANDBY_AFTER_MS,
@@ -294,6 +296,16 @@ impl World {
     fn work(&mut self, node: NodeId) -> Result {
         if !self.unreachable.contains(&node) {
             let store = &mut self.core.store;
+            let ready = store
+                .awaited_images(node)?
+                .into_iter()
+                .map(|image| PreparedImage {
+                    image,
+                    failure: None,
+                })
+                .collect();
+            let commits = store.commits();
+            commits.loads().record_images(node, ready, Instant::now());
             self.workers.run(store, node)?;
             Workers::run_volumes(store, node)?;
             Workers::run_copies(store, node)?;
@@ -354,5 +366,38 @@ fn test_a_running_sandbox_moves_with_its_memory_and_volume() -> Result {
             .is_some()
     );
     assert_eq!(world.core.store.list_departures(world.home)?, []);
+    Ok(())
+}
+
+#[test]
+fn test_a_sandbox_runs_until_the_worker_it_moves_to_has_its_image() -> Result {
+    let mut world = World::create()?;
+    let sandbox = world.run(small_spec("box"))?;
+    world.request(sandbox.id)?;
+    for _ in 0..3 {
+        poll(&mut world.context()?)?;
+    }
+    let awaited = RuntimeImage::of(&sandbox.spec);
+    assert_eq!(world.states()?, [State::Preparing { node: world.away }]);
+    assert!(
+        world
+            .core
+            .store
+            .awaited_images(world.away)?
+            .contains(&awaited)
+    );
+
+    let failed = PreparedImage {
+        image: awaited,
+        failure: Some("no room for its disk".to_owned()),
+    };
+    let commits = world.core.store.commits();
+    let loads = commits.loads();
+    loads.record_images(world.away, vec![failed], Instant::now());
+    poll(&mut world.context()?)?;
+    assert!(matches!(&world.states()?[..], [State::Failed { .. }]));
+    let stayed = world.find(sandbox.id)?;
+    assert_eq!(stayed.worker, world.home);
+    assert!(stayed.serves_traffic() && stayed.sleep.is_none());
     Ok(())
 }

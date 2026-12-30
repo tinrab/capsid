@@ -18,7 +18,7 @@ use capsid_image::artifact::ArtifactKind;
 use capsid_model::{
     access::ObjectKind,
     api::route,
-    image::PushReceipt,
+    image::version::PushReceipt,
     script::{
         DeployRequest, HostSettings, HostStatus, Inspection, MAX_SOURCE_BYTES, Module, ModuleKind,
         PullRequest, PushRequest, RollbackRequest, Script, Spec, Version,

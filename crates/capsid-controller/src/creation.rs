@@ -3,7 +3,7 @@ use capsid_error::Result;
 use capsid_model::{NodeId, api::Creation};
 use capsid_placement::Candidate;
 use capsid_store::NewInstance;
-use capsid_worker::validate_image;
+use capsid_worker::validate_launch;
 
 use crate::Context;
 
@@ -24,7 +24,7 @@ impl Context<'_> {
         instance: NewInstance<'_>,
         candidates: &[Candidate],
     ) -> Result<Creation> {
-        validate_image(self.root, &instance.spec)?;
+        validate_launch(self.root, &instance.spec)?;
         Ok(self.store.create_instance(instance.scheduled(candidates))?)
     }
 
@@ -41,7 +41,7 @@ impl Context<'_> {
     }
 
     fn candidates(&self, instance: &NewInstance<'_>) -> Result<Vec<Candidate>> {
-        validate_image(self.root, &instance.spec)?;
+        validate_launch(self.root, &instance.spec)?;
         placement_candidates(self.root, self.store)
     }
 }

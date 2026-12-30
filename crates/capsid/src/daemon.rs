@@ -11,7 +11,7 @@ use capsid_daemon::{
     BuilderConcurrency,
     daemon::{self, Exit},
     host::{
-        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
+        self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT, ImageOptions,
         MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT, MemoryOptions, RuntimeOptions, Version,
         WorkerConfig,
     },
@@ -95,9 +95,16 @@ pub(crate) struct RuntimeArgs {
         long,
         value_name = "SIZE",
         value_parser = size,
-        help = "What cached images may take on this host, such as 500GiB; half of the filesystem by default"
+        help = "What images may take on this worker, such as 500GiB; half of the filesystem by default. A controller keeps the layers of every image"
     )]
     image_storage: Option<u64>,
+
+    #[arg(
+        long,
+        default_value = "2",
+        help = "How many disks of images this worker makes at once"
+    )]
+    builder_concurrency: BuilderConcurrency,
 
     #[arg(
         long,
@@ -175,7 +182,10 @@ impl From<RuntimeArgs> for RuntimeOptions {
                 limit_bytes: args.memory,
                 overcommit: args.memory_overcommit,
             },
-            image_storage: args.image_storage,
+            images: ImageOptions {
+                limit_bytes: args.image_storage,
+                builders: args.builder_concurrency,
+            },
             dataset_storage: args.dataset_storage,
             gpu_driver_list: args.gpu_driver_list,
             accept_gpu_driver: args.accept_gpu_driver,
@@ -263,13 +273,6 @@ pub(crate) struct DaemonArgs {
 
     #[arg(
         long,
-        default_value = "2",
-        help = "How many images are prepared at once"
-    )]
-    builder_concurrency: BuilderConcurrency,
-
-    #[arg(
-        long,
         help = "A registry on this host to reach over plain HTTP, as HOST:PORT; repeat for several"
     )]
     registry_http_loopback: Vec<String>,
@@ -341,7 +344,6 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         runtime: args.runtime.into(),
         socket: socket.map_or_else(|| DEFAULT_SOCKET.into(), Path::to_owned),
         seal_file: args.seal_file,
-        builder_concurrency: args.builder_concurrency,
         registry_http_loopback: args.registry_http_loopback,
         registry_ca: args.registry_ca,
         api_listen: args.api_listen,

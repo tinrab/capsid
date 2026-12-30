@@ -12,7 +12,6 @@ use capsid_model::{
     },
     dataset::{Inspection as DatasetInspection, Pinned},
     dev::BOX,
-    image::ImageInspection,
     private_network::NetworkTarget,
     workload::{FailoverPolicy, Inspection as WorkloadInspection, RemoveRequest, Spec},
 };
@@ -25,12 +24,13 @@ use crate::{
     dev::{
         Found, build,
         instance::{
-            Boxed, Start, Target, UP, awake_replica, box_spec, deploy, ensure_project,
+            Boxed, Start, Target, awake_replica, box_spec, deploy, ensure_project,
             network::{find_network, like_network},
             no_project, share_sources, target,
         },
         preview, tags,
     },
+    image::steps::StepOptions,
     output::Output,
     tree,
     workload::follow,
@@ -84,7 +84,6 @@ pub(crate) async fn seed(
     client: &Client,
     target: &Target,
     boxed: &Boxed<'_>,
-    output: Output,
 ) -> Result<Option<Seed>> {
     let key = key(boxed, &target.parent)?;
     let newest = prebuilds(client, &key)
@@ -95,16 +94,6 @@ pub(crate) async fn seed(
     let Some((checkpoint, version)) = newest else {
         return Ok(None);
     };
-    // The prebuild's memory holds the team's image; an instance that built its
-    // own under the same name runs that one, which the prebuild can't seed.
-    let image = &boxed.image;
-    if !same_image(client, &target.client, image).await? {
-        output.progress(format_args!(
-            "{UP}: the instance built its own {image}, so the box starts without the prebuild"
-        ));
-        return Ok(None);
-    }
-
     let path = route::dataset(&boxed.found.sources()?);
     let held: DatasetInspection = client.get(&path).await?;
     Ok(Some(Seed {
@@ -180,7 +169,15 @@ pub(crate) async fn prebuild(
     let runtime = found.runtime(client, false).await?;
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let project = whoami.project.ok_or_else(no_project)?;
-    let image = build::build(client, found, &lock, runtime, output).await?;
+    let image = build::build(
+        client,
+        found,
+        &lock,
+        runtime,
+        StepOptions::default(),
+        output,
+    )
+    .await?;
     let boxed = Boxed {
         found,
         lock: &lock,
@@ -411,13 +408,4 @@ async fn discard(client: &Client, record: &Checkpoint) -> Result<()> {
     let wait = Some(checkpoint::REMOVE_TIMEOUT);
     checkpoint::discard(client, record.id, RequestId::new(), wait).await?;
     Ok(())
-}
-
-// Whether `image` names the same build for the instance as for the current
-// project.
-async fn same_image(client: &Client, instance: &Client, image: &str) -> Result<bool> {
-    let path = route::image(image);
-    let ours: ImageInspection = client.get(&path).await?;
-    let theirs: ImageInspection = instance.get(&path).await?;
-    Ok(ours.entry.preparation.id == theirs.entry.preparation.id)
 }

@@ -335,7 +335,6 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
             spec,
             recreate: false,
         })?,
-        format!("sha256:{}", "c".repeat(64)).parse()?,
         sandbox,
         UnixMillis::from_ms(1),
     )?;

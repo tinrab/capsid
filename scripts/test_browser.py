@@ -685,7 +685,7 @@ def main():
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         session.start()
-        session.import_image(args.image, "browser", runtime=args.runtime)
+        session.import_image(args.image, "browser")
         session.command("secret", "put", "shop-password", input=SECRET)
         cli = capsidpy.Cli(binary=str(args.capsid), socket=session.socket_path)
 

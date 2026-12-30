@@ -1,5 +1,7 @@
+pub(crate) mod docker_ignore;
+
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     io::{self, Write as _},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -22,13 +24,14 @@ use ignore::{WalkBuilder, overrides::OverrideBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::task;
 
+use self::docker_ignore::DockerIgnore;
 use crate::{
     dataset::{ensure, publish, send_file},
     home::cache_directory,
     output::Output,
 };
 
-// What a snapshot leaves out besides the ignore files: the repository itself.
+// The repository itself, which Git's rules leave out and Docker's may not.
 const GIT: &str = ".git";
 
 // How many directories a tree over the limits names.
@@ -46,9 +49,34 @@ pub(crate) struct Source {
     pub(crate) dataset: Selector,
 }
 
+// The ignore files that a snapshot goes by.
+#[derive(Clone, Default)]
+pub(crate) enum Rules {
+    // `.gitignore` and `.ignore`, which any directory may have. The repository
+    // itself stays behind too.
+    #[default]
+    Git,
+
+    Docker(DockerIgnore),
+}
+
+impl Rules {
+    // What to leave out of a tree that is too large.
+    fn advice(&self) -> &'static str {
+        match self {
+            Self::Git => {
+                "leave out what runs don't need, with .gitignore, [sync] exclude, or --only"
+            }
+            Self::Docker(_) => "leave out what the build doesn't need, with .dockerignore",
+        }
+    }
+}
+
 // What a snapshot takes of a tree, besides what the ignore files leave out.
 #[derive(Clone, Default)]
 pub(crate) struct Selection {
+    pub(crate) rules: Rules,
+
     // gitignore patterns of what stays behind.
     pub(crate) exclude: Vec<String>,
 
@@ -60,7 +88,15 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    // Whether the walk goes on to the path, though a directory may turn out to
+    // have nothing to take.
     fn takes(&self, relative: &Path) -> bool {
+        let ignored = match &self.rules {
+            Rules::Git => relative.file_name().is_some_and(|name| name == GIT),
+            Rules::Docker(ignore) => relative
+                .to_str()
+                .is_some_and(|path| ignore.excludes(path) && !ignore.keeps_below(path)),
+        };
         let is_output = self
             .output
             .as_ref()
@@ -70,7 +106,7 @@ impl Selection {
                 let path = Path::new(path);
                 relative.starts_with(path) || path.starts_with(relative)
             });
-        chosen && !is_output
+        chosen && !is_output && !ignored
     }
 }
 
@@ -180,7 +216,7 @@ pub(crate) async fn take(client: &Client, source: &Source, output: Output) -> Re
     Ok(version)
 }
 
-// The tree below `root`, without `.git`, what the ignore files name, and what
+// The tree below `root`, without what the ignore files name and what
 // `selection` leaves out. Symlinks stay links; a link that leads out of the
 // tree, or to something left out, is left out too, with a warning. A file that
 // has not changed since the walk that saved `index_path` keeps the digest it
@@ -188,7 +224,7 @@ pub(crate) async fn take(client: &Client, source: &Source, output: Output) -> Re
 fn walk(root: &Path, selection: &Selection, index_path: Option<&Path>) -> Result<Tree> {
     let started = UnixMillis::now();
     let listed = list(root, selection)?;
-    check_limits(&listed)?;
+    check_limits(&listed, selection.rules.advice())?;
     let mut index = index_path
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<Index>(&bytes).ok())
@@ -265,7 +301,9 @@ fn walk(root: &Path, selection: &Selection, index_path: Option<&Path>) -> Result
         )));
     }
 
-    if let Some(path) = index_path {
+    if let Some(path) = index_path
+        && !seen.is_empty()
+    {
         save_index(path, seen)?;
     }
     Ok(tree)
@@ -316,7 +354,9 @@ fn list(root: &Path, selection: &Selection) -> Result<Vec<Listed>> {
         .map_err(|error| Error::invalid("sync.exclude").with_source(error))?;
     let base = root.to_owned();
     let selected = selection.clone();
+    let by_git = matches!(selection.rules, Rules::Git);
     let walker = WalkBuilder::new(root)
+        .standard_filters(by_git)
         .hidden(false)
         .parents(false)
         .git_global(false)
@@ -324,11 +364,10 @@ fn list(root: &Path, selection: &Selection) -> Result<Vec<Listed>> {
         .follow_links(false)
         .overrides(overrides)
         .filter_entry(move |entry| {
-            entry.file_name() != GIT
-                && entry
-                    .path()
-                    .strip_prefix(&base)
-                    .is_ok_and(|relative| selected.takes(relative))
+            entry
+                .path()
+                .strip_prefix(&base)
+                .is_ok_and(|relative| selected.takes(relative))
         })
         .sort_by_file_name(Ord::cmp)
         .build();
@@ -384,6 +423,10 @@ fn list(root: &Path, selection: &Selection) -> Result<Vec<Listed>> {
         });
     }
 
+    if let Rules::Docker(ignore) = &selection.rules {
+        drop_ignored(&mut listed, ignore);
+    }
+
     for path in &selection.only {
         if !listed
             .iter()
@@ -398,9 +441,26 @@ fn list(root: &Path, selection: &Selection) -> Result<Vec<Listed>> {
     Ok(listed)
 }
 
+// Drops the directories that a rule leaves out, but for those that hold what
+// another one brought back.
+fn drop_ignored(listed: &mut Vec<Listed>, ignore: &DockerIgnore) {
+    let mut kept = BTreeSet::new();
+    // A directory comes before what is in it.
+    for item in listed.iter().rev() {
+        if !ignore.excludes(&item.relative) || kept.contains(&item.relative) {
+            kept.insert(item.relative.clone());
+            if let Some((parent, _)) = item.relative.rsplit_once('/') {
+                kept.insert(parent.to_owned());
+            }
+        }
+    }
+
+    listed.retain(|item| kept.contains(&item.relative));
+}
+
 // A tree over the dataset's limits fails with the directories that hold the
 // most entries, so the user knows what to exclude.
-fn check_limits(listed: &[Listed]) -> Result<()> {
+fn check_limits(listed: &[Listed], advice: &str) -> Result<()> {
     if listed.len() <= MAX_ENTRIES {
         return Ok(());
     }
@@ -427,7 +487,7 @@ fn check_limits(listed: &[Listed]) -> Result<()> {
         .map(|(directory, count)| format!("{directory}/ ({count})"))
         .collect();
     Err(Error::quota_exceeded(format!(
-        "the tree has {} files and directories, and a snapshot holds at most {MAX_ENTRIES}; the largest directories are {}; leave out what runs don't need, with .gitignore, [sync] exclude, or --only",
+        "the tree has {} files and directories, and a snapshot holds at most {MAX_ENTRIES}; the largest directories are {}; {advice}",
         listed.len(),
         named.join(", ")
     )))

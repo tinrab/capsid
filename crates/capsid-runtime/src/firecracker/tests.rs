@@ -3,7 +3,6 @@ use std::ffi::OsStr;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{AttemptId, RuntimeMode};
-use capsid_protocol::ContentDigest;
 
 use super::*;
 
@@ -11,10 +10,6 @@ fn firecracker() -> Firecracker {
     Firecracker {
         firecracker: PathBuf::from("/opt/firecracker"),
         jailer: Some(PathBuf::from("/opt/jailer")),
-        guest: Guest::new(GuestBundle {
-            kernel: ContentDigest::of(b"kernel"),
-            runtime: ContentDigest::of(b"runtime"),
-        }),
     }
 }
 

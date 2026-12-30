@@ -31,9 +31,9 @@ pub use files::{
     sorted_entries, sweep_temporaries, sync_directory, sync_parent,
 };
 pub use layout::{
-    AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir,
-    FETCHED, IMAGE_MANIFEST, ImageDir, InstanceDir, MANIFEST, PeerDir, PreparationDir,
-    PublisherDir, StateRoot, VolumeDir, VolumeExportDir, lock_state,
+    AttemptDir, BucketsDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir, FETCHED,
+    ImageDir, ImageWorkDir, InstanceDir, MANIFEST, PeerDir, PublisherDir, StateRoot, VolumeDir,
+    VolumeExportDir, lock_state,
 };
 pub use mode::runtime_mode;
 pub use process::{

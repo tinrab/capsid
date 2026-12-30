@@ -34,6 +34,7 @@ capsid-model.workspace = true
 capsid-network.workspace = true
 capsid-p2p.workspace = true
 capsid-placement.workspace = true
+capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-publication.workspace = true
 capsid-runtime.workspace = true
@@ -46,7 +47,6 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util"] }
 
 [dev-dependencies]
-capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }

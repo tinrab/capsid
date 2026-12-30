@@ -2,12 +2,11 @@ use capsid_core::{
     named_enum,
     units::{MIB, bytes_usize},
 };
-use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, InstanceSpec, PreparationId, ProjectId, RegistryReference, RequestId, RunSpec,
-    VolumeMount, WorkspaceMount, api::Creation, placement::Blocked,
+    InstanceId, InstanceSpec, ProjectId, RequestId, RunSpec, VolumeMount, WorkspaceMount,
+    api::Creation, placement::Blocked,
 };
 
 // Larger outputs belong in a volume or a ledger.
@@ -17,22 +16,16 @@ pub const MAX_RESULT_BYTES: usize = bytes_usize(MIB);
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSource {
-    // A spec resolved when its pool or durable class was created or last
-    // updated; the run starts it without acquiring an image.
+    // Its image is there. A pool and a durable class resolve the spec when
+    // they are created or updated, and a run when it is accepted.
     Resolved {
-        manifest: ContentDigest,
-
         spec: Box<InstanceSpec>,
     },
 
-    Registry {
-        reference: RegistryReference,
-
-        pull_request: RequestId,
-    },
-
-    Preparation {
-        preparation: PreparationId,
+    // The project had no image by the name that the run gives.
+    Awaited {
+        // The image request that pulls it.
+        request: RequestId,
     },
 }
 
@@ -46,7 +39,7 @@ named_enum! {
         Queued = "queued",
         Resolving = "resolving",
         Transferring = "transferring",
-        Preparing = "preparing",
+        Checking = "checking",
     }
 }
 
@@ -124,4 +117,24 @@ pub enum RunResponse {
     Created(Box<Creation>),
 
     Pending(Box<RunIntent>),
+}
+
+impl RunResponse {
+    // The leader gets the image. That takes as long as it is large, so no limit
+    // on a launch counts it.
+    pub fn awaits_image(&self) -> bool {
+        let Self::Pending(intent) = self else {
+            return false;
+        };
+        matches!(
+            intent.state,
+            State::Pending {
+                stage: RunStage::Queued
+                    | RunStage::Resolving
+                    | RunStage::Transferring
+                    | RunStage::Checking,
+                ..
+            }
+        )
+    }
 }
