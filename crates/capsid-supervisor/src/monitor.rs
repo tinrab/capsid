@@ -1,11 +1,13 @@
 use std::{
     fs,
     ops::ControlFlow,
+    os::unix::fs::MetadataExt,
+    sync::Arc,
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, keys};
+use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig, keys};
 use capsid_checkpoint::{
     self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Source, Staged,
     ledger::Reservation,
@@ -13,9 +15,9 @@ use capsid_checkpoint::{
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, thread::JoinExt as _};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::secret::LaunchEnvironment;
+use capsid_host::{AttemptDir, secret::LaunchEnvironment};
 use capsid_model::{
-    FaultId, ObservedState, StartupStage,
+    EgressPolicy, FaultId, ObservedState, StartupStage,
     checkpoint::Purpose,
     dataset::Mount,
     fault::{InstanceAction, InstanceFault},
@@ -24,7 +26,7 @@ use capsid_model::{
     versions,
     workload::Handover,
 };
-use capsid_network::NetworkLease;
+use capsid_network::{NetworkLease, Uplink};
 use capsid_protocol::{
     ExitOutcome, GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
@@ -36,7 +38,7 @@ use capsid_transfer::MANIFEST;
 use rustix::process::Signal;
 
 use crate::{
-    boot::Attempt,
+    boot::{Attempt, validate},
     guest::{configure_volumes, stage_bundles},
     outputs,
     snapshot::{self, Failure, Use},
@@ -74,6 +76,10 @@ const LOG_GRACE: Duration = Duration::from_millis(200);
 // worker reports this to the leader as often.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 
+// How long a sandbox that runs is left alone after it failed to trust the
+// gateway.
+const TRUST_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
 
 // The instants that end the waits in `Monitor::poll`.
@@ -99,6 +105,24 @@ impl Deadlines {
         .into_iter()
         .flatten()
         .min()
+    }
+}
+
+// Which writing of its configuration an attempt has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Written {
+    inode: u64,
+
+    at: SystemTime,
+}
+
+impl Written {
+    pub(crate) fn of(directory: &AttemptDir) -> Result<Self> {
+        let metadata = fs::metadata(directory.supervisor())?;
+        Ok(Self {
+            inode: metadata.ino(),
+            at: metadata.modified()?,
+        })
     }
 }
 
@@ -160,6 +184,15 @@ pub(crate) struct Monitor<'a, 'b> {
     // When the guest's state or its output last did.
     changed: Instant,
 
+    // The guest trusts the authority of the gateway, if its network has one.
+    trusted: bool,
+
+    trust_failed: Option<Instant>,
+
+    // The number of the changes that the sandbox runs with. The configuration has
+    // that of those it is getting.
+    changes: u64,
+
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
 
@@ -171,6 +204,14 @@ pub(crate) struct Monitor<'a, 'b> {
     sealing: Option<Sealing>,
 }
 
+// The leader tells the helper that runs of other hosts. A network that closes
+// takes the connections with it that it has.
+fn needs_new_uplink(before: EgressPolicy, after: EgressPolicy) -> bool {
+    before.public() != after.public()
+        || before.is_governed() != after.is_governed()
+        || before != after && after == EgressPolicy::Closed
+}
+
 impl<'a, 'b> Monitor<'a, 'b> {
     pub(crate) fn new(
         attempt: &'a mut Attempt<'b>,
@@ -180,7 +221,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         launch_environment: Option<LaunchEnvironment>,
         gate: &'a Gate,
     ) -> Self {
-        let config = attempt.config;
+        let config = Arc::clone(&attempt.config);
         let channel = Channel::of(attempt.state, &config.launch());
         let persisted_snapshot = attempt.status.snapshot.clone();
         let after_setup = attempt
@@ -199,9 +240,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             logs: RetainedLog::default(),
             deadlines: Deadlines {
                 startup: Instant::now() + STARTUP_TIMEOUT,
-                lifetime: config
-                    .lifetime_ends_at
-                    .map(|ends| Instant::now() + ends.duration_since(UnixMillis::now())),
+                lifetime: lifetime_end(&config),
                 stop: None,
                 terminal: None,
             },
@@ -214,6 +253,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             activity_checked: Instant::now(),
             state_asked: Instant::now(),
             changed: Instant::now(),
+            trusted: false,
+            trust_failed: None,
+            changes: config.changes,
             handover_told: false,
             faulted: None,
             gate,
@@ -292,7 +334,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             network.check()?;
         }
 
-        self.isolate()?;
+        self.follow_changes()?;
+        self.finish_changes()?;
         self.publications.check()?;
         if !matches!(
             self.observed(),
@@ -350,6 +393,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.check_activity(limit)?;
         self.drop_cache(limit)?;
         self.tell_handover(limit)?;
+        if matches!(self.observed(), ObservedState::Running { .. }) {
+            self.establish_trust(limit)?;
+        }
 
         if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
         {
@@ -415,6 +461,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             application_ready: false,
             readiness: None,
             sidecars: Vec::new(),
+            changes: self.changes,
         });
     }
 
@@ -447,6 +494,42 @@ impl<'a, 'b> Monitor<'a, 'b> {
             let _ = self.request(limit, label::DROP_CACHE, GuestAction::DropCache);
         }
         Ok(())
+    }
+
+    // Has the guest trust the authority that signs for the gateway, whose
+    // certificate comes with the network's first lease. A restored guest that
+    // trusts it already changes nothing.
+    fn establish_trust(&mut self, limit: Option<Instant>) -> Result<bool> {
+        if self.trusted || self.network.is_none() {
+            return Ok(true);
+        }
+
+        if self
+            .trust_failed
+            .is_some_and(|at| at.elapsed() < TRUST_RETRY_INTERVAL)
+        {
+            return Ok(false);
+        }
+
+        let path = self.attempt.directory.gateway_certificate();
+        let Some(certificate) = fs::read_to_string(path).ignore_not_found()? else {
+            return Ok(true);
+        };
+        match self.request(limit, label::TRUST, GuestAction::Trust { certificate }) {
+            Ok(GuestResult::Accepted) => self.trusted = true,
+            Ok(_) => {}
+            Err(error) if self.launched => {
+                self.trust_failed = Some(Instant::now());
+                diagnostic::warning!(
+                    "the sandbox does not trust the gateway's certificate: {}",
+                    error.report()
+                );
+            }
+            Err(error) => {
+                self.launch_blocked = Some((StartupStage::Credentials, reason::of(&error)));
+            }
+        }
+        Ok(self.trusted)
     }
 
     // Tells the guest once of a stop that waits for its answer; a guest that
@@ -567,17 +650,53 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(ControlFlow::Break(()))
     }
 
-    // Takes the instance off its network once a claim asks for that.
-    fn isolate(&self) -> Result<()> {
-        let directory = self.attempt.directory;
-        if !directory.isolate().try_exists()? || directory.isolated().try_exists()? {
+    // Takes on what the worker wrote into the configuration since the attempt
+    // started.
+    fn follow_changes(&mut self) -> Result<()> {
+        let written = Written::of(self.attempt.directory)?;
+        if written == self.attempt.configured {
             return Ok(());
         }
 
-        if let Some(network) = &self.network {
-            network.isolate()?;
+        let old = Arc::clone(&self.attempt.config);
+        let new = SupervisorConfig::load(self.attempt.state, old.attempt)?;
+        validate(&new)?;
+        self.attempt.configured = written;
+        if new.changes == old.changes {
+            return Ok(());
         }
-        Ok(capsid_host::atomic_json(&directory.isolated(), &true)?)
+
+        self.deadlines.lifetime = lifetime_end(&new);
+        let egress = new.spec.egress;
+        if let Some(network) = &mut self.network
+            && needs_new_uplink(old.spec.egress, egress)
+        {
+            network.change_uplink(Uplink::new(egress.public(), new.egress.clone()))?;
+        }
+
+        self.attempt.config = Arc::new(new);
+        Ok(())
+    }
+
+    // Reports the changes once the network has them. Until then a new helper asks
+    // the leader for its lease, and the sandbox reaches nothing.
+    fn finish_changes(&mut self) -> Result<()> {
+        let wanted = self.attempt.config.changes;
+        if self.changes == wanted {
+            return Ok(());
+        }
+
+        if let Some(network) = &self.network
+            && !network.is_ready()?
+        {
+            return Ok(());
+        }
+
+        self.changes = wanted;
+        if let ObservedState::Running { changes, .. } = &mut self.attempt.status.snapshot.observed {
+            *changes = wanted;
+        }
+        self.persist()
     }
 
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {
@@ -595,7 +714,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         // A checkpoint that does not fit leaves the sandbox as it is.
-        let reserved = match checkpoint::reserve(state, self.attempt.config, &intent) {
+        let reserved = match checkpoint::reserve(state, &self.attempt.config, &intent) {
             Ok(reserved) => reserved,
             Err(error) => {
                 self.record_failure(failure(&intent, &error, true))?;
@@ -608,7 +727,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             self.attempt.status.write()?;
         }
 
-        let config = self.attempt.config;
+        let config = Arc::clone(&self.attempt.config);
         let id = self.attempt.id();
         fault::point(state, "session_before_capture", id)?;
         let baseline = self.attempt.baseline.take();
@@ -624,7 +743,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Continue(()));
         }
 
-        if let Err(error) = staged.seal(state, config, &intent, &reserved) {
+        if let Err(error) = staged.seal(state, &config, &intent, &reserved) {
             self.capture_failed(&intent, error)?;
             return Ok(ControlFlow::Continue(()));
         }
@@ -633,7 +752,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.child.kill()?;
         self.child.wait()?;
         if intent.purpose.in_place() {
-            checkpoint::settle_volumes(state, config, intent.id)?;
+            checkpoint::settle_volumes(state, &config, intent.id)?;
         }
 
         fault::point(state, "session_after_runtime_exit", id)?;
@@ -644,7 +763,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn source(&mut self) -> Source<'_> {
         Source {
             root: self.attempt.state,
-            config: self.attempt.config,
+            config: &self.attempt.config,
             process: self.child,
             gate: self.gate,
         }
@@ -658,7 +777,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         staged: Staged,
         reserved: Reservation,
     ) -> Result<Sealing> {
-        let (state, config) = (self.attempt.state.clone(), self.attempt.config.clone());
+        let (state, config) = (self.attempt.state.clone(), Arc::clone(&self.attempt.config));
         let accepted = intent.clone();
         let thread = thread::Builder::new()
             .name("sealing".into())
@@ -678,7 +797,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;
         checkpoint::discard(state, intent.id)?;
-        checkpoint::discard_stage(state, self.attempt.config)?;
+        checkpoint::discard_stage(state, &self.attempt.config)?;
         self.record_failure(failure(&intent, &error, true))
     }
 
@@ -698,7 +817,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {
         let state = self.attempt.state;
-        let config = self.attempt.config;
+        let config = Arc::clone(&self.attempt.config);
         keys::discard(state, config.attempt)?;
         let published = state.checkpoint(intent.id).join(MANIFEST).try_exists()?;
         let resumed = !published && self.source().cancel(intent.id).is_ok();
@@ -711,7 +830,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Err(error);
         }
 
-        checkpoint::discard_stage(state, config)?;
+        checkpoint::discard_stage(state, &config)?;
         if !intent.keep_running {
             *self.publications = TcpPorts::bind(config.host_ports())?;
             self.publications
@@ -822,6 +941,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     application_ready,
                     readiness,
                     sidecars,
+                    changes: self.changes,
                 });
                 if set_up {
                     return self.set_up();
@@ -843,7 +963,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 });
                 // The state comes again on every poll; the versions leave once.
                 if outcome.succeeded() && self.deadlines.terminal.is_none() {
-                    outputs::collect(&self.channel, self.attempt.state, self.attempt.config);
+                    outputs::collect(&self.channel, self.attempt.state, &self.attempt.config);
                 }
 
                 let writes = self.attempt.config.spec.datasets.iter().any(Mount::writes);
@@ -890,7 +1010,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn guest_ready(&mut self) -> Result<ControlFlow<()>> {
-        let config = self.attempt.config;
+        let config = Arc::clone(&self.attempt.config);
         startup::record(
             self.attempt.directory,
             config.attempt,
@@ -900,8 +1020,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(ControlFlow::Break(()));
         }
 
-        if let Err(error) = configure_volumes(&self.channel, config, self.attempt.state)
-            .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
+        if let Err(error) = configure_volumes(&self.channel, &config, self.attempt.state)
+            .and_then(|()| stage_bundles(&self.channel, &config, self.attempt.state))
         {
             return self.kill(ObservedState::Failed {
                 category: None,
@@ -944,7 +1064,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     fn capture_snapshot(&mut self, stage: StartupStage) -> Result<ControlFlow<()>> {
         let (state, config, directory) = (
             self.attempt.state,
-            self.attempt.config,
+            Arc::clone(&self.attempt.config),
             self.attempt.directory,
         );
         let plan = match stage {
@@ -958,7 +1078,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let disk = state.instance(config.instance).private_disk();
         let mut source = Source {
             root: state,
-            config,
+            config: &config,
             process: self.child,
             gate: self.gate,
         };
@@ -1020,7 +1140,11 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         }
 
-        let config = self.attempt.config;
+        if !self.establish_trust(limit)? {
+            return Ok(ControlFlow::Continue(()));
+        }
+
+        let config = Arc::clone(&self.attempt.config);
         let env = self
             .launch_environment
             .as_ref()
@@ -1145,6 +1269,12 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         self.kill(observed)
     }
+}
+
+fn lifetime_end(config: &SupervisorConfig) -> Option<Instant> {
+    config
+        .lifetime_ends_at
+        .map(|ends| Instant::now() + ends.duration_since(UnixMillis::now()))
 }
 
 fn failure(intent: &CaptureIntent, error: &Error, resumed: bool) -> CaptureFailure {

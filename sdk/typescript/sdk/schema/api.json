@@ -705,67 +705,6 @@
       ],
       "type": "object"
     },
-    "Broker": {
-      "additionalProperties": false,
-      "properties": {
-        "methods": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "name": {
-          "type": "string"
-        },
-        "paths": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "remaining": {
-          "$ref": "#/$defs/EgressAllowance"
-        },
-        "upstream": {
-          "$ref": "#/$defs/BrokerUpstream"
-        },
-        "url": {
-          "type": "string"
-        },
-        "usage": {
-          "$ref": "#/$defs/EgressUsage"
-        }
-      },
-      "required": [
-        "name",
-        "url",
-        "upstream",
-        "methods",
-        "paths",
-        "usage",
-        "remaining"
-      ],
-      "type": "object"
-    },
-    "BrokerUpstream": {
-      "additionalProperties": false,
-      "properties": {
-        "host": {
-          "type": "string"
-        },
-        "port": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "host",
-        "port"
-      ],
-      "type": "object"
-    },
     "BucketAccess": {
       "enum": [
         "read",
@@ -1151,6 +1090,22 @@
       ],
       "type": "string"
     },
+    "ChangeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/SandboxChange"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id",
+        "change"
+      ],
+      "type": "object"
+    },
     "CheckResult": {
       "oneOf": [
         {
@@ -1443,6 +1398,13 @@
             "$ref": "#/$defs/AttemptId"
           },
           "type": "array"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretId"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "shared": {
           "type": "boolean"
@@ -2510,6 +2472,30 @@
       ],
       "type": "object"
     },
+    "Delay": {
+      "oneOf": [
+        {
+          "enum": [
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "after_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "after_ms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DeployRequest": {
       "additionalProperties": false,
       "properties": {
@@ -3366,6 +3352,7 @@
         {
           "enum": [
             "none",
+            "closed",
             "public"
           ],
           "type": "string"
@@ -3373,24 +3360,12 @@
         {
           "additionalProperties": false,
           "properties": {
-            "restricted": {
-              "$ref": "#/$defs/PolicyReference"
+            "policy": {
+              "type": "string"
             }
           },
           "required": [
-            "restricted"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "brokered": {
-              "$ref": "#/$defs/PolicyReference"
-            }
-          },
-          "required": [
-            "brokered"
+            "policy"
           ],
           "type": "object"
         },
@@ -3405,45 +3380,24 @@
             "allow"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "follows": {
+              "$ref": "#/$defs/PolicyUse"
+            }
+          },
+          "required": [
+            "follows"
+          ],
+          "type": "object"
         }
       ]
-    },
-    "EgressAllowance": {
-      "additionalProperties": false,
-      "properties": {
-        "bytes": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "concurrent": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "requests": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "concurrent",
-        "requests",
-        "bytes"
-      ],
-      "type": "object"
     },
     "EgressAllowed": {
       "additionalProperties": false,
       "properties": {
-        "brokers": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
         "hosts": {
           "items": {
             "type": "string"
@@ -3453,19 +3407,127 @@
         },
         "public": {
           "type": "boolean"
+        },
+        "secrets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
+      "type": "object"
+    },
+    "EgressChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "set": {
+              "$ref": "#/$defs/Egress"
+            }
+          },
+          "required": [
+            "set"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "edit": {
+              "$ref": "#/$defs/EgressEdit"
+            }
+          },
+          "required": [
+            "edit"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EgressEdit": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "secrets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "EgressHostTraffic": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "traffic": {
+          "$ref": "#/$defs/EgressTraffic"
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "traffic"
+      ],
       "type": "object"
     },
     "EgressId": {
       "format": "uuid",
       "type": "string"
     },
+    "EgressLeft": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "requests": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "EgressPolicy": {
       "oneOf": [
         {
           "enum": [
             "none",
+            "closed",
             "public"
           ],
           "type": "string"
@@ -3473,39 +3535,115 @@
         {
           "additionalProperties": false,
           "properties": {
-            "restricted": {
-              "$ref": "#/$defs/PolicyReference"
+            "follows": {
+              "$ref": "#/$defs/PolicyUse"
             }
           },
           "required": [
-            "restricted"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "brokered": {
-              "$ref": "#/$defs/PolicyReference"
-            }
-          },
-          "required": [
-            "brokered"
+            "follows"
           ],
           "type": "object"
         }
       ]
     },
-    "EgressUsage": {
+    "EgressRefusal": {
       "additionalProperties": false,
       "properties": {
-        "active": {
-          "format": "uint16",
-          "maximum": 65535,
+        "at": {
+          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/EgressRefusalReason"
+        }
+      },
+      "required": [
+        "at",
+        "host",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "EgressRefusalReason": {
+      "enum": [
+        "not_allowed",
+        "no_rule",
+        "certificate_refused",
+        "protected_address",
+        "limit_reached"
+      ],
+      "type": "string"
+    },
+    "EgressStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/EgressHostTraffic"
+          },
+          "type": "array"
+        },
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EgressLeft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusals": {
+          "items": {
+            "$ref": "#/$defs/EgressRefusal"
+          },
+          "type": "array"
+        },
+        "refused": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hosts",
+        "refusals",
+        "refused"
+      ],
+      "type": "object"
+    },
+    "EgressTraffic": {
+      "additionalProperties": false,
+      "properties": {
         "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "connections": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3517,9 +3655,9 @@
         }
       },
       "required": [
+        "connections",
         "requests",
-        "bytes",
-        "active"
+        "bytes"
       ],
       "type": "object"
     },
@@ -6553,6 +6691,18 @@
         "attempt": {
           "$ref": "#/$defs/AttemptId"
         },
+        "captured_secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "changes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "completion": {
           "anyOf": [
             {
@@ -6686,6 +6836,11 @@
         "restart": {
           "$ref": "#/$defs/Control"
         },
+        "runs_since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "saves": {
           "$ref": "#/$defs/Saves"
         },
@@ -6748,7 +6903,8 @@
         "spec",
         "desired",
         "observed",
-        "operation"
+        "operation",
+        "runs_since"
       ],
       "type": "object"
     },
@@ -8246,6 +8402,11 @@
             "application_ready": {
               "type": "boolean"
             },
+            "changes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "kind": {
               "const": "running",
               "type": "string"
@@ -8886,6 +9047,22 @@
       "required": [
         "id",
         "revision"
+      ],
+      "type": "object"
+    },
+    "PolicyUse": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EgressId"
+        },
+        "public": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "public"
       ],
       "type": "object"
     },
@@ -10248,7 +10425,7 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
-              "const": "restricted_egress",
+              "const": "egress_policies",
               "type": "string"
             }
           },
@@ -11210,6 +11387,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "instance_lifetime_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "instance_memory_mib": {
               "format": "uint64",
               "minimum": 0,
@@ -12147,6 +12329,51 @@
       ],
       "type": "string"
     },
+    "SandboxChange": {
+      "additionalProperties": false,
+      "properties": {
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EgressChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sleep_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "Save": {
       "additionalProperties": false,
       "properties": {
@@ -12365,6 +12592,10 @@
         "private_disk"
       ],
       "type": "object"
+    },
+    "SecretId": {
+      "format": "uuid",
+      "type": "string"
     },
     "SecretsDelivery": {
       "additionalProperties": false,

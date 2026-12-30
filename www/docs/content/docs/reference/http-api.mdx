@@ -104,7 +104,7 @@ The ID also names what the request started: `GET /v1/runs/ID` reads a run reques
 
 ### Pages
 
-The lists of instances, checkpoints, workloads, a job's runs, job groups, and egress entries come in pages of up to 500 records or about 4 MiB.
+The lists of instances, checkpoints, workloads, a job's runs, job groups, and egress policies come in pages of up to 500 records or about 4 MiB.
 While `x-capsid-next` is in the answer, send the request again with its value as `after`.
 A page can have fewer records, or none, before the last one, because the API leaves out what you may not read.
 Every other list comes whole.
@@ -225,10 +225,11 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 | Route                                       | Input                     | Returns                      | Action           | Meaning                                                                 |
 | ------------------------------------------- | ------------------------- | ---------------------------- | ---------------- | ----------------------------------------------------------------------- |
 | `GET /v1/runtimes`                          |                           | List of `Runtime`            | bearer           | List the runtimes that the online workers offer and the project allows  |
-| `GET /v1/instances`                         | Query: `after`            | List of `Instance`           | `instance.read`  | List the instances                                                      |
+| `GET /v1/instances`                         | Query: `after`, `tag`     | List of `Instance`           | `instance.read`  | List the instances, or those with every `tag`, each as `KEY=VALUE`      |
 | `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that the project has                   |
 | `GET /v1/instances/TARGET`                  |                           | `Instance`                   | `instance.read`  | Read an instance                                                        |
 | `POST /v1/instances/TARGET/start`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Start a stopped instance, or wake a sleeping one                        |
+| `POST /v1/instances/TARGET/set`             | `ChangeRequest`           | `Instance`                   | `instance.write` | Change a sandbox, and wait until it runs with the change                |
 | `POST /v1/instances/TARGET/stop`            | `InstanceRequest`         | `Operation`                  | `instance.write` | Stop an instance; its files stay                                        |
 | `POST /v1/instances/TARGET/sleep`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Capture a running sandbox and stop its VM                               |
 | `POST /v1/instances/TARGET/wake`            |                           | `Instance`                   | `instance.exec`  | Wake a sleeping sandbox, and wait until it runs                         |
@@ -247,24 +248,24 @@ Until then, the answer is the request's state; afterwards, it is the instance wi
 
 #### Programs in a sandbox
 
-| Route                                      | Input                                                   | Returns                                         | Action            | Meaning                                                           |
-| ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------- | ----------------- | ----------------------------------------------------------------- |
-| `GET /v1/instances/TARGET/logs`            | Query: `offset`, `serial`, `attempt`, `wait_ms`         | `GuestResult` of kind `logs`                    | `instance.output` | Read what the program wrote                                       |
-| `GET /v1/instances/TARGET/result`          | Query: `attempt`                                        | The bytes                                       | `instance.output` | Read the result that the program posted                           |
-| `POST /v1/instances/TARGET/exec`           | `ExecRequest`                                           | `GuestResult` of kind `exec`                    | `instance.exec`   | Start a [command](#commands)                                      |
-| `GET /v1/instances/TARGET/exec/ID`         | Query: `attempt`, `offset`, `wait_ms`                   | `GuestResult` of kind `exec`                    | `instance.output` | Read what a command wrote, and its exit                           |
-| `GET /v1/instances/TARGET/exec/ID/attach`  | Query: `attempt`, `offset`. Upgrade to `capsid-exec-v1` | [Session frames](#sessions)                     | `instance.exec`   | Connect to a command                                              |
-| `POST /v1/instances/TARGET/exec/ID/signal` | `SignalRequest`                                         | `GuestResult` of kind `accepted`                | `instance.exec`   | Send a command a signal                                           |
-| `GET /v1/instances/TARGET/tcp/PORT`        | Upgrade to `capsid-tcp-v1`                              | The connection's bytes                          | `instance.exec`   | Connect to a port in the sandbox                                  |
-| `POST /v1/instances/TARGET/fs`             | `FsRequest`                                             | `FsReply`                                       | `instance.exec`   | Read or change [one file](/docs/reference/files)                  |
-| `POST /v1/instances/TARGET/file-links`     | `files::CreateFileLink`                                 | `files::FileLink`                               | `instance.exec`   | Make a [link](/docs/reference/files#links) to one file            |
-| `GET /v1/file-links/LINK`                  |                                                         | The bytes                                       | open              | Download the file of a link                                       |
-| `PUT /v1/file-links/LINK`                  | The bytes                                               | `files::Uploaded`                               | open              | Upload the file of a link                                         |
-| `POST /v1/instances/TARGET/files`          | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                                    | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
-| `POST /v1/instances/TARGET/commit`         | `api::CommitRequest`                                    | `image::request::ImageOperation`                | `instance.exec`   | Save the sandbox's files as an image                              |
-| `POST /v1/instances/TARGET/commit-step`    | `image::steps::CommitStepRequest`                       | `image::steps::StepImage`                       | `instance.exec`   | Save the sandbox's files as what a step made                      |
-| `GET /v1/instances/TARGET/credentials`     |                                                         | List of `issuer::Credential`                    | `instance.read`   | List the database users issued for the sandbox, without passwords |
-| `GET /v1/instances/TARGET/egress`          |                                                         | `capsid_egress::grants::inspection::Inspection` | `instance.read`   | Read what the sandbox may reach, and what it used                 |
+| Route                                      | Input                                                   | Returns                          | Action            | Meaning                                                           |
+| ------------------------------------------ | ------------------------------------------------------- | -------------------------------- | ----------------- | ----------------------------------------------------------------- |
+| `GET /v1/instances/TARGET/logs`            | Query: `offset`, `serial`, `attempt`, `wait_ms`         | `GuestResult` of kind `logs`     | `instance.output` | Read what the program wrote                                       |
+| `GET /v1/instances/TARGET/result`          | Query: `attempt`                                        | The bytes                        | `instance.output` | Read the result that the program posted                           |
+| `POST /v1/instances/TARGET/exec`           | `ExecRequest`                                           | `GuestResult` of kind `exec`     | `instance.exec`   | Start a [command](#commands)                                      |
+| `GET /v1/instances/TARGET/exec/ID`         | Query: `attempt`, `offset`, `wait_ms`                   | `GuestResult` of kind `exec`     | `instance.output` | Read what a command wrote, and its exit                           |
+| `GET /v1/instances/TARGET/exec/ID/attach`  | Query: `attempt`, `offset`. Upgrade to `capsid-exec-v1` | [Session frames](#sessions)      | `instance.exec`   | Connect to a command                                              |
+| `POST /v1/instances/TARGET/exec/ID/signal` | `SignalRequest`                                         | `GuestResult` of kind `accepted` | `instance.exec`   | Send a command a signal                                           |
+| `GET /v1/instances/TARGET/tcp/PORT`        | Upgrade to `capsid-tcp-v1`                              | The connection's bytes           | `instance.exec`   | Connect to a port in the sandbox                                  |
+| `POST /v1/instances/TARGET/fs`             | `FsRequest`                                             | `FsReply`                        | `instance.exec`   | Read or change [one file](/docs/reference/files)                  |
+| `POST /v1/instances/TARGET/file-links`     | `files::CreateFileLink`                                 | `files::FileLink`                | `instance.exec`   | Make a [link](/docs/reference/files#links) to one file            |
+| `GET /v1/file-links/LINK`                  |                                                         | The bytes                        | open              | Download the file of a link                                       |
+| `PUT /v1/file-links/LINK`                  | The bytes                                               | `files::Uploaded`                | open              | Upload the file of a link                                         |
+| `POST /v1/instances/TARGET/files`          | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                     | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
+| `POST /v1/instances/TARGET/commit`         | `api::CommitRequest`                                    | `image::request::ImageOperation` | `instance.exec`   | Save the sandbox's files as an image                              |
+| `POST /v1/instances/TARGET/commit-step`    | `image::steps::CommitStepRequest`                       | `image::steps::StepImage`        | `instance.exec`   | Save the sandbox's files as what a step made                      |
+| `GET /v1/instances/TARGET/credentials`     |                                                         | List of `issuer::Credential`     | `instance.read`   | List the database users issued for the sandbox, without passwords |
+| `GET /v1/instances/TARGET/egress`          |                                                         | `egress::Status`                 | `instance.read`   | Read what the sandbox reached, and what it was refused            |
 
 #### Commands
 
@@ -592,17 +593,17 @@ To store an object, send the pieces of its data to `blobs`, then name their dige
 
 #### Egress
 
-`NAME` is the policy's or the broker route's name.
+`NAME` is the policy's name.
 
-| Route                                  | Input                                  | Returns                                | Action         | Meaning                                    |
-| -------------------------------------- | -------------------------------------- | -------------------------------------- | -------------- | ------------------------------------------ |
-| `GET /v1/egress`                       | Query: `after`                         | List of `capsid_egress::access::Entry` | `egress.read`  | List the egress policies and broker routes |
-| `GET /v1/egress/names/NAME`            |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read the latest revision                   |
-| `POST /v1/egress/names/NAME`           | `capsid_egress::access::PutRequest`    | `capsid_egress::access::Entry`         | `egress.write` | Store a revision                           |
-| `GET /v1/egress/revisions/ID/REVISION` |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read one revision                          |
-| `POST /v1/egress/remove`               | `capsid_egress::access::RemoveRequest` | `capsid_egress::access::Entry`         | `egress.write` | Remove a policy or a broker route          |
-| `GET /v1/log-sink`                     |                                        | `logs::SinkStatus`                     | `egress.read`  | Read where the project's logs are sent     |
-| `POST /v1/log-sink`                    | `logs::SetSinkRequest`                 | `logs::SinkStatus`                     | `egress.write` | Set or clear it                            |
+| Route                                  | Input                                  | Returns                                | Action         | Meaning                                |
+| -------------------------------------- | -------------------------------------- | -------------------------------------- | -------------- | -------------------------------------- |
+| `GET /v1/egress`                       | Query: `after`                         | List of `capsid_egress::access::Entry` | `egress.read`  | List the egress policies               |
+| `GET /v1/egress/names/NAME`            |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read the newest revision               |
+| `POST /v1/egress/names/NAME`           | `capsid_egress::access::PutRequest`    | `capsid_egress::access::Entry`         | `egress.write` | Store a revision                       |
+| `GET /v1/egress/revisions/ID/REVISION` |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read one revision                      |
+| `POST /v1/egress/remove`               | `capsid_egress::access::RemoveRequest` | `capsid_egress::access::Entry`         | `egress.write` | Remove a policy that nothing uses      |
+| `GET /v1/log-sink`                     |                                        | `logs::SinkStatus`                     | `egress.read`  | Read where the project's logs are sent |
+| `POST /v1/log-sink`                    | `logs::SetSinkRequest`                 | `logs::SinkStatus`                     | `egress.write` | Set or clear it                        |
 
 #### Routes
 
@@ -863,14 +864,3 @@ Each tool needs the actions of the routes that it calls.
 | `GET /v1/identity`                      |                            | `identity::Status`    | `cluster.read`  | Read the issuer's keys and settings     |
 | `POST /v1/identity/settings`            | `identity::SettingsUpdate` | `identity::Settings`  | `cluster.write` | Change the issuer or its lifetimes      |
 | `POST /v1/identity/rotate`              | `identity::RotateRequest`  | `identity::Status`    | `cluster.write` | Publish new signing keys                |
-
-#### Egress grants
-
-A grant is one attempt's permission to reach destinations.
-
-| Route                                 | Input               | Returns                                            | Action          | Meaning                                 |
-| ------------------------------------- | ------------------- | -------------------------------------------------- | --------------- | --------------------------------------- |
-| `GET /v1/egress/grants/ID`            |                     | `capsid_egress::grants::Grant`                     | `cluster.read`  | Read a grant                            |
-| `GET /v1/egress/grants/ID/inspection` |                     | `capsid_egress::grants::inspection::Inspection`    | `cluster.read`  | Read a grant with what it used          |
-| `GET /v1/egress/grants/ID/operations` |                     | `capsid_egress::grants::inspection::OperationPage` | `cluster.read`  | List a grant's connections and requests |
-| `POST /v1/egress/grants/ID/revoke`    | `IdempotentRequest` | `capsid_egress::grants::Grant`                     | `cluster.write` | Revoke a grant                          |

@@ -245,6 +245,7 @@ impl Found {
         let mut launch = Launch::new(image);
         launch.environment = self.variables(lock).into_iter().collect();
         launch.secrets.environment = environment.secrets.clone();
+        launch.egress = environment.egress();
         launch.working_directory = Some(environment.working_directory.clone());
         launch.runtime = runtime;
         launch.resources = Resources {

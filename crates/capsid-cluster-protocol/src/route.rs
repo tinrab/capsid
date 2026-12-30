@@ -1,8 +1,4 @@
-use capsid_core::{
-    len_u64,
-    units::{KIB, MIB},
-};
-use capsid_egress::grants::MAX_CREDENTIAL_BYTES;
+use capsid_core::units::{KIB, MIB};
 use capsid_model::cluster::Role;
 use hyper::http::Method;
 
@@ -179,10 +175,6 @@ routes! {
             .bulk()
             .requests(MAX_EGRESS_BODY_BYTES)
             .replies(MAX_EGRESS_REPLY_BYTES);
-        EgressCredential = leader("/worker/v1/egress-credential")
-            .bulk()
-            .requests(MAX_EGRESS_BODY_BYTES)
-            .replies(len_u64(MAX_CREDENTIAL_BYTES));
 
         // A script host loads a whole script version in one reply, and a
         // function's sandbox sends a whole result.

@@ -1,4 +1,4 @@
-use std::mem;
+use std::{collections::BTreeSet, mem};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -10,6 +10,7 @@ use capsid_model::{
     event::{Detail, Kind as EventKind},
     execution::{ACTIVE_CAPACITY, KEPT_CAPACITY},
     placement::Blocked,
+    profile::Ceiling,
     restart::Control,
     run::{self, RunIntent, RunSource, RunStage},
     standby::Saves,
@@ -696,6 +697,11 @@ impl Creator {
         }
 
         let intent = admit_creation(connection, project, request, &spec, worker, fork)?;
+        if replaces.is_none() && !has_owner(connection, request)? {
+            spec.lifetime_ms = projects::terms_for(connection, project, self.home)?
+                .resolve(Ceiling::InstanceLifetimeMs, spec.lifetime_ms)?;
+        }
+
         let lifetime_ends_at = instances::lifetime_ends_at(&spec, now);
         let mut instance = Instance {
             created_by: self.actor.clone(),
@@ -728,7 +734,13 @@ impl Creator {
             sleep_error: None,
             stalled_since: None,
             lifetime_ends_at,
+            runs_since: now,
+            changes: 0,
             handover: None,
+            captured_secrets: match fork {
+                Some(checkpoint) => checkpoints::find(connection, checkpoint)?.secrets,
+                None => BTreeSet::new(),
+            },
             stops_for: None,
             fault: None,
         };
@@ -954,6 +966,17 @@ fn admit_creation(
         return Err(receipts::reused());
     }
     Ok(intent)
+}
+
+// Whether something keeps what the request creates running for as long as it
+// needs it.
+fn has_owner(connection: &Connection, request: RequestId) -> Result<bool> {
+    for query in [LAUNCH_PROJECT, POOL_PROJECT, FUNCTION_PROJECT] {
+        if records::value::<ProjectId>(connection, query, [request])?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // A new instance belongs to the project of what launched it: a run, a

@@ -1,7 +1,6 @@
 use std::ops::{Add, AddAssign};
 
 use capsid_core::units::{GIB, MIB, mib};
-use capsid_egress::gateway;
 use capsid_model::{EgressPolicy, Resources, Runtime, placement::Resource, volume};
 use capsid_runtime::docker;
 
@@ -136,8 +135,6 @@ const CONTAINER_SUPERVISOR_MEMORY_MIB: u64 = 32;
 
 const GVISOR_SUPERVISOR_MEMORY_MIB: u64 = 96;
 
-const PRIVATE_GATEWAY_MEMORY_MIB: u64 = 64;
-
 pub const PUBLISHER_MEMORY_MIB: u64 = 32;
 
 pub const EGRESS_AUTHORITY_MEMORY_MIB: u64 = 64;
@@ -192,18 +189,8 @@ impl Footprint<'_> {
     fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
         u64::from(self.resources.reserved_memory_mib())
             .saturating_add(supervisor_mib)
-            .saturating_add(if self.private_network {
-                PRIVATE_GATEWAY_MEMORY_MIB
-            } else {
-                0
-            })
             .saturating_add(if self.networked() {
                 network_mib.saturating_add(self.holder_memory_mib())
-            } else {
-                0
-            })
-            .saturating_add(if self.egress.policy().is_some() {
-                gateway::MEMORY_MIB
             } else {
                 0
             })

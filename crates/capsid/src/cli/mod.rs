@@ -23,8 +23,8 @@ pub(crate) use crate::cli::args::{
 
 const CONCEPTS: &str = "\
 Commands are listed by concept:
-  Sandboxes            run ps inspect attempts logs result exec cp fs forward screen start stop
-                       cancel rm move moves checkpoint restore fork
+  Sandboxes            run ps inspect attempts logs result exec cp fs forward screen start set
+                       stop cancel rm move moves checkpoint restore fork
   Jobs and services    deploy workload scale function job-group pool durable script fault
   Images               image pull commit build bundle registry
   Repositories         dev
@@ -349,7 +349,7 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
-        about = "Egress policies and broker routes, and what instances did under them"
+        about = "Egress policies, and what sandboxes reached and were refused"
     )]
     Egress(egress::Command),
 

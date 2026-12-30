@@ -28,7 +28,7 @@ use capsid_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{layer, pause::Pause, platform, tree};
+use crate::{identity, layer, pause::Pause, platform, tree, trust};
 
 const WIRE_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -556,9 +556,12 @@ fn send_layer(wire: &mut Wire, request_id: RequestId) -> Result<()> {
         Ok(()) => {
             // gVisor may still hold writes that the upper directory doesn't show.
             fs::sync();
-            send_measured(wire, request_id, |out, limit| {
-                layer::write(upper, out, limit)
-            })
+            match identity::state_directory().and_then(trust::Record::load) {
+                Ok(record) => send_measured(wire, request_id, |out, limit| {
+                    layer::write(upper, record.as_ref(), out, limit)
+                }),
+                Err(error) => refuse_measured(wire, &error),
+            }
         }
         Err(error) => refuse_measured(wire, &error),
     };

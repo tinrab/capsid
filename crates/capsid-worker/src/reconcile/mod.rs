@@ -12,7 +12,6 @@ use capsid_checkpoint::transfer::{self as checkpoints, lazy};
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
 use capsid_disk as disk;
-use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{AttemptDir, StateRoot};
@@ -165,13 +164,6 @@ impl Worker {
         let directory = self.root.attempt(instance.attempt);
         let snapshot = self.recovered_snapshot(instance)?;
         let mut journal = self.journal.get_attempt(instance.attempt)?;
-        if journal
-            .as_ref()
-            .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
-        {
-            self.finish_egress(instance)?;
-        }
-
         if let Some(record) = &mut journal
             && record.host_boot_id != self.boot
             && self.fence_previous_boot(instance, record)?
@@ -190,14 +182,13 @@ impl Worker {
         }
 
         // An unknown application result does not prevent collecting execution
-        // resources and fencing its grant once termination is actually proven.
+        // resources once termination is actually proven.
         if !journal
             .as_ref()
             .is_some_and(|record| record.cleanup != CleanupState::Pending)
             && self.terminal(instance, snapshot.as_ref())?
         {
             self.confirm_stopped(instance, snapshot.as_ref())?;
-            self.finish_egress(instance)?;
             journal = self.journal.get_attempt(instance.attempt)?;
         }
 
@@ -222,6 +213,7 @@ impl Worker {
 
         if snapshot.is_some() {
             write_fault(&directory, instance.fault.as_ref())?;
+            self.hand_over_changes(instance)?;
         }
 
         self.start(instance, all, &directory, snapshot.as_ref())
@@ -399,7 +391,6 @@ impl Worker {
 
         if !terminated {
             self.confirm_stopped(instance, snapshot)?;
-            self.finish_egress(instance)?;
         }
 
         if !instance.observed.ended() {
@@ -546,6 +537,7 @@ impl Worker {
                 application_ready: true,
                 readiness: None,
                 sidecars: Vec::new(),
+                changes: instance.changes,
             },
         )?;
         Ok(())
@@ -677,23 +669,6 @@ impl Worker {
             }
         }
         Ok(true)
-    }
-
-    pub(crate) fn finish_egress(&self, instance: &Instance) -> Result<()> {
-        if instance.spec.egress.policy().is_some() {
-            let scope = Scope {
-                cluster: None,
-                node: self.journal.node_id()?,
-                instance: instance.id,
-                attempt: instance.attempt,
-            };
-            let proof = self
-                .journal
-                .get_attempt(instance.attempt)?
-                .ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
-            self.egress()?.finish(scope, proof)?;
-        }
-        Ok(())
     }
 }
 

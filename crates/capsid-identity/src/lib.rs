@@ -6,6 +6,7 @@ mod conversion;
 mod credentials;
 mod digest;
 mod error;
+pub mod gateway_ca;
 mod inspection;
 mod membership;
 mod names;

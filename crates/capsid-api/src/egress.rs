@@ -5,64 +5,19 @@ use axum::{
     extract::{Path, Query},
     routing::{get, post},
 };
-use capsid_egress::{
-    access::{Entry, PutRequest, RemoveRequest},
-    grants::{Grant, Inspection, OperationFilter, OperationPage},
-};
+use capsid_egress::access::{Entry, PutRequest, RemoveRequest};
 use capsid_error::Result;
-use capsid_model::{
-    EgressGrantId, EgressId, IdempotentRequest, PolicyReference, RequestId, access::ObjectKind,
-    api::route,
-};
-use serde::Deserialize;
+use capsid_model::{EgressId, PolicyReference, access::ObjectKind, api::route, egress::Status};
 
 use crate::{
     ApiState,
-    access::{CLUSTER_WIDE, Routes, collection, record},
+    access::{Routes, collection, record},
     control::egress as control,
     pages::{Listed, PageQuery},
 };
 
-async fn grant(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Grant>> {
-    state.reply(control::GetGrant { id }).await
-}
-
-async fn revoke(
-    state: ApiState,
-    Path(id): Path<EgressGrantId>,
-    Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Grant>> {
-    state.reply(control::Revoke { id, request }).await
-}
-
-async fn inspection(state: ApiState, Path(id): Path<EgressGrantId>) -> Result<Json<Inspection>> {
-    state.reply(control::InspectGrant { id }).await
-}
-
-async fn status(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
+async fn status(state: ApiState, Path(target): Path<String>) -> Result<Json<Status>> {
     state.reply(control::Status { target }).await
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct OperationsPage {
-    after: Option<RequestId>,
-
-    state: OperationFilter,
-}
-
-async fn operations(
-    state: ApiState,
-    Path(id): Path<EgressGrantId>,
-    Query(page): Query<OperationsPage>,
-) -> Result<Json<OperationPage>> {
-    state
-        .reply(control::Operations {
-            id,
-            filter: page.state,
-            after: page.after,
-        })
-        .await
 }
 
 async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Entry>> {
@@ -105,23 +60,11 @@ pub(crate) fn routes() -> Routes {
             collection(ObjectKind::Egress),
             post(remove),
         )
-        .route(route::EGRESS_GRANT, CLUSTER_WIDE, get(grant))
         .route(
             route::INSTANCE_EGRESS,
             record(ObjectKind::Instance),
             get(status),
         )
-        .route(
-            route::EGRESS_GRANT_INSPECTION,
-            CLUSTER_WIDE,
-            get(inspection),
-        )
-        .route(
-            route::EGRESS_GRANT_OPERATIONS,
-            CLUSTER_WIDE,
-            get(operations),
-        )
-        .route(route::EGRESS_GRANT_REVOKE, CLUSTER_WIDE, post(revoke))
         .route(
             route::EGRESS_NAME,
             record(ObjectKind::Egress),

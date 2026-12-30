@@ -1,7 +1,5 @@
-use std::num::NonZeroU64;
-
 use capsid_host::StateRoot;
-use capsid_model::{EgressId, PolicyReference, time::UnixMillis};
+use capsid_model::time::UnixMillis;
 
 use super::*;
 
@@ -97,6 +95,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     };
     worker
         .journal
@@ -272,10 +271,6 @@ fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_w
     assert_eq!(command.instance.id, arrived);
     command.instance.arrived = true;
     command.instance.desired = DesiredState::Absent;
-    command.instance.spec.egress = EgressPolicy::Restricted(PolicyReference {
-        id: EgressId::new(),
-        revision: NonZeroU64::MIN,
-    });
     accept_execution(
         &mut worker.journal,
         &Delivery {

@@ -120,6 +120,7 @@ impl Fixture {
                 application_ready: true,
                 readiness: None,
                 sidecars: Vec::new(),
+                changes: 0,
             },
             UnixMillis::now(),
         )?;

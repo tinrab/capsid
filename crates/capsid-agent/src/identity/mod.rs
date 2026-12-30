@@ -1,7 +1,12 @@
-use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs::{File, read_link},
+    io::Write as _,
+    path::Path,
+};
 
 use capsid_core::{IgnoreNotFound, files, units::KIB};
-use capsid_guest::{Error, Result};
+use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
 use rustix::{
     fd::OwnedFd,
@@ -39,7 +44,7 @@ struct SavedOwner {
     gid: u32,
 }
 
-fn owner_directory() -> Result<OwnedFd> {
+pub(crate) fn state_directory() -> Result<OwnedFd> {
     let data = fs::open(
         platform::data_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -58,7 +63,7 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
         gid: identity.gid.as_raw(),
     })?;
     Ok(files::atomic_write_at(
-        owner_directory()?,
+        state_directory()?,
         OWNER_FILE,
         0o600,
         |file| file.write_all(&bytes),
@@ -66,7 +71,7 @@ pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
 }
 
 pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
-    let directory = owner_directory()?;
+    let directory = state_directory()?;
     let Some(file) = fs::openat(
         &directory,
         OWNER_FILE,
@@ -139,8 +144,14 @@ impl ApplicationRoot {
         )?)
     }
 
-    // Writes a file that `owner` may change, with the directories it needs.
-    pub(crate) fn write_file(&self, path: &str, bytes: &[u8], owner: &Identity) -> Result<()> {
+    // Writes a file, with the directories it needs, which belong to `owner` or,
+    // without one, to root.
+    pub(crate) fn write_file(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        owner: Option<&Identity>,
+    ) -> Result<()> {
         let (parent, name) = path
             .rsplit_once('/')
             .ok_or_else(|| Error::invalid("a file needs an absolute path"))?;
@@ -156,7 +167,7 @@ impl ApplicationRoot {
                 Err(error) if error.is_not_found() => {
                     files::ensure_directory_at(&directory, component, 0o755)?;
                     let made = self.open_in_root(&reached, flags)?;
-                    fs::fchown(&made, Some(owner.uid), Some(owner.gid))?;
+                    give(&made, owner)?;
                     made
                 }
                 Err(error) => return Err(error),
@@ -170,7 +181,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(fs::fchown(&file, Some(owner.uid), Some(owner.gid))?)
+        give(&file, owner)
     }
 
     fn etc(&self) -> Result<OwnedFd> {
@@ -216,6 +227,30 @@ impl ApplicationRoot {
             return Err(Error::invalid("application lookup requires a regular file"));
         }
         Ok(file)
+    }
+
+    pub(crate) fn read(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        match self.file(path).ignore_not_found()? {
+            Some(file) => Ok(Some(read_bounded(file, limit)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn append(&self, path: &str, text: &str) -> Result<()> {
+        let mut file =
+            File::from(self.open_in_root(path, OFlags::WRONLY | OFlags::APPEND | OFlags::CLOEXEC)?);
+        Ok(file.write_all(text.as_bytes())?)
+    }
+
+    // Where `path` leads through the links of the image.
+    pub(crate) fn real_path(&self, path: &str) -> Result<String> {
+        let file = self.open_in_root(path, OFlags::PATH | OFlags::CLOEXEC)?;
+        let own = read_link(fd_path(&self.0))?;
+        let real = read_link(fd_path(&file))?;
+        let relative = real.strip_prefix(&own).map_err(|error| {
+            Error::internal("a file of the application is outside its root").with_source(error)
+        })?;
+        Ok(format!("/{}", relative.display()))
     }
 
     // A file of any kind, such as a server's socket.
@@ -311,6 +346,13 @@ impl ApplicationRoot {
             groups: supplementary.into_iter().map(Gid::from_raw).collect(),
         })
     }
+}
+
+fn give(file: &OwnedFd, owner: Option<&Identity>) -> Result<()> {
+    if let Some(owner) = owner {
+        fs::fchown(file, Some(owner.uid), Some(owner.gid))?;
+    }
+    Ok(())
 }
 
 fn records(text: &str) -> impl Iterator<Item = &str> {

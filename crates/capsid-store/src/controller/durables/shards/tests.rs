@@ -76,6 +76,7 @@ fn serve(store: &mut ControllerStore, instance: &Instance) -> Result {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

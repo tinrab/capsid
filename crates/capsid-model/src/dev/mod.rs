@@ -12,7 +12,8 @@ use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_inp
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, Name, Result, Runtime, Validate, checkpoint,
+    Egress, Error, Name, Result, Runtime, Validate, checkpoint,
+    egress::{Allowed, SecretHost},
     image::{
         build,
         steps::{Step, validate_steps},
@@ -115,6 +116,11 @@ pub struct Environment {
     // shares them, for the box and runs; a step names its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: SecretBindings,
+
+    // Hosts at which requests from the box and runs get a secret that stays
+    // outside, as with `--secret-host`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub secrets_at: BTreeSet<SecretHost>,
 
     #[serde(default = "default_working_directory")]
     pub working_directory: String,
@@ -383,6 +389,22 @@ impl Validate for File {
     }
 }
 
+impl Environment {
+    // What the box and the runs reach: the public internet, and the secrets at
+    // their hosts.
+    pub fn egress(&self) -> Egress {
+        if self.secrets_at.is_empty() {
+            return Egress::Public;
+        }
+
+        Egress::Allow(Allowed {
+            public: true,
+            hosts: BTreeSet::new(),
+            secrets: self.secrets_at.clone(),
+        })
+    }
+}
+
 impl Validate for Environment {
     fn validate(&self) -> Result<()> {
         if self.image.trim().is_empty() {
@@ -407,6 +429,10 @@ impl Validate for Environment {
         validate_steps(&self.steps)?;
         validate_process_input(&[], &self.variables)?;
         validate_secret_bindings(&self.secrets, &self.variables)?;
+        if let Egress::Allow(allowed) = self.egress() {
+            allowed.validate()?;
+        }
+
         for name in self.variables.keys() {
             let valid = name.chars().next().is_some_and(|c| !c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');

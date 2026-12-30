@@ -137,7 +137,8 @@ pub struct WorkerConfig {
     // The gateway that guests' private connections go to.
     pub private_socket: Option<PathBuf>,
 
-    // The network authority, which restricted egress needs.
+    // The way to the leader for the gateways of attempts whose network is
+    // governed.
     pub egress: Option<Source>,
 
     // The budget to share with the controller on this host.
@@ -287,7 +288,7 @@ impl Worker {
     fn egress(&self) -> Result<&Source> {
         self.egress
             .as_ref()
-            .ok_or_else(|| Error::unsupported("this worker has no network authority"))
+            .ok_or_else(|| Error::unsupported("this worker has no egress authority"))
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -307,7 +308,7 @@ impl Worker {
         }
 
         if self.egress.is_some() && network::preflight(self.mode).is_ok() {
-            capabilities.insert(Capability::RestrictedEgress);
+            capabilities.insert(Capability::EgressPolicies);
         }
 
         capabilities

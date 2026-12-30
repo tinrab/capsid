@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr, sync::LazyLock};
 
 use capsid_attempt::network::BLOCKED;
 use capsid_core::units::MIB;
+use capsid_egress::gateway;
 use capsid_error::{Error, Result};
 use serde::Deserialize;
 
@@ -13,17 +14,17 @@ pub(crate) const LEASE_SET: &str = "lease4";
 
 pub(crate) const PROTECTED_SET: &str = "protected4";
 
-const EGRESS: &str = include_str!("../rules/egress.nft");
+const REPLACE: &str = include_str!("../rules/replace.nft");
 
-const EGRESS_PROTECTED: &str = include_str!("../rules/egress-protected.nft");
+const PUBLIC: &str = include_str!("../rules/public.nft");
 
-const EGRESS_PROXY: &str = include_str!("../rules/egress-proxy.nft");
+const PUBLIC_PROTECTED: &str = include_str!("../rules/public-protected.nft");
 
-const EGRESS_SERVICES: &str = include_str!("../rules/egress-services.nft");
+const CLOSED: &str = include_str!("../rules/closed.nft");
 
-const PRIVATE: &str = include_str!("../rules/private.nft");
+const SERVICES: &str = include_str!("../rules/services.nft");
 
-const PRIVATE_PROXY: &str = include_str!("../rules/private-proxy.nft");
+const GATEWAY: &str = include_str!("../rules/gateway.nft");
 
 const NODE: &str = include_str!("../rules/node.nft");
 
@@ -47,11 +48,7 @@ pub struct Budget {
 
     pub byte_burst_per_mib: u32,
 
-    pub dns_tcp_workers: u32,
-
-    pub dns_address_space_mib: u32,
-
-    pub dns_descriptors: u32,
+    pub helper_descriptors: u32,
 
     pub kernel_memory_mib: u32,
 }
@@ -86,8 +83,7 @@ impl Budget {
     }
 
     pub fn memory_mib(&self) -> u64 {
-        (u64::from(self.dns_tcp_workers) + 2) * u64::from(self.dns_address_space_mib)
-            + u64::from(self.kernel_memory_mib)
+        gateway::MEMORY_MIB + u64::from(self.kernel_memory_mib)
     }
 }
 
@@ -143,7 +139,7 @@ impl Node<'_> {
 pub(crate) struct Instance<'a> {
     pub public: bool,
 
-    pub proxy: bool,
+    pub gateway: bool,
 
     pub services: bool,
 
@@ -155,26 +151,24 @@ pub(crate) struct Instance<'a> {
 impl Instance<'_> {
     pub(crate) fn render(&self) -> Result<String> {
         let budget = Budget::load()?;
-        let mut parts = Vec::new();
+        let mut parts = vec![REPLACE.to_owned()];
         if self.public {
             parts.push(BLOCKED.to_owned());
-            parts.push(budget.render(EGRESS, self.mib_per_second));
+            parts.push(budget.render(PUBLIC, self.mib_per_second));
             parts.push(render(
-                EGRESS_PROTECTED,
+                PUBLIC_PROTECTED,
                 &[("PROTECTED", &elements(self.protected))],
             ));
-            if self.proxy {
-                parts.push(EGRESS_PROXY.to_owned());
-            }
-
-            if self.services {
-                parts.push(EGRESS_SERVICES.to_owned());
-            }
         } else {
-            parts.push(budget.render(PRIVATE, self.mib_per_second));
-            if self.proxy {
-                parts.push(PRIVATE_PROXY.to_owned());
-            }
+            parts.push(budget.render(CLOSED, self.mib_per_second));
+        }
+
+        if self.services {
+            parts.push(SERVICES.to_owned());
+        }
+
+        if self.gateway {
+            parts.push(GATEWAY.to_owned());
         }
         Ok(parts.join("\n"))
     }

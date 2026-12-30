@@ -189,6 +189,16 @@ impl Validate for BuildRequest {
             ));
         }
 
+        // The containers of the build's own steps don't trust the certificates
+        // that a gateway answers with.
+        if let Egress::Allow(allowed) = &self.egress
+            && !allowed.secrets.is_empty()
+        {
+            return Err(Error::invalid(
+                "a build takes no secrets at hosts; its steps can mount one instead",
+            ));
+        }
+
         range::check("the build's secrets", self.secrets.len(), 0..=MAX_SECRETS)?;
         range::check(
             "the build's arguments",

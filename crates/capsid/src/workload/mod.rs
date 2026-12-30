@@ -239,7 +239,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<ExitCode> {
     let (mut spec, build): (Spec, _) = read_manifest(&args.file)?;
     let launch = &mut spec.template.launch;
-    if let Some(egress) = args.egress.choice(client).await? {
+    if let Some(egress) = args.egress.choice()? {
         launch.egress = egress;
     }
 

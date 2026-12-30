@@ -10,18 +10,10 @@ const CAP_NET_ADMIN: u32 = 12;
 
 const CAP_SYS_ADMIN: u32 = 21;
 
-const TOOLS: [&str; 7] = [
-    "ip",
-    "nft",
-    "conntrack",
-    "nsenter",
-    "unshare",
-    "dnsmasq",
-    "sysctl",
-];
+const TOOLS: [&str; 5] = ["ip", "nft", "conntrack", "nsenter", "sysctl"];
 
 // A confined attempt makes its namespaces itself and leaves the node's alone.
-const CONFINED_TOOLS: [&str; 4] = ["ip", "nft", "dnsmasq", "sysctl"];
+const CONFINED_TOOLS: [&str; 3] = ["ip", "nft", "sysctl"];
 
 // The uplink of a confined attempt.
 pub(crate) const PASTA: &str = "pasta";

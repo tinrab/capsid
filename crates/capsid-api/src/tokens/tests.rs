@@ -337,7 +337,7 @@ fn test_no_grant_reaches_a_sandbox_that_a_guest_started() -> Result {
     let mut store = store()?;
     let parent = parent(&mut store)?;
     let definition = ChildDefinition::create(
-        &store,
+        &mut store,
         Parent::Instance(&parent),
         children::child("worker")?,
     )?;

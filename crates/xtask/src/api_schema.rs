@@ -5,9 +5,10 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use capsid_model::{
     IdempotentRequest, Instance, InstanceSpec, Operation, RunSpec, access, api, bucket, bundle,
+    change::ChangeRequest,
     checkpoint, durable,
     edge::links::{CreateLink, Link, LiveLink},
-    event,
+    egress, event,
     files::{FsReply, FsRequest},
     fork::{Fork, ForkRequest},
     function, guest_api,
@@ -185,6 +186,7 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<api::Creation>(generator);
     root::<api::InstanceRequest>(generator);
     root::<api::RemoveRequest>(generator);
+    root::<ChangeRequest>(generator);
     root::<api::ExecRequest>(generator);
     root::<api::SignalRequest>(generator);
     root::<FsRequest>(generator);
@@ -254,10 +256,10 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<ledger::Tail>(generator);
     root::<ledger::Trimmed>(generator);
     root::<guest_api::Identity>(generator);
-    root::<guest_api::Broker>(generator);
     root::<guest_api::Child>(generator);
     root::<guest_api::ChildLogs>(generator);
     root::<guest_api::CommandStatus>(generator);
     root::<guest::LifecyclePage>(generator);
+    root::<egress::Status>(generator);
     root::<identity::Certificate>(generator);
 }

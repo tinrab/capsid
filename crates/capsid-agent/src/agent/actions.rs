@@ -29,6 +29,7 @@ use crate::{
     lifecycle::Init,
     process::{LaunchContext, Sink, spawn, validate_command},
     sessions::{self, Session},
+    trust::Trust,
     volumes,
     workspaces::Mounts,
 };
@@ -288,6 +289,33 @@ impl Agent {
         Ok(None)
     }
 
+    // Makes the programs that start from now on trust the gateway's authority.
+    pub(crate) fn trust(&mut self, certificate: &str) -> Result<GuestResult> {
+        if self.boot.is_management() {
+            return Err(Error::invalid(
+                "a file-management boot reaches no gateway to trust",
+            ));
+        }
+
+        if self
+            .trust
+            .as_ref()
+            .is_some_and(|trust| trust.covers(certificate))
+        {
+            return Ok(GuestResult::Accepted);
+        }
+
+        let trust = Trust::establish(&self.root, identity::state_directory()?, certificate)?;
+        if let MainProcess::Starting { context, .. } | MainProcess::Started { context, .. } =
+            &mut self.main
+        {
+            trust.configure(&self.root, &mut context.env)?;
+        }
+
+        self.trust = Some(trust);
+        Ok(GuestResult::Accepted)
+    }
+
     // Gives a pool's member to the claim that `request_id` names: its files and
     // credentials go in place, and commands that start from now on see its
     // environment.
@@ -332,7 +360,8 @@ impl Agent {
         }
 
         for (path, content) in &settings.files {
-            self.root.write_file(path, content.as_bytes(), &owner)?;
+            self.root
+                .write_file(path, content.as_bytes(), Some(&owner))?;
         }
 
         let mut env = settings.environment;
@@ -416,7 +445,11 @@ impl Agent {
             env.extend(issued.environment());
         }
 
-        if self.secrets.is_some() || self.issued.is_some() {
+        if let Some(trust) = &self.trust {
+            trust.configure(&self.root, &mut env)?;
+        }
+
+        if self.secrets.is_some() || self.issued.is_some() || self.trust.is_some() {
             validate_command(&launch.argv, &env)?;
         }
 

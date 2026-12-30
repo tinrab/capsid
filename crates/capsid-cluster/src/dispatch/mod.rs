@@ -10,6 +10,7 @@ use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
 use capsid_dataset::{Key, Output};
+use capsid_egress::lease::Answer;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
@@ -675,10 +676,10 @@ impl WorkerCall for WorkspaceDataRequest {
 }
 
 impl WorkerCall for EgressCall {
-    type Reply = egress_authority::Reply;
+    type Reply = Answer;
 
-    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<egress_authority::Reply> {
-        egress_authority::execute(worker, self.request, self.channel, keyring)
+    fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Answer> {
+        egress_authority::execute(worker, self.0, keyring)
     }
 }
 

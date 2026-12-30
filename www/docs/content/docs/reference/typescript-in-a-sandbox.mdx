@@ -42,8 +42,6 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 | `token(audience, { lifetime })`        | Returns a signed token for another service                                                                          |
 | `certificate()`                        | Returns a certificate of the sandbox's identity, with its key                                                       |
 | `result(data)`                         | Posts up to 1 MiB of bytes or text as the result                                                                    |
-| `broker(name)`                         | Returns the URL of a [broker route](/docs/reference/egress#broker-route)                                            |
-| `brokers()`                            | Returns the sandbox's broker routes                                                                                 |
 | `events({ kinds, name, after, wait })` | Yields the [events](/docs/reference/guest-api#events) of the project, forever                                       |
 | `lifecycle({ after, wait })`           | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `woke` and `restored`, forever |
 | `hold(seconds)`                        | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |

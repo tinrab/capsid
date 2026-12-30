@@ -25,6 +25,7 @@
     "---Agents and development---",
     "start-sandboxes-from-an-agent",
     "connect-an-agent-over-mcp",
+    "let-an-agent-push-to-github",
     "run-a-browser-for-an-agent",
     "keep-a-browser-signed-in",
     "browse-through-a-proxy",

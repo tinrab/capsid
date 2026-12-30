@@ -762,6 +762,7 @@ dependencies = [
  "socket2",
  "tar",
  "tempfile",
+ "webpki-root-certs",
  "zeroize",
 ]
 
@@ -909,6 +910,7 @@ dependencies = [
  "capsid-host",
  "capsid-identity",
  "capsid-model",
+ "capsid-protocol",
  "capsid-raft",
  "rusqlite",
  "serde",
@@ -1070,7 +1072,6 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-client",
  "capsid-core",
- "capsid-egress",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -1152,7 +1153,6 @@ dependencies = [
 name = "capsid-daemon"
 version = "0.1.0-alpha.6"
 dependencies = [
- "axum",
  "capsid-acme",
  "capsid-announce",
  "capsid-api",
@@ -1166,7 +1166,6 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
- "capsid-database",
  "capsid-dataset",
  "capsid-disk",
  "capsid-edge",
@@ -1200,7 +1199,6 @@ dependencies = [
  "nix 0.31.3",
  "rustix 1.1.5",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1324,12 +1322,11 @@ dependencies = [
  "capsid-identity",
  "capsid-model",
  "capsid-protocol",
- "futures-util",
  "hickory-resolver",
- "http-body-util",
  "hyper",
  "hyper-util",
  "ipnet",
+ "nix 0.31.3",
  "percent-encoding",
  "rustls",
  "serde",
@@ -1349,7 +1346,6 @@ dependencies = [
  "capsid-core",
  "capsid-egress",
  "capsid-error",
- "capsid-fault",
  "capsid-host",
  "capsid-membership",
  "capsid-model",
@@ -1359,7 +1355,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-util",
  "zeroize",
 ]
 
@@ -1402,7 +1397,6 @@ dependencies = [
  "capsid-error",
  "capsid-host",
  "capsid-model",
- "capsid-protocol",
  "serde",
  "tokio",
 ]
@@ -1452,7 +1446,6 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-durable-storage",
- "capsid-egress",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -1593,7 +1586,6 @@ dependencies = [
  "capsid-controller",
  "capsid-core",
  "capsid-dataset",
- "capsid-egress",
  "capsid-error",
  "capsid-fault",
  "capsid-host",
@@ -1774,7 +1766,6 @@ name = "capsid-placement"
 version = "0.1.0-alpha.6"
 dependencies = [
  "capsid-core",
- "capsid-egress",
  "capsid-model",
  "capsid-p2p",
  "capsid-protocol",
@@ -2077,7 +2068,6 @@ dependencies = [
  "capsid-core",
  "capsid-dataset",
  "capsid-disk",
- "capsid-egress",
  "capsid-error",
  "capsid-fault",
  "capsid-host",

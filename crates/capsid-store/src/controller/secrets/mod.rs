@@ -1,6 +1,9 @@
 pub(crate) mod rewrap;
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{
@@ -25,6 +28,7 @@ use crate::{
     controller::{
         ControllerStore,
         bindings::{self, Bound},
+        checkpoints,
         keyring::{current_project_key, project_key},
         pools,
         projects::{self, path_ids, quota},
@@ -54,6 +58,10 @@ const PUT_SECRET: &str = "
 const SECRET_BY_NAME: &str =
     "SELECT id, revision, shared FROM managed_secrets WHERE name = ?1 AND project = ?2";
 
+const NEWEST_REVISION: &str = "SELECT revision FROM managed_secrets WHERE id = ?1";
+
+const SECRET_SHARED: &str = "SELECT name, shared FROM managed_secrets WHERE id = ?1";
+
 const UPDATE_SECRET_SHARED: &str = "UPDATE managed_secrets SET shared = ?2 WHERE id = ?1";
 
 // The projects below ?2, whose ancestry matches the subtree pattern ?1.
@@ -75,8 +83,8 @@ const DELETE_REVISIONS: &str = "DELETE FROM managed_secret_revisions WHERE secre
 const DELETE_REVISION: &str =
     "DELETE FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2";
 
-// The newest revisions a secret keeps. An older one stays while a binding or
-// an egress broker names it.
+// The newest revisions a secret keeps. An older one stays while a binding
+// names it.
 const MAX_REVISIONS: u64 = 16;
 
 const LIST_OLD_REVISIONS: &str = "
@@ -111,11 +119,6 @@ const REVISION_PINNED: &str = concat!(
     pins!("durable_classes"),
     " OR ",
     pins!("script_versions"),
-    " OR EXISTS(
-        SELECT 1 FROM egress_revisions r, json_tree(r.record) named
-        WHERE instr(r.record, ?2) > 0 AND named.type = 'object'
-            AND json_extract(named.value, '$.id') = ?2
-            AND json_extract(named.value, '$.revision') = ?3)"
 );
 
 const INSERT_REVISION: &str = "
@@ -205,6 +208,12 @@ pub(crate) fn current(
     name: &SecretName,
 ) -> Result<SecretReference> {
     Ok(find_inherited(connection, project, name)?.reference)
+}
+
+pub(crate) fn newest(connection: &Connection, id: SecretId) -> Result<SecretReference> {
+    let revision = records::value(connection, NEWEST_REVISION, [id])?
+        .ok_or_else(|| StoreError::missing(Resource::Secret, id.to_string()))?;
+    reference(id, revision)
 }
 
 // The projects below the secret's own whose bindings by its name take it.
@@ -359,6 +368,61 @@ fn ensure_no_heir_uses(connection: &Connection, secret: &SecretMetadata) -> Resu
     )))
 }
 
+// The secrets that the memory or the disk of the instance may hold: those it was
+// given, and those of the checkpoint it was forked from.
+pub(crate) fn readable(connection: &Connection, instance: &Instance) -> Result<BTreeSet<SecretId>> {
+    let mut held = instance.captured_secrets.clone();
+    for binding in pools::delivered_secrets(connection, instance)?.bindings() {
+        if let Some(found) = inherited(connection, instance.project, binding.secret.as_str())? {
+            held.insert(found.reference.id);
+        }
+    }
+    Ok(held)
+}
+
+// Refuses to share what holds a secret that the projects below may not read.
+pub(crate) fn check_shared(connection: &Connection, held: &BTreeSet<SecretId>) -> Result<()> {
+    let mut private = Vec::new();
+    for id in held {
+        match records::row(connection, SECRET_SHARED, [id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })? {
+            Some((_, true)) => {}
+            Some((name, false)) => private.push(name),
+            None => private.push("one that was removed".to_owned()),
+        }
+    }
+
+    if private.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::conflict(format!(
+        "the checkpoint may hold secrets that the projects below can't read: {}; share them \
+         too, or capture a sandbox without them",
+        private.join(", ")
+    )))
+}
+
+fn ensure_no_shared_checkpoint_holds(
+    connection: &Connection,
+    secret: &SecretMetadata,
+) -> Result<()> {
+    let holders = checkpoints::shared_with_secret(connection, secret.reference.id)?;
+    if holders.is_empty() {
+        return Ok(());
+    }
+
+    let names: Vec<String> = holders
+        .into_iter()
+        .map(|record| record.name.unwrap_or_else(|| record.id.to_string()))
+        .collect();
+    Err(StoreError::conflict(format!(
+        "projects below may fork checkpoints that hold secret {}: {}",
+        secret.name,
+        names.join(", ")
+    )))
+}
+
 // The services below that restart when the secret they take changes.
 fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<WorkloadId>> {
     let mut services = Vec::new();
@@ -375,7 +439,7 @@ fn prune_revisions(connection: &Connection, name: &str, newest: SecretReference)
     let old: Vec<u64> = records::values(connection, LIST_OLD_REVISIONS, params![id, last])?;
     for revision in old {
         let selector = format!("{name}@{revision}");
-        if !records::exists(connection, REVISION_PINNED, params![selector, id, revision])? {
+        if !records::exists(connection, REVISION_PINNED, [selector])? {
             records::execute(connection, DELETE_REVISION, params![id, revision])?;
         }
     }
@@ -617,6 +681,7 @@ impl ControllerStore {
         let current = find(&tx, project, name)?;
         bindings::ensure_unused(&tx, project, bound_by(&current))?;
         ensure_no_heir_uses(&tx, &current)?;
+        ensure_no_shared_checkpoint_holds(&tx, &current)?;
 
         let id = current.reference.id;
         records::execute(&tx, DELETE_REVISIONS, [id])?;
@@ -643,6 +708,7 @@ impl ControllerStore {
 
         if !shared {
             ensure_no_heir_uses(&tx, &current)?;
+            ensure_no_shared_checkpoint_holds(&tx, &current)?;
         }
 
         current.shared = shared;

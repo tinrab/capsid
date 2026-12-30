@@ -1,16 +1,16 @@
-pub const CLUSTER_PROTOCOL: u32 = 17;
+pub const CLUSTER_PROTOCOL: u32 = 18;
 
-pub const STATE_RECORD: u32 = 10;
+pub const STATE_RECORD: u32 = 11;
 
 // Checkpoint manifests, whose files are sealed.
-pub const CHECKPOINT: u32 = 12;
+pub const CHECKPOINT: u32 = 13;
 
 pub const DOCTOR_REPORT: u32 = 1;
 
 // The blobs on a host, and what a worker made of an image.
 pub const ARTIFACT_CACHE: u32 = 3;
 
-pub const STORE_SCHEMA: u32 = 48;
+pub const STORE_SCHEMA: u32 = 49;
 
 pub const DISK_RECORD: u32 = 2;
 

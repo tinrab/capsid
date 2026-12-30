@@ -34,6 +34,8 @@ named_enum! {
         Deploy = "deploy",
         Create = "create",
         Run = "run",
+        // A change to a sandbox that exists.
+        Change = "change",
         Function = "function",
         Pool = "pool",
         // An object of a kind that a project declared.

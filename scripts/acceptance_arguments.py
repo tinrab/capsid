@@ -37,7 +37,6 @@ S3_CLIENTS = REPO / "fixtures/s3-clients"
 WORKSPACE_VM = REPO / "fixtures/workspace-vm/guest.json"
 WORKSPACE_IMAGE = REPO / "fixtures/workspace/application.oci.tar"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"
-EGRESS_PROXY = REPO / "target/debug/examples/egress_proxy"
 
 DOCKER_SOCKET = Path("/var/run/docker.sock")
 RUNTIMES = ("firecracker", "gvisor", "docker")

@@ -16,17 +16,18 @@ pub const PRIVATE_SERVICES: &str = "198.19.0.0/16";
 
 pub const PRIVATE_SERVICES_PREFIX: [u8; 2] = [198, 19];
 
+// The first bytes of the addresses that stand for the names a sandbox reaches
+// through its gateway.
+pub const NAMES_PREFIX: [u8; 2] = [198, 18];
+
 pub const HOST_MAC: &str = "02:fc:00:00:00:01";
 
 pub const GUEST_MAC: &str = "02:fc:00:00:00:02";
 
 pub const DNS_ADDRESS: &str = host!(":53");
 
-pub const PROXY_ADDRESS: &str = host!(":3128");
-
-// The environment variable that names the egress broker to a guest process.
-pub const BROKER_URL: &str = "CAPSID_BROKER_URL";
-
 pub const PRIVATE_GATEWAY_ADDRESS: &str = host!(":1054");
+
+pub const EGRESS_GATEWAY_ADDRESS: &str = host!(":1055");
 
 pub const RESOLV_CONF: &str = concat!("nameserver ", host!(""), "\noptions timeout:2 attempts:2\n");

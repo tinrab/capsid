@@ -79,7 +79,6 @@
     iptables
     nftables
     conntrack-tools
-    dnsmasq
     passt
     bird2
     keepalived

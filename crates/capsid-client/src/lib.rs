@@ -1,7 +1,6 @@
 mod call;
 mod client;
 mod conversion;
-mod credential;
 mod error;
 mod exchange;
 mod files;

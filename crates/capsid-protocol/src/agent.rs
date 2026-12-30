@@ -105,6 +105,12 @@ pub enum GuestAction {
         secrets: secrets::Delivery,
     },
 
+    // Makes programs trust the authority with which the gateway stands for hosts,
+    // before the launch or, for a sandbox that got a policy later, while it runs.
+    Trust {
+        certificate: String,
+    },
+
     // Gives a running pool member to a claim, which the request ID names.
     Arm {
         settings: Box<claim::Settings>,

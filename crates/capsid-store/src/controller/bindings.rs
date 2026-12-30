@@ -179,6 +179,21 @@ const LAUNCH_BUNDLES: &[(&str, &str)] = launches!(mounted_bundles);
 
 const LAUNCH_IMAGES: &[(&str, &str)] = launches!(named_images);
 
+// A checkpoint holds the spec that its forks start with.
+macro_rules! checkpoints {
+    ($select:ident) => {
+        (
+            "checkpoints",
+            $select!(
+                "COALESCE(r.name, r.id)",
+                "r.project",
+                "checkpoints r",
+                "r.state <> 'deleted'"
+            ),
+        )
+    };
+}
+
 // What keeps an image besides a launch.
 macro_rules! image_records {
     ($select:ident) => {
@@ -193,15 +208,7 @@ macro_rules! image_records {
                     "o.state <> 'removed'"
                 ),
             ),
-            (
-                "checkpoints",
-                $select!(
-                    "COALESCE(r.name, r.id)",
-                    "r.project",
-                    "checkpoints r",
-                    "r.state <> 'deleted'"
-                ),
-            ),
+            checkpoints!($select),
         ]
     };
 }
@@ -209,6 +216,8 @@ macro_rules! image_records {
 const IMAGE_USERS: &[(&str, &str)] = image_records!(users);
 
 const KEPT_IMAGES: &[(&str, &str)] = image_records!(named_images);
+
+const EGRESS_USERS: &[(&str, &str)] = &[checkpoints!(users)];
 
 // Where a record names the image that it runs, as the path and the key of the
 // value.
@@ -256,19 +265,8 @@ const SECRET_USERS: &[(&str, &str)] = &[
     ),
 ];
 
-// Policies name broker routes.
-const EGRESS_USERS: &[(&str, &str)] = &[(
-    "egress policies",
-    users!(
-        "o.name",
-        "o.project",
-        "egress_revisions r JOIN egress_catalog o ON o.id = r.id",
-        "o.name IS NOT NULL"
-    ),
-)];
-
-// Policies and broker routes that were removed, or that the leader made for a
-// launch. They count only through what still uses them.
+// Policies that were removed, or that the leader made for a launch. They count
+// only through what still uses them.
 const LIST_UNNAMED_EGRESS: &str = binding!(
     "o.id",
     "o.project",
@@ -289,7 +287,6 @@ const LIST_BINDING_SERVICES: &str = binding!(
 pub(crate) enum Bound<'a> {
     Secret(SecretId),
 
-    // A network policy or a broker route.
     Egress(EgressId),
 
     Bucket(BucketId),
@@ -308,7 +305,7 @@ impl Bound<'_> {
     fn resource(self) -> Resource {
         match self {
             Self::Secret(_) => Resource::Secret,
-            Self::Egress(_) => Resource::EgressRevision,
+            Self::Egress(_) => Resource::EgressPolicy,
             Self::Bucket(_) => Resource::Bucket,
             Self::Ledger(_) => Resource::Ledger,
             Self::Issuer(_) => Resource::Issuer,
@@ -353,9 +350,8 @@ impl Bound<'_> {
                 "$.headers#*",
                 "$.spec#admin_secret",
                 "$#login_secret",
-                "$.definition.spec.secret#id",
             ],
-            Self::Egress(_) => &["*.egress.*#id", "$.definition.spec.brokers.*#id"],
+            Self::Egress(_) => &["*.egress.*#id"],
             // A script binds a bucket by name alone.
             Self::Bucket(_) => &["*.buckets#*", "*.buckets[[]*#name"],
             Self::Ledger(_) => &["*.ledgers[[.]*#name"],
@@ -452,7 +448,7 @@ fn collect(
         }
     }
 
-    if let Bound::Secret(_) | Bound::Egress(_) = bound {
+    if let Bound::Secret(_) = bound {
         let unnamed: Vec<EgressId> =
             bound.query(connection, project, LIST_UNNAMED_EGRESS, name.as_deref())?;
         for id in unnamed {

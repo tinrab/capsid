@@ -121,7 +121,7 @@ def setup_crash(lab, point):
         assert kill(reached["process"])
         flag.unlink()
         lab.guests.remove(name)
-        helpers = [lease.get(key) for key in ("dns", "gateway", "uplink_helper")]
+        helpers = [lease.get(key) for key in ("helper", "uplink_process")]
         owned = [lease["supervisor"], *filter(None, helpers)]
         session.wait(lambda: not any(map(process, owned)))
         # A confined attempt reserves nothing on the node.
@@ -305,7 +305,7 @@ def replacement(lab):
     session.crash_daemon()
     lease, status = lab.record(db, "network"), lab.record(db, "status")
     kept = [status["supervisor"], status["runtime"]["process"]]
-    assert all(map(process, [*kept, lease["dns"], lease["gateway"]]))
+    assert all(map(process, [*kept, lease["helper"]]))
     assert lab.query()[0] == 503
     session.start()
     lab.answers()
@@ -494,11 +494,7 @@ def main():
     with suite(args, jailed=jailed()) as report:
         lab = Lab(args, report)
         if fault_injection(args.capsid):
-            for point in (
-                "network_namespace",
-                "network_instance_policy",
-                "network_gateway_ready",
-            ):
+            for point in ("network_namespace", "network_instance_policy"):
                 setup_crash(lab, point)
         for part in (
             database,

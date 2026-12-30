@@ -38,11 +38,6 @@ pub const SECRET_REQUEST_HEADER: &str = "x-capsid-secret-request";
 
 pub const SECRET_EXPECTED_HEADER: &str = "x-capsid-secret-expected";
 
-// Egress credential replies name their byte format, which a reader must know.
-pub const CREDENTIAL_VERSION_HEADER: &str = "x-capsid-credential-version";
-
-pub const CREDENTIAL_VERSION: &str = "1";
-
 // A credential goes into an HTTP header value, so it is visible ASCII without spaces.
 pub fn valid_credential(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(|byte| (33..=126).contains(byte))

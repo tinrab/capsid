@@ -110,17 +110,18 @@ For jobs, scripts, durable classes, and ledgers, the Default column says what an
 
 ### Instances, workloads, and stored objects
 
-| Name                    | Range                      | Limits                                                          |
-| ----------------------- | -------------------------- | --------------------------------------------------------------- |
-| `instance_vcpus`        | 1 to 255                   | vCPUs of an instance; a Firecracker VM has at most 32           |
-| `instance_memory_mib`   | 128 to 16,777,216 (16 TiB) | Memory of an instance                                           |
-| `instance_writable_mib` | 32 to 16,777,216 (16 TiB)  | Writable disk of an instance                                    |
-| `instance_gpus`         | 0 to 64                    | GPUs of an instance                                             |
-| `instance_priority`     | 0 to 100                   | [Priority](/docs/reference/manifest#placement) of an instance   |
-| `workload_replicas`     | 1 to 256                   | Replicas of a service, also the most that autoscaling can start |
-| `image_mib`             | 1 to 65,536 (64 GiB)       | One image, unpacked                                             |
-| `dataset_mib`           | 1 to 16,777,216 (16 TiB)   | One version of a dataset                                        |
-| `object_mib`            | 1 to 1,048,576 (1 TiB)     | One object of a bucket                                          |
+| Name                    | Range                        | Limits                                                                                                       |
+| ----------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `instance_vcpus`        | 1 to 255                     | vCPUs of an instance; a Firecracker VM has at most 32                                                        |
+| `instance_memory_mib`   | 128 to 16,777,216 (16 TiB)   | Memory of an instance                                                                                        |
+| `instance_writable_mib` | 32 to 16,777,216 (16 TiB)    | Writable disk of an instance                                                                                 |
+| `instance_gpus`         | 0 to 64                      | GPUs of an instance                                                                                          |
+| `instance_lifetime_ms`  | 1 to 2,592,000,000 (30 days) | How long a sandbox runs from its start, in milliseconds. It doesn't hold for workloads, pools, and functions |
+| `instance_priority`     | 0 to 100                     | [Priority](/docs/reference/manifest#placement) of an instance                                                |
+| `workload_replicas`     | 1 to 256                     | Replicas of a service, also the most that autoscaling can start                                              |
+| `image_mib`             | 1 to 65,536 (64 GiB)         | One image, unpacked                                                                                          |
+| `dataset_mib`           | 1 to 16,777,216 (16 TiB)     | One version of a dataset                                                                                     |
+| `object_mib`            | 1 to 1,048,576 (1 TiB)       | One object of a bucket                                                                                       |
 
 ### Functions
 
@@ -193,16 +194,16 @@ Lowering a ceiling doesn't stop what runs, but these ceilings also reach what ex
 
 ## Defaults
 
-`--default NAME=VALUE` sets the value that a job, a script, a durable class, or a ledger gets when it leaves it out.
+`--default NAME=VALUE` sets the value that a sandbox, a job, a script, a durable class, or a ledger gets when it leaves it out.
 `--default NAME` clears it.
-The names are `job_timeout_ms`, the six `script_` names, `durable_shards`, `durable_storage_mib`, and `ledger_storage_mib`.
+The names are `instance_lifetime_ms`, `job_timeout_ms`, the six `script_` names, `durable_shards`, `durable_storage_mib`, and `ledger_storage_mib`.
 
 **Rules**
 
 - A default can't be above the same profile's ceiling.
 - If another level has a lower ceiling, the object gets that ceiling.
 - If no level sets a default but one has a ceiling, the object's value is never above the ceiling.
-  A job without a timeout, for example, gets the ceiling as its timeout.
+  A job without a timeout, for example, gets the ceiling as its timeout, and a sandbox without a lifetime gets the ceiling as its lifetime.
 - `durable_storage_mib` applies only to script classes, since an image class without `storage_mib` has no storage.
 
 ## Policy
@@ -230,7 +231,8 @@ The policy is what a project may do.
 
 - Capsid checks the policy when you create, change, or start something.
   A running instance keeps what it has, and a restart doesn't check again.
-- With `--egress policies`, instances can't use a policy whose `permissions` are `"any"`, or any policy as `brokered:NAME`, since both reach the whole internet.
+- With `--egress policies`, instances can use hosts that they list and policies that list hosts.
+  They can't use a policy whose `reach` is `"public"` or `"any"`, since both reach the whole internet.
 - `--network-speed` applies to each instance from its next start.
 - `--placement` can be repeated, and `--clear-placement` removes all labels.
 - `--destination` can be repeated up to 16 times, and `--clear-destinations` removes them all.

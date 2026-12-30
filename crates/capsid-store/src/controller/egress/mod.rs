@@ -1,23 +1,26 @@
 pub(crate) mod allowed;
-mod grants;
+mod leases;
 
-use std::{mem, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_core::Category;
 use capsid_database::{
     Resource, Result, StoreError,
     records::{self, Page},
 };
-use capsid_egress::access::{Definition, Entry, Permissions, Policy};
+use capsid_egress::access::{Entry, Policy, Reach};
 use capsid_model::{
-    EgressId, EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, Valid, Validate,
-    time::UnixMillis,
+    Egress, EgressId, EgressPolicy, NAME, PolicyReference, ProjectId, RequestId, SecretId,
+    SecretName, Valid, time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    controller::ControllerStore,
+    controller::{
+        ControllerStore,
+        bindings::{self, Bound},
+        secrets,
+    },
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -26,6 +29,18 @@ const ENTRY_BY_NAME: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name = ?1 AND c.project = ?2";
+
+const ENTRY_BY_ID: &str = concat!(
+    "
+    SELECT r.record FROM egress_catalog c
+    JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
+    WHERE c.id = ?1
+        AND (",
+    in_scope!("c.project", "?2"),
+    ")"
+);
+
+const PROJECT_BY_ID: &str = "SELECT project FROM egress_catalog WHERE id = ?1";
 
 const PAGE_ENTRIES: &str = concat!(
     "
@@ -38,12 +53,6 @@ const PAGE_ENTRIES: &str = concat!(
     ")
     ORDER BY c.id"
 );
-
-const SECRET_REVISION_EXISTS: &str = "
-    SELECT EXISTS(
-        SELECT 1 FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
-        WHERE r.secret = ?1 AND r.revision = ?2 AND s.project = ?3
-    )";
 
 const PUT_CATALOG: &str = "
     INSERT INTO egress_catalog (id, project, name, revision) VALUES (?1, ?2, ?3, ?4)
@@ -71,7 +80,7 @@ enum Mutation {
     Put {
         name: String,
         expected: Option<PolicyReference>,
-        definition: Box<Definition>,
+        policy: Box<Policy>,
     },
     Remove {
         reference: PolicyReference,
@@ -86,44 +95,23 @@ struct Receipt {
     reference: PolicyReference,
 }
 
-// With a project, a revision another project owns is unavailable.
-fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
-    let entry: Entry = records::get(
-        connection,
-        ENTRY_BY_REVISION,
-        params![reference.id, reference.revision, scope.glob()],
-    )?
-    .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
-    entry.definition.validate().map_err(|error| {
-        StoreError::corrupt("stored network catalogue revision is corrupt").with_source(error)
-    })?;
-    if entry.reference != reference {
-        return Err(StoreError::corrupt(
-            "network catalogue revision identity mismatch",
-        ));
-    }
-    Ok(entry)
-}
-
-// A revision in any project, for the controller's own work.
-pub(crate) fn resolve_any(connection: &Connection, reference: PolicyReference) -> Result<Entry> {
-    resolve(connection, Scope::All, reference)
-}
-
-// A request that names a revision reads a missing one, or another project's,
-// as not found; specs that pin one see it as unavailable.
 fn find_revision(
     connection: &Connection,
     scope: Scope,
     reference: PolicyReference,
 ) -> Result<Entry> {
-    match resolve(connection, scope, reference) {
-        Err(error) if error.category() == Category::Conflict => Err(StoreError::missing(
-            Resource::EgressRevision,
-            reference.to_string(),
-        )),
-        result => result,
-    }
+    records::get(
+        connection,
+        ENTRY_BY_REVISION,
+        params![reference.id, reference.revision, scope.glob()],
+    )?
+    .ok_or_else(|| StoreError::missing(Resource::EgressPolicy, reference.to_string()))
+}
+
+// The newest revision of a policy that something in `scope` follows.
+fn followed(connection: &Connection, scope: Scope, id: EgressId) -> Result<Entry> {
+    records::get(connection, ENTRY_BY_ID, params![id, scope.glob()])?
+        .ok_or_else(|| StoreError::conflict("the egress policy is unavailable"))
 }
 
 pub(crate) fn validate_selection(
@@ -131,59 +119,70 @@ pub(crate) fn validate_selection(
     project: ProjectId,
     selection: EgressPolicy,
 ) -> Result<()> {
-    if let Some(reference) = selection.policy() {
-        let Definition::Policy(policy) =
-            resolve(connection, Scope::Project(project), reference)?.definition
-        else {
-            return Err(StoreError::conflict(
-                "restricted and brokered egress require a policy revision, not a broker route",
-            ));
-        };
-        if policy.via.is_some() && matches!(selection, EgressPolicy::Brokered(_)) {
-            return Err(StoreError::conflict(
-                "brokered egress reaches the internet without the policy's proxy; use the policy without `brokered`",
-            ));
-        }
-
-        validate_brokers(connection, Scope::Project(project), &policy)?;
+    let EgressPolicy::Follows(selected) = selection else {
+        return Ok(());
+    };
+    if followed(connection, Scope::Project(project), selected.id)?.in_use() != selected {
+        return Err(StoreError::conflict(
+            "the launch and its egress policy differ in whether everything is reached directly",
+        ));
     }
     Ok(())
+}
+
+// What a selection stands for now; nothing for one without a network.
+pub(crate) fn policy_of(connection: &Connection, selection: EgressPolicy) -> Result<Policy> {
+    Ok(match selection {
+        EgressPolicy::None | EgressPolicy::Closed => Policy::closed(),
+        EgressPolicy::Public => Policy::public(),
+        EgressPolicy::Follows(selected) => followed(connection, Scope::All, selected.id)?.policy,
+    })
 }
 
 // Whether a selection reaches hosts that nobody listed.
 pub(crate) fn reaches_any_host(connection: &Connection, selection: EgressPolicy) -> Result<bool> {
-    match selection {
-        EgressPolicy::None => Ok(false),
-        EgressPolicy::Public | EgressPolicy::Brokered(_) => Ok(true),
-        EgressPolicy::Restricted(reference) => {
-            Ok(match resolve_any(connection, reference)?.definition {
-                Definition::Policy(policy) => policy.permissions == Permissions::Any,
-                Definition::Broker(_) => false,
-            })
+    Ok(!matches!(
+        policy_of(connection, selection)?.reach,
+        Reach::Only(_)
+    ))
+}
+
+// What a launch of `project` asks for, before anything is stored for it.
+pub(crate) fn asked(
+    connection: &Connection,
+    project: ProjectId,
+    egress: &Egress,
+) -> Result<Policy> {
+    match egress {
+        Egress::Allow(asked) => {
+            Ok(allowed::entry(connection, project, Policy::from(asked))?.policy)
         }
+        Egress::Policy(name) => Ok(allowed::named(connection, project, name)?.policy),
+        _ => policy_of(connection, egress.policy()?),
     }
 }
 
-fn validate_brokers(connection: &Connection, scope: Scope, policy: &Policy) -> Result<()> {
-    for reference in policy.brokers.values() {
-        if !matches!(
-            resolve(connection, scope, *reference)?.definition,
-            Definition::Broker(_)
-        ) {
-            return Err(StoreError::conflict(
-                "restricted broker selection must reference a broker route",
-            ));
-        }
-    }
-    Ok(())
+// The secrets that a policy of `project` names, which it follows by their IDs.
+fn secrets_of(
+    connection: &Connection,
+    project: ProjectId,
+    policy: &Policy,
+) -> Result<BTreeMap<SecretName, SecretId>> {
+    policy
+        .secret_names()
+        .map(|name| {
+            let secret = secrets::current(connection, project, name)?;
+            Ok((name.clone(), secret.id))
+        })
+        .collect()
 }
 
 // The reference a put writes: a new policy for a new name, or the next
-// revision of the expected current one, which keeps its kind.
+// revision of the expected current one, which keeps its kind of reach.
 fn next_reference(
     current: Option<Entry>,
     expected: Option<PolicyReference>,
-    definition: &Definition,
+    policy: &Policy,
 ) -> Result<PolicyReference> {
     match (current, expected) {
         (None, None) => Ok(PolicyReference {
@@ -191,21 +190,23 @@ fn next_reference(
             revision: NonZeroU64::MIN,
         }),
         (Some(entry), Some(expected)) if entry.reference == expected => {
-            if mem::discriminant(&entry.definition) != mem::discriminant(definition) {
-                return Err(StoreError::conflict(
-                    "network catalogue kind cannot change across revisions",
-                ));
+            let (old, new) = (entry.policy.reach.kind(), policy.reach.kind());
+            // Projects were checked against the kind when they launched.
+            if old != new {
+                return Err(StoreError::conflict(format!(
+                    "the policy reaches {old} and can't change to {new}, since what uses it was allowed that much; put another policy"
+                )));
             }
 
-            let next = records::next_sequence(expected.revision.get(), "network revision")?;
+            let next = records::next_sequence(expected.revision.get(), "egress policy revision")?;
             Ok(PolicyReference {
                 id: expected.id,
                 revision: NonZeroU64::new(next)
-                    .ok_or_else(|| StoreError::corrupt("stored network revision is corrupt"))?,
+                    .ok_or_else(|| StoreError::corrupt("a stored egress revision is corrupt"))?,
             })
         }
         _ => Err(StoreError::conflict(
-            "network revision precondition does not match",
+            "the egress policy isn't at the expected revision",
         )),
     }
 }
@@ -245,44 +246,28 @@ impl ControllerStore {
         request: RequestId,
         name: &str,
         expected: Option<PolicyReference>,
-        definition: Valid<Definition>,
+        policy: Valid<Policy>,
         now: UnixMillis,
     ) -> Result<Entry> {
         let project = self.project();
         NAME.validate(name)?;
-        let definition = definition.into_inner();
+        let policy = policy.into_inner();
         let mutation = Mutation::Put {
             name: name.to_owned(),
             expected,
-            definition: Box::new(definition.clone()),
+            policy: Box::new(policy.clone()),
         };
         let tx = self.connection.write()?;
         if let Some(result) = replayed(&tx, self.scope, request, &mutation)? {
             return Ok(result);
         }
 
-        let secret = match &definition {
-            Definition::Policy(policy) => {
-                validate_brokers(&tx, Scope::Project(project), policy)?;
-                policy.login().map(|login| login.secret)
-            }
-            Definition::Broker(route) => Some(route.secret),
-        };
-        if let Some(secret) = secret
-            && !records::exists(
-                &tx,
-                SECRET_REVISION_EXISTS,
-                params![secret.id, secret.revision, project],
-            )?
-        {
-            return Err(StoreError::conflict("the secret's revision is unavailable"));
-        }
-
-        let reference = next_reference(current(&tx, project, name)?, expected, &definition)?;
+        let reference = next_reference(current(&tx, project, name)?, expected, &policy)?;
         let entry = Entry {
             name: Some(name.to_owned()),
             reference,
-            definition,
+            secrets: secrets_of(&tx, project, &policy)?,
+            policy,
         };
         records::execute(
             &tx,
@@ -324,11 +309,14 @@ impl ControllerStore {
         }
 
         let entry = find_revision(&tx, self.scope, reference)?;
+        let project = records::value(&tx, PROJECT_BY_ID, [entry.id()])?
+            .ok_or_else(|| StoreError::corrupt("an egress policy has no project"))?;
+        bindings::ensure_unused(&tx, project, Bound::Egress(entry.id()))?;
         let changed =
             records::execute(&tx, RELEASE_NAME, params![reference.id, reference.revision])?;
         if changed != 1 {
             return Err(StoreError::conflict(
-                "network revision is not current or name is already removed",
+                "the egress policy isn't at that revision, or was removed",
             ));
         }
 

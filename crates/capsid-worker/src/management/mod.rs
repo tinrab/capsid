@@ -286,7 +286,7 @@ impl Controller {
             request: boot.request,
             config: SupervisorConfig {
                 vm_files,
-                restricted_context: None,
+                egress: None,
                 restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,
@@ -301,6 +301,7 @@ impl Controller {
                 instance: instance.id,
                 attempt,
                 spec,
+                changes: 0,
                 lifetime_ends_at: None,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,

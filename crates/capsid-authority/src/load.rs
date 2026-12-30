@@ -8,10 +8,12 @@ use capsid_core::sync;
 use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
+    egress,
     image::RuntimeImage,
     load::{Calls, Load, PreparedImage, Reporter, Shortage, Usage, Wakes},
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 
 // A few times the slowest reporter's interval.
 pub const REPORT_TTL: Duration = Duration::from_secs(5);
@@ -45,6 +47,9 @@ impl Received {
         now.saturating_duration_since(self.at)
     }
 }
+
+// How long what an attempt reached is known after its last report.
+const EGRESS_TTL: Duration = Duration::from_hours(1);
 
 type Usages = (BTreeMap<AttemptId, Usage>, Instant);
 
@@ -83,8 +88,21 @@ pub struct Loads {
     // The images that each worker got ready ahead of an instance.
     images: Mutex<HashMap<NodeId, (Vec<PreparedImage>, Instant)>>,
 
+    egress: Mutex<HashMap<AttemptId, Egress>>,
+
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
+}
+
+// What an attempt under an egress policy last said through its helper.
+#[derive(Debug)]
+struct Egress {
+    // The version of the terms that it has.
+    terms: Option<ContentDigest>,
+
+    seen: egress::Status,
+
+    heard: Instant,
 }
 
 impl Loads {
@@ -249,6 +267,45 @@ impl Loads {
         (now.saturating_duration_since(known.heard) < USAGE_TTL).then_some(known.at)
     }
 
+    // False if nothing is known of what the attempt reached.
+    pub fn record_egress(
+        &self,
+        attempt: AttemptId,
+        terms: Option<ContentDigest>,
+        seen: Option<egress::Status>,
+        at: Instant,
+    ) -> bool {
+        let mut egress = sync::lock(&self.egress);
+        if let Some(seen) = seen {
+            egress.retain(|_, known| at.saturating_duration_since(known.heard) < EGRESS_TTL);
+            egress.insert(
+                attempt,
+                Egress {
+                    terms,
+                    seen,
+                    heard: at,
+                },
+            );
+            return true;
+        }
+
+        let Some(known) = egress.get_mut(&attempt) else {
+            return false;
+        };
+        known.terms = terms;
+        known.heard = at;
+        true
+    }
+
+    pub fn egress_terms(&self, attempt: AttemptId) -> Option<ContentDigest> {
+        sync::lock(&self.egress).get(&attempt)?.terms.clone()
+    }
+
+    pub fn egress(&self, attempt: AttemptId) -> Option<egress::Status> {
+        let egress = sync::lock(&self.egress);
+        Some(egress.get(&attempt)?.seen.clone())
+    }
+
     pub fn record_table(&self, node: NodeId, at: Instant) {
         sync::lock(&self.tables).insert(node, at);
     }
@@ -279,6 +336,7 @@ impl Loads {
         sync::lock(&self.busy).clear();
         sync::lock(&self.shortages).clear();
         sync::lock(&self.images).clear();
+        sync::lock(&self.egress).clear();
         sync::lock(&self.tables).clear();
     }
 }

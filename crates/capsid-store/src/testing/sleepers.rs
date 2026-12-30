@@ -100,6 +100,7 @@ pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Resu
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

@@ -38,7 +38,6 @@ pub fn verify_source(
         || instance.attempt != request.attempt
         || instance.desired != DesiredState::Running
         || config.instance != instance.id
-        || config.spec != instance.spec
         || !matches!(config.purpose, Purpose::Application)
         || !status.supervisor.is_live(&capsid_host::boot_id()?)?
         || !status.runtime.is_live()?

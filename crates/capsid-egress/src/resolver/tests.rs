@@ -5,6 +5,7 @@ use std::{
 };
 
 use capsid_core::{Category, sync::lock, testing::Result};
+use capsid_model::egress::HTTPS_PORT;
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, RecordType, rdata::A},
@@ -14,7 +15,10 @@ use tokio::{net::UdpSocket, task::JoinHandle, time};
 use super::*;
 
 fn destination() -> crate::Result<Destination> {
-    Destination::authority("api.example.com:443", None)
+    Ok(Destination {
+        host: "api.example.com".parse()?,
+        port: HTTPS_PORT,
+    })
 }
 
 // The networks in crates/capsid-attempt/rules/blocked4.nft, which the worker passes in production.

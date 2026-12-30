@@ -13,7 +13,6 @@ fn arm(attempt: AttemptId, renewal: u32) -> Arm {
         attempt,
         lease_ms: 1000,
         renewal,
-        no_egress: false,
         settings: Settings::default(),
     }
 }
@@ -31,6 +30,7 @@ fn test_a_worker_keeps_the_first_claim_of_a_member_until_its_lease_ends() -> Res
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
     )?;
     let send = |fixture: &mut Fixture, arm: &Arm| -> Result<Lease> {

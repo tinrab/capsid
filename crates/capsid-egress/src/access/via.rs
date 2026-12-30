@@ -1,4 +1,4 @@
-use capsid_model::{InstanceId, SecretReference};
+use capsid_model::{InstanceId, SecretName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,7 +10,7 @@ const MAX_USERNAME_BYTES: usize = 256;
 
 const INSTANCE: &str = "{instance}";
 
-// The HTTP proxy that everything a policy permits goes through.
+// The HTTP proxy that everything a policy reaches goes through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Via {
@@ -24,21 +24,23 @@ pub struct Via {
     pub login: Option<Login>,
 }
 
+impl Via {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.login.as_ref().map_or(Ok(()), Login::validate)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Login {
     // `{instance}` in it stands for the sandbox's ID.
     pub username: String,
 
-    pub secret: SecretReference,
+    pub secret: SecretName,
 }
 
 impl Login {
-    pub(crate) fn validate(&self) -> Result<()> {
-        if !self.secret.is_valid() {
-            return Err(Error::invalid("invalid proxy secret reference"));
-        }
-
+    fn validate(&self) -> Result<()> {
         let name = self.username.replace(INSTANCE, "");
         if self.username.is_empty()
             || self.username.len() > MAX_USERNAME_BYTES

@@ -4,7 +4,6 @@ use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
 
 use crate::{
-    FaultPoint,
     command::{self, Interface, Namespace, Route},
     lease::LeaseRecord,
     policy,
@@ -23,7 +22,6 @@ pub(crate) fn attach(
     record: &mut LeaseRecord,
     directory: &AttemptDir,
     parent: &File,
-    fault_point: FaultPoint<'_>,
 ) -> Result<BTreeSet<Ipv4Addr>> {
     let interface = record.interface();
     let owner = record.owner();
@@ -44,9 +42,7 @@ pub(crate) fn attach(
             &interface,
         ],
     )?;
-    fault_point.reach("network_link_private")?;
     command::ip(current, &["link", "set", &interface, "alias", &owner])?;
-    fault_point.reach("network_link_tagged")?;
     command::ip(
         current,
         &[
@@ -57,7 +53,6 @@ pub(crate) fn attach(
             &command::descriptor_path(parent),
         ],
     )?;
-    fault_point.reach("network_link_created")?;
     let node_address = format!("{}/{SUBNET_PREFIX}", record.node_ip()?);
     command::ip(node, &["addr", "add", &node_address, "dev", &interface])?;
     let uplink = route_device(node, record.options.dns_upstream)?;
@@ -75,7 +70,6 @@ pub(crate) fn attach(
     }
     .render();
     command::nft(node, &rules)?;
-    fault_point.reach("network_node_policy")?;
     command::ip(node, &["link", "set", &interface, "up"])?;
     let peer_address = format!("{}/{SUBNET_PREFIX}", record.peer_ip()?);
     command::ip(current, &["addr", "add", &peer_address, "dev", UPLINK_LINK])?;
@@ -91,12 +85,6 @@ pub(crate) fn attach(
         ],
     )?;
     Ok(protected)
-}
-
-// Cuts the namespace off from the node, and with it from everything but the
-// private network, whose gateway has its own socket.
-pub(crate) fn detach() -> Result<()> {
-    command::ip(Namespace::Current, &["link", "set", UPLINK_LINK, "down"])
 }
 
 fn route_device(node: Namespace<'_>, destination: Ipv4Addr) -> Result<String> {

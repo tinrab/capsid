@@ -15,7 +15,6 @@ include.workspace = true
 [dependencies]
 capsid-client.workspace = true
 capsid-core.workspace = true
-capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true

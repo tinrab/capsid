@@ -218,6 +218,11 @@ test-warm-sandbox-pools *args:
 test-pool-cluster *args:
     {{ python }} scripts/test_pool_cluster.py "$@"
 
+# Reach only the allowed hosts, with secrets that requests get outside the sandbox.
+[positional-arguments]
+test-egress-policies *args:
+    {{ python }} scripts/test_egress_policies.py "$@"
+
 # Claim warm sandboxes with and without `--no-egress` in a disposable network namespace.
 [positional-arguments]
 test-claim-egress *args:
@@ -372,17 +377,6 @@ test-workspace-workflow *args:
 [positional-arguments]
 test-network report_dir *args:
     {{ python }} scripts/test_all.py --only network --report-dir "$@"
-
-# Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
-[positional-arguments]
-test-egress-proxy *args:
-    cargo build --locked --package capsid-daemon --example egress_proxy --jobs 4
-    {{ python }} scripts/test_egress_proxy.py "$@"
-
-# Exercise one case of restricted egress, such as `--case workloads`; some need a fault-injection build.
-[positional-arguments]
-test-restricted-network *args:
-    {{ python }} scripts/test_restricted_network.py "$@"
 
 # Exercise local connection autoscaling with two small guests; a fault-injection build adds the fault cases.
 [positional-arguments]
@@ -543,11 +537,6 @@ test-remote-ingress *args:
 [positional-arguments]
 test-egress *args:
     {{ python }} scripts/test_egress.py "$@"
-
-# Kill supervisors at network setup and cleanup boundaries and check cleanup through the CLI.
-[positional-arguments]
-test-egress-faults *args:
-    {{ python }} scripts/test_egress_faults.py "$@"
 
 # Exercise private DNS, TCP authorization, PostgreSQL, and cleanup.
 [positional-arguments]

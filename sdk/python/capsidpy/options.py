@@ -58,7 +58,7 @@ class SandboxOptions(TypedDict, total=False):
     runtime: str | None
     egress: str | None
     allow_hosts: Iterable[str]
-    brokers: Mapping[str, str] | None
+    secret_hosts: Iterable[str]
     env: Mapping[str, str] | None
 
 
@@ -103,7 +103,7 @@ class Options(NamedTuple):
     writable_mib: int = 2048
     egress: str | None = None
     allow_hosts: Iterable[str] = ()
-    brokers: Mapping[str, str] | None = None
+    secret_hosts: Iterable[str] = ()
     env: Mapping[str, str] | None = None
     gpu: str | None = None
     shm_mib: int | None = None
@@ -144,13 +144,13 @@ def _known(declares: str, given: Mapping[str, Any], options: Any) -> None:
 
 def _egress(options):
     """What a sandbox may reach, in the form that the API has."""
-    hosts, brokers = list(options.allow_hosts), dict(options.brokers or {})
-    if not hosts and not brokers:
+    hosts, secrets = list(options.allow_hosts), list(options.secret_hosts)
+    if not hosts and not secrets:
         return options.egress or "none"
     if hosts and options.egress is not None:
         raise ValueError("take either egress or allow_hosts")
     public = options.egress == "public"
-    return {"allow": {"public": public, "hosts": hosts, "brokers": brokers}}
+    return {"allow": {"public": public, "hosts": hosts, "secrets": secrets}}
 
 
 def _gpu(text):

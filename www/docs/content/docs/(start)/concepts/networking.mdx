@@ -15,23 +15,33 @@ This nginx answers on port 8080 of the host, and can't connect to anything itsel
 
 ## Out
 
-| Option                      | The sandbox can reach                                         |
-| --------------------------- | ------------------------------------------------------------- |
-| `--egress none`             | Nothing. This is the default                                  |
-| `--egress public`           | The public internet, but not your private network or the host |
-| `--allow-host HOST`         | Only the hosts that you list this way                         |
-| `--broker NAME=SECRET@HOST` | Only this API, with a key that never enters the sandbox       |
-| `--egress-policy NAME`      | Only the hosts and APIs in a policy                           |
+| Option                      | The sandbox can reach                                             |
+| --------------------------- | ----------------------------------------------------------------- |
+| `--egress none`             | Nothing. This is the default                                      |
+| `--egress closed`           | Nothing, until you open it with `capsid set`                      |
+| `--egress public`           | The public internet, but not your private network or the host     |
+| `--allow-host HOST`         | Only the hosts that you list this way                             |
+| `--secret-host SECRET@HOST` | Only this host, with a key or token that never enters the sandbox |
+| `--egress-policy NAME`      | What the policy allows                                            |
 
 `capsid run --local` is the exception: it runs an image on your own machine, and gives it `public`.
 
-You can repeat `--allow-host` and `--broker`, and use both together.
-With `--broker`, Capsid adds an API key to requests on the way out.
-An **egress policy** stores such a list under a name, with limits if you want them.
+You can repeat `--allow-host` and `--secret-host`, and use both together.
+Programs open these hosts by name, without any setting.
+With `--secret-host`, Capsid adds a secret to the requests to that host on the way out.
+An **egress policy** stores such a list under a name, with limits if you want them, and several sandboxes can follow it.
+
+You can change all of this while a sandbox runs:
+
+```sh
+capsid set agent --allow-host pypi.org
+capsid set agent --egress closed
+```
+
 See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
 
-A project's [profile](/docs/concepts/profiles) can allow only policies, or nothing at all.
-The profile `default` allows all three, at up to 8 MiB/s for each sandbox and direction.
+A project's [profile](/docs/concepts/profiles) can allow only lists of hosts, or nothing at all.
+The profile `default` allows everything above, at up to 8 MiB/s for each sandbox and direction.
 
 Sandboxes have IPv4 only.
 
@@ -96,5 +106,6 @@ Your program has to connect again.
 
 - [Connect services on a private network](/docs/guides/connect-services) sets one up with rules.
 - [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) allows single hosts, and an API without its key.
+- [Let an agent push to GitHub without the token](/docs/guides/let-an-agent-push-to-github) does it for Git, `gh`, and npm.
 - The [egress reference](/docs/reference/egress) and the [private network reference](/docs/reference/private-network) list every field and limit.
 - [Networking](/docs/architecture/networking) explains how packets travel.

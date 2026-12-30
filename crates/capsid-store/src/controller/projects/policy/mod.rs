@@ -124,11 +124,35 @@ pub(crate) fn check<'a>(
     let terms = terms_for(connection, project, home)?;
     let shape = shape.into();
     allows(&terms, &shape)?;
-    if terms.policy().egress != EgressMode::Public
-        && egress::reaches_any_host(connection, shape.egress)?
-    {
+    allows_egress(connection, &terms, shape.egress)
+}
+
+pub(crate) fn check_egress(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    egress: EgressPolicy,
+) -> Result<()> {
+    allows_egress(connection, &terms_for(connection, project, home)?, egress)
+}
+
+fn allows_egress(connection: &Connection, terms: &Terms, egress: EgressPolicy) -> Result<()> {
+    let mode = terms.policy().egress;
+    if !mode.allows(&egress) {
+        let (kind, mode) = match egress {
+            EgressPolicy::Follows(followed) if !followed.public => ("policy", "policies"),
+            _ => ("public", "public"),
+        };
         return Err(refuse(
-            &terms,
+            terms,
+            &format!("does not allow {kind} egress"),
+            &format!("--egress {mode}"),
+        ));
+    }
+
+    if mode != EgressMode::Public && egress::reaches_any_host(connection, egress)? {
+        return Err(refuse(
+            terms,
             "does not allow egress to any host",
             "--egress public",
         ));
@@ -247,18 +271,6 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
             terms,
             &format!("does not allow tolerating the taints {tolerate}"),
             &format!("--tolerations {tolerate}"),
-        ));
-    }
-
-    if !policy.egress.allows(&shape.egress) {
-        let (kind, mode) = match shape.egress {
-            EgressPolicy::Public | EgressPolicy::Brokered(_) => ("public", "public"),
-            _ => ("policy", "policies"),
-        };
-        return Err(refuse(
-            terms,
-            &format!("does not allow {kind} egress"),
-            &format!("--egress {mode}"),
         ));
     }
     Ok(())

@@ -55,6 +55,8 @@ pub mod label {
 
     pub const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
 
+    pub const TRUST: &str = "trust";
+
     pub const MAIN_LAUNCH: &str = "main-launch";
 
     pub const LOGS: &str = "logs";

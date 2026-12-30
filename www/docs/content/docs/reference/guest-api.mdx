@@ -18,24 +18,24 @@ From Python and TypeScript, the SDKs have functions for most routes: see [Python
 
 ## Routes
 
-| Route                                                                        | For                                                                            |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `/v1/self`                                                                   | [Who the sandbox is](#identity)                                                |
-| `/v1/identity`, `/v1/identity/certificate`                                   | [Tokens and certificates of the workload identity](#identity)                  |
-| `/v1/secrets`, `/v1/credentials`, `/v1/brokers`                              | [Secrets, database users, and broker routes](#secrets-credentials-and-brokers) |
-| `/v1/result`                                                                 | [The attempt's result](#results)                                               |
-| `/v1/events`                                                                 | [Changes in the project](#events)                                              |
-| `/v1/self/events`, `/v1/self/hold`, `/v1/self/stop`                          | [The sandbox's own lifecycle](#sleep-and-wake)                                 |
-| `/v1/services/NAME`                                                          | [Private services](#private-services)                                          |
-| `/v1/kms/NAME`                                                               | [KMS keys](#kms-keys)                                                          |
-| `/v1/ca/NAME/…`                                                              | [Certificate authorities](#certificate-authorities)                            |
-| `/v1/children…`                                                              | [Child sandboxes](#child-sandboxes)                                            |
-| `/v1/api/PATH`                                                               | [The project API](#the-project-api)                                            |
-| `/v1/kinds/KIND/…`                                                           | [Reconciling a kind](#reconciling-a-kind)                                      |
-| `/v1/functions/…`, `/v1/calls/…`, `/v1/call-parts`                           | [Guest API: functions](/docs/reference/guest-api-functions)                    |
-| `/v1/durables/CLASS/KEY…`, `/v1/storage/sql`, `/v1/storage/kv…`, `/v1/alarm` | [Guest API: durables](/docs/reference/guest-api-durables)                      |
-| `/v1/ledgers…`                                                               | [Guest API: ledgers](/docs/reference/guest-api-ledgers)                        |
-| `/v1/buckets…`, and every path outside `/v1` as S3                           | [Guest API: buckets](/docs/reference/guest-api-buckets)                        |
+| Route                                                                        | For                                                           |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `/v1/self`                                                                   | [Who the sandbox is](#identity)                               |
+| `/v1/identity`, `/v1/identity/certificate`                                   | [Tokens and certificates of the workload identity](#identity) |
+| `/v1/secrets`, `/v1/credentials`                                             | [Secrets and database users](#secrets-and-credentials)        |
+| `/v1/result`                                                                 | [The attempt's result](#results)                              |
+| `/v1/events`                                                                 | [Changes in the project](#events)                             |
+| `/v1/self/events`, `/v1/self/hold`, `/v1/self/stop`                          | [The sandbox's own lifecycle](#sleep-and-wake)                |
+| `/v1/services/NAME`                                                          | [Private services](#private-services)                         |
+| `/v1/kms/NAME`                                                               | [KMS keys](#kms-keys)                                         |
+| `/v1/ca/NAME/…`                                                              | [Certificate authorities](#certificate-authorities)           |
+| `/v1/children…`                                                              | [Child sandboxes](#child-sandboxes)                           |
+| `/v1/api/PATH`                                                               | [The project API](#the-project-api)                           |
+| `/v1/kinds/KIND/…`                                                           | [Reconciling a kind](#reconciling-a-kind)                     |
+| `/v1/functions/…`, `/v1/calls/…`, `/v1/call-parts`                           | [Guest API: functions](/docs/reference/guest-api-functions)   |
+| `/v1/durables/CLASS/KEY…`, `/v1/storage/sql`, `/v1/storage/kv…`, `/v1/alarm` | [Guest API: durables](/docs/reference/guest-api-durables)     |
+| `/v1/ledgers…`                                                               | [Guest API: ledgers](/docs/reference/guest-api-ledgers)       |
+| `/v1/buckets…`, and every path outside `/v1` as S3                           | [Guest API: buckets](/docs/reference/guest-api-buckets)       |
 
 ## Conventions
 
@@ -85,13 +85,12 @@ You can ask for 10,000 to 3,600,000 milliseconds (10 seconds to 1 hour), unless 
 curl -s http://127.0.0.1:7377/v1/identity -d '{"audience": "sts.amazonaws.com"}'
 ```
 
-## Secrets, credentials, and brokers
+## Secrets and credentials
 
 | Route                  | Input                            | Returns                                                                                                             |
 | ---------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `POST /v1/secrets`     | Optionally `known` and `wait_ms` | `values`: the secrets bound to the sandbox, each with `value` in base64, and `held`, its `id` and `revision`        |
 | `POST /v1/credentials` | Optionally `wait_ms`             | `values`: the database users issued for the sandbox, by name, each with `username`, `password`, `url`, `expires_at` |
-| `GET /v1/brokers`      |                                  | The sandbox's broker routes, each with `name`, `url`, `upstream`, `methods`, `paths`, `usage`, and `remaining`      |
 
 Secrets are listed under the selector that the launch used, `NAME` or `NAME@REVISION`.
 To wait for a rotation, pass what you have in `known`.

@@ -148,7 +148,7 @@ impl Call {
         self.check_image_name(&input.name)?;
         let deadline = self.starts_until(input.wait_ms)?;
         let request_id = request_id(input.request_id.as_deref())?;
-        let egress = self.settings.egress.clone().choice(&self.client).await?;
+        let egress = self.settings.egress.clone().without_secrets().choice()?;
         let runtime = runtime::choose(&self.client, None, false).await?;
         let mut request = BuildRequest {
             request_id,

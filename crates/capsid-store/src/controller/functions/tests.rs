@@ -108,6 +108,7 @@ impl Fixture {
             application_ready: false,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         };
         self.store
             .observe_instance(instance.id, instance.attempt, running, UnixMillis::now())?;

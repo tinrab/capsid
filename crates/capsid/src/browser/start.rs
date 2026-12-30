@@ -8,6 +8,7 @@ use capsid_model::{
     VolumeMountRequest,
     api::RunRequest,
     bundle::Mount,
+    change::Delay,
     edge,
     volume::{Filesystem, Spec as VolumeSpec},
 };
@@ -24,9 +25,7 @@ use crate::{
     instance::create::{self, CheckpointArgs},
     output::Output,
     private_network::AttachmentArgs,
-    runtime,
-    sleep::{self, SleepAfter},
-    volume,
+    runtime, sleep, volume,
 };
 
 // The driver's socket, which is there once it holds a connection to Chromium.
@@ -144,9 +143,10 @@ pub(crate) struct StartArgs {
     #[arg(
         long,
         value_name = "TIME",
+        value_parser = parse::delay,
         help = "Sleep after this long with nobody connected and no code running, or `never`; 10m by default"
     )]
-    pub(crate) sleep_after: Option<SleepAfter>,
+    pub(crate) sleep_after: Option<Delay>,
 
     #[command(flatten)]
     checkpoint: CheckpointArgs,
@@ -276,7 +276,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     launch.readiness = Some(Probe::File {
         path: READY_FILE.to_owned(),
     });
-    launch.egress = args.egress.choice(client).await?.unwrap_or(Egress::Public);
+    launch.egress = args.egress.choice()?.unwrap_or(Egress::Public);
     launch.private_network = args.network.attachment();
     launch.checkpoint = args.checkpoint.settings();
     let usual_reserve = RESERVE_MIB.min(args.memory_mib);

@@ -176,6 +176,14 @@ def main():
         session.daemon_args = ()
         session.start()
         assert session.json("keyring", "inspect")["sealed"]
+        # The fork is refused until the daemon's own worker is connected again.
+        session.wait(
+            lambda: all(
+                node["availability"] == "online"
+                for node in session.json("cluster", "nodes")
+            ),
+            30,
+        )
         connection = session.send(
             f"/v1/checkpoints/{saved['id']}/fork",
             {"request_id": str(uuid.uuid4()), "names": ["forked"]},

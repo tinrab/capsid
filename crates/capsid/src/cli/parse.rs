@@ -5,9 +5,11 @@ use capsid_core::{
     units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use capsid_error::{Error, Result};
-use capsid_model::{cluster::Labels, time::UnixMillis, workload::Expectation};
+use capsid_model::{change::Delay, cluster::Labels, time::UnixMillis, workload::Expectation};
 use capsid_protocol::fs::MAX_MODE;
 use serde_json::Value;
+
+const NEVER: &str = "never";
 
 const MILLISECOND_MS: u64 = 1;
 
@@ -81,6 +83,14 @@ pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>
         )));
     }
     Ok(seconds)
+}
+
+// A duration, or `never`.
+pub(crate) fn delay(value: &str) -> Result<Delay> {
+    if value == NEVER {
+        return Ok(Delay::Never);
+    }
+    duration(value).map(|after| Delay::AfterMs(millis(after)))
 }
 
 // `NAME=VALUE`, split at the first `=`.

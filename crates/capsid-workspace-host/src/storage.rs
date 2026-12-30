@@ -29,7 +29,6 @@ pub fn execution_endpoint(
     let config = SupervisorConfig::load(root, instance.attempt)?;
     let snapshot = Snapshot::load(root, instance.attempt)?.ok_or_else(unavailable)?;
     if config.instance != instance.id
-        || config.spec != instance.spec
         || config.startup_workspaces != instance.startup_workspaces
         || !snapshot.supervisor.is_live(&capsid_host::boot_id()?)?
         || !snapshot.runtime.is_live()?

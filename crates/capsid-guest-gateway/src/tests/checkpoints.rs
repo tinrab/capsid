@@ -34,6 +34,7 @@ fn running(store: &mut ControllerStore, instance: InstanceId, attempt: AttemptId
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

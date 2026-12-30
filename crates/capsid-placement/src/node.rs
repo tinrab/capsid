@@ -41,7 +41,7 @@ named_enum! {
         WorkspaceStorage = "workspace_storage",
         WorkspaceData = "workspace_data",
         PrivateNetworks = "private_networks",
-        RestrictedEgress = "restricted_egress",
+        EgressPolicies = "egress_policies",
     }
 }
 
@@ -228,7 +228,7 @@ impl Report {
     }
 
     pub(crate) fn egress_authority_memory_mib(&self) -> u64 {
-        if self.has(Capability::RestrictedEgress) {
+        if self.has(Capability::EgressPolicies) {
             EGRESS_AUTHORITY_MEMORY_MIB
         } else {
             0

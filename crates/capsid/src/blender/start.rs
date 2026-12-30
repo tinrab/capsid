@@ -11,6 +11,7 @@ use capsid_model::{
     Egress, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
     api::{RunRequest, route},
     bundle::Mount,
+    change::Delay,
     gpu,
 };
 use capsid_protocol::Probe;
@@ -22,12 +23,11 @@ use crate::{
         IMAGE, OFFLINE, WORKING_DIRECTORY,
         exec::{self, Code},
     },
-    cli::RequestArgs,
+    cli::{RequestArgs, parse},
     egress::EgressArgs,
     instance::create,
     output::Output,
-    runtime,
-    sleep::{self, SleepAfter},
+    runtime, sleep,
 };
 
 // Where Blender is in `IMAGE`, which doesn't have it on its path.
@@ -107,9 +107,10 @@ pub(crate) struct StartArgs {
     #[arg(
         long,
         value_name = "TIME",
+        value_parser = parse::delay,
         help = "Sleep after this long with no code running, or `never`; 10m by default, and never with a GPU"
     )]
-    pub(crate) sleep_after: Option<SleepAfter>,
+    pub(crate) sleep_after: Option<Delay>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -178,7 +179,7 @@ pub(crate) async fn prepare(
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
     let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
-    let egress = args.egress.choice(client).await?.unwrap_or_default();
+    let egress = args.egress.choice()?.unwrap_or_default();
     let program = args.program.unwrap_or_else(|| {
         let usual = if args.image == IMAGE {
             PROGRAM
@@ -191,7 +192,7 @@ pub(crate) async fn prepare(
     let mut launch = Launch::new(args.image);
     launch.entrypoint = Some("/bin/sh".to_owned());
     launch.argv = vec![START.to_owned(), program];
-    if egress == Egress::None {
+    if matches!(egress, Egress::None | Egress::Closed) {
         launch.argv.push(OFFLINE.to_owned());
     }
 

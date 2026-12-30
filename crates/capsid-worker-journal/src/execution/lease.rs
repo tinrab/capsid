@@ -79,7 +79,7 @@ pub(crate) fn arm(
         None if !instance.serves_traffic() => {
             Some(HeldLease::start(arm, LeaseState::Refused, uptime))
         }
-        None if arm.prepares() => {
+        None if !arm.settings.is_empty() || !instance.runs_as_changed() => {
             let state = LeaseState::Arming { waiting: None };
             Some(HeldLease::start(arm, state, uptime))
         }

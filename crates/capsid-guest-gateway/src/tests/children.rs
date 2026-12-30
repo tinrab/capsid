@@ -31,7 +31,8 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
-    let definition = ChildDefinition::create(&store, Parent::Instance(&parent), child("worker")?)?;
+    let definition =
+        ChildDefinition::create(&mut store, Parent::Instance(&parent), child("worker")?)?;
     let worker = store
         .spawn_child(
             Parent::Instance(&parent),

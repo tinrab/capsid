@@ -23,10 +23,7 @@ use axum::http::Method;
 use capsid_attachment::selection::Purpose;
 use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
-use capsid_egress::access::{
-    Definition, Destination, Entry as EgressEntry, Limits, Operation,
-    Permission as EgressPermission, Permissions, Policy, RemoveRequest as EgressRemoveRequest,
-};
+use capsid_egress::access::{Entry as EgressEntry, Policy, RemoveRequest as EgressRemoveRequest};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_job::builds::Sandbox;
@@ -254,24 +251,6 @@ fn instance_request() -> InstanceRequest {
     }
 }
 
-fn policy() -> Result<Definition> {
-    Ok(Definition::Policy(Policy {
-        brokers: Default::default(),
-        permissions: Permissions::Only(vec![EgressPermission {
-            destination: Destination::authority("example.com:443", None)?.into(),
-            operation: Operation::Connect,
-        }]),
-        via: None,
-        limits: Limits {
-            concurrent: 2,
-            requests: 10,
-            bytes: 1024,
-            lifetime_ms: 60_000,
-            idle_ms: 10_000,
-        },
-    }))
-}
-
 fn volume_spec(name: &str, filesystem: Filesystem) -> volume::Spec {
     volume::Spec {
         runtime: Default::default(),
@@ -415,6 +394,7 @@ impl World {
                 application_ready: true,
                 readiness: None,
                 sidecars: Vec::new(),
+                changes: 0,
             },
             UnixMillis::now(),
         )?;
@@ -494,7 +474,7 @@ impl World {
             RequestId::new(),
             "agent",
             None,
-            Valid::create(policy()?)?,
+            Valid::create(Policy::closed())?,
             UnixMillis::now(),
         )?;
         let script_spec: script::Spec =

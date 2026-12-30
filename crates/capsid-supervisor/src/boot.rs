@@ -21,7 +21,6 @@ use capsid_checkpoint::{
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
-use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{
@@ -32,7 +31,7 @@ use capsid_model::{
     logs::LogStream, standby::Standby, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
-use capsid_protocol::{network::PROXY_ADDRESS, reason};
+use capsid_protocol::reason;
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig, Switchboard,
@@ -45,7 +44,7 @@ use capsid_task::{Invocation, Task};
 
 use crate::{
     files as management, gvisor, host,
-    monitor::{Monitor, POLL_INTERVAL},
+    monitor::{Monitor, POLL_INTERVAL, Written},
     snapshot::{self, Programs},
     startup,
 };
@@ -69,6 +68,7 @@ impl From<Error> for Ending {
 pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
+    let configured = Written::of(&directory)?;
     let config = SupervisorConfig::load(state, attempt)?;
     validate(&config)?;
     if directory.status().try_exists()? {
@@ -81,7 +81,8 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
     let result = Attempt {
         state,
         directory: &directory,
-        config: &config,
+        config: Arc::new(config),
+        configured,
         status,
         engine: None,
         snapshot: None,
@@ -101,16 +102,19 @@ fn lock(directory: &AttemptDir) -> Result<FileLock> {
         .ok_or_else(|| Error::busy("another supervisor owns this attempt"))
 }
 
-fn validate(config: &SupervisorConfig) -> Result<()> {
-    let restricted = config.spec.egress.policy().is_some();
-    let context_matches = config.restricted_context.as_ref().is_some_and(|context| {
-        context.handle.scope.instance == config.instance
-            && context.handle.scope.attempt == config.attempt
-            && context.api_socket.is_absolute()
-    });
-    if (restricted && !context_matches) || (!restricted && config.restricted_context.is_some()) {
+pub(crate) fn validate(config: &SupervisorConfig) -> Result<()> {
+    let owned = match &config.egress {
+        Some(context) => {
+            config.spec.egress.is_governed()
+                && context.owner.instance == config.instance
+                && context.owner.attempt == config.attempt
+                && context.api_socket.is_absolute()
+        }
+        None => !config.spec.egress.is_governed(),
+    };
+    if !owned {
         return Err(Error::internal(
-            "restricted supervisor context does not match execution",
+            "the attempt and the context of its gateway don't match",
         ));
     }
 
@@ -282,7 +286,10 @@ pub(crate) struct Attempt<'a> {
 
     pub directory: &'a AttemptDir,
 
-    pub config: &'a SupervisorConfig,
+    pub config: Arc<SupervisorConfig>,
+
+    // Which writing of the configuration that is.
+    pub configured: Written,
 
     pub status: Status,
 
@@ -340,7 +347,7 @@ impl Attempt<'_> {
 
         capsid_host::detach_supervisor_session()?;
 
-        let environment = launch_environment(self.config)?;
+        let environment = launch_environment(&self.config)?;
         let mut disk = match self.claim_resources() {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
@@ -453,7 +460,7 @@ impl Attempt<'_> {
             self.engine = Some(Engine::connect(&settings.socket)?);
         }
 
-        let disk = claim_disks(self.state, self.config)?;
+        let disk = claim_disks(self.state, &self.config)?;
         if disk.is_some() {
             self.status.snapshot.disk_claims = DiskClaimState::Claimed;
         }
@@ -461,31 +468,32 @@ impl Attempt<'_> {
     }
 
     fn prepare(&mut self, disk: Option<&mut DiskClaims>) -> Result<()> {
-        match &self.config.runtime {
+        let config = Arc::clone(&self.config);
+        match &config.runtime {
             RuntimeConfig::Firecracker(_) => match disk {
                 Some(disk) => self.prepare_vm(disk),
                 None => Err(Error::internal("firecracker attempts claim their disks")),
             },
             RuntimeConfig::Gvisor(settings) => {
-                let private = self.state.instance(self.config.instance);
+                let private = self.state.instance(config.instance);
                 files::private_directory(&private)?;
                 self.prepare_restore()?;
                 // What an instance keeps between its attempts.
-                let kept = match Writable::of(self.state, self.config.instance, self.config.mode) {
+                let kept = match Writable::of(self.state, config.instance, config.mode) {
                     Writable::Disk(path) | Writable::Directory(path) => path,
                 };
-                self.claim_snapshot(&Programs::gvisor(self.config, settings), &kept)?;
+                self.claim_snapshot(&Programs::gvisor(&config, settings), &kept)?;
                 if let Some(disk) = disk {
                     self.ensure_private_disk(disk, &private, &private.private_disk())?;
                 }
 
-                gvisor::prepare(self.state, self.config, &self.config.launch())
+                gvisor::prepare(self.state, &config, &config.launch())
             }
             RuntimeConfig::Docker(settings) => {
-                let launch = self.config.launch();
+                let launch = config.launch();
                 Ok(self.engine()?.prepare(self.state, &launch, settings)?)
             }
-            RuntimeConfig::Host(_) => host::prepare(self.state, self.config, &self.config.launch()),
+            RuntimeConfig::Host(_) => host::prepare(self.state, &config, &config.launch()),
         }
     }
 
@@ -500,15 +508,15 @@ impl Attempt<'_> {
     }
 
     fn prepare_vm(&mut self, claims: &mut DiskClaims) -> Result<()> {
-        let (state, config) = (self.state, self.config);
+        let (state, config) = (self.state, Arc::clone(&self.config));
         let launch = config.launch();
-        let files = boot_files(state, config)?;
+        let files = boot_files(state, &config)?;
         let root = firecracker::stage(state, &launch, &files)?;
         let private = state.instance(config.instance);
         files::private_directory(&private)?;
         self.prepare_restore()?;
         let disk = private.private_disk();
-        self.snapshot = snapshot::plan(config, &files)?;
+        self.snapshot = snapshot::plan(&config, &files)?;
         self.claim_snapshot(&Programs::of(&files), &disk)?;
         self.ensure_private_disk(claims, &private, &disk)?;
         Ok(firecracker::configure(&launch, &files, &root, &disk)?)
@@ -517,7 +525,7 @@ impl Attempt<'_> {
     // Puts the checkpoint in place that the attempt starts from, if any.
     fn prepare_restore(&mut self) -> Result<()> {
         if self.config.restore.is_some() {
-            let prepared = restore::prepare(self.state, self.config)?;
+            let prepared = restore::prepare(self.state, &self.config)?;
             self.served = prepared.served;
             self.baseline = prepared.baseline;
         }
@@ -526,19 +534,19 @@ impl Attempt<'_> {
 
     // Uses a snapshot for a new instance, if this worker has one.
     fn claim_snapshot(&mut self, programs: &Programs<'_>, disk: &Path) -> Result<()> {
-        let (state, config) = (self.state, self.config);
-        let environment = launch_environment(config)?;
+        let (state, config) = (self.state, Arc::clone(&self.config));
+        let environment = launch_environment(&config)?;
         let environment = environment
             .as_ref()
             .map_or(&config.spec.environment, LaunchEnvironment::expose);
-        self.setup = snapshot::plan_setup(config, programs, environment)?;
+        self.setup = snapshot::plan_setup(&config, programs, environment)?;
         // A guest after its setup saves more than one that has only booted.
         for plan in [&mut self.setup, &mut self.snapshot].into_iter().flatten() {
             if self.clone.is_some() || disk.try_exists()? {
                 break;
             }
 
-            match snapshot::claim(state, config, plan, disk) {
+            match snapshot::claim(state, &config, plan, disk) {
                 Ok(clone) => self.clone = clone,
                 Err(error) => {
                     plan.capture = false;
@@ -565,7 +573,7 @@ impl Attempt<'_> {
             return Ok(());
         }
 
-        let config = self.config;
+        let config = &self.config;
         if config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }) {
             return Err(Error::not_found(
                 "retained instance writable disk is missing; refusing to create an empty replacement",
@@ -591,10 +599,9 @@ impl Attempt<'_> {
     }
 
     fn start_network(&self) -> Result<Option<NetworkLease>> {
-        let config = self.config;
+        let config = &self.config;
         let public_egress = config.spec.egress.public();
-        if !public_egress && config.private_context.is_none() && config.restricted_context.is_none()
-        {
+        if !public_egress && config.private_context.is_none() && config.egress.is_none() {
             return Ok(None);
         }
 
@@ -613,7 +620,7 @@ impl Attempt<'_> {
             mode: config.mode,
             options: config.network.clone(),
             mib_per_second: config.network_mib,
-            uplink: Uplink::new(public_egress, config.restricted_context.clone()),
+            uplink: Uplink::new(public_egress, config.egress.clone()),
             private: config.private_context.clone(),
             link,
         };
@@ -742,11 +749,11 @@ impl Attempt<'_> {
     ) -> Result<()> {
         if let Some(source) = &self.config.restore {
             let served = self.served.take();
-            launched.pages = restore::load(self.state, self.config, source, served, gate)?;
+            launched.pages = restore::load(self.state, &self.config, source, served, gate)?;
         }
 
         if let Some(clone) = &mut self.clone {
-            let resumed = snapshot::resume(self.state, self.config, clone, gate);
+            let resumed = snapshot::resume(self.state, &self.config, clone, gate);
             clone.release();
             if let Err(error) = resumed {
                 // A snapshot that does not restore is not offered to the next attempt.
@@ -831,7 +838,7 @@ impl Attempt<'_> {
         if disk.is_some() && !matches!(self.config.runtime, RuntimeConfig::Docker(_)) {
             firecracker::flush(
                 &self.state.instance(self.config.instance).private_disk(),
-                &volume_backings(self.state, self.config),
+                &volume_backings(self.state, &self.config),
             )?;
         }
         disk.map_or(Ok(()), DiskClaims::release)
@@ -840,25 +847,11 @@ impl Attempt<'_> {
 
 // What the host adds to the application's environment.
 fn launch_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
-    let proxied = gateway::proxied(config.spec.egress);
-    if proxied == Proxied::Nothing && config.gpus.is_none() {
+    let Some(gpus) = &config.gpus else {
         return Ok(None);
-    }
-
+    };
     let mut launch = LaunchEnvironment::new(&config.spec.environment);
-    let address = PROXY_ADDRESS;
-    match proxied {
-        Proxied::Everything => {
-            launch.configure_proxy(address, config.spec.private_network.as_ref());
-        }
-        Proxied::Brokers => launch.configure_broker(address),
-        Proxied::Nothing => {}
-    }
-
-    if let Some(gpus) = &config.gpus {
-        launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
-    }
-
+    launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
     launch.validate_launch(
         &config.spec.argv,
         &config.spec.process,

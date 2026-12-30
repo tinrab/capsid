@@ -2,16 +2,10 @@ use std::slice;
 
 use capsid_controller::{Core, testing};
 use capsid_core::testing::Result;
-use capsid_egress::{
-    access::{Definition, Destination, Limits, Operation, Permission, Permissions, Policy},
-    grants::{Handle, Issue, Scope, Target},
-};
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressPolicy, Instance, InstanceSpec, OperationKind, Valid, job::Retry, time::UnixMillis,
-    workload,
+    Instance, InstanceSpec, OperationKind, Valid, job::Retry, time::UnixMillis, workload,
 };
-use capsid_placement::node::Capability;
 use capsid_store::{
     WorkerPresence,
     testing::{candidate, new_instance},
@@ -45,30 +39,8 @@ impl Fixture {
         let state = StateRoot::new(root.path().join("node"));
         let mut core = testing::core(&state)?;
         let store = &mut core.store;
-        let policy = store.put_egress(
-            RequestId::new(),
-            "agent",
-            None,
-            Valid::create(Definition::Policy(Policy {
-                permissions: Permissions::Only(vec![Permission {
-                    destination: Destination::authority("example.com:443", None)?.into(),
-                    operation: Operation::Connect,
-                }]),
-                via: None,
-                brokers: Default::default(),
-                limits: Limits {
-                    concurrent: 2,
-                    requests: 3,
-                    bytes: 20,
-                    lifetime_ms: 60_000,
-                    idle_ms: 1_000,
-                },
-            }))?,
-            UnixMillis::from_ms(1),
-        )?;
         let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
-            "egress":EgressPolicy::Restricted(policy.reference),
             "job":job
         }))?;
         let workload =
@@ -77,7 +49,7 @@ impl Fixture {
         let run = revision.spec.run(revision.id);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},
-            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.launch.egress
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let instance = store
             .create_instance(new_instance(workload.replicas[0].run_request, resolved).run(run))?
@@ -140,6 +112,7 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     })?;
     fixture.poll(1000)?;
     let report = WorkerPresence {
@@ -225,72 +198,16 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
 }
 
 #[test]
-fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits() -> Result {
+fn test_a_retried_job_counts_its_new_attempt_only_once_it_was_prepared() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Running {
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     })?;
     fixture.poll(1000)?;
-    let scope = Scope {
-        cluster: None,
-        node: fixture.instance.worker,
-        instance: fixture.instance.id,
-        attempt: fixture.instance.attempt,
-    };
-    let grant = fixture.core.store.issue_egress_grant(
-        Issue {
-            request_id: RequestId::new(),
-            scope: scope.clone(),
-        },
-        UnixMillis::from_ms(1000),
-    )?;
-    let handle = Handle {
-        grant: grant.id,
-        scope: scope.clone(),
-    };
-    let id = RequestId::new();
-    fixture.core.store.reserve_egress_operation(
-        id,
-        &handle,
-        Target::Proxy {
-            destination: Destination::authority("example.com:443", None)?,
-            operation: Operation::Connect,
-        },
-        UnixMillis::from_ms(1000),
-    )?;
-    fixture
-        .core
-        .store
-        .reserve_egress_bytes(id, &handle, 7, UnixMillis::from_ms(1000))?;
-    fixture
-        .core
-        .store
-        .confirm_egress_termination(&scope, UnixMillis::from_ms(1000))?;
-    let charged = fixture.core.store.find_egress_grant(grant.id)?;
-    let Definition::Policy(mut replacement) = fixture
-        .core
-        .store
-        .find_egress_revision(grant.policy)?
-        .definition
-    else {
-        return Err("missing policy".into());
-    };
-    replacement.permissions = Permissions::Any;
-    fixture
-        .core
-        .store
-        .remove_egress(RequestId::new(), grant.policy, UnixMillis::from_ms(1))?;
-    let reused = fixture.core.store.put_egress(
-        RequestId::new(),
-        "agent",
-        None,
-        Valid::create(Definition::Policy(replacement))?,
-        UnixMillis::from_ms(1),
-    )?;
-    assert_ne!(reused.reference.id, grant.policy.id);
     fixture.observe(ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(1)),
     })?;
@@ -320,11 +237,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let State::Retrying { plan, .. } = &retry.state else {
         return Err("missing retry".into());
     };
-    let mut worker = candidate(instance.worker);
-    worker
-        .report
-        .capabilities
-        .insert(Capability::RestrictedEgress);
+    let worker = candidate(instance.worker);
     assert!(
         fixture
             .core
@@ -333,7 +246,6 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     );
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);
-    assert_eq!(next.spec.egress, EgressPolicy::Restricted(grant.policy));
     fixture.poll(121_000)?;
     assert_eq!(fixture.run()?.attempts, 1);
     assert_eq!(
@@ -342,21 +254,6 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
             attempt: next.attempt
         }
     );
-    let allowance = fixture.core.store.issue_egress_grant(
-        Issue {
-            request_id: RequestId::new(),
-            scope: Scope {
-                attempt: next.attempt,
-                ..scope
-            },
-        },
-        UnixMillis::from_ms(121_000),
-    )?;
-    assert_ne!(allowance.id, grant.id);
-    assert_eq!(allowance.policy, grant.policy);
-    assert_eq!(allowance.usage.requests, 0);
-    assert_eq!(allowance.usage.bytes, 0);
-    assert_eq!(fixture.core.store.find_egress_grant(grant.id)?, charged);
     fixture.observe(ObservedState::Pending {
         stage: StartupStage::Boot,
         reason: None,

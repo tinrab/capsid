@@ -7,7 +7,7 @@ import { Busy, fromBody, TimedOut } from './errors.ts';
 import { FOLLOWER_HEADER, GUEST_SOCKET, LEADER_NODE_HEADER } from './generated/constants.ts';
 import { milliseconds } from './time.ts';
 
-export type Query = Record<string, string | number | boolean | undefined>;
+export type Query = Record<string, string | number | boolean | string[] | undefined>;
 
 export interface Request {
   query?: Query;
@@ -86,8 +86,10 @@ export class Transport {
   private path(route: string, query?: Query): string {
     const search = new URLSearchParams();
     for (const [name, value] of Object.entries(query ?? {})) {
-      if (value !== undefined) {
-        search.set(name, String(value));
+      for (const each of Array.isArray(value) ? value : [value]) {
+        if (each !== undefined) {
+          search.append(name, String(each));
+        }
       }
     }
     const text = search.toString();

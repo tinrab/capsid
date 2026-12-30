@@ -10,7 +10,7 @@ use crate::Worker;
 
 const ARM_TIMEOUT: Duration = Duration::from_secs(2);
 
-const ISOLATING: &str = "taking the sandbox off its network";
+const CLOSING: &str = "closing the network of the sandbox";
 
 impl Worker {
     // Hands claimed pool members the settings of their claims.
@@ -39,14 +39,8 @@ impl Worker {
 
         // Nothing of the claim is in the sandbox while it still has a network
         // that the claim refuses.
-        if arm.no_egress {
-            let directory = self.root.attempt(instance.attempt);
-            if !directory.isolated().try_exists()? {
-                if !directory.isolate().try_exists()? {
-                    capsid_host::atomic_json(&directory.isolate(), &true)?;
-                }
-                return Ok(Some(ISOLATING.to_owned()));
-            }
+        if !instance.runs_as_changed() {
+            return Ok(Some(CLOSING.to_owned()));
         }
 
         if arm.settings.is_empty() {

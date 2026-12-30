@@ -5,7 +5,6 @@ use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 
 use crate::{
-    FaultPoint,
     command::{self, Link, Namespace, THREAD_NAMESPACE},
     daemons,
     lease::LeaseRecord,
@@ -36,17 +35,16 @@ pub fn cleanup(root: &StateRoot, attempt: AttemptId) -> Result<()> {
             )));
         }
     }
-    release(&lease, None)
+    release(&lease)
 }
 
 // Deletes the node end of the uplink and the node table, after checking that
 // both still carry this lease's ownership marks.
-pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) -> Result<()> {
+pub(crate) fn release(lease: &LeaseRecord) -> Result<()> {
     if !lease.node_side() {
         return Ok(());
     }
 
-    let reach = |name| fault_point.map_or(Ok(()), |fault_point| fault_point.reach(name));
     if daemons::namespace(THREAD_NAMESPACE)? != lease.parent_namespace {
         return Err(Error::conflict(
             "network lease belongs to another node namespace",
@@ -66,7 +64,6 @@ pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) 
         command::ip(Namespace::Current, &["link", "delete", &interface])?;
     }
 
-    reach("network_link_deleted")?;
     let name = lease.table();
     if command::nft_list(Namespace::Current, &["tables"])?
         .table(&name)
@@ -96,12 +93,11 @@ pub(crate) fn release(lease: &LeaseRecord, fault_point: Option<FaultPoint<'_>>) 
         // The table pins this subnet throughout deletion, including after a
         // supervisor dies and its abstract socket and interface disappear.
         command::delete_connections(peer)?;
-        reach("network_conntrack_deleted")?;
         command::nft(
             Namespace::Current,
             &format!("delete table {} {name}", command::FAMILY),
         )?;
     }
 
-    reach("network_table_deleted")
+    Ok(())
 }

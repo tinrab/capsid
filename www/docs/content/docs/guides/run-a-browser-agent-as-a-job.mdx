@@ -32,7 +32,7 @@ This part of it does the work:
 async def browse(task, schema):
     agent = Agent(
         task,
-        llm=model(),
+        llm=AnthropicModel(MODEL),
         browser=Browser(cdp_url="http://127.0.0.1:9222"),
         output_model_schema=StructuredDict(schema) if schema else None,
         judge=False,
@@ -75,17 +75,19 @@ printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put browser-agent-key
 ```toml
 [egress.allow]
 public = true
-brokers = { model = "browser-agent-key@api.anthropic.com:x-api-key" }
+secrets = ["ANTHROPIC_API_KEY=browser-agent-key@api.anthropic.com:x-api-key"]
 ```
 
 The browser can open every public site.
-The agent sends its requests to the model without a key, and Capsid adds the key to them outside the sandbox.
+The agent calls the model as usual, and Capsid adds the key to its requests outside the sandbox.
+The variable `ANTHROPIC_API_KEY` gets a placeholder, since the library doesn't start without one.
 
 If the task needs only a few sites, list them in place of `public`, such as `hosts = ["news.ycombinator.com"]`.
 A page can try to give the agent orders of its own, and with a list the agent can send what it read only to these hosts.
 
 A task can call the model as often as it wants.
 To limit what it can cost you, [write a policy with limits](/docs/guides/restrict-outbound-traffic#set-limits), and deploy the job with `--egress-policy`.
+A policy sets no variables, so then add `ANTHROPIC_API_KEY = "any-text"` to the `environment` of the manifest.
 
 ## Give the agent a task
 
@@ -183,7 +185,7 @@ screen = true
 
 [egress.allow]
 public = true
-brokers = { model = "browser-agent-key@api.anthropic.com:x-api-key" }
+secrets = ["ANTHROPIC_API_KEY=browser-agent-key@api.anthropic.com:x-api-key"]
 
 [[sidecars]]
 name = "browser"
@@ -243,7 +245,13 @@ For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/
 ## Send the browser through a proxy
 
 A proxy needs an egress policy in a file.
-Write one as in [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy), and add a [broker route](/docs/guides/restrict-outbound-traffic#set-limits) for the model to its `brokers`, under the name `model`.
+Write one as in [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy#write-the-policy), and add the secret for the model to its `secrets`:
+
+```json
+"secrets": [{ "secret": "browser-agent-key", "host": "api.anthropic.com", "form": "x-api-key" }]
+```
+
+As with every policy, the manifest's `environment` needs any text in `ANTHROPIC_API_KEY`.
 Then deploy the job with `--egress-policy` and the policy's name.
 The browser uses the proxy, and the requests to the model don't.
 

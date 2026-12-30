@@ -8,7 +8,7 @@ use capsid_bundle as bundle;
 use capsid_core::{IgnoreNotFound, files};
 use capsid_dataset as dataset;
 use capsid_disk::{Disk, DiskLease};
-use capsid_egress::gateway::{self, Proxied};
+use capsid_egress::{gateway, lease::Owner};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{StateRoot, secret::LaunchEnvironment, systemd::UnitLimits};
@@ -17,7 +17,7 @@ use capsid_model::{
     private_network::Network,
 };
 use capsid_network as network;
-use capsid_protocol::{GuestAction, GuestRequest, encode_frame, network::PROXY_ADDRESS};
+use capsid_protocol::{GuestAction, GuestRequest, encode_frame};
 use capsid_runtime::{
     Channel, Purpose,
     gpu::{self, Assignment},
@@ -64,7 +64,7 @@ fn check_frame_size(spec: &InstanceSpec) -> Result<()> {
 
 impl Worker {
     fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
-        if policy.policy().is_some() {
+        if policy.is_governed() {
             self.egress()?;
         }
 
@@ -124,26 +124,16 @@ impl Worker {
         instance: &Instance,
         gpus: Option<Assignment>,
     ) -> Result<()> {
-        let mut validation = LaunchEnvironment::new(&instance.spec.environment);
-        let address = PROXY_ADDRESS;
-        match gateway::proxied(instance.spec.egress) {
-            Proxied::Everything => {
-                validation.configure_proxy(address, instance.spec.private_network.as_ref());
-            }
-            Proxied::Brokers => validation.configure_broker(address),
-            Proxied::Nothing => {}
-        }
-
         if let Some(gpus) = &gpus {
+            let mut validation = LaunchEnvironment::new(&instance.spec.environment);
             validation.configure_gpus(&gpus.uuids(), gpu::library_path(instance.spec.runtime));
+            validation.validate_launch(
+                &instance.spec.argv,
+                &instance.spec.process,
+                &instance.startup_workspaces,
+            )?;
         }
 
-        validation.validate_launch(
-            &instance.spec.argv,
-            &instance.spec.process,
-            &instance.startup_workspaces,
-        )?;
-        drop(validation);
         // The cache evicts the images that were unused for the longest first. A
         // restarted instance may not need the record of its image any more.
         let image = &instance.spec.image;
@@ -176,16 +166,7 @@ impl Worker {
                 }
                 Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
             },
-            restricted_context: if instance.spec.egress.policy().is_some() {
-                let egress = self.egress()?;
-                let command = self.journal.accepted_execution_command(instance)?;
-                Some(gateway::Context {
-                    api_socket: egress.socket(),
-                    handle: egress.launch(instance, command)?,
-                })
-            } else {
-                None
-            },
+            egress: self.egress_context(instance)?,
             restore,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
@@ -198,6 +179,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),
+            changes: instance.changes,
             lifetime_ends_at: instance.lifetime_ends_at,
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
@@ -208,6 +190,40 @@ impl Worker {
         directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.launch_supervisor(instance.attempt, &instance.spec)
+    }
+
+    fn egress_context(&self, instance: &Instance) -> Result<Option<gateway::Context>> {
+        if !instance.spec.egress.is_governed() {
+            return Ok(None);
+        }
+
+        Ok(Some(gateway::Context {
+            api_socket: self.egress()?.socket(),
+            owner: Owner {
+                instance: instance.id,
+                attempt: instance.attempt,
+            },
+        }))
+    }
+
+    // Writes the changes of an instance that its attempt runs without into the
+    // configuration, where its supervisor finds them.
+    pub(crate) fn hand_over_changes(&self, instance: &Instance) -> Result<()> {
+        if instance.runs_as_changed() {
+            return Ok(());
+        }
+
+        let mut config = SupervisorConfig::load(&self.root, instance.attempt)?;
+        if config.changes == instance.changes {
+            return Ok(());
+        }
+
+        config.spec.clone_from(&instance.spec);
+        config.lifetime_ends_at = instance.lifetime_ends_at;
+        config.egress = self.egress_context(instance)?;
+        config.changes = instance.changes;
+        let directory = self.root.attempt(instance.attempt);
+        Ok(capsid_host::atomic_json(&directory.supervisor(), &config)?)
     }
 
     fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {

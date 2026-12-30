@@ -58,6 +58,7 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
                 readiness: None,
                 application_ready: true,
                 sidecars: Vec::new(),
+                changes: 0,
             },
             UnixMillis::now(),
         )?;
@@ -218,6 +219,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             readiness: None,
             application_ready: false,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -229,6 +231,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -252,6 +255,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -280,6 +284,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
             application_ready: false,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -356,6 +361,7 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -413,6 +419,7 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -553,6 +560,7 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
         readiness: None,
         application_ready: true,
         sidecars: Vec::new(),
+        changes: 0,
     };
     let mut providers = Vec::new();
     for name in ["first", "second"] {

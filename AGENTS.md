@@ -86,7 +86,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
   Its `dev` module has `capsid.toml` and `capsid.lock`, and `image` the images: `version` has names with their versions, `request` pulls, imports, and commits, `build` the builds of Dockerfiles, and `steps` the steps that `capsid image build-steps` and `capsid dev build` commit, with their keys.
   Its `cluster_file` module has the file that `capsid cluster up` takes.
-  Its `egress` module has what a launch may reach: a policy, or in `allowed` the hosts and brokers that it names itself, with the rules for host names in `host`.
+  Its `egress` module has what a launch may reach: none, a closed network, the public internet, or a policy, or in `allowed` the hosts and the secrets at hosts that it names itself, with the rules for host names in `host`, how a request carries a secret in `form`, and what a sandbox reached and was refused in `status`.
+  Its `change` module has what `capsid set` changes of a sandbox that was started already.
   Its `release` module has `release.json`, which names a release's files by digest and the formats it reads and writes.
 - `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, in `capsid-image`'s `check` the one read of a new layer that checks its digests and counts its files, in `commit` a layer added to an image, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
@@ -111,6 +112,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   For a sandbox that runs containers of its own, `containers` mounts the control groups and the directory for their files.
   Before a capture that stops a VM, it writes changed files to the disk and drops the page cache.
   In a restored VM, `renewal` wipes the pages that programs marked with `MADV_WIPEONFORK` and ends their connections before they run.
+  Its `trust` module makes programs trust the egress gateways' authority: in the image's bundles, in the places its own tools read, in variables, in a store for Java, and in Chromium's policies, with a record of what it changed, so that a commit leaves it out.
   In a VM it opens each volume's drive through dm-crypt, with the four device-mapper ioctls in `crypt`, and formats a drive it finds blank.
   It tells the supervisor whether the guest is busy, a command running, a program that holds it awake, or a TCP connection from outside that the agent carries, for a sandbox that may sleep.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
@@ -129,6 +131,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   A controller keeps only its own certificates and their key, in `cluster/credentials.json`; the authority's key is in the registry.
   Its `voucher` module has the statements that a controller signs for one member to show another, each for a purpose of its own, and `proof` the signatures under them and under requests to renew a certificate that has ended.
   Its `workload` module signs and verifies the ES256 tokens and issues the X.509 certificates of workload identity, from keys the controller store keeps sealed.
+  Its `gateway_ca` module makes the cluster's authority under which egress gateways stand for hosts with a secret, and its leaves for a day.
   Its `project_ca` module makes the roots of projects' certificate authorities, with name constraints for their domains, and their leaves, from DNS names or a CSR.
   Its `ssh` module writes OpenSSH user and host certificates signed by an Ed25519 key, for projects' SSH authorities.
   Its `acme` module makes the keys, CSRs, and TLS-ALPN-01 challenge certificates of edge certificates, and reads an issued chain's dates and renewal ID.
@@ -144,8 +147,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   Its `call` module says how long the daemon may take to answer each route.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
-- `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials, the customer's own proxy that a policy names in `via`, and byte credit, and the DNS resolver that pins destinations.
-  The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
+- `capsid-egress`: guest egress: in `access` the policies with their rules for secrets, their limits, and the customer's own proxy that one names in `via`, in `dns` the DNS server of a guest, in `names` the address in `198.18.0.0/16` that stands for each allowed name, in `gateway` what carries the connections to these addresses, and ends TLS to add a secret at the hosts that have one, in `lease` its questions to the leader, and in `resolver` the lookup that pins and checks real addresses.
+  The gateway reaches the leader through the `Authority` trait, which the network helper in `capsid-daemon` implements: it asks each second for the policy and its secrets, and takes portions of the limits.
 - `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
 - `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port, which for someone who may only watch follows both directions in `viewing`: their input ends the connection, and what is copied on the screen doesn't reach them.
   The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
@@ -163,7 +166,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `named` module looks records up by ID or name for every record that `named!` declares, and its `controller::bindings` module finds the instances, runs, workloads, pools, functions, and scripts that bind a bucket, a secret, or another record, so that nothing in use is removed.
   Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route, `edge::links` the links to a sandbox's screen or DevTools, with who made each and which were ended, `edge::file_links` the links that carry one file, which are sealed and not stored, and `edge::addresses` the addresses that edges share, with their BGP passwords sealed under the keyring's root.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name, and in `holders` the three workers that hold each blob, which it picks, repairs, has checked, and forgets.
-  Its `egress::allowed` module makes the policies of launches that name hosts and brokers themselves.
+  Its `egress::allowed` module makes the policies of launches and changes that name hosts and secrets themselves, and `egress::leases` answers the gateways: the newest policy and secrets, portions of the limits, and certificates.
+  Its `gateway_ca` module keeps the authority of the egress gateways, with its key sealed under the keyring's root.
+  Its `instances::change` module changes sandboxes that were started already; each change raises a number, and the worker reports the one that the sandbox runs with.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
   Its `forks` module keeps the forks of running sandboxes, each with the capture that it removes at the end.
   Its `faults` module keeps the faults a project injects: it marks an instance's for its worker, gives workers the partitions and delays of private calls and the faults of ledger replicas in their routes, moves a ledger for `ledger-move`, and ends each at its time.
@@ -198,7 +203,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-durable-storage`: the storage of durables on a worker, built on `capsid-quorum`: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes, seats, and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
 - `capsid-segment-log`: a log kept on up to three workers, built on `capsid-quorum`: a replica's append-only chunk files and snapshots, encrypted with the log's cipher, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
 - `capsid-ledger-storage`: ledgers on a worker, built on `capsid-segment-log`: the replicas under `ledgers/<id>/`, opened with each ledger's key from the leader through the `LedgerKeys` trait, which `capsid-cluster` implements, and the sequencers a worker runs from its routes, claims and epochs, the window that answers retries by request ID, limits on size, batches, and rate, snapshots, and the report to the leader.
-- `capsid-network`: per-attempt network namespaces, their uplinks (a veth to the node on a jailed host, and on a confined one a user namespace of the attempt's own with `pasta` started outside it), nftables egress and protection rules, and the daemons inside them.
+- `capsid-network`: per-attempt network namespaces, their uplinks (a veth to the node on a jailed host, and on a confined one a user namespace of the attempt's own with `pasta` started outside it), nftables egress and protection rules, and the one helper process inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `crates/capsid-attempt/rules/`.
 - `capsid-publication`: published ports: the host listeners and the TCP forwarders into guests.
 - `capsid-checkpoint`: capturing and restoring sandboxes, the ledger of checkpoint storage on a host, and moving checkpoints between hosts.
@@ -219,7 +224,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-membership`: a member's side of the cluster: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime with its authority checks.
 - `capsid-cluster-registry`: the controller's record of members: enrollment tokens, certificates, peer bindings, worker sessions, relays, and the placement helpers that read them.
   Its `ca` module keeps the key of the cluster's certificate authority, sealed under the keyring's root once there is one, and `marks` the labels and taints of nodes.
-- `capsid-egress-authority`: the egress authority service a worker runs: the local socket its egress gateway asks for grants, accounting, and credentials, which it forwards to the controller.
+- `capsid-egress-authority`: the egress authority service a worker runs: the local socket through which its egress gateways ask for their leases, portions, and certificates, which it forwards to the controller.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct connections to workers under a controller's voucher, with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, in `ingress` the connections of proxies and publishers to replicas on other workers, and backend connections to a guest port.
@@ -254,7 +259,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Binaries
 
-- `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, helper processes, and `capsid doctor`.
+- `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, in `network_helper` the process beside each sandbox with a network, which answers its DNS and carries its private services and what its egress policy allows, and `capsid doctor`.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
   `capsid install`, in `install/`, sets up the host it runs on from a release: the packages, the release under `/opt/capsid`, the seal file, the systemd unit of a controller or a worker, and `/etc/capsid/host.json`, which says what it did; `capsid uninstall` undoes it.
   `capsid cluster up` and `cluster down`, in `cluster_up/`, bring the hosts of a cluster file to what it says over the operator's `ssh`: `probe` asks every host what it has, `plan` turns the file and the answers into actions, and each host's own `capsid install --request` does its work.

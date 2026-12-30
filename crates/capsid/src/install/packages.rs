@@ -13,13 +13,12 @@ use rustix::process::geteuid;
 use crate::install::layout::{SYSCTL, SYSTEM_PATH};
 
 // The host's tools a daemon runs, and the Debian and Ubuntu package of each.
-pub(crate) const TOOLS: [(&str, &str); 9] = [
+pub(crate) const TOOLS: [(&str, &str); 8] = [
     ("ip", "iproute2"),
     ("nft", "nftables"),
     ("conntrack", "conntrack"),
     ("nsenter", "util-linux"),
     ("unshare", "util-linux"),
-    ("dnsmasq", "dnsmasq-base"),
     ("sysctl", "procps"),
     ("mkfs.ext4", "e2fsprogs"),
     ("systemd-run", "systemd"),

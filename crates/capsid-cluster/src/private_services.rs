@@ -636,11 +636,10 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         attached: false,
     };
     backend.open(root, |running| {
-        if running.config.spec != running.instance.spec
-            || !running
-                .status
-                .supervisor
-                .is_live(&capsid_host::boot_id()?)?
+        if !running
+            .status
+            .supervisor
+            .is_live(&capsid_host::boot_id()?)?
             || !running
                 .config
                 .spec

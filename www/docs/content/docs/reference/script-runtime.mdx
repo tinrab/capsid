@@ -108,7 +108,7 @@ These parts are missing, or do less than in a browser:
 - Any `redirect` option other than `follow` returns the redirect itself.
 - A 307 or 308 rejects the call if the request's body was a stream, since the body can't be sent again.
 - It uses the script host's network, so the host's [egress setting](/docs/reference/script#the-script-host) applies to all scripts of the project.
-- With an [egress policy](/docs/reference/egress) that has brokers, the broker's address is in `env.CAPSID_BROKER_URL`.
+- At a host with a [secret](/docs/reference/egress#hosts-and-secrets), Capsid adds it to each request, so the script calls the host as usual and doesn't have the secret.
 
 ## Bodies and streams
 

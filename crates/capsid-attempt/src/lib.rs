@@ -6,6 +6,7 @@ pub mod network;
 pub mod private_network;
 mod process;
 
+use capsid_core::is_default;
 use capsid_egress::gateway;
 use capsid_error::{Error, Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
@@ -39,8 +40,9 @@ capsid_core::named_enum! {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupervisorConfig {
+    // For an attempt whose network Capsid governs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restricted_context: Option<gateway::Context>,
+    pub egress: Option<gateway::Context>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreSource>,
@@ -73,6 +75,11 @@ pub struct SupervisorConfig {
     pub attempt: AttemptId,
 
     pub spec: InstanceSpec,
+
+    // How many changes of the instance it has. The worker writes it anew for
+    // later ones.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub changes: u64,
 
     // The attempt stops then, as `capsid stop` would stop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

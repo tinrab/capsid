@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_core::units::SECOND_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LeaseId, NodeId, ObservedState, PoolId,
-    RequestId, Valid,
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, LeaseId, NodeId, ObservedState,
+    PoolId, RequestId, Valid,
     pool::{
         self, Arm, Claim, ClaimRequest, ClaimState, End, Lease, LeaseState, Member, MemberState,
         OnEmpty, Pool, RenewRequest, Selection, State,
@@ -16,7 +16,9 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, instances, placement,
+        ControllerStore,
+        instances::{self, update_instance},
+        placement,
         pools::{
             check_budget, find,
             members::{Supply, find_member, list_members, obstacle, update_member},
@@ -183,7 +185,6 @@ pub(crate) fn arm(connection: &Connection, instance: InstanceId) -> Result<Optio
                 attempt: selection.attempt,
                 lease_ms: claim.lease_ms,
                 renewal: claim.renewal,
-                no_egress: claim.request.no_egress,
                 settings: claim.request.settings,
             })
         }
@@ -346,7 +347,7 @@ fn assign(
     else {
         return Ok(false);
     };
-    let Some((mut owned, instance)) = ready
+    let Some((mut owned, mut instance)) = ready
         .into_iter()
         .find(|(owned, instance)| owned.revision == revision && instance.worker == worker)
     else {
@@ -366,6 +367,12 @@ fn assign(
     };
     value.detail = None;
     update_member(connection, &owned)?;
+    // Its worker holds it for the claim once it runs without its old network.
+    if value.request.no_egress && instance.spec.has_network_card() {
+        instance.spec.egress = EgressPolicy::Closed;
+        instance.changes += 1;
+        update_instance(connection, &instance, now)?;
+    }
     Ok(true)
 }
 

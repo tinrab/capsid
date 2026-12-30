@@ -1,4 +1,4 @@
-use std::iter;
+use std::{collections::BTreeSet, iter};
 
 use capsid_core::{is_default, named_enum};
 use capsid_protocol::{ContentDigest, checkpoint::Notice};
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, NodeId, Operation, ProjectId, RequestId,
-    Runtime, RuntimeMode, VolumeId, WorkloadId, access::Principal, volume,
+    Runtime, RuntimeMode, SecretId, VolumeId, WorkloadId, access::Principal, volume,
 };
 
 named_enum! {
@@ -419,6 +419,10 @@ pub struct Checkpoint {
     // copies of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<volume::Spec>,
+
+    // The secrets that its memory and its disk may hold.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub secrets: BTreeSet<SecretId>,
 
     // The projects below may fork it and name it as a seed.
     #[serde(default, skip_serializing_if = "is_default")]

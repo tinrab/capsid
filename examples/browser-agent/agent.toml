@@ -37,7 +37,7 @@ screen = true
 
 [egress.allow]
 public = true
-brokers = { model = "browser-agent-key@api.anthropic.com:x-api-key" }
+secrets = ["ANTHROPIC_API_KEY=browser-agent-key@api.anthropic.com:x-api-key"]
 
 [[sidecars]]
 name = "browser"

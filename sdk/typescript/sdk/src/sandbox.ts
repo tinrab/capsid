@@ -13,6 +13,7 @@ import {
 import { Forward } from './forward.ts';
 import type {
   Checkpoint as CheckpointRecord,
+  Delay,
   Egress,
   Entry,
   ExecOutput,
@@ -31,6 +32,7 @@ import type {
   RunIntent,
   RunResponse,
   RunSpec,
+  SandboxChange,
   Size,
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
@@ -230,10 +232,10 @@ export interface CreateOptions {
   writableMib?: number;
   // `firecracker` by default, or `gvisor` with a GPU or if no worker has KVM.
   runtime?: RunSpec['runtime'];
-  // `none` by default, `public`, or `{ allow: { hosts, brokers } }`, where a
-  // host is `HOST[:PORT]`, and a broker, by the name that programs in the
-  // sandbox use, `SECRET@HOST[:PORT][:HEADER]`. `public: true` in place of
-  // `hosts` allows all of them.
+  // `none` by default, `public`, or `{ allow: { hosts, secrets } }`. A host is
+  // `HOST[:PORT]`, and a secret `[ENV=]SECRET@HOST[:PORT][:FORM]`: Capsid adds
+  // it to the requests for that host, and programs in the sandbox can't read
+  // it. `public: true` in place of `hosts` allows all of them.
   egress?: Egress;
   // The private network it joins, by name or ID.
   network?: string;
@@ -255,9 +257,48 @@ export interface CreateOptions {
   screen?: boolean;
   // It can run containers of its own, as BuildKit and Podman do.
   containers?: boolean;
+  // Labels of the workers that it may run on.
   labels?: Record<string, string>;
+  // Tags of your own, by which `Client.sandboxes` finds it.
+  tags?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
+}
+
+export interface UpdateOptions {
+  // Seconds from now after which the sandbox stops, or `never`.
+  lifetime?: number | 'never';
+  // Seconds idle after which it sleeps, or `never`.
+  sleepAfter?: number | 'never';
+  // Tags to set, and with `null` to remove.
+  tags?: Record<string, string | null>;
+  // What it may reach from now on, in place of what it could. A sandbox that
+  // started with `none` has no network card, so this can't change it.
+  egress?: Egress;
+  // Hosts to add to those it reaches, each as `HOST[:PORT]`.
+  allowHosts?: string[];
+  // Hosts at which Capsid adds a secret, each as `[ENV=]SECRET@HOST[:PORT][:FORM]`.
+  secretHosts?: string[];
+  // Hosts that it may no longer reach, with the secrets there.
+  denyHosts?: string[];
+}
+
+function delay(value: number | 'never' | undefined): Delay | undefined {
+  return typeof value === 'number' ? { after_ms: milliseconds(value) } : value;
+}
+
+function egressChange(options: UpdateOptions): SandboxChange['egress'] {
+  const { egress, allowHosts, secretHosts, denyHosts } = options;
+  const edits = allowHosts !== undefined || secretHosts !== undefined || denyHosts !== undefined;
+  if (egress === undefined) {
+    return edits
+      ? { edit: { allow: allowHosts, secrets: secretHosts, deny: denyHosts } }
+      : undefined;
+  }
+  if (edits) {
+    throw new InvalidInput('`egress` replaces every host, so it goes without lists of hosts');
+  }
+  return { set: egress };
 }
 
 // How a run joins the private network that its options name.
@@ -752,6 +793,7 @@ export class Sandbox {
       screen: options.screen,
       containers: options.containers,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
+      tags: options.tags,
       ...options.spec,
     };
     await launch(transport, run);
@@ -766,6 +808,22 @@ export class Sandbox {
 
   inspect(): Promise<Instance> {
     return this.transport.call('GET', this.route());
+  }
+
+  // Changes the sandbox while it runs, sleeps, or is stopped, and returns once
+  // it runs with the change.
+  update(options: UpdateOptions): Promise<Instance> {
+    return this.transport.call('POST', this.route('/set'), {
+      body: {
+        request_id: randomUUID(),
+        change: {
+          lifetime: delay(options.lifetime),
+          sleep_after: delay(options.sleepAfter),
+          tags: options.tags,
+          egress: egressChange(options),
+        } satisfies SandboxChange,
+      },
+    });
   }
 
   // Returns once the sandbox runs, and throws if it stopped or failed.

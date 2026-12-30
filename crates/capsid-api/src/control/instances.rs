@@ -13,9 +13,10 @@ use capsid_database::records::Page;
 use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, Runtime, SleepReason, Valid,
+    Attempt, AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, Operation,
+    OperationId, OperationKind, RequestId, Runtime, SleepReason, Valid,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RemoveRequest, RunRequest},
+    change::ChangeRequest,
     management as remote,
     placement::{Class, Pending},
     run::{RunIntent, RunResponse},
@@ -26,7 +27,7 @@ use capsid_relocation::wake::wake;
 use capsid_store::{NewInstance, Wake as Woken};
 use capsid_worker as worker;
 
-use crate::control::secrets::require_no_restart;
+use crate::{control::secrets::require_no_restart, pages::InstanceQuery};
 
 pub(crate) enum StartReply {
     Waiting { instance: InstanceId },
@@ -151,14 +152,18 @@ impl Request for Create {
 }
 
 pub(crate) struct List {
-    pub after: Option<String>,
+    pub query: InstanceQuery,
 }
 
 impl Request for List {
     type Reply = Page<Instance>;
 
     fn run(self, context: Context<'_>) -> Result<Page<Instance>> {
-        Ok(context.store.page_instances(self.after.as_deref())?)
+        let InstanceQuery { after, tags } = self.query;
+        let mut page = context.store.page_instances(after.as_deref())?;
+        page.records
+            .retain(|instance| instance.spec.tags.contains(&tags));
+        Ok(page)
     }
 }
 
@@ -278,6 +283,54 @@ impl Request for Stop {
         selection::check_expected(&instance, expected_attempt)?;
         store.discard_sleep(instance.id, now)?;
         Ok(store.request_operation(instance.id, request_id, action, now)?)
+    }
+}
+
+pub(crate) struct Set {
+    pub target: String,
+
+    pub request: ChangeRequest,
+}
+
+impl Request for Set {
+    type Reply = Instance;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Instance> {
+        let instance = context.store.find_instance(&self.target)?;
+        if self.request.change.egress.is_some()
+            && matches!(instance.observed, ObservedState::Running { .. })
+        {
+            require_egress(
+                context.root,
+                context.store,
+                instance.worker,
+                EgressPolicy::Closed,
+            )?;
+        }
+        Ok(context
+            .store
+            .change_instance(instance.id, self.request, context.wall)?)
+    }
+}
+
+// The instance, once it runs with every change made to it.
+pub(crate) struct GetAsChanged {
+    pub id: InstanceId,
+}
+
+impl Request for GetAsChanged {
+    type Reply = Option<Instance>;
+
+    fn run(self, context: Context<'_>) -> Result<Option<Instance>> {
+        let instance = context.store.find_instance(self.id)?;
+        Ok(context
+            .store
+            .runs_as_changed(&instance)?
+            .then_some(instance))
     }
 }
 

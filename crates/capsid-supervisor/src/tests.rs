@@ -18,7 +18,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
     private_directory(&directory)?;
     let config = SupervisorConfig {
         gpus: None,
-        restricted_context: None,
+        egress: None,
         restore: None,
         startup_workspaces: Vec::new(),
         private_context: None,
@@ -31,6 +31,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         instance: InstanceId::new(),
         attempt,
         spec: spec("cancelled"),
+        changes: 0,
         lifetime_ends_at: None,
         mode: RuntimeMode::Confined,
         runtime: RuntimeConfig::Firecracker(Firecracker {

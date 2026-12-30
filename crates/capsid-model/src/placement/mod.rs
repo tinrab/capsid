@@ -54,7 +54,7 @@ pub enum Rejection {
 
     HostPort,
 
-    RestrictedEgress,
+    EgressPolicies,
 
     PublicEgress,
 
@@ -92,7 +92,7 @@ impl fmt::Display for Rejection {
             Self::Held => formatter.write_str("its room is kept for other work that goes first"),
             Self::MaxPerWorker => formatter.write_str("holds the most replicas a worker may"),
             Self::Avoided => formatter.write_str("runs a workload this one avoids"),
-            Self::RestrictedEgress => formatter.write_str("no authenticated network authority"),
+            Self::EgressPolicies => formatter.write_str("can't hold a sandbox to an egress policy"),
             Self::PublicEgress => formatter.write_str("public egress is not permitted"),
             Self::PrivateNetwork => formatter.write_str("no private networks"),
             Self::Ingress => formatter.write_str("no published ports"),
@@ -229,14 +229,14 @@ impl fmt::Display for Refusal {
             Rejection::HostPort => formatter.write_str(
                 "placement blocked: other instances publish the host port on every compatible worker",
             ),
-            Rejection::RestrictedEgress => formatter.write_str(
-                "placement blocked: no online worker supports restricted egress through an authenticated network authority",
+            Rejection::EgressPolicies => formatter.write_str(
+                "placement blocked: no online worker can hold a sandbox to an egress policy",
             ),
             Rejection::PublicEgress => {
                 formatter.write_str("placement blocked: no online worker permits public egress")
             }
             Rejection::PrivateNetwork => formatter.write_str(
-                "placement blocked: no online worker supports private networks, which need ip, nft, dnsmasq, and sysctl",
+                "placement blocked: no online worker supports private networks, which need ip, nft, and sysctl",
             ),
             Rejection::Ingress => {
                 formatter.write_str("placement blocked: no online worker supports published ports")

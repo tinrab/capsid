@@ -21,7 +21,7 @@ use crate::{
         Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
         validate_destinations,
     },
-    runtime, script,
+    runtime, script, spec,
     standby::{Standby, validate_every},
     workload,
 };
@@ -55,6 +55,7 @@ named_enum! {
         InstanceWritableMib = "instance_writable_mib",
         InstanceGpus = "instance_gpus",
         InstancePriority = "instance_priority",
+        InstanceLifetimeMs = "instance_lifetime_ms",
         ImageMib = "image_mib",
         // One version of a dataset.
         DatasetMib = "dataset_mib",
@@ -109,6 +110,7 @@ impl Ceiling {
             Self::InstanceWritableMib => u64::from(runtime::MAX_WRITABLE_MIB),
             Self::InstanceGpus => u64::from(gpu::MAX_COUNT),
             Self::InstancePriority => u64::from(Priority::MAXIMUM),
+            Self::InstanceLifetimeMs => spec::MAX_LIFETIME_MS,
             Self::ImageMib => MAX_IMAGE_MIB,
             Self::DatasetMib => MAX_DATASET_MIB,
             Self::ObjectMib => MAX_OBJECT_MIB,
@@ -160,6 +162,7 @@ impl Ceiling {
             | Self::FunctionSleepMs
             | Self::DurableSockets => 0,
             Self::InstanceVcpus
+            | Self::InstanceLifetimeMs
             | Self::ImageMib
             | Self::DatasetMib
             | Self::ObjectMib
@@ -219,7 +222,8 @@ impl Ceiling {
     fn has_default(self) -> bool {
         matches!(
             self,
-            Self::JobTimeoutMs
+            Self::InstanceLifetimeMs
+                | Self::JobTimeoutMs
                 | Self::ScriptCpuMs
                 | Self::ScriptMemoryMib
                 | Self::ScriptWallMs
@@ -937,13 +941,27 @@ impl Terms {
         if value <= bound.value {
             return Ok(());
         }
+        Err(self.exceeded(ceiling, bound, &value.to_string()))
+    }
 
+    fn exceeded(&self, ceiling: Ceiling, bound: Bound, asked: &str) -> Error {
         let (statement, remedy) =
             self.source(bound, ceiling.as_str(), &format!("--ceiling {ceiling}=N"));
-        Err(Error::denied(match remedy {
-            Some(remedy) => format!("{statement}, and this asks for {value}; {remedy}"),
-            None => format!("{statement}, and this asks for {value}"),
-        }))
+        Error::denied(match remedy {
+            Some(remedy) => format!("{statement}, and this asks for {asked}; {remedy}"),
+            None => format!("{statement}, and this asks for {asked}"),
+        })
+    }
+
+    // Refuses a run that lasts longer than the project's may, or without an end
+    // where one is set.
+    pub fn check_instance_lifetime(&self, ms: Option<u64>) -> Result<()> {
+        let ceiling = Ceiling::InstanceLifetimeMs;
+        match (ms, self.set_ceiling(ceiling)) {
+            (Some(ms), _) => self.check(ceiling, ms),
+            (None, Some(bound)) => Err(self.exceeded(ceiling, bound, "no end")),
+            (None, None) => Ok(()),
+        }
     }
 
     // The value an object gets: what it asks for, or the default, refused

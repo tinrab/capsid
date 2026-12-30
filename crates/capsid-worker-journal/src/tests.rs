@@ -101,43 +101,6 @@ fn test_an_execution_command_cannot_move_an_instance_to_another_project() -> Res
 }
 
 #[test]
-fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -> Result {
-    let mut f = Fixture::create()?;
-    accept_execution(&mut f.journal, &f.delivery)?;
-    let instance = f.delivery.command.instance.clone();
-    assert_eq!(
-        f.journal.accepted_execution_command(&instance)?,
-        f.delivery.command.sequence
-    );
-    for mismatch in 0..4 {
-        let mut other = instance.clone();
-        match mismatch {
-            0 => other.attempt = AttemptId::new(),
-            1 => other.worker = NodeId::new(),
-            2 => {
-                other
-                    .spec
-                    .environment
-                    .insert("OTHER".into(), "changed".into());
-            }
-            _ => other.id = InstanceId::new(),
-        }
-        assert!(f.journal.accepted_execution_command(&other).is_err());
-    }
-    let mut stopped = f.delivery.clone();
-    stopped.command.sequence = next(stopped.command.sequence)?;
-    stopped.command.instance.desired = DesiredState::Stopped;
-    accept_execution(&mut f.journal, &stopped)?;
-    assert!(f.journal.accepted_execution_command(&instance).is_err());
-    assert!(
-        f.journal
-            .accepted_execution_command(&stopped.command.instance)
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_controller_state()
 -> Result {
     let mut f = Fixture::create()?;
@@ -149,6 +112,7 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
         application_ready: false,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     };
     f.journal.observe_execution(id, attempt, running.clone())?;
     assert_eq!(accept_execution(&mut f.journal, &f.delivery)?, receipt);

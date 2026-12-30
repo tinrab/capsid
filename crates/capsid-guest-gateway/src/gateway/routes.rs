@@ -17,7 +17,7 @@ use capsid_host::net::read_body;
 use capsid_model::{
     Name, ca,
     event::{Page as EventPage, Query as EventQuery},
-    guest_api::{Broker, Identity},
+    guest_api::Identity,
     kms,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
@@ -65,7 +65,6 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route(secrets::PATH, post(bound_secrets))
         .route(credentials::PATH, post(issued_credentials))
         .route("/result", post(result))
-        .route("/brokers", get(brokers))
         .route("/events", get(events))
         .route("/services/{name}", get(service))
         .route("/scripts", get(scripts::list))
@@ -342,10 +341,6 @@ async fn issued_credentials(
     Ok(Json(
         ask(&context, GuestOperation::Credentials(request)).await?,
     ))
-}
-
-async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
-    Ok(Json(ask(&context, GuestOperation::Brokers).await?))
 }
 
 // The project's events the spec lets the guest read. One decision waits for

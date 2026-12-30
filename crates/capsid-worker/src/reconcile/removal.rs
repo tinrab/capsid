@@ -38,7 +38,6 @@ impl Worker {
         // The last attempt of one that arrived asleep ended on the worker it left.
         if record.cleanup == CleanupState::Pending && !instance.arrived {
             self.confirm_stopped(instance, snapshot)?;
-            self.finish_egress(instance)?;
         }
 
         let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;

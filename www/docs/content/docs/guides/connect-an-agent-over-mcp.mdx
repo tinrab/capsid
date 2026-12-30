@@ -123,7 +123,7 @@ To allow only some hosts, list them instead:
 "args": ["mcp", "--allow-host", "pypi.org", "--allow-host", "files.pythonhosted.org"]
 ```
 
-`--broker` lets the sandboxes [use an API without having its key](/docs/guides/restrict-outbound-traffic#keep-api-keys-out-of-the-sandbox).
+`--secret-host` lets the sandboxes [use an API without having its key](/docs/guides/restrict-outbound-traffic#keep-api-keys-out-of-the-sandbox), or [push to GitHub](/docs/guides/let-an-agent-push-to-github) without having the token.
 
 With a network, the agent can start browsers.
 Build their image in the project first, which takes about 5 minutes:

@@ -1,4 +1,5 @@
 use std::{
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -32,7 +33,7 @@ pub(crate) fn supervise(
         + expires_at
             .duration_since(UnixMillis::now())
             .min(MANAGEMENT_TTL);
-    let config = attempt.config;
+    let config = Arc::clone(&attempt.config);
     let channel = Channel::of(attempt.state, &config.launch());
     let mut ready = false;
     let mut stopping = None;
@@ -73,12 +74,13 @@ pub(crate) fn supervise(
         }
 
         if stopping.is_none() && !ready {
-            ready = enable_file_management(&channel, config, attempt.state)?;
+            ready = enable_file_management(&channel, &config, attempt.state)?;
             if ready {
                 attempt.status.observe(ObservedState::Running {
                     application_ready: false,
                     readiness: None,
                     sidecars: Vec::new(),
+                    changes: 0,
                 });
                 attempt.status.write()?;
             } else if Instant::now() >= startup_deadline {

@@ -1,44 +1,36 @@
-mod permission;
-mod route;
+mod edit;
+mod reach;
+mod rule;
 mod via;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU16,
-};
+use std::{collections::BTreeMap, num::NonZeroU16};
 
 use capsid_core::{
-    Failure, range,
-    units::{HOUR_MS, MINUTE_MS},
+    Failure, is_default, range,
+    units::{DAY_MS, HOUR_MS},
 };
 use capsid_model::{
-    NAME, PolicyReference, RequestId, Validate,
-    egress::{
-        AllowedHost, MAX_BROKERS,
-        host::{self, Hostname},
-    },
+    EgressId, PolicyReference, PolicyUse, RequestId, SecretId, SecretName, Validate,
+    egress::{Allowed, AllowedHost, HTTPS_PORT, MAX_HOSTS, MAX_SECRETS, host::Hostname},
 };
-use hyper::{Uri, header::HeaderValue};
-pub use permission::{DestinationPattern, Operation, Permission, Permissions};
-pub use route::BrokerRoute;
+use hyper::http::uri::Authority;
+pub use reach::Reach;
+pub use rule::SecretRule;
+pub(crate) use rule::{Request, overrides_target};
 use serde::{Deserialize, Serialize};
 pub use via::{Login, Via};
 
 use crate::error::{Error, Result};
 
-const MAX_CONCURRENT: u16 = 64;
+const MAX_CONCURRENT: u16 = 512;
 
-const MAX_REQUESTS: u64 = 1_000_000;
+const DEFAULT_CONCURRENT: u16 = 256;
 
-const MAX_BYTES: u64 = 1 << 40;
+const DEFAULT_IDLE_MS: u64 = HOUR_MS;
 
-const MAX_LIFETIME_MS: u64 = HOUR_MS;
+const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
-const DEFAULT_IDLE_MS: u64 = 5 * MINUTE_MS;
-
-const MAX_PERMISSIONS: usize = 128;
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Destination {
     pub host: Hostname,
@@ -47,48 +39,23 @@ pub struct Destination {
 }
 
 impl Destination {
-    pub fn authority(value: &str, default: Option<NonZeroU16>) -> Result<Self> {
-        let (host, port) = match value.split_once(':') {
-            Some((host, port)) => (host, host::port(port)?),
-            None => (
-                value,
-                default.ok_or_else(|| Error::invalid("explicit port required"))?,
-            ),
+    // Whether the `Host` or `:authority` of a request over TLS names it.
+    pub(crate) fn is_named_by(&self, authority: &str) -> bool {
+        let Ok(authority) = authority.parse::<Authority>() else {
+            return false;
         };
-        Ok(Self {
-            host: Hostname::create(host)?,
-            port,
-        })
+        !authority.as_str().contains('@')
+            && authority.host().eq_ignore_ascii_case(self.host.as_str())
+            && authority.port_u16().unwrap_or(HTTPS_PORT.get()) == self.port.get()
     }
 
-    pub(crate) fn http_target(target: &str, host: &str) -> Result<Self> {
-        let uri: Uri = target
-            .parse()
-            .map_err(|error| Error::invalid("invalid HTTP target").with_source(error))?;
-        if uri.scheme_str() != Some("http") || target.contains('#') {
-            return Err(Error::invalid(
-                "forward proxy requires an absolute HTTP target",
-            ));
+    // How requests over TLS name it.
+    pub(crate) fn authority(&self) -> String {
+        if self.port == HTTPS_PORT {
+            self.host.to_string()
+        } else {
+            format!("{}:{}", self.host, self.port)
         }
-
-        let default = NonZeroU16::new(80);
-        let destination = Self::authority(
-            uri.authority()
-                .ok_or_else(|| Error::invalid("missing HTTP authority"))?
-                .as_str(),
-            default,
-        )?;
-        if Self::authority(host, default)? != destination {
-            return Err(Error::invalid("conflicting HTTP authorities"));
-        }
-        Ok(destination)
-    }
-
-    // What the `Host` header of a request to it says.
-    pub(crate) fn host_header(&self) -> Result<HeaderValue> {
-        HeaderValue::from_str(&format!("{}:{}", self.host, self.port)).map_err(|error| {
-            Error::internal("a destination does not fit a Host header").with_source(error)
-        })
     }
 }
 
@@ -99,7 +66,7 @@ pub struct PutRequest {
 
     pub expected: Option<PolicyReference>,
 
-    pub definition: Definition,
+    pub policy: Policy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,31 +77,7 @@ pub struct RemoveRequest {
     pub reference: PolicyReference,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "spec",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub enum Definition {
-    Policy(Policy),
-
-    Broker(BrokerRoute),
-}
-
-// The model's `Valid` holds a definition, so its error crosses as a failure
-// that keeps the egress error's category and message.
-impl Validate for Definition {
-    fn validate(&self) -> capsid_model::Result<()> {
-        match self {
-            Self::Policy(policy) => policy.validate(),
-            Self::Broker(route) => route.validate(),
-        }
-        .map_err(|error| capsid_model::Error::Failure(Failure::wrap(error)))
-    }
-}
-
+// One revision of a policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -144,132 +87,282 @@ pub struct Entry {
 
     pub reference: PolicyReference,
 
-    pub definition: Definition,
+    pub policy: Policy,
+
+    // The secrets that the policy names.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<SecretName, SecretId>,
 }
 
+impl Entry {
+    pub fn id(&self) -> EgressId {
+        self.reference.id
+    }
+
+    pub fn in_use(&self) -> PolicyUse {
+        PolicyUse {
+            id: self.reference.id,
+            public: self.policy.reach == Reach::Public,
+        }
+    }
+}
+
+// What bounds one instance. Requests and bytes count over all its attempts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+
+    // Connections at a time; one more waits for a place.
     pub concurrent: u16,
 
-    pub requests: u64,
+    // How long one connection may last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifetime_ms: Option<u64>,
 
-    pub bytes: u64,
-
-    pub lifetime_ms: u64,
-
+    // How long one connection may be silent.
     pub idle_ms: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            concurrent: MAX_CONCURRENT,
-            requests: MAX_REQUESTS,
-            bytes: MAX_BYTES,
-            lifetime_ms: MAX_LIFETIME_MS,
+            requests: None,
+            bytes: None,
+            concurrent: DEFAULT_CONCURRENT,
+            lifetime_ms: None,
             idle_ms: DEFAULT_IDLE_MS,
         }
     }
 }
 
 impl Limits {
-    pub fn validate(&self) -> Result<()> {
+    // Whether the leader hands out what they allow in portions.
+    pub fn are_counted(&self) -> bool {
+        self.requests.is_some() || self.bytes.is_some()
+    }
+
+    fn validate(&self) -> Result<()> {
         range::check("concurrent", self.concurrent, 1..=MAX_CONCURRENT)?;
-        range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
-        range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
-        range::check("lifetime_ms", self.lifetime_ms, 1..=MAX_LIFETIME_MS)?;
-        range::check("idle_ms", self.idle_ms, 1..=MAX_LIFETIME_MS)?;
+        range::check("idle_ms", self.idle_ms, 1..=DAY_MS)?;
+        if let Some(lifetime) = self.lifetime_ms {
+            range::check("lifetime_ms", lifetime, 1..=MAX_LIFETIME_MS)?;
+        }
+
+        for (name, limit) in [("requests", self.requests), ("bytes", self.bytes)] {
+            if let Some(limit) = limit {
+                range::check(name, limit, 1..=i64::MAX.unsigned_abs())?;
+            }
+        }
         Ok(())
+    }
+
+    fn cover(&self, other: &Self) -> bool {
+        let covers = |own: Option<u64>, other: Option<u64>| match (own, other) {
+            (None, _) => true,
+            (Some(own), Some(other)) => other <= own,
+            (Some(_), None) => false,
+        };
+        covers(self.requests, other.requests) && covers(self.bytes, other.bytes)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub permissions: Permissions,
+    pub reach: Reach,
+
+    // The hosts at which requests get a secret, which are reached too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretRule>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<Via>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub brokers: BTreeMap<String, PolicyReference>,
-
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub limits: Limits,
 }
 
-impl Policy {
-    // Only these hosts, over HTTPS and plain HTTP, and these broker routes.
-    pub fn of<'a>(
-        hosts: impl IntoIterator<Item = &'a AllowedHost>,
-        brokers: BTreeMap<String, PolicyReference>,
-    ) -> Self {
-        let permissions = hosts
-            .into_iter()
-            .flat_map(|allowed| {
-                Operation::ALL.iter().map(|operation| Permission {
-                    destination: DestinationPattern {
-                        host: allowed.host.clone(),
-                        port: allowed.port,
-                    },
-                    operation: *operation,
-                })
-            })
-            .collect();
+impl From<&Allowed> for Policy {
+    fn from(allowed: &Allowed) -> Self {
         Self {
-            permissions: Permissions::Only(permissions),
+            reach: if allowed.public {
+                Reach::Public
+            } else {
+                Reach::Only(allowed.hosts.clone())
+            },
+            secrets: allowed.secrets.iter().map(SecretRule::from).collect(),
             via: None,
-            brokers,
+            limits: Limits::default(),
+        }
+    }
+}
+
+// How a connection to a destination goes on, with all of the policy that decides
+// it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Route<'a> {
+    // As it is, from the program to the host.
+    Through(Option<&'a Via>),
+
+    // Through the gateway's own TLS, which adds the secrets of these rules.
+    WithSecret(Vec<&'a SecretRule>),
+}
+
+impl Policy {
+    pub fn public() -> Self {
+        Self::reaching(Reach::Public)
+    }
+
+    pub fn closed() -> Self {
+        Self::reaching(Reach::Only(Default::default()))
+    }
+
+    fn reaching(reach: Reach) -> Self {
+        Self {
+            reach,
+            secrets: Vec::new(),
+            via: None,
             limits: Limits::default(),
         }
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.limits.validate()?;
-        if self.brokers.len() > MAX_BROKERS {
-            return Err(Error::invalid(
-                "too many broker routes in restricted policy",
-            ));
-        }
-
-        let mut references = BTreeSet::new();
-        for (name, reference) in &self.brokers {
-            NAME.validate(name)?;
-            if !reference.is_valid() || !references.insert((reference.id, reference.revision)) {
-                return Err(Error::invalid("invalid or aliased broker revision"));
-            }
-        }
-
-        if let Permissions::Only(permissions) = &self.permissions {
-            if permissions.len() > MAX_PERMISSIONS {
-                return Err(Error::invalid("too many restricted destinations"));
-            }
-
-            if has_duplicates(permissions) {
-                return Err(Error::invalid(
-                    "duplicate restricted destination permission",
-                ));
-            }
-        }
-
-        if let Some(login) = self.login() {
-            login.validate()?;
-        }
-        Ok(())
+    pub(crate) fn rules_at(&self, destination: &Destination) -> impl Iterator<Item = &SecretRule> {
+        self.secrets.iter().filter(|rule| rule.is_at(destination))
     }
 
-    pub fn permits(&self, destination: &Destination, operation: Operation) -> bool {
-        self.permissions.cover(destination, operation)
+    // `None` if it doesn't reach the destination.
+    pub(crate) fn route(&self, destination: &Destination) -> Option<Route<'_>> {
+        let rules: Vec<_> = self.rules_at(destination).collect();
+        if !rules.is_empty() {
+            return Some(Route::WithSecret(rules));
+        }
+
+        self.reach
+            .covers(destination)
+            .then_some(Route::Through(self.via.as_ref()))
     }
 
-    pub fn login(&self) -> Option<&Login> {
+    // Whether any port of the host is reached through the gateway.
+    pub(crate) fn carries(&self, host: &Hostname) -> bool {
+        self.secrets.iter().any(|rule| rule.host == *host)
+            || match &self.reach {
+                Reach::Public => false,
+                Reach::Any => true,
+                Reach::Only(hosts) => hosts.iter().any(|allowed| allowed.host.covers(host)),
+            }
+    }
+
+    // The hosts that it names in full, in an order that doesn't change.
+    pub(crate) fn named_hosts(&self) -> impl Iterator<Item = &str> {
+        let hosts = match &self.reach {
+            Reach::Only(hosts) => Some(hosts.iter()),
+            Reach::Public | Reach::Any => None,
+        };
+        hosts
+            .into_iter()
+            .flatten()
+            .filter_map(|allowed: &AllowedHost| allowed.host.exact())
+            .chain(self.secrets.iter().map(|rule| rule.host.as_str()))
+    }
+
+    // The rules whose secrets a request to `destination` gets: for each header
+    // the most specific one that covers it.
+    pub(crate) fn rules_for(
+        &self,
+        destination: &Destination,
+        request: Request<'_>,
+    ) -> Vec<&SecretRule> {
+        let mut chosen = BTreeMap::new();
+        for rule in self
+            .rules_at(destination)
+            .filter(|rule| rule.covers(request))
+        {
+            let best = chosen.entry(rule.form.header()).or_insert(rule);
+            if rule.specificity() > best.specificity() {
+                *best = rule;
+            }
+        }
+        chosen.into_values().collect()
+    }
+
+    pub fn secret_names(&self) -> impl Iterator<Item = &SecretName> {
+        self.secrets
+            .iter()
+            .map(|rule| &rule.secret)
+            .chain(self.login().map(|login| &login.secret))
+    }
+
+    fn login(&self) -> Option<&Login> {
         self.via.as_ref()?.login.as_ref()
+    }
+
+    // Whether a sandbox under it may give `other` to one that it starts. One that
+    // reaches everything may name any proxy, but no login that it doesn't have.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.reach.includes(&other.reach)
+            && other
+                .secrets
+                .iter()
+                .all(|rule| self.secrets.iter().any(|own| own.includes(rule)))
+            && (self.via == other.via || self.reach == Reach::Public && other.login().is_none())
+            && self.limits.cover(&other.limits)
     }
 }
 
-fn has_duplicates<T: Ord>(values: &[T]) -> bool {
-    values.iter().collect::<BTreeSet<_>>().len() != values.len()
+// The model's `Valid` holds a policy, so its error crosses as a failure that
+// keeps the egress error's category and message.
+impl Validate for Policy {
+    fn validate(&self) -> capsid_model::Result<()> {
+        let check = || {
+            self.limits.validate()?;
+            if let Reach::Only(hosts) = &self.reach
+                && hosts.len() > MAX_HOSTS
+            {
+                return Err(Error::invalid(format!(
+                    "a policy names at most {MAX_HOSTS} hosts"
+                )));
+            }
+
+            if self.secrets.len() > MAX_SECRETS {
+                return Err(Error::invalid(format!(
+                    "a policy has at most {MAX_SECRETS} rules for secrets"
+                )));
+            }
+
+            for (index, rule) in self.secrets.iter().enumerate() {
+                rule.validate()?;
+                if self.secrets[..index].iter().any(|other| {
+                    other.host == rule.host
+                        && other.port == rule.port
+                        && other.form.header() == rule.form.header()
+                        && other.methods == rule.methods
+                        && other.paths == rule.paths
+                }) {
+                    return Err(Error::invalid(format!(
+                        "two rules at {} put a secret into the same header of the same requests",
+                        rule.host
+                    )));
+                }
+            }
+
+            if let Some(via) = &self.via {
+                if self.reach == Reach::Public {
+                    return Err(Error::invalid(
+                        "a policy that reaches everything directly has no proxy; `any` goes through one",
+                    ));
+                }
+
+                via.validate()?;
+            }
+            Ok(())
+        };
+        check().map_err(|error: Error| capsid_model::Error::Failure(Failure::wrap(error)))
+    }
 }
 
 #[cfg(test)]

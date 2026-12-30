@@ -59,6 +59,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

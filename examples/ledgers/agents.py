@@ -1,18 +1,16 @@
-"""An agent tree on brokered model calls.
+"""An agent tree whose model calls carry no key.
 
 A planner asks a model to plan the work, publishes one task per question to
 `tasks`, and starts answerers as its children. Each answerer asks the model
 about its share of the tasks and appends its reply to `answers`. Every model
-call goes through the sandbox's `model` broker route with the official
-Anthropic SDK, and the broker adds the API key on the host; no sandbox ever
-holds it. The planner then follows an answerer's live output and runs a
-command in it. `MODEL` selects the model.
+call goes through the official Anthropic SDK, and Capsid adds the API key
+outside the sandbox; no sandbox ever holds it. The planner then follows an
+answerer's live output and runs a command in it. `MODEL` selects the model.
 
     python agents.py plan IMAGE ANSWERERS QUESTION...
     python agents.py answer ANSWERERS
 """
 
-import functools
 import json
 import os
 import sys
@@ -26,23 +24,14 @@ from capsidpy import Ledger
 
 NAMESPACE = uuid.UUID("5d0f3c1e-6a43-4c0e-9b7e-0b8f3f2a6c51")
 MODEL = os.environ.get("MODEL", "claude-haiku-5-5")
-
-
-@functools.cache
-def model():
-    """An ordinary Anthropic client whose requests go through the `model` broker.
-
-    The broker adds the real API key on the host; the key given here is a
-    placeholder the broker drops.
-    """
-    return anthropic.Anthropic(base_url=capsidpy.broker("model"), api_key="brokered")
+# `ANTHROPIC_API_KEY` is a placeholder here, which Capsid replaces.
+CLIENT = anthropic.Anthropic()
 
 
 def ask(prompt):
     """Stream one model reply: its text and seconds to first token and to the end."""
-    client = model()
     started, first, text = time.monotonic(), None, ""
-    with client.messages.stream(
+    with CLIENT.messages.stream(
         model=MODEL,
         max_tokens=256,
         messages=[{"role": "user", "content": prompt}],
@@ -104,7 +93,7 @@ def plan(image, count, questions):
         kind="service",
         replicas=count,
         argv=["python", "/app/agents.py", "answer", str(count)],
-        # The same pinned policy: public access plus the same broker routes.
+        # The same policy: public access, and the key at the same host.
         egress=me["egress"],
         # An answerer whose VM dies restarts as the same replica, locally or
         # on its worker, and redoes its share; finished answers stand.
@@ -130,7 +119,6 @@ def plan(image, count, questions):
                 "answers": sorted(done.values(), key=lambda item: item["task"]),
                 "followed": followed,
                 "probe": probe,
-                "brokers": capsidpy.brokers(),
                 "seconds": round(time.monotonic() - started, 2),
                 "environment": sorted(os.environ),
             }

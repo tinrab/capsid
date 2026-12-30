@@ -1,6 +1,6 @@
 [package]
 name = "capsid-egress-authority"
-description = "The local service that a Capsid worker's egress gateway asks for grants, accounting, and credentials."
+description = "The local service through which the network helpers of a Capsid worker ask the leader what their sandboxes may reach."
 version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,6 @@ capsid-cluster-protocol.workspace = true
 capsid-core.workspace = true
 capsid-egress.workspace = true
 capsid-error.workspace = true
-capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
@@ -27,7 +26,6 @@ hyper-util = { workspace = true, features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
-tokio-util.workspace = true
 zeroize.workspace = true
 
 [lints]

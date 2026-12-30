@@ -105,6 +105,21 @@ impl ApiState {
         }
     }
 
+    // Like `awake`, but also waits until the checkpoint that the sandbox woke
+    // from is settled, so that the caller can take another one at once.
+    pub(crate) async fn wake(&self, mut target: String) -> Result<Instance> {
+        let deadline = time::Instant::now() + WAKE_TIMEOUT;
+        loop {
+            let instance = self.awake(&target).await?;
+            if instance.sleep.is_none() || time::Instant::now() >= deadline {
+                return Ok(instance);
+            }
+
+            target = instance.id.to_string();
+            time::sleep(WAKE_POLL_INTERVAL).await;
+        }
+    }
+
     // Sends a guest command and answers with its result: through a relay
     // the client follows, when there is one and it accepts it, or through
     // this controller.

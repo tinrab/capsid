@@ -356,13 +356,13 @@ def _give_up(cli, name, request, error):
     return f"{name} didn't start: {reason}"
 
 
-def _egress_flags(egress, allow_hosts, brokers):
+def _egress_flags(egress, allow_hosts, secret_hosts):
     """What a sandbox may reach, as flags."""
     flags = [] if egress is None else ["--egress", egress]
     for host in allow_hosts:
         flags += ["--allow-host", host]
-    for name, broker in (brokers or {}).items():
-        flags += ["--broker", f"{name}={broker}"]
+    for secret in secret_hosts:
+        flags += ["--secret-host", secret]
     return flags
 
 
@@ -391,13 +391,14 @@ class Sandbox:
         runtime: str | None = None,
         egress: str | None = None,
         allow_hosts: Iterable[str] = (),
-        brokers: Mapping[str, str] | None = None,
+        secret_hosts: Iterable[str] = (),
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
         secret_files: Mapping[str, str] | None = None,
         workdir: str | None = None,
         node: str | None = None,
         labels: Mapping[str, str] | None = None,
+        tags: Mapping[str, str] | None = None,
         lifetime: float | None = None,
         sleep_after: float | None = None,
         standby: str = "none",
@@ -428,7 +429,8 @@ class Sandbox:
         sleep to make room for others. With `screen`, its image has a VNC server
         on port 5900, which a route with screens shows. With `containers`, it can
         run containers of its own, as BuildKit and Podman do. It runs on a worker that
-        has every label of `labels`, or on `node`. `gpu` takes kinds and a
+        has every label of `labels`, or on `node`. `tags` are your own, by which
+        `Sandbox.find` finds it. `gpu` takes kinds and a
         number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
         or gVisor with a GPU or if no worker has KVM.
         `datasets` maps directories to datasets, and `volumes` maps directories
@@ -438,9 +440,9 @@ class Sandbox:
 
         Outside, it reaches nothing, everything with `egress="public"`, or only
         `allow_hosts`, each as `HOST[:PORT]` or with `*.` in front for the hosts
-        below it. `brokers` maps names to `SECRET@HOST[:PORT][:HEADER]`: APIs
-        that it calls at `$CAPSID_BROKER_URL/NAME`, to which Capsid adds the
-        secret, so that programs in the sandbox can't read it. They go with
+        below it. `secret_hosts`, each as `[ENV=]SECRET@HOST[:PORT][:FORM]`, are
+        hosts at which Capsid adds a secret of the project to each request, so
+        that programs in the sandbox use it but can't read it. They go with
         `allow_hosts`, with `egress="public"`, or alone.
         """
         cli = cli or Cli.default()
@@ -454,7 +456,7 @@ class Sandbox:
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         if memory_reserve_mib is not None:
             command += ["--memory-reserve-mib", memory_reserve_mib]
-        command += _egress_flags(egress, allow_hosts, brokers)
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
         if runtime is not None:
             command += ["--runtime", runtime]
         if gpu is not None:
@@ -475,6 +477,8 @@ class Sandbox:
             command += ["--node", node]
         for key, value in (labels or {}).items():
             command += ["--label", f"{key}={value}"]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if screen:
@@ -513,6 +517,18 @@ class Sandbox:
         sandbox._wait_running(timeout=0)
         return sandbox
 
+    @classmethod
+    def find(
+        cls, *, tags: Mapping[str, str] | None = None, cli: Cli | None = None
+    ) -> list[dict[str, Any]]:
+        """The records of the project's instances, or of those with all of `tags`."""
+        flags = [
+            flag
+            for key, value in (tags or {}).items()
+            for flag in ("--tag", f"{key}={value}")
+        ]
+        return (cli or Cli.default()).json("ps", *flags)
+
     def __enter__(self) -> Self:
         return self
 
@@ -525,6 +541,38 @@ class Sandbox:
     def inspect(self) -> dict[str, Any]:
         """The instance record: `id`, `attempt`, `worker`, `observed`, and the spec."""
         return self.cli.json("inspect", self.name)
+
+    def update(
+        self,
+        *,
+        lifetime: "float | Literal['never'] | None" = None,
+        sleep_after: "float | Literal['never'] | None" = None,
+        tags: Mapping[str, str | None] | None = None,
+        egress: str | None = None,
+        allow_hosts: Iterable[str] = (),
+        secret_hosts: Iterable[str] = (),
+        deny_hosts: Iterable[str] = (),
+    ) -> None:
+        """Change the sandbox, and return once it runs with the change.
+
+        `lifetime` (seconds) counts from now, and `sleep_after` (seconds) is how
+        long it idles before it sleeps; both also take `"never"`. A tag of `None`
+        goes away. `allow_hosts` and `secret_hosts` add to what the sandbox
+        reaches, `deny_hosts` takes hosts away with the secrets there, and
+        `egress` replaces everything: `"closed"` or `"public"`. A sandbox that
+        started with `egress="none"` has no network card, so its egress stays.
+        """
+        command = ["set", self.name]
+        for flag, value in (("--lifetime", lifetime), ("--sleep-after", sleep_after)):
+            if value is not None:
+                text = value if value == "never" else f"{_milliseconds(value)}ms"
+                command += [flag, text]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}-" if value is None else f"{key}={value}"]
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
+        for host in deny_hosts:
+            command += ["--deny-host", host]
+        self.cli.output(*command)
 
     def exec(
         self,

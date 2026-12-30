@@ -142,6 +142,9 @@ The [projects below](/docs/concepts/projects) yours can then use the name `tally
 To fork it, a person there needs `checkpoint.write` in their own project, which `member` has.
 `--with none` stops new forks.
 
+A copy has everything that was in the sandbox's memory and on its disk, including the values of its secrets.
+A checkpoint of a sandbox with secrets can therefore be shared only while each of them is [shared with the projects below](/docs/guides/pass-secrets#share-with-projects-below) too.
+
 ## Fork from Python
 
 `fork` does the same as `capsid fork`:

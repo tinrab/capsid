@@ -1,42 +1,20 @@
 mod allowed;
+mod form;
 pub mod host;
+mod status;
 
 use std::{fmt, num::NonZeroU64, str::FromStr};
 
-pub use allowed::{Allowed, AllowedHost, BrokeredHost, CredentialHeader, MAX_BROKERS};
+pub use allowed::{Allowed, AllowedHost, HTTPS_PORT, MAX_HOSTS, MAX_SECRETS, SecretHost};
+pub use form::CredentialForm;
 use serde::{Deserialize, Serialize};
+pub use status::{HostTraffic, Left, MAX_REFUSALS, Refusal, RefusalReason, Status, Traffic};
 
 use crate::{
     EgressId, Name, Validate,
     error::{Error, Result},
     revision,
 };
-
-// What a grant, or one of its broker routes, has used.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(rename = "EgressUsage"))]
-#[serde(deny_unknown_fields)]
-pub struct Usage {
-    pub requests: u64,
-
-    pub bytes: u64,
-
-    pub active: u16,
-}
-
-// What a grant, or one of its broker routes, still allows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(rename = "EgressAllowance"))]
-#[serde(deny_unknown_fields)]
-pub struct Allowance {
-    pub concurrent: u16,
-
-    pub requests: u64,
-
-    pub bytes: u64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -90,93 +68,77 @@ impl FromStr for EgressSelector {
     }
 }
 
+// The policy that an instance follows, at its newest revision. Every revision
+// of a policy has the same `public`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PolicyUse {
+    pub id: EgressId,
+
+    // Whether everything on the internet is reached directly.
+    pub public: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum EgressPolicy {
+    // No network card.
     #[default]
     None,
 
+    // A network that leads nowhere, which can be opened later.
+    Closed,
+
     Public,
 
-    Restricted(PolicyReference),
-
-    Brokered(PolicyReference),
+    Follows(PolicyUse),
 }
 
 impl EgressPolicy {
-    pub fn policy(&self) -> Option<PolicyReference> {
+    pub fn policy(&self) -> Option<EgressId> {
         match self {
-            Self::None | Self::Public => None,
-            Self::Restricted(reference) | Self::Brokered(reference) => Some(*reference),
+            Self::None | Self::Closed | Self::Public => None,
+            Self::Follows(policy) => Some(policy.id),
         }
     }
 
     pub fn public(&self) -> bool {
-        matches!(self, Self::Public | Self::Brokered(_))
+        matches!(
+            self,
+            Self::Public | Self::Follows(PolicyUse { public: true, .. })
+        )
     }
 
-    pub fn permits_child(&self, child: &Self) -> bool {
-        match child {
-            Self::None => true,
-            Self::Public => self.public(),
-            Self::Restricted(reference) => self.policy() == Some(*reference),
-            Self::Brokered(_) => child == self,
-        }
+    // Whether the helper of an attempt asks the leader what it may connect.
+    pub fn is_governed(&self) -> bool {
+        matches!(self, Self::Closed | Self::Follows(_))
     }
 
     pub fn covers(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Public, _) | (_, Self::None) | (Self::Brokered(_), Self::Public) => true,
-            (Self::Restricted(caller), Self::Restricted(backend))
-            | (Self::Brokered(caller), Self::Restricted(backend) | Self::Brokered(backend)) => {
-                caller == backend
-            }
+            (Self::Public, _) | (_, Self::None | Self::Closed) => true,
+            (_, Self::Public) => self.public(),
+            (Self::Follows(caller), Self::Follows(backend)) => caller == backend,
             _ => false,
         }
     }
 }
 
-// The form `FromStr` reads.
 impl fmt::Display for EgressPolicy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::None => formatter.write_str("none"),
+            Self::Closed => formatter.write_str("closed"),
             Self::Public => formatter.write_str("public"),
-            Self::Restricted(reference) => write!(formatter, "restricted:{reference}"),
-            Self::Brokered(reference) => write!(formatter, "brokered:{reference}"),
+            Self::Follows(policy) => write!(formatter, "policy {}", policy.id),
         }
     }
 }
 
-impl FromStr for EgressPolicy {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        const EXPECTED: &str =
-            "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION";
-        match value {
-            "none" => Ok(Self::None),
-            "public" => Ok(Self::Public),
-            _ => {
-                let (policy, reference) = value
-                    .split_once(':')
-                    .ok_or_else(|| Error::invalid(EXPECTED))?;
-                let reference = reference
-                    .parse()
-                    .map_err(|error| Error::PolicyReference(Box::new(error)))?;
-                match policy {
-                    "restricted" => Ok(Self::Restricted(reference)),
-                    "brokered" => Ok(Self::Brokered(reference)),
-                    _ => Err(Error::invalid(EXPECTED)),
-                }
-            }
-        }
-    }
-}
-
-// What a launch may reach. For what it allows itself, the leader puts a policy
-// of the project in its place when it accepts the launch.
+// What a launch may reach. For a policy's name, and for what it allows itself,
+// the leader puts the policy in their place when it accepts the launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -184,38 +146,50 @@ pub enum Egress {
     #[default]
     None,
 
+    Closed,
+
     Public,
 
-    Restricted(PolicyReference),
-
-    Brokered(PolicyReference),
+    Policy(Name),
 
     Allow(Allowed),
+
+    Follows(PolicyUse),
 }
 
 impl From<EgressPolicy> for Egress {
     fn from(policy: EgressPolicy) -> Self {
         match policy {
             EgressPolicy::None => Self::None,
+            EgressPolicy::Closed => Self::Closed,
             EgressPolicy::Public => Self::Public,
-            EgressPolicy::Restricted(reference) => Self::Restricted(reference),
-            EgressPolicy::Brokered(reference) => Self::Brokered(reference),
+            EgressPolicy::Follows(policy) => Self::Follows(policy),
         }
     }
 }
 
 impl Egress {
-    // The policy, once the leader resolved what the launch allows itself.
+    // The policy, once the leader resolved what the launch names.
     pub fn policy(&self) -> Result<EgressPolicy> {
         match self {
             Self::None => Ok(EgressPolicy::None),
+            Self::Closed => Ok(EgressPolicy::Closed),
             Self::Public => Ok(EgressPolicy::Public),
-            Self::Restricted(reference) => Ok(EgressPolicy::Restricted(*reference)),
-            Self::Brokered(reference) => Ok(EgressPolicy::Brokered(*reference)),
-            Self::Allow(_) => Err(Error::internal(
-                "the hosts and brokers of a launch were not resolved to a policy",
+            Self::Follows(policy) => Ok(EgressPolicy::Follows(*policy)),
+            Self::Policy(_) | Self::Allow(_) => Err(Error::internal(
+                "the egress of a launch was not resolved to a policy",
             )),
         }
+    }
+
+    // The variables of the launch that get a placeholder.
+    pub fn variables(&self) -> impl Iterator<Item = &str> {
+        match self {
+            Self::Allow(allowed) => Some(allowed.variables()),
+            _ => None,
+        }
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -234,33 +208,34 @@ mod tests {
 
     #[test]
     fn test_private_backends_never_reach_more_than_their_caller() {
-        let id = EgressId::new();
-        let reference = |revision| {
-            EgressPolicy::Restricted(PolicyReference {
-                id,
-                revision: NonZeroU64::new(revision).unwrap_or(NonZeroU64::MIN),
+        let policy = |public| {
+            EgressPolicy::Follows(PolicyUse {
+                id: EgressId::new(),
+                public,
             })
         };
-        let (none, public) = (EgressPolicy::None, EgressPolicy::Public);
-        for backend in [none, public, reference(1), reference(2)] {
+        let (none, closed, public) = (
+            EgressPolicy::None,
+            EgressPolicy::Closed,
+            EgressPolicy::Public,
+        );
+        let (hosts, open) = (policy(false), policy(true));
+        for backend in [none, closed, public, hosts, open] {
             assert!(public.covers(&backend));
+            assert!(backend.covers(&backend));
+            assert!(backend.covers(&none));
         }
-        assert!(none.covers(&none));
-        assert!(!none.covers(&public));
-        assert!(!none.covers(&reference(1)));
-        assert!(reference(1).covers(&none));
-        assert!(reference(1).covers(&reference(1)));
-        assert!(!reference(1).covers(&reference(2)));
-        assert!(!reference(1).covers(&public));
-        let brokered = |revision| match reference(revision) {
-            EgressPolicy::Restricted(reference) => EgressPolicy::Brokered(reference),
-            other => other,
-        };
-        for backend in [none, public, reference(1), brokered(1)] {
-            assert!(brokered(1).covers(&backend));
+
+        for (caller, backend) in [
+            (none, public),
+            (closed, hosts),
+            (hosts, public),
+            (hosts, policy(false)),
+            (hosts, open),
+            (open, hosts),
+        ] {
+            assert!(!caller.covers(&backend), "{caller} {backend}");
         }
-        assert!(!brokered(1).covers(&reference(2)));
-        assert!(!brokered(1).covers(&brokered(2)));
-        assert!(!reference(1).covers(&brokered(1)));
+        assert!(open.covers(&public));
     }
 }

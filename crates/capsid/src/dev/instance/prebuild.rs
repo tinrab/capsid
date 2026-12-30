@@ -5,7 +5,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, Name, RequestId, Selector,
     access::Whoami,
-    api::route,
+    api::{SecretMetadata, route},
     checkpoint::{
         Checkpoint, CreateRequest as CheckpointRequest, ShareRequest as CheckpointShare,
         State as CheckpointState,
@@ -186,6 +186,10 @@ pub(crate) async fn prebuild(
         gpu: None,
     };
     let key = key(&boxed, &project)?;
+    if !args.rm {
+        check_secrets(client, found).await?;
+    }
+
     let older = prebuilds(client, &key).await?;
     if args.rm {
         for (record, _) in &older {
@@ -257,6 +261,35 @@ pub(crate) async fn prebuild(
     };
     output.line(&prebuilt, &prebuilt.checkpoint)?;
     Ok(ExitCode::SUCCESS)
+}
+
+// A prebuild's memory holds the environment's secrets, and the instances below
+// start from it.
+async fn check_secrets(client: &Client, found: &Found) -> Result<()> {
+    let secrets = &found.file.environment.secrets;
+    if secrets.is_empty() {
+        return Ok(());
+    }
+
+    let own: Vec<SecretMetadata> = client.list(route::SECRETS).await?;
+    let private: Vec<String> = own
+        .into_iter()
+        .filter(|secret| !secret.shared)
+        .map(|secret| secret.name)
+        .filter(|name| {
+            secrets
+                .values()
+                .any(|binding| binding.secret.as_str() == name)
+        })
+        .collect();
+    if private.is_empty() {
+        return Ok(());
+    }
+    Err(Error::precondition_failed(format!(
+        "a prebuild holds the secrets of [environment], and the projects below can't read {}; \
+         share each with `capsid secret share NAME --with subtree`",
+        private.join(", ")
+    )))
 }
 
 #[derive(Serialize)]

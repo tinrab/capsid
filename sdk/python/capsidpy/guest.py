@@ -12,7 +12,6 @@ are needed.
     tasks.append(b"https://example.com")
     worker = capsidpy.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
-    model = capsidpy.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
     db = capsidpy.service("db")  # db.ready, db.ordinals; db.follow() for changes
     for event in capsidpy.events(["workload"]):  # with `events = ["workload"]`
         print(event["name"], event["state"])
@@ -271,23 +270,6 @@ def result(data: bytes, client: Client | None = None) -> Any:
     return _client(client).call("POST", "/result", raw=bytes(data))
 
 
-def brokers(client: Client | None = None) -> list[dict[str, Any]]:
-    """This sandbox's broker routes: `name`, `url`, `methods`, `paths`, `remaining`.
-
-    A broker forwards requests to a fixed upstream and adds a credential the
-    sandbox never sees. Send requests to `url` plus an allowed path.
-    """
-    return _client(client).call("GET", "/brokers")
-
-
-def broker(name: str, client: Client | None = None) -> str:
-    """The base URL of broker route `name`, for an HTTP client or SDK."""
-    for route in brokers(client):
-        if route["name"] == name:
-            return route["url"]
-    raise NotFound(f"no broker route {name}")
-
-
 def events(
     kinds: Sequence[str] | None = None,
     after: int | None = None,
@@ -420,8 +402,8 @@ def spawn(
 
     The child starts from `image`, one of the images the budget names.
 
-    `egress` is `"none"`, `"public"` if this sandbox has that, or `{"allow":
-    {"hosts": [...], "brokers": {...}}}` with exactly this sandbox's.
+    `egress` is `"none"`, `"public"`, or `{"allow": {"hosts": [...], "secrets":
+    [...]}}`, and reaches at most what this sandbox does, with the same secrets.
 
     `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
     child never gets more than its parent. Retrying with the same `request_id`

@@ -161,6 +161,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

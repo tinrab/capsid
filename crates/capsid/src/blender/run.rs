@@ -140,12 +140,7 @@ async fn launch(client: &Client, args: &RunArgs, output: Output) -> Result<Launc
     let mut launch = Launch::new(args.image.clone());
     launch.working_directory = Some(WORKING_DIRECTORY.to_owned());
     launch.runtime = runtime;
-    launch.egress = args
-        .egress
-        .clone()
-        .choice(client)
-        .await?
-        .unwrap_or_default();
+    launch.egress = args.egress.clone().choice()?.unwrap_or_default();
     launch.resources = Resources {
         vcpus: args.cpus.get(),
         memory_mib: args.memory_mib,

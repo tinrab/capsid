@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-egress-authority/badge.svg)](https://docs.rs/capsid-egress-authority)
 ![License](https://img.shields.io/crates/l/capsid-egress-authority.svg)
 
-The local service that a Capsid worker's egress gateway asks for grants, accounting, and credentials.
+The local service through which the network helpers of a Capsid worker ask the leader what their sandboxes may reach.

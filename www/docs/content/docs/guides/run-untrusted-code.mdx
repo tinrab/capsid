@@ -142,6 +142,7 @@ with capsidpy.Sandbox.create("pandas", lifetime=600) as sandbox:
 [Images](/docs/concepts/images#images-from-a-sandbox) says what such an image keeps.
 
 If the code needs some hosts, allow [only those](/docs/guides/restrict-outbound-traffic).
+You can also install packages first, and then [close the sandbox's network](/docs/guides/restrict-outbound-traffic#close-the-network-again) before the code runs.
 Even with `--egress public`, a sandbox can't reach your private network or your cloud's metadata service at `169.254.169.254`.
 
 ## Try several things from the same point

@@ -323,20 +323,6 @@ impl WorkerJournal {
         Ok(find_intent(&self.connection, id)?.instance)
     }
 
-    pub fn accepted_execution_command(&self, instance: &Instance) -> Result<NonZeroU64> {
-        let accepted = find_intent(&self.connection, instance.id)?;
-        if accepted.instance.attempt != instance.attempt
-            || accepted.instance.spec != instance.spec
-            || accepted.instance.worker != instance.worker
-            || accepted.instance.desired != DesiredState::Running
-        {
-            return Err(StoreError::busy(
-                "secret request no longer matches accepted worker intent",
-            ));
-        }
-        Ok(accepted.command)
-    }
-
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         list_attempts(&self.connection, id)
     }
@@ -657,6 +643,14 @@ fn check_command(delivery: &Delivery) -> Result<CommandOwnership> {
     Ok(CommandOwnership { attempts, granted })
 }
 
+// Whether the incoming spec is the old one with changes that an instance takes
+// on, or with other volumes.
+fn succeeds(old: &Instance, incoming: &Instance) -> bool {
+    let mut old = old.clone();
+    old.spec.adopt_changes(&incoming.spec);
+    old.spec == incoming.spec || remapped(&old, incoming)
+}
+
 // A restored volume replaces the volume a stopped instance mounts; the spec
 // changes only in the volume IDs it names. The controller restores a volume
 // only once the instance stopped, so the old intent already asked for that,
@@ -684,7 +678,7 @@ fn retire_attempts(
     if old.instance.project != incoming.project
         || old.instance.worker != incoming.worker
         || old.instance.job_group != incoming.job_group
-        || old.instance.spec != incoming.spec && !remapped(&old.instance, incoming)
+        || !succeeds(&old.instance, incoming)
         || old.instance.publisher != incoming.publisher
         || old.instance.creation_input != incoming.creation_input
         || (old.instance.attempt == incoming.attempt

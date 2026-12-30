@@ -168,28 +168,7 @@ def main():
         # The other kinds of record, each made in alpha under a name beta
         # also has or could guess, are not found from beta by name or by ID.
         policy = root / "agent-egress.json"
-        policy.write_text(
-            json.dumps(
-                {
-                    "kind": "policy",
-                    "spec": {
-                        "permissions": [
-                            {
-                                "destination": {"host": "example.com", "port": 443},
-                                "operation": "connect",
-                            }
-                        ],
-                        "limits": {
-                            "concurrent": 2,
-                            "requests": 10,
-                            "bytes": 1024,
-                            "lifetime_ms": 60_000,
-                            "idle_ms": 10_000,
-                        },
-                    },
-                }
-            )
-        )
+        policy.write_text(json.dumps({"reach": ["example.com"]}))
         alpha.command("egress", "put", "agent", "--file", policy)
         beta.refused("egress", "inspect", "agent", contains="not found")
         network = record_id(

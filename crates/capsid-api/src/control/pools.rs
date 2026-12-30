@@ -25,7 +25,10 @@ impl Request for Deploy {
 
     fn run(self, mut context: Context<'_>) -> Result<Inspection> {
         let mut request = self.request;
-        context.store.resolve_egress(&mut request.spec.egress)?;
+        context.store.resolve_egress(
+            &mut request.spec.egress,
+            Some(&mut request.spec.environment),
+        )?;
         if let Some(record) = context.store.replay_deploy_pool(&request)? {
             return Ok(context.store.inspect_pool(record.id)?);
         }

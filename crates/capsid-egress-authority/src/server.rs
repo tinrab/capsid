@@ -1,51 +1,32 @@
 use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
 use capsid_cluster_protocol::MAX_EGRESS_BODY_BYTES;
-use capsid_core::{
-    OCTET_STREAM,
-    units::{KIB, bytes_usize},
-};
-use capsid_egress::grants::Action as Accounting;
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_fault as fault;
 use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, read_body},
 };
 use capsid_membership::MemberLink;
-use capsid_model::{
-    RequestId,
-    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
-};
+use capsid_model::api::route;
 use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
-    http::{
-        HeaderValue, Method, Request as HttpRequest, Response, StatusCode,
-        header::{CACHE_CONTROL, CONTENT_TYPE},
-    },
+    http::{HeaderValue, Method, Request, Response, StatusCode, header::CONTENT_TYPE},
     server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::{net::UnixStream, sync::mpsc, task::JoinSet, time};
-use tokio_util::sync::CancellationToken;
+use tokio::{net::UnixStream, time};
 use zeroize::Zeroizing;
 
-use crate::{
-    Action,
-    source::{Job, Source, unavailable},
-};
+use crate::source::Source;
 
-const MAX_JOBS: usize = 16;
-
-const MAX_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS: usize = 64;
 
 const MAX_HEADERS: usize = 16;
 
 const MAX_BUFFER_BYTES: usize = bytes_usize(16 * KIB);
-
-const JOB_TIMEOUT: Duration = Duration::from_secs(2);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -59,92 +40,31 @@ impl AsRef<[u8]> for Payload {
     }
 }
 
-// The fault that loses the reply to an accounting request after the controller took it.
-fn reply_fault(action: &Action) -> Option<(&'static str, RequestId)> {
-    let Action::Account { request } = action else {
-        return None;
-    };
-    match &request.action {
-        Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
-        Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),
-        Accounting::Credit { id, .. } => Some(("egress_credit_reply", *id)),
-        Accounting::Close { id, .. } => Some(("egress_close_reply", *id)),
-        Accounting::Check
-        | Accounting::Snapshot
-        | Accounting::Cancel { .. }
-        | Accounting::Renew { .. } => None,
-    }
-}
-
-async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>> {
-    if request.method() != Method::POST {
-        return Err(Error::invalid("network authority requires POST"));
+async fn answer(source: Source, request: Request<Incoming>) -> Result<Response<Full<Bytes>>> {
+    if request.method() != Method::POST || request.uri().path() != route::EGRESS_LOCAL {
+        return Err(Error::not_found("unknown egress authority operation"));
     }
 
-    let path = request.uri().path().to_owned();
     let bytes = read_body(
         request.into_body(),
         bytes_usize(MAX_EGRESS_BODY_BYTES),
-        "a network authority request",
+        "an egress authority request",
     )
     .await?;
-    let credential = path == route::EGRESS_CREDENTIAL;
-    let action = match path.as_str() {
-        route::EGRESS_LOCAL => Action::Account {
-            request: serde_json::from_slice(&bytes).map_err(|error| {
-                Error::invalid("invalid network authority frame").with_source(error)
-            })?,
-        },
-        route::EGRESS_CREDENTIAL => Action::Credential {
-            request: serde_json::from_slice(&bytes).map_err(|error| {
-                Error::invalid("invalid credential authority frame").with_source(error)
-            })?,
-        },
-        _ => {
-            return Err(Error::not_found("unknown network authority operation"));
-        }
-    };
-    let session = source.session().ok_or_else(unavailable)?;
-    let checkpoint = reply_fault(&action);
-    let bytes = source.forward(session, action).await?;
-    if let Some((name, id)) = checkpoint {
-        fault::reply(&source.root, name, &id).await?;
-    }
-
-    let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));
-    response.headers_mut().insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static(if credential {
-            OCTET_STREAM
-        } else {
-            "application/json"
-        }),
-    );
-    if credential {
-        response.headers_mut().insert(
-            CREDENTIAL_VERSION_HEADER,
-            HeaderValue::from_static(CREDENTIAL_VERSION),
-        );
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
+    let question = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::invalid("invalid egress question").with_source(error))?;
+    let reply = Payload(source.forward(question).await?);
+    let mut response = Response::new(Full::new(Bytes::from_owner(reply)));
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Ok(response)
 }
 
 pub struct Authority {
     task: ServiceTask<Error>,
 
-    source: Detached,
-}
-
-// Dropping the authority ends the session so no launch waits on a stopped task.
-struct Detached(Source);
-
-impl Drop for Detached {
-    fn drop(&mut self) {
-        self.0.update(None);
-    }
+    source: Source,
 }
 
 impl Authority {
@@ -152,38 +72,27 @@ impl Authority {
         let path = root.egress_socket();
         let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
-        let (sender, jobs) = mpsc::channel::<Job>(MAX_JOBS);
-        let source = Source::new(root, link, sender);
+        let source = Source::new(root, link);
         let serving = source.clone();
-        let task = ServiceTask::spawn("worker network authority", move |stop| async move {
-            let connections = net::serve_connections(
+        let task = ServiceTask::spawn("worker egress authority", move |stop| async move {
+            net::serve_connections(
                 listener,
                 MAX_CONNECTIONS,
-                stop.clone(),
-                "worker network authority connection",
-                {
-                    let serving = serving.clone();
-                    move |stream| connection(serving.clone(), stream)
-                },
-            );
-            let connections = async move {
-                connections.await;
-                Ok(())
-            };
-            let result = tokio::try_join!(connections, run_jobs(serving, jobs, stop)).map(|_| ());
+                stop,
+                "worker egress authority connection",
+                |stream| connection(serving.clone(), stream),
+            )
+            .await;
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.ino() == inode) {
                 fs::remove_file(path)?;
             }
-            result
+            Ok(())
         });
-        Ok(Self {
-            task,
-            source: Detached(source),
-        })
+        Ok(Self { task, source })
     }
 
-    pub fn source(&self) -> Source {
-        self.source.0.clone()
+    pub fn source(&self) -> &Source {
+        &self.source
     }
 
     pub fn check(&self) -> Result<()> {
@@ -191,46 +100,16 @@ impl Authority {
     }
 
     pub async fn shutdown(self) -> Result<()> {
-        self.source.0.update(None);
+        self.source.update(None);
         self.task.shutdown().await
     }
 }
 
-async fn run_jobs(
-    source: Source,
-    mut jobs: mpsc::Receiver<Job>,
-    stop: CancellationToken,
-) -> Result<()> {
-    let mut running = JoinSet::new();
-    loop {
-        tokio::select! {
-            () = stop.cancelled() => break,
-            Some(result) = running.join_next(), if !running.is_empty() => result?,
-            Some(job) = jobs.recv(), if running.len() < MAX_JOBS => {
-                running.spawn(run_job(source.clone(), job));
-            }
-        }
-    }
-
-    running.shutdown().await;
-    Ok(())
-}
-
-async fn run_job(source: Source, job: Job) {
-    let result = tokio::select! {
-        () = job.stop.cancelled() => Err(unavailable()),
-        result = time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
-            result.unwrap_or_else(|_| Err(unavailable()))
-        }
-    };
-    let _ = job.reply.send(result);
-}
-
 async fn connection(source: Source, stream: UnixStream) -> Result<()> {
-    let service = service_fn(move |input| {
+    let service = service_fn(move |request| {
         let source = source.clone();
         async move {
-            let response = request(source, input)
+            let response = answer(source, request)
                 .await
                 .unwrap_or_else(|error| rejection(&error));
             Ok::<_, Infallible>(response)
@@ -249,7 +128,7 @@ async fn connection(source: Source, stream: UnixStream) -> Result<()> {
 
 fn rejection(error: &Error) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from_static(
-        b"network authority denied or unavailable",
+        b"egress authority denied or unavailable",
     )));
     *response.status_mut() =
         StatusCode::from_u16(error.category().status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);

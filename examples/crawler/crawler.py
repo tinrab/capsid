@@ -13,7 +13,6 @@ With `deploy` in place of the sites, the app stays on the cluster:
     capsid function call crawler-research '["https://example.com"]'
 """
 
-import os
 import subprocess
 import sys
 from html.parser import HTMLParser
@@ -57,8 +56,6 @@ class Page(HTMLParser):
 
 def render(url):
     """The page as it is after its scripts ran."""
-    # A container reaches websites only through Capsid's egress proxy.
-    proxy = os.environ.get("HTTPS_PROXY")
     command = [
         "chromium-browser",
         "--headless",
@@ -66,7 +63,6 @@ def render(url):
         "--disable-gpu",
         "--disable-dev-shm-usage",
         "--user-data-dir=/tmp/chromium",
-        *([f"--proxy-server={proxy}"] if proxy else []),
         "--dump-dom",
         url,
     ]

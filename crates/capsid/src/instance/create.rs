@@ -513,7 +513,7 @@ pub(crate) async fn prepare(client: &Client, args: RunArgs, output: Output) -> R
 }
 
 async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Result<RunSpec> {
-    let egress = args.egress.choice(client).await?.unwrap_or_default();
+    let egress = args.egress.choice()?.unwrap_or_default();
     let private_network = args.network.attachment().map(|attachment| Attachment {
         provide: args.private_services,
         callers: args.allowed_callers,
