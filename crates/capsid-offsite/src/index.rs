@@ -123,7 +123,7 @@ impl Files {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Index {
-    format: u32,
+    pub(crate) format: u32,
 
     pub cluster: ClusterId,
 
@@ -134,6 +134,10 @@ pub struct Index {
 
     pub shards: Vec<File>,
 
+    // The file of the cluster that lists the copies of what only its workers
+    // have, in the words of whoever makes and reads them.
+    pub catalog: ContentDigest,
+
     // What `capsid install` recorded of the leader that made the backup, for the
     // host that takes its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,23 +145,6 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn new(
-        cluster: ClusterId,
-        backup: Backup,
-        snapshot: ContentDigest,
-        shards: Vec<File>,
-        host: Option<Value>,
-    ) -> Self {
-        Self {
-            format: versions::OFFSITE,
-            cluster,
-            backup,
-            snapshot,
-            shards,
-            host,
-        }
-    }
-
     pub(crate) fn seal(&self, key: &SealingKey) -> Result<Vec<u8>> {
         Key::new(key, Space::Cluster)
             .seal_index(&self.backup.name.to_string(), serde_json::to_vec(self)?)

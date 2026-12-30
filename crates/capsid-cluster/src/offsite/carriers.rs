@@ -10,9 +10,12 @@ use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
 use capsid_host::with_deadline;
 use capsid_model::{NodeId, ProjectId};
-use capsid_offsite::{Cut, File, Repository, Space, Uploads};
+use capsid_offsite::{Cut, File, Repository, Space};
 
-use crate::offsite::wire::{self, Answer, Ask, Opening};
+use crate::offsite::{
+    job::Sending,
+    wire::{self, Answer, Ask, Opening},
+};
 
 // How long a worker may take to cut a large file, or to send a piece through a
 // slow uplink with every retry.
@@ -101,13 +104,13 @@ impl Carrier<'_> {
     // Has the worker send what the bucket lacks of the file that it cut last.
     pub(crate) async fn send(
         &mut self,
-        repository: &Repository,
-        uploads: &Uploads,
+        sending: &Sending<'_>,
         space: Space,
         cut: Cut,
     ) -> Result<File> {
+        let uploads = &sending.known.uploads;
         for (piece, digest) in cut.pieces.iter().enumerate() {
-            let Some(pass) = repository.pass_to_put(uploads, space, digest) else {
+            let Some(pass) = sending.repository.pass_to_put(uploads, space, digest) else {
                 continue;
             };
             let name = pass.piece.name;

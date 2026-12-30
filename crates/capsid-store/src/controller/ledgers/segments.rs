@@ -132,6 +132,7 @@ pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> 
 
         if remains == Remains::Nothing {
             ledger.state = State::Lost;
+            ledger.restoring = false;
             ledger.sequencer = None;
             ledger.replicas.clear();
             ledger.waiting = None;

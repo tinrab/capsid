@@ -3,18 +3,20 @@ use capsid_model::offsite::{BackupName, Location};
 use capsid_offsite::Reader;
 use capsid_store::OffsiteAccess;
 
-use crate::offsite::repository;
+use crate::offsite::{catalog::Catalog, repository};
 
 // A backup whose list of files was read, which stays open while it is needed.
 #[derive(Default)]
 pub(crate) struct Source(Option<Opened>);
 
-struct Opened {
+pub(crate) struct Opened {
     location: Location,
 
     backup: BackupName,
 
-    reader: Reader,
+    pub(crate) catalog: Catalog,
+
+    pub(crate) reader: Reader,
 }
 
 impl Source {
@@ -22,22 +24,24 @@ impl Source {
         &mut self,
         access: OffsiteAccess,
         backup: BackupName,
-    ) -> Result<&Reader> {
+    ) -> Result<&Opened> {
         let Self(opened) = self;
         opened.take_if(|opened| opened.backup != backup || opened.location != access.location);
         if let Some(opened) = opened {
-            return Ok(&opened.reader);
+            return Ok(opened);
         }
 
         let location = access.location.clone();
         let repository = repository(access)?;
-        let files = repository.files(&repository.index(backup).await?).await?;
-        let opened = opened.insert(Opened {
+        let index = repository.index(backup).await?;
+        let files = repository.files(&index).await?;
+        let catalog = Catalog::fetch(&repository, &index, &files).await?;
+        Ok(opened.insert(Opened {
             location,
             backup,
+            catalog,
             reader: Reader::new(repository, files),
-        });
-        Ok(&opened.reader)
+        }))
     }
 
     pub(crate) fn reader(&self) -> Option<&Reader> {

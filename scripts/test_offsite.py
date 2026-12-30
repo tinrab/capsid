@@ -50,7 +50,28 @@ def main():
         for path in (big, empty):
             # The first one waits for the worker of this host.
             put = ("bucket", "object", "put", "files", path.name, path)
-            session.wait(lambda put=put: not session.execute(*put, expected=None).returncode)
+            session.wait(
+                lambda put=put: not session.execute(*put, expected=None).returncode
+            )
+
+        def entries(session):
+            """The snapshot of the ledger, and the entries after it."""
+            fetched = root / "fetched-state"
+            session.command("ledger", "snapshot", "get", "events", "-o", fetched)
+            page = session.command("ledger", "read", "events", "--from", 4)
+            return fetched.read_bytes(), page.splitlines()
+
+        def append(session, data):
+            append = ("ledger", "append", "events", data)
+            return not session.execute(*append, expected=None).returncode
+
+        session.command("ledger", "create", "events")
+        for data in ("one", "two", "three"):
+            session.wait(lambda data=data: append(session, data))
+        state = root / "ledger-state"
+        state.write_bytes(b"one two three")
+        session.command("ledger", "snapshot", "put", "events", state, "--index", 3)
+        assert append(session, "four")
 
         source = (s3.address, "--s3-endpoint", s3.url)
         session.json("cluster", "backup", "set", *source)
@@ -67,6 +88,7 @@ def main():
         assert all(PROBE.encode() not in path.read_bytes() for path in s3.files())
         report.check("the bucket gets every file, encrypted")
 
+        assert append(session, "five")
         second = session.json("cluster", "backup", "run")
         assert second["files"] == first["files"], (first, second)
         assert second["sent_bytes"] < first["sent_bytes"] / 4, (first, second)
@@ -136,6 +158,10 @@ def main():
 
         restored.wait(readable, 120, 1, description="the objects to come back")
         report.check("the objects of buckets come back to other workers")
+
+        restored.wait(lambda: append(restored, "six"), 120, 1, description="the ledger")
+        assert entries(restored) == (state.read_bytes(), ["four", "five", "six"])
+        report.check("a ledger comes back with its snapshot and its newest entries")
 
         third = restored.json("cluster", "backup", "run")
         assert third["name"] > second["name"] and third["missing"] == 0, third

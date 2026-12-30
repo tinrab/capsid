@@ -357,6 +357,11 @@ pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<Fork>,
 
+    // Its workers were lost, and a backup of the cluster is bringing it back;
+    // until it has, every other call is refused.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub restoring: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
 
@@ -637,7 +642,8 @@ pub enum Call {
 
     // A part of the snapshot that starts a fork's empty log at `index`, with
     // the claim as of that index; the last part stores it. Only the operator
-    // copies a fork, and only while it is in progress.
+    // copies a fork, and only while it is in progress; a ledger that comes back
+    // from a backup is filled in the same way.
     ImportSnapshot {
         index: u64,
 

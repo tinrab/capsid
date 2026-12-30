@@ -175,7 +175,7 @@ impl Replication {
             && !left.is_empty()
         {
             left = self
-                .fetch_from_bucket(source.open(access, backup).await?, left)
+                .fetch_from_bucket(&source.open(access, backup).await?.reader, left)
                 .await;
         }
 

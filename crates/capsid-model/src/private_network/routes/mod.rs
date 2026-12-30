@@ -234,7 +234,7 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "is_default")]
     pub call_only: bool,
 
-    // The ledger is a fork that the API still copies.
+    // The ledger is a fork that the API still copies, or comes back from a backup.
     #[serde(default, skip_serializing_if = "is_default")]
     pub copying: bool,
 

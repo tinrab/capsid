@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io,
+    io, mem,
     path::Path,
     sync::{
         Mutex,
@@ -25,6 +25,7 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, Hasher};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::{
     fs::File as DiskFile,
     io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
@@ -82,6 +83,17 @@ pub struct Repository {
     bucket: Bucket,
 
     key: SealingKey,
+}
+
+// What its maker says about a new backup.
+pub struct Draft {
+    pub cluster: ClusterId,
+
+    pub backup: Backup,
+
+    pub catalog: ContentDigest,
+
+    pub host: Option<Value>,
 }
 
 // What a pruning removed.
@@ -173,9 +185,14 @@ impl Repository {
     }
 
     async fn shard(&self, shard: &File) -> Result<Vec<File>> {
+        Ok(serde_json::from_slice(&self.read(shard).await?)?)
+    }
+
+    // The whole content of a small file.
+    pub async fn read(&self, file: &File) -> Result<Vec<u8>> {
         let mut content = Vec::new();
-        self.fetch(shard, &mut content).await?;
-        Ok(serde_json::from_slice(&content)?)
+        self.fetch(file, &mut content).await?;
+        Ok(content)
     }
 
     // Writes a file of a backup to `out`, and fails if it isn't the one that its
@@ -243,12 +260,11 @@ impl Repository {
     pub async fn publish(
         &self,
         uploads: &Uploads,
-        cluster: ClusterId,
-        mut backup: Backup,
+        draft: Draft,
         snapshot: &Path,
         files: &Files,
-        host: Option<serde_json::Value>,
     ) -> Result<Backup> {
+        let mut backup = draft.backup;
         let mut shards = Vec::new();
         for shard in sharded(files) {
             shards.push(
@@ -267,7 +283,15 @@ impl Repository {
             .put_file(&object(backup.name, SNAPSHOT), snapshot)
             .await?;
         backup.sent_bytes = uploads.sent_bytes() + hasher.length();
-        let index = Index::new(cluster, backup.clone(), hasher.digest(), shards, host);
+        let index = Index {
+            format: versions::OFFSITE,
+            cluster: draft.cluster,
+            backup: backup.clone(),
+            snapshot: hasher.digest(),
+            shards,
+            catalog: draft.catalog,
+            host: draft.host,
+        };
         self.bucket
             .put(&object(backup.name, INDEX), index.seal(&self.key)?.into())
             .await?;
@@ -304,25 +328,17 @@ impl Repository {
         let Some(mut reader) = DiskFile::open(path).await.ignore_not_found()? else {
             return Ok(None);
         };
-        let key = Key::new(&self.key, space);
-        let mut hasher = Hasher::default();
-        let mut pieces = Vec::new();
+        let mut outgoing = self.outgoing(uploads, space);
         while let Some(content) = read_piece(&mut reader).await? {
-            hasher.update(&content);
-            pieces.push(self.send_piece(uploads, &key, content).await?);
+            outgoing.write(&content).await?;
         }
 
-        if hasher.digest() != *digest {
+        let file = outgoing.finish().await?;
+        if file.digest != *digest {
             diagnostic::error!("the file of {digest} on this host is damaged");
             return Ok(None);
         }
-
-        Ok(Some(File::new(
-            space,
-            digest.clone(),
-            hasher.length(),
-            pieces,
-        )))
+        Ok(Some(file))
     }
 
     pub async fn send_bytes(
@@ -331,17 +347,22 @@ impl Repository {
         space: Space,
         content: &[u8],
     ) -> Result<File> {
-        let key = Key::new(&self.key, space);
-        let mut pieces = Vec::new();
-        for piece in content.chunks(bytes_usize(PIECE_BYTES)) {
-            pieces.push(self.send_piece(uploads, &key, piece.to_vec()).await?);
-        }
-        Ok(File::new(
+        let mut outgoing = self.outgoing(uploads, space);
+        outgoing.write(content).await?;
+        outgoing.finish().await
+    }
+
+    // Starts a file whose content comes in parts.
+    pub fn outgoing<'a>(&'a self, uploads: &'a Uploads, space: Space) -> Outgoing<'a> {
+        Outgoing {
+            repository: self,
+            uploads,
             space,
-            ContentDigest::of(content),
-            len_u64(content.len()),
-            pieces,
-        ))
+            key: Key::new(&self.key, space),
+            hasher: Hasher::default(),
+            held: Vec::new(),
+            pieces: Vec::new(),
+        }
     }
 
     async fn send_piece(
@@ -477,6 +498,59 @@ impl Repository {
             }
         }
         Ok(used)
+    }
+}
+
+// A file on its way to the bucket, which is sent piece by piece as it comes.
+pub struct Outgoing<'a> {
+    repository: &'a Repository,
+
+    uploads: &'a Uploads,
+
+    space: Space,
+
+    key: Key,
+
+    hasher: Hasher,
+
+    // What came since the last whole piece.
+    held: Vec<u8>,
+
+    pieces: Vec<ContentDigest>,
+}
+
+impl Outgoing<'_> {
+    pub async fn write(&mut self, mut content: &[u8]) -> Result<()> {
+        self.hasher.update(content);
+        while !content.is_empty() {
+            let room = bytes_usize(PIECE_BYTES) - self.held.len();
+            let (now, later) = content.split_at(room.min(content.len()));
+            self.held.extend_from_slice(now);
+            content = later;
+            if now.len() == room {
+                self.send().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self) -> Result<()> {
+        let piece = mem::take(&mut self.held);
+        let sent = self.repository.send_piece(self.uploads, &self.key, piece);
+        self.pieces.push(sent.await?);
+        Ok(())
+    }
+
+    pub async fn finish(mut self) -> Result<File> {
+        if !self.held.is_empty() {
+            self.send().await?;
+        }
+        Ok(File::new(
+            self.space,
+            self.hasher.digest(),
+            self.hasher.length(),
+            self.pieces,
+        ))
     }
 }
 

@@ -14,4 +14,6 @@ pub use error::{Error, Result};
 pub use index::{File, Files, Index, Space};
 pub use key::{Key, Piece, PieceName};
 pub use reader::Reader;
-pub use repository::{PIECE_BYTES, Pruned, Repository, Uploads, backups, check, fetch_snapshot};
+pub use repository::{
+    Draft, Outgoing, PIECE_BYTES, Pruned, Repository, Uploads, backups, check, fetch_snapshot,
+};

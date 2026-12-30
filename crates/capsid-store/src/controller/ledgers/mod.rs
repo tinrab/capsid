@@ -1,6 +1,7 @@
 pub(crate) mod keys;
 mod objects;
 mod reports;
+mod restoring;
 mod routes;
 mod segments;
 
@@ -70,6 +71,9 @@ const STORED_BYTES: &str = concat!(
     ")"
 );
 
+// What events say of a ledger that comes back from a backup.
+const RESTORING: &str = "restoring";
+
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET name = ?2, record = ?3 WHERE id = ?1";
 
 named::named!(Ledger {
@@ -121,7 +125,11 @@ impl events::Evented for Ledger {
     }
 
     fn state(&self) -> String {
-        self.state.to_string()
+        if self.restoring {
+            RESTORING.to_owned()
+        } else {
+            self.state.to_string()
+        }
     }
 
     // A move is noted where its reason is known.
@@ -147,6 +155,7 @@ fn new_ledger(project: ProjectId, name: Name) -> Ledger {
         segments: Vec::new(),
         snapshots: Vec::new(),
         fork: None,
+        restoring: false,
         reported: None,
         waiting: Some("the leader has not yet chosen its workers".to_owned()),
         moved_at: UnixMillis::from_ms(0),

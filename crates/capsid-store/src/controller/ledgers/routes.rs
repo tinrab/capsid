@@ -128,7 +128,7 @@ fn route(
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
         call_only,
-        copying: ledger.fork.is_some(),
+        copying: ledger.fork.is_some() || ledger.restoring,
         faults: faults::replica_faults(connection, ledger.id)?,
     })
 }

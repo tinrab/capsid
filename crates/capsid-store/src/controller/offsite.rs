@@ -171,8 +171,9 @@ pub struct OffsitePlan {
 
     pub keep_days: u16,
 
-    // The newest backup, whose list of files the next one starts from.
-    pub last: Option<BackupName>,
+    // The backup that the cluster's state follows from, which the next one
+    // starts from: not a later one than it was restored from.
+    pub base: Option<BackupName>,
 }
 
 pub struct OffsiteStatus {
@@ -209,6 +210,13 @@ pub fn seal_source(
 fn get(connection: &Connection) -> Result<Option<(Stored, Vec<u8>)>> {
     let row: Option<(String, Vec<u8>)> =
         records::row(connection, RECORD, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    row.map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
+        .transpose()
+}
+
+fn source(connection: &Connection) -> Result<Option<(StoredSource, Vec<u8>)>> {
+    let row: Option<(String, Vec<u8>)> =
+        records::row(connection, SOURCE, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
     row.map(|(record, envelope)| Ok((records::decode(&record)?, envelope)))
         .transpose()
 }
@@ -426,13 +434,16 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let last = stored.last.as_ref().map(|backup| backup.name);
+        let restored = source(connection)?
+            .filter(|(source, _)| source.location.address == stored.location.address)
+            .map(|(source, _)| source.backup);
+        let base = restored.or_else(|| stored.last.as_ref().map(|backup| backup.name));
         let (keep, keep_days) = (stored.keep, stored.keep_days);
         Ok(Some(OffsitePlan {
             access: self.offsite_access(keyring, stored, &envelope)?,
             keep,
             keep_days,
-            last,
+            base,
         }))
     }
 
@@ -444,10 +455,7 @@ impl ControllerStore {
         }
 
         let connection = &self.connection;
-        let source: Option<(String, Vec<u8>)> =
-            records::row(connection, SOURCE, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        if let Some((record, envelope)) = source {
-            let source: StoredSource = records::decode(&record)?;
+        if let Some((source, envelope)) = source(connection)? {
             let root = keyring.root()?;
             let authority = self.authority_epoch();
             let access = OffsiteAccess {
