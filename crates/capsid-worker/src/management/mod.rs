@@ -445,6 +445,7 @@ impl Controller {
                 &StopIntent {
                     requested_at: UnixMillis::now(),
                     grace_ms: 0,
+                    by_host: false,
                 },
             )?;
         }

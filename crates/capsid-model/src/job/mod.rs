@@ -307,6 +307,12 @@ pub fn known(instance: &Instance) -> Option<Outcome> {
             attempt: Some(instance.attempt),
             reason: reason::truncate(&format!("{stage:?}: {reason}")),
         }),
+        // Also if it ended well: it may have been asked to stop halfway.
+        interrupted @ ObservedState::Interrupted { .. } => Some(Outcome::Failed {
+            category: None,
+            attempt: Some(instance.attempt),
+            reason: interrupted.to_string(),
+        }),
         _ => None,
     }
 }

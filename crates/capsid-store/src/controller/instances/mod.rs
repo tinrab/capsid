@@ -59,14 +59,14 @@ const LIST_LIVE_INSTANCES: &str = concat!(
 // The instances that ended and have a restart to decide or to wait for.
 const LIST_ENDED_INSTANCES: &str = "
     SELECT record FROM instances
-    WHERE state IN ('stopped', 'failed', 'unknown')
+    WHERE state IN ('stopped', 'failed', 'interrupted', 'unknown')
         AND name IS NOT NULL
         AND json_extract(record, '$.restart.phase.kind') IN ('watching', 'backoff')
     ORDER BY rowid";
 
 const LIST_LEAVING_INSTANCES: &str = "
     SELECT record FROM instances
-    WHERE state IN ('stopped', 'failed')
+    WHERE state IN ('stopped', 'failed', 'interrupted')
         AND name IS NOT NULL
         AND json_extract(record, '$.stops_for') = 'remove'
     ORDER BY rowid";
@@ -208,8 +208,8 @@ impl events::Evented for Instance {
                 ObservedState::Stopped {
                     outcome: Some(outcome),
                 } => Some(format!("ended with {outcome}")),
-                ObservedState::Failed { stage, reason, .. } => {
-                    Some(format!("{} failed: {reason}", stage.describe()))
+                ObservedState::Failed { .. } | ObservedState::Interrupted { .. } => {
+                    Some(after.observed.to_string())
                 }
                 _ => None,
             };
@@ -722,6 +722,15 @@ impl ControllerStore {
             return Ok(false);
         }
 
+        let observed = match observed {
+            // It was to stop anyway.
+            ObservedState::Interrupted { outcome }
+                if instance.desired != DesiredState::Running && !instance.observed.ended() =>
+            {
+                ObservedState::Stopped { outcome }
+            }
+            observed => observed,
+        };
         let observation = observed.clone();
         let desired = if observed.ended() {
             DesiredState::Stopped
@@ -749,6 +758,16 @@ impl ControllerStore {
         instance.desired = desired;
         instance.observed = observed;
         let tx = self.connection.write()?;
+        // A replica that did nothing wrong starts again whatever its policy says.
+        if instance.restart.phase == Phase::Disabled
+            && matches!(instance.observed, ObservedState::Interrupted { .. })
+            && workloads::get_owner(&tx, id)?.is_some_and(|owner| owner.job.is_none())
+        {
+            instance.restart.phase = Phase::Watching {
+                running_since: None,
+            };
+        }
+
         if observation == ObservedState::Removed {
             records::execute(&tx, DELETE_ATTEMPT_HISTORY, [id])?;
         }
@@ -821,9 +840,23 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
         }),
         (
             OperationKind::Create | OperationKind::Start,
-            ObservedState::Running { .. } | ObservedState::Stopped { outcome: Some(_) },
+            interrupted @ ObservedState::Interrupted { outcome: None },
+        ) => Some(OperationState::Failed {
+            category: None,
+            reason: interrupted.to_string(),
+        }),
+        (
+            OperationKind::Create | OperationKind::Start,
+            ObservedState::Running { .. }
+            | ObservedState::Stopped { outcome: Some(_) }
+            | ObservedState::Interrupted { outcome: Some(_) },
         )
-        | (OperationKind::Stop, ObservedState::Stopped { .. } | ObservedState::Failed { .. })
+        | (
+            OperationKind::Stop,
+            ObservedState::Stopped { .. }
+            | ObservedState::Failed { .. }
+            | ObservedState::Interrupted { .. },
+        )
         | (OperationKind::Remove, ObservedState::Removed) => Some(OperationState::Complete),
         _ => None,
     }
@@ -1265,20 +1298,16 @@ fn begin_attempt(
         stage: StartupStage::Admission,
         reason: None,
     };
-    if !instance.spec.restart.is_never() {
-        match origin {
-            Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
-                instance.restart.consecutive = 0;
-            }
-            Origin::Policy { .. } => {
-                instance.restart.restarts = instance.restart.restarts.saturating_add(1);
-            }
+    match origin {
+        Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
+            instance.restart.consecutive = 0;
         }
-
-        instance.restart.phase = Phase::Watching {
-            running_since: None,
-        };
+        Origin::Policy { .. } => {
+            instance.restart.restarts = instance.restart.restarts.saturating_add(1);
+        }
     }
+
+    instance.restart.phase = Phase::initial(instance.spec.restart);
     Ok(())
 }
 
@@ -1304,9 +1333,16 @@ fn apply_operation(
 
     if matches!(origin, Origin::Operator | Origin::Rollout)
         && matches!(action, OperationKind::Stop | OperationKind::Remove)
-        && !instance.spec.restart.is_never()
+        && instance.restart.phase != Phase::Disabled
     {
         instance.restart.phase = Phase::Suspended;
+    }
+
+    // From here on it is down because somebody wants it to be.
+    if action == OperationKind::Stop
+        && let ObservedState::Interrupted { outcome } = instance.observed
+    {
+        instance.observed = ObservedState::Stopped { outcome };
     }
     Ok(())
 }

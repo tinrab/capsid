@@ -276,7 +276,7 @@ const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE req
 
 const COUNT_ACTIVE_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
-    WHERE node = ?1 AND state NOT IN ('stopped', 'failed', 'removed')";
+    WHERE node = ?1 AND state NOT IN ('stopped', 'failed', 'interrupted', 'removed')";
 
 const COUNT_KEPT_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances

@@ -166,6 +166,7 @@ impl DiskMaker {
                         granted_mib: UNIT_MEMORY_MIB,
                         vcpus: VCPUS,
                         tasks: UNIT_TASKS,
+                        stop_grace_ms: 0,
                     },
                 },
             )

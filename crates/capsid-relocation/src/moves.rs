@@ -519,7 +519,9 @@ fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
                 "the sandbox failed on its new worker: {reason}"
             )));
         }
-        ObservedState::Stopped { outcome: None } | ObservedState::Removed => {
+        ObservedState::Stopped { outcome: None }
+        | ObservedState::Interrupted { .. }
+        | ObservedState::Removed => {
             return Err(Error::conflict("the sandbox stopped on its new worker"));
         }
         _ => return Ok(()),

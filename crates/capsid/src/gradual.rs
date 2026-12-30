@@ -208,6 +208,7 @@ impl Forks<'_> {
                     }
                 }
                 ObservedState::Stopped { .. }
+                | ObservedState::Interrupted { .. }
                 | ObservedState::Deleting
                 | ObservedState::Removed => tally.stopped += 1,
             }

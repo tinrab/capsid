@@ -724,6 +724,7 @@ fn outcome(observed: &ObservedState) -> String {
         } => outcome.to_string(),
         ObservedState::Failed { stage, reason, .. } => startup_failure(*stage, reason),
         ObservedState::Unknown { reason } => format!("execution outcome unknown: {reason}"),
+        ObservedState::Interrupted { .. } => observed.to_string(),
         _ => String::new(),
     }
 }

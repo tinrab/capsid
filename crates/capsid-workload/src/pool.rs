@@ -195,7 +195,10 @@ fn poll_claim(
             let reason = if record.state == State::Removing && record.force {
                 Some(End::Removed)
             } else if current.attempt != selection.attempt
-                || matches!(current.observed, ObservedState::Unknown { .. })
+                || matches!(
+                    current.observed,
+                    ObservedState::Interrupted { .. } | ObservedState::Unknown { .. }
+                )
                 || context.store.worker_gone(selection.instance)?
             {
                 Some(End::Uncertain)

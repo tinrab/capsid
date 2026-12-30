@@ -197,4 +197,7 @@ pub struct StopIntent {
     pub requested_at: UnixMillis,
 
     pub grace_ms: u64,
+
+    // The host goes down; nobody asked the sandbox to stop.
+    pub by_host: bool,
 }

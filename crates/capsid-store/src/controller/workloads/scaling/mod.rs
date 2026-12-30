@@ -264,7 +264,7 @@ pub(crate) fn retire(
     };
     for launch in replica.retirement_launches() {
         if let Some(mut instance) = get_created(connection, launch.run)? {
-            if !instance.spec.restart.is_never() {
+            if instance.restart.phase != Phase::Disabled {
                 instance.restart.phase = Phase::Suspended;
                 update_instance(connection, &instance, now)?;
             }

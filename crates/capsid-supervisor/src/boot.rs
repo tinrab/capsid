@@ -5,11 +5,14 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{self, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
 };
 
-use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, SupervisorConfig};
+use capsid_attempt::{DiskClaimState, ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_checkpoint::{
     Baseline, Gate, LeaseWatch,
     firecracker::{
@@ -28,7 +31,7 @@ use capsid_host::{
 };
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
-    logs::LogStream, standby::Standby, versions,
+    logs::LogStream, standby::Standby, time::UnixMillis, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::reason;
@@ -41,6 +44,7 @@ use capsid_runtime::{
     gvisor::Writable,
 };
 use capsid_task::{Invocation, Task};
+use signal_hook::{consts::SIGTERM, flag};
 
 use crate::{
     files as management, gvisor, host,
@@ -77,6 +81,8 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         ));
     }
 
+    let host_stops = Arc::new(AtomicBool::new(false));
+    flag::register(SIGTERM, Arc::clone(&host_stops))?;
     let status = Status::create(&directory, attempt)?;
     let result = Attempt {
         state,
@@ -84,6 +90,7 @@ pub fn run(state: &StateRoot, attempt: AttemptId) -> Result<()> {
         config: Arc::new(config),
         configured,
         status,
+        host_stops,
         engine: None,
         snapshot: None,
         setup: None,
@@ -218,6 +225,9 @@ pub(crate) struct Status {
     path: PathBuf,
 
     pub snapshot: Snapshot,
+
+    // Its host ends the attempt, so what stops from now on was interrupted.
+    by_host: bool,
 }
 
 impl Status {
@@ -235,6 +245,7 @@ impl Status {
                     reason: None,
                 },
             },
+            by_host: false,
         };
         status.write()?;
         Ok(status)
@@ -252,11 +263,19 @@ impl Status {
     }
 
     pub(crate) fn observe(&mut self, observed: ObservedState) {
-        self.snapshot.observed = observed;
+        self.snapshot.observed = match observed {
+            ObservedState::Stopped { outcome }
+                if self.by_host
+                    && !matches!(self.snapshot.observed, ObservedState::Stopped { .. }) =>
+            {
+                ObservedState::Interrupted { outcome }
+            }
+            observed => observed,
+        };
     }
 
     fn finish(&mut self, observed: ObservedState) -> Result<()> {
-        self.snapshot.observed = observed;
+        self.observe(observed);
         self.snapshot.runtime = ProcessState::Exited { code: None };
         self.write()
     }
@@ -292,6 +311,9 @@ pub(crate) struct Attempt<'a> {
     pub configured: Written,
 
     pub status: Status,
+
+    // Set by SIGTERM, which the service manager sends when the host goes down.
+    host_stops: Arc<AtomicBool>,
 
     engine: Option<Engine>,
 
@@ -330,8 +352,24 @@ impl Attempt<'_> {
         self.config.attempt
     }
 
-    pub(crate) fn stop_requested(&self) -> Result<bool> {
-        Ok(self.directory.stop().try_exists()?)
+    pub(crate) fn stop_requested(&mut self) -> Result<bool> {
+        Ok(self.stop_intent()?.is_some())
+    }
+
+    pub(crate) fn stop_intent(&mut self) -> Result<Option<StopIntent>> {
+        let path = self.directory.stop();
+        let mut intent = capsid_host::read_json_optional::<StopIntent>(&path)?;
+        if intent.is_none() && self.host_stops.load(Ordering::Relaxed) {
+            let stop = intent.insert(StopIntent {
+                requested_at: UnixMillis::now(),
+                grace_ms: self.config.spec.process.stop_grace_ms,
+                by_host: true,
+            });
+            capsid_host::atomic_json(&path, stop)?;
+        }
+
+        self.status.by_host = intent.as_ref().is_some_and(|intent| intent.by_host);
+        Ok(intent)
     }
 
     fn engine(&self) -> Result<&Engine> {

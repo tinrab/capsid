@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig, keys};
+use capsid_attempt::{ProcessState, Snapshot, SupervisorConfig, keys};
 use capsid_checkpoint::{
     self as checkpoint, Baseline, CaptureDone, CaptureFailure, CaptureIntent, Gate, Source, Staged,
     ledger::Reservation,
@@ -345,7 +345,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         if let Some(status) = self.child.try_wait()? {
-            self.runtime_exited(&status);
+            self.runtime_exited(&status)?;
             return Ok(ControlFlow::Break(()));
         }
 
@@ -364,7 +364,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             let outcome = match self.observed() {
-                ObservedState::Stopped { outcome } => *outcome,
+                ObservedState::Stopped { outcome } | ObservedState::Interrupted { outcome } => {
+                    *outcome
+                }
                 _ => None,
             };
             return self.kill(ObservedState::Stopped { outcome });
@@ -439,7 +441,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // startup.
     fn paused(&mut self) -> Result<ControlFlow<()>> {
         if let Some(status) = self.child.try_wait()? {
-            self.runtime_exited(&status);
+            self.runtime_exited(&status)?;
             return Ok(ControlFlow::Break(()));
         }
 
@@ -853,12 +855,16 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.intent_handled()
     }
 
-    fn runtime_exited(&mut self, status: &Exit) {
+    fn runtime_exited(&mut self, status: &Exit) -> Result<()> {
         if self.observed().ended() {
-            return;
+            return Ok(());
         }
 
-        let observed = if self.application_attempted {
+        // Docker ends its containers itself when the host goes down.
+        let intent = self.attempt.stop_intent()?;
+        let observed = if intent.is_some_and(|intent| intent.by_host) {
+            ObservedState::Interrupted { outcome: None }
+        } else if self.application_attempted {
             ObservedState::Unknown {
                 reason: reason::truncate(&format!(
                     "runtime exited with {status} without a confirmed application result"
@@ -872,15 +878,18 @@ impl<'a, 'b> Monitor<'a, 'b> {
             }
         };
         self.observe(observed);
+        Ok(())
     }
 
     fn read_stop_intent(&mut self) -> Result<()> {
-        if self.deadlines.stop.is_some() || !self.attempt.stop_requested()? {
+        if self.deadlines.stop.is_some() {
             return Ok(());
         }
 
+        let Some(intent) = self.attempt.stop_intent()? else {
+            return Ok(());
+        };
         self.publications.disable();
-        let intent: StopIntent = capsid_host::read_json(&self.attempt.directory.stop())?;
         let elapsed = UnixMillis::now().duration_since(intent.requested_at);
         let remaining =
             Duration::from_millis(intent.grace_ms.min(MAX_STOP_GRACE_MS)).saturating_sub(elapsed);

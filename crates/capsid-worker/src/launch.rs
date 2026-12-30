@@ -284,6 +284,7 @@ impl Worker {
                         Runtime::Gvisor => GVISOR_TASKS,
                         Runtime::Firecracker | Runtime::Docker | Runtime::Host => SUPERVISOR_TASKS,
                     },
+                    stop_grace_ms: spec.process.stop_grace_ms,
                 },
             }
         } else {

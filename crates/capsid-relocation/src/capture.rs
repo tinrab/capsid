@@ -85,6 +85,10 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
                     next.last_error = Some("the sandbox stopped before it ran again".into());
                     next.state = State::Ready;
                 }
+                interrupted @ ObservedState::Interrupted { .. } => {
+                    next.last_error = Some(interrupted.to_string());
+                    next.state = State::Ready;
+                }
                 _ => {}
             }
         }

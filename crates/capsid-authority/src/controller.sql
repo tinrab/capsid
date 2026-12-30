@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS instances (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS instances_ended ON instances(state)
-    WHERE state IN ('stopped', 'failed', 'unknown');
+    WHERE state IN ('stopped', 'failed', 'interrupted', 'unknown');
 CREATE INDEX IF NOT EXISTS instances_image ON instances(node, image);
 CREATE INDEX IF NOT EXISTS instances_removed ON instances(removed_at) WHERE removed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS instances_node ON instances(node, state);

@@ -427,7 +427,14 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
 
     if args.purge {
         output.progress("stopping every sandbox");
-        systemctl(false, &["stop", "--", ATTEMPT_UNITS, PUBLISHER_UNITS]).await?;
+        // Their files go anyway, so nothing gets time to end.
+        let units = [ATTEMPT_UNITS, PUBLISHER_UNITS];
+        systemctl(
+            false,
+            &[&["kill", "--signal=KILL", "--"], &units[..]].concat(),
+        )
+        .await?;
+        systemctl(false, &[&["stop", "--"], &units[..]].concat()).await?;
         purge()?;
     }
 

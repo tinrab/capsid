@@ -154,6 +154,11 @@ pub enum ObservedState {
         reason: String,
     },
 
+    // Its host stopped it or went down under it, which it didn't ask for.
+    Interrupted {
+        outcome: Option<ExitOutcome>,
+    },
+
     Unknown {
         reason: String,
     },
@@ -171,6 +176,7 @@ named_enum! {
         Running = "running",
         Stopped = "stopped",
         Failed = "failed",
+        Interrupted = "interrupted",
         Unknown = "unknown",
         Deleting = "deleting",
         Removed = "removed",
@@ -184,6 +190,7 @@ impl ObservedState {
             Self::Running { .. } => ObservedStateKind::Running,
             Self::Stopped { .. } => ObservedStateKind::Stopped,
             Self::Failed { .. } => ObservedStateKind::Failed,
+            Self::Interrupted { .. } => ObservedStateKind::Interrupted,
             Self::Unknown { .. } => ObservedStateKind::Unknown,
             Self::Deleting => ObservedStateKind::Deleting,
             Self::Removed => ObservedStateKind::Removed,
@@ -250,6 +257,10 @@ impl fmt::Display for ObservedState {
             Self::Failed { stage, reason, .. } => {
                 write!(formatter, "{} failed: {reason}", stage.describe())
             }
+            Self::Interrupted {
+                outcome: Some(outcome),
+            } => write!(formatter, "stopped by its host; it ended with {outcome}"),
+            Self::Interrupted { outcome: None } => formatter.write_str("its host went down"),
             Self::Unknown { reason } => write!(formatter, "execution outcome is unknown: {reason}"),
             Self::Deleting => formatter.write_str("removal is waiting for resource cleanup"),
             Self::Removed => formatter.write_str("resources removed"),
@@ -480,7 +491,10 @@ impl ObservedState {
 
     // Stopped or failed: nothing of the attempt runs, and its records remain.
     pub fn ended(&self) -> bool {
-        matches!(self, Self::Stopped { .. } | Self::Failed { .. })
+        matches!(
+            self,
+            Self::Stopped { .. } | Self::Failed { .. } | Self::Interrupted { .. }
+        )
     }
 
     pub fn serves_traffic(&self, probed: bool) -> bool {
@@ -560,7 +574,7 @@ impl Instance {
                 },
                 ObservedState::Stopped { outcome },
             ) if outcome.as_ref() != Some(known) => return false,
-            (ObservedState::Failed { .. }, _)
+            (ObservedState::Failed { .. } | ObservedState::Interrupted { .. }, _)
                 if *observed != ObservedState::Removed && *observed != self.observed =>
             {
                 return false;

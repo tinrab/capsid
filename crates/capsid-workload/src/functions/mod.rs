@@ -93,6 +93,7 @@ fn ended(context: &Context<'_>, instance: &Instance) -> Result<Option<End>> {
 
     Ok(match &instance.observed {
         ObservedState::Unknown { reason } => Some(End::Lost(reason.clone())),
+        ObservedState::Interrupted { .. } => Some(End::Lost(instance.observed.to_string())),
         // A sandbox that ended on its own is no longer desired either.
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             if !context.store.stop_requested(instance.id)? =>

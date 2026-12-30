@@ -837,6 +837,7 @@ export class Sandbox {
         case 'failed':
           throw failure(observed.category ?? 'internal', observed.reason);
         case 'stopped':
+        case 'interrupted':
         case 'unknown':
         case 'removed':
           throw new Internal(`${this.name} is ${observed.kind}`);

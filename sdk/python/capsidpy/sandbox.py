@@ -811,7 +811,13 @@ class Sandbox:
             observed = instance["observed"]
             if observed["kind"] == "running":
                 return instance
-            if observed["kind"] in ("stopped", "failed", "unknown", "removed"):
+            if observed["kind"] in (
+                "stopped",
+                "failed",
+                "interrupted",
+                "unknown",
+                "removed",
+            ):
                 raise SandboxError(
                     f"sandbox {self.name} is {observed['kind']}: {json.dumps(observed)}"
                 )

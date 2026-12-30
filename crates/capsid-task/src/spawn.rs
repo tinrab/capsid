@@ -43,6 +43,7 @@ pub fn spawn_helper(
     invocation: &Invocation,
     placement: Placement,
 ) -> capsid_host::Result<Option<Child>> {
+    let state_dir = &invocation.state_dir;
     let mut command = match placement {
         Placement::Unit {
             units: units @ Units::User { .. },
@@ -51,14 +52,14 @@ pub fn spawn_helper(
         } => {
             // The helper runs in this process's namespaces, which the user's
             // manager doesn't share when this process runs in its own.
-            let mut command = units.run_command(attempt, limits, executable);
+            let mut command = units.run_command(attempt, limits, state_dir, executable);
             let join = Task::Join {
                 owner: capsid_host::process_identity(process::id())?,
                 program: iter::once(executable.as_os_str().to_owned())
                     .chain(invocation.args())
                     .collect(),
             };
-            command.args(Invocation::new(&invocation.state_dir, join).args());
+            command.args(Invocation::new(state_dir, join).args());
             command
         }
         Placement::Unit {
@@ -66,7 +67,7 @@ pub fn spawn_helper(
             attempt,
             limits,
         } => {
-            let mut command = units.run_command(attempt, limits, executable);
+            let mut command = units.run_command(attempt, limits, state_dir, executable);
             command.args(invocation.args());
             command
         }
@@ -76,7 +77,7 @@ pub fn spawn_helper(
             command
         }
         Placement::Publisher { workload } => {
-            let mut command = Units::System.run_publisher(workload, executable);
+            let mut command = Units::System.run_publisher(workload, state_dir, executable);
             command.args(invocation.args());
             command
         }

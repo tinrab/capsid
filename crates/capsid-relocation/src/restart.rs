@@ -26,7 +26,7 @@ pub fn poll(context: &mut Context<'_>, sweep: bool) -> Result<()> {
         context.store.list_ended_instances()?
     };
     for instance in &instances {
-        if instance.spec.restart.is_never() || instance.desired == DesiredState::Absent {
+        if instance.restart.phase == Phase::Disabled || instance.desired == DesiredState::Absent {
             continue;
         }
 

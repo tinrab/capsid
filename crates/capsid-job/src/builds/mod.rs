@@ -209,6 +209,9 @@ fn outcome(instance: &Instance, now: UnixMillis) -> Result<State> {
         | ObservedState::Removed => Err(Error::conflict(
             "the build's sandbox was stopped before the build was done",
         )),
+        ObservedState::Interrupted { .. } => Err(Error::conflict(
+            "the worker of the build's sandbox went down before the build was done",
+        )),
         ObservedState::Stopped {
             outcome: Some(outcome),
         } => Err(Error::internal(format!("BuildKit ended with {outcome}"))),

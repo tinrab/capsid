@@ -46,6 +46,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         &StopIntent {
             requested_at: UnixMillis::now(),
             grace_ms: 0,
+            by_host: false,
         },
     )?;
     run(&state, attempt)?;

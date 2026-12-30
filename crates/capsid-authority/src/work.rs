@@ -15,7 +15,7 @@ const INSTANCE_WORKER: &str = "SELECT id, node FROM instances WHERE id = ?1";
 
 const ENDED: &str = "
     SELECT EXISTS(
-        SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'removed')
+        SELECT 1 FROM instances WHERE id = ?1 AND state IN ('stopped', 'failed', 'interrupted', 'removed')
     )";
 
 // The tables whose rows belong to a worker, with the worker of one row.

@@ -34,6 +34,7 @@ capsid-volume.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 
 [dev-dependencies]
 capsid-store = { workspace = true, features = ["testing"] }

@@ -4,10 +4,12 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
+    time::Duration,
 };
 
 use capsid_core::units::MIB;
 use capsid_model::{AttemptId, RuntimeMode, WorkloadId};
+use capsid_protocol::ContentDigest;
 
 use crate::error::{Error, Result};
 
@@ -30,6 +32,16 @@ const MAX_CPU_WEIGHT: u64 = 10_000;
 const SLOWED_PART: u64 = 16;
 
 const MAX_SLOWED_MIB: u64 = 32;
+
+// What every attempt gets to end when the host goes down.
+const LEAST_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+// How much longer an attempt's unit may take than its program, to write its
+// disks and to say how it ended.
+const FLUSH_MARGIN: Duration = Duration::from_secs(30);
+
+// The digits of a state directory's digest that tell its shutdown unit apart.
+const UNIT_DIGITS: usize = 12;
 
 // Above the 200 of the user's own services, so an attempt goes first.
 const OOM_SCORE_ADJUST: i32 = 500;
@@ -76,7 +88,7 @@ impl Unit {
     pub fn is_running(&self) -> bool {
         matches!(
             self.active_state,
-            Some(ActiveState::Active | ActiveState::Activating)
+            Some(ActiveState::Active | ActiveState::Activating | ActiveState::Deactivating)
         )
     }
 
@@ -107,6 +119,13 @@ pub fn unit_name(attempt: AttemptId) -> String {
     format!("capsid-vm-{attempt}.service")
 }
 
+// The unit that empties the host of what runs from `state_dir` before the host
+// goes down.
+pub fn shutdown_unit_name(state_dir: &Path) -> String {
+    let digest = ContentDigest::of(state_dir.as_os_str().as_encoded_bytes());
+    format!("capsid-shutdown-{}.service", &digest.hex()[..UNIT_DIGITS])
+}
+
 // What an attempt's transient service may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnitLimits {
@@ -118,6 +137,9 @@ pub struct UnitLimits {
     pub vcpus: u64,
 
     pub tasks: u64,
+
+    // How long its program may take to end.
+    pub stop_grace_ms: u64,
 }
 
 // The systemd manager that runs attempts as transient units: the system's on
@@ -180,6 +202,7 @@ impl Units {
         &self,
         attempt: AttemptId,
         limits: UnitLimits,
+        state_dir: &Path,
         executable: &Path,
     ) -> Command {
         let UnitLimits {
@@ -187,7 +210,10 @@ impl Units {
             granted_mib,
             vcpus,
             tasks,
+            stop_grace_ms,
         } = limits;
+        let stop_timeout =
+            Duration::from_millis(stop_grace_ms).max(LEAST_STOP_TIMEOUT) + FLUSH_MARGIN;
         let mut command = self.command("systemd-run");
         command
             .args([
@@ -195,8 +221,14 @@ impl Units {
                 "--collect",
                 "--service-type=exec",
                 "--property=Restart=no",
-                "--property=KillMode=control-group",
+                // The supervisor alone hears of a stop, and ends the rest.
+                "--property=KillMode=mixed",
             ])
+            .arg(format!(
+                "--property=TimeoutStopSec={}",
+                stop_timeout.as_secs()
+            ))
+            .arg(before_shutdown(state_dir))
             .arg(format!("--property=TasksMax={tasks}"))
             .arg(format!("--unit={}", unit_name(attempt)))
             .arg(format!("--property=MemoryMax={memory_mib}M"))
@@ -250,7 +282,12 @@ impl Units {
 
     // Runs `executable` as the publisher of a workload, which keeps its ports
     // open while the daemon restarts.
-    pub fn run_publisher(&self, workload: WorkloadId, executable: &Path) -> Command {
+    pub fn run_publisher(
+        &self,
+        workload: WorkloadId,
+        state_dir: &Path,
+        executable: &Path,
+    ) -> Command {
         let mut command = self.command("systemd-run");
         command
             .args([
@@ -260,6 +297,7 @@ impl Units {
                 "--property=Restart=no",
                 "--property=TasksMax=64",
             ])
+            .arg(before_shutdown(state_dir))
             .arg(format!("--unit=capsid-publisher-{workload}.service"))
             .args(self.unit_environment())
             .arg(executable);
@@ -366,6 +404,11 @@ impl Units {
             Err(Error::internal("systemd could not stop the VM unit"))
         }
     }
+}
+
+// Units stop in the reverse order, so this one stops once the host is empty.
+fn before_shutdown(state_dir: &Path) -> String {
+    format!("--property=Before={}", shutdown_unit_name(state_dir))
 }
 
 // File data waiting for a slow disk counts too, and can't be dropped. Close to

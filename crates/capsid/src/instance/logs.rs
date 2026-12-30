@@ -226,6 +226,10 @@ pub(crate) async fn follow(
                 drain(client, log, offset, options.sink).await?;
                 return Ok(outcome.map_or_else(|| ExitCode::from(exit::NO_OUTCOME), exit::outcome));
             }
+            interrupted @ ObservedState::Interrupted { .. } => {
+                drain(client, log, offset, options.sink).await?;
+                return Err(Error::internal(interrupted.to_string()));
+            }
             ObservedState::Failed {
                 stage,
                 reason,

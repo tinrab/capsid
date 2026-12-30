@@ -166,9 +166,8 @@ impl Worker {
         let mut journal = self.journal.get_attempt(instance.attempt)?;
         if let Some(record) = &mut journal
             && record.host_boot_id != self.boot
-            && self.fence_previous_boot(instance, record)?
         {
-            return Ok(());
+            self.fence_previous_boot(instance, record, snapshot.as_ref())?;
         }
 
         if instance.desired == DesiredState::Absent {
@@ -235,12 +234,12 @@ impl Worker {
         Ok(Some(last))
     }
 
-    // Returns whether the instance needs no further reconciliation this pass.
     fn fence_previous_boot(
         &mut self,
         instance: &Instance,
         record: &mut WorkerRecord,
-    ) -> Result<bool> {
+        snapshot: Option<&Snapshot>,
+    ) -> Result<()> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
         if record.cleanup == CleanupState::Pending {
@@ -249,18 +248,20 @@ impl Worker {
             self.journal.put_attempt(record, UnixMillis::now())?;
         }
 
-        let should_run = instance.desired == DesiredState::Running;
-        let observation = if should_run {
-            ObservedState::Unknown {
-                reason: "host reboot interrupted execution; application outcome is unknown"
-                    .to_owned(),
+        let last = snapshot
+            .map(|snapshot| &snapshot.observed)
+            .filter(|observed| observed.ended());
+        let observation = match last {
+            // Its supervisor still said how it ended.
+            Some(last) => last.clone(),
+            None if instance.desired == DesiredState::Running => {
+                ObservedState::Interrupted { outcome: None }
             }
-        } else {
-            ObservedState::Stopped { outcome: None }
+            None => ObservedState::Stopped { outcome: None },
         };
         self.journal
             .observe_execution(instance.id, instance.attempt, observation)?;
-        Ok(should_run)
+        Ok(())
     }
 
     pub(crate) fn adopt(
@@ -331,12 +332,8 @@ impl Worker {
         let terminal = instance.observed.ended()
             || snapshot.is_some_and(|snapshot| {
                 matches!(instance.observed, ObservedState::Unknown { .. })
-                    || matches!(
-                        snapshot.observed,
-                        ObservedState::Stopped { .. }
-                            | ObservedState::Failed { .. }
-                            | ObservedState::Unknown { .. }
-                    )
+                    || snapshot.observed.ended()
+                    || matches!(snapshot.observed, ObservedState::Unknown { .. })
             });
         Ok(terminal && !self.live(snapshot)?)
     }
