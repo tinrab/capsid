@@ -37,5 +37,10 @@ table inet capsid_instance {
         iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 53 accept
         iifname "uplink0" ct state established,related accept
     }
-    chain forward { type filter hook forward priority filter; policy drop; }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        # Programs fail at once instead of waiting for an answer.
+        iifname "guest0" ip saddr 172.30.0.2 meta l4proto tcp reject with tcp reset
+        iifname "guest0" ip saddr 172.30.0.2 reject
+    }
 }

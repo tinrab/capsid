@@ -147,6 +147,7 @@ mod tests {
                     application_ready: true,
                     readiness: None,
                     sidecars: Vec::new(),
+                    changes: 0,
                 },
                 UnixMillis::now(),
             )?;
@@ -193,6 +194,7 @@ mod tests {
                     application_ready: true,
                     readiness: None,
                     sidecars: Vec::new(),
+                    changes: 0,
                 },
                 UnixMillis::now(),
             )?;

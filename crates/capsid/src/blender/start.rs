@@ -11,6 +11,7 @@ use capsid_model::{
     Egress, Instance, Launch, Name, RequestId, Resources, RunSpec, Runtime, Validate as _,
     api::{RunRequest, route},
     bundle::Mount,
+    change::Delay,
     gpu,
 };
 use capsid_protocol::Probe;
@@ -22,12 +23,11 @@ use crate::{
         IMAGE, OFFLINE, WORKING_DIRECTORY,
         exec::{self, Code},
     },
-    cli::RequestArgs,
+    cli::{RequestArgs, parse},
     egress::EgressArgs,
     instance::create,
     output::Output,
-    runtime,
-    sleep::{self, SleepAfter},
+    runtime, sleep,
 };
 
 // Where Blender is in `IMAGE`, which doesn't have it on its path.
@@ -107,9 +107,10 @@ pub(crate) struct StartArgs {
     #[arg(
         long,
         value_name = "TIME",
+        value_parser = parse::delay,
         help = "Sleep after this long with no code running, or `never`; 10m by default, and never with a GPU"
     )]
-    pub(crate) sleep_after: Option<SleepAfter>,
+    pub(crate) sleep_after: Option<Delay>,
 
     #[command(flatten)]
     request: RequestArgs,

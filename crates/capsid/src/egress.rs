@@ -13,6 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Egress, EgressSelector, Name, PolicyReference, Validate as _,
     api::route,
+    change::{EgressChange, EgressEdit},
     egress::{Allowed, AllowedHost, SecretHost, Status},
     time::UnixMillis,
 };
@@ -143,6 +144,21 @@ impl EgressArgs {
         };
         allowed.validate()?;
         Ok(Some(Egress::Allow(allowed)))
+    }
+
+    // What the flags change for a sandbox that has a network already: hosts are
+    // added to its own, and the other flags replace them.
+    pub(crate) fn change(self, denied: Vec<AllowedHost>) -> Result<Option<EgressChange>> {
+        if self.egress.is_some() || self.egress_policy.is_some() {
+            return Ok(self.choice()?.map(EgressChange::Set));
+        }
+
+        let edit = EgressEdit {
+            allow: self.allowed_hosts.into_iter().collect(),
+            secrets: self.secret_hosts.into_iter().collect(),
+            deny: denied.into_iter().collect(),
+        };
+        Ok((!edit.is_empty()).then_some(EgressChange::Edit(edit)))
     }
 }
 

@@ -179,6 +179,7 @@ routes! {
         INSTANCE, instance = "/v1/instances/{target}" (target);
         INSTANCE_STOP, instance_stop = "/v1/instances/{target}/stop" (target);
         INSTANCE_START, instance_start = "/v1/instances/{target}/start" (target);
+        INSTANCE_SET, instance_set = "/v1/instances/{target}/set" (target);
         INSTANCE_SLEEP, instance_sleep = "/v1/instances/{target}/sleep" (target);
         INSTANCE_WAKE, instance_wake = "/v1/instances/{target}/wake" (target);
         INSTANCE_LINKS, instance_links = "/v1/instances/{target}/links" (target);

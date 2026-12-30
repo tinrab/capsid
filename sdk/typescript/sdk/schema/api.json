@@ -1090,6 +1090,22 @@
       ],
       "type": "string"
     },
+    "ChangeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/SandboxChange"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id",
+        "change"
+      ],
+      "type": "object"
+    },
     "CheckResult": {
       "oneOf": [
         {
@@ -2456,6 +2472,30 @@
       ],
       "type": "object"
     },
+    "Delay": {
+      "oneOf": [
+        {
+          "enum": [
+            "never"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "after_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "after_ms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DeployRequest": {
       "additionalProperties": false,
       "properties": {
@@ -3367,6 +3407,61 @@
         },
         "public": {
           "type": "boolean"
+        },
+        "secrets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "EgressChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "set": {
+              "$ref": "#/$defs/Egress"
+            }
+          },
+          "required": [
+            "set"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "edit": {
+              "$ref": "#/$defs/EgressEdit"
+            }
+          },
+          "required": [
+            "edit"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EgressEdit": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "secrets": {
           "items": {
@@ -6603,6 +6698,11 @@
           "type": "array",
           "uniqueItems": true
         },
+        "changes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "completion": {
           "anyOf": [
             {
@@ -6736,6 +6836,11 @@
         "restart": {
           "$ref": "#/$defs/Control"
         },
+        "runs_since": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "saves": {
           "$ref": "#/$defs/Saves"
         },
@@ -6798,7 +6903,8 @@
         "spec",
         "desired",
         "observed",
-        "operation"
+        "operation",
+        "runs_since"
       ],
       "type": "object"
     },
@@ -8295,6 +8401,11 @@
           "properties": {
             "application_ready": {
               "type": "boolean"
+            },
+            "changes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             },
             "kind": {
               "const": "running",
@@ -11276,6 +11387,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "instance_lifetime_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "instance_memory_mib": {
               "format": "uint64",
               "minimum": 0,
@@ -12212,6 +12328,51 @@
         "confined"
       ],
       "type": "string"
+    },
+    "SandboxChange": {
+      "additionalProperties": false,
+      "properties": {
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EgressChange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sleep_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
     },
     "Save": {
       "additionalProperties": false,

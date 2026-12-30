@@ -408,7 +408,7 @@ pub struct ClaimRequest {
     #[serde(default, skip_serializing_if = "is_default")]
     pub labels: Labels,
 
-    // Takes the sandbox off the network that the pool's members have.
+    // Closes the network that the pool's members have.
     #[serde(default, skip_serializing_if = "is_default")]
     pub no_egress: bool,
 
@@ -506,18 +506,8 @@ pub struct Arm {
 
     pub renewal: u32,
 
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub no_egress: bool,
-
     #[serde(default, skip_serializing_if = "Settings::is_empty")]
     pub settings: Settings,
-}
-
-impl Arm {
-    // Whether the sandbox changes before the claim may have it.
-    pub fn prepares(&self) -> bool {
-        self.no_egress || !self.settings.is_empty()
-    }
 }
 
 // What a worker recorded for the first claim that it was asked to hold an

@@ -40,5 +40,6 @@ export {
   type PageCache,
   Process,
   Sandbox,
+  type UpdateOptions,
 } from './sandbox.ts';
 export { type Output, Session } from './session.ts';

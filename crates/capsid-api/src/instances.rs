@@ -28,6 +28,7 @@ use capsid_model::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, FILES_PROTOCOL,
         InstanceRequest, RemoveRequest, RunRequest, SignalRequest, route,
     },
+    change::ChangeRequest,
     files::{FsOperation, FsReply, FsRequest},
     logs::LogStream,
     placement::Pending,
@@ -48,13 +49,17 @@ use crate::{
     attachments::{self, Client},
     control::instances::{self as control, StartReply},
     octet_stream,
-    pages::{Listed, PageQuery},
+    pages::{InstanceQuery, Listed},
     tcp,
 };
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(20);
+
+const CHANGE_INTERVAL: Duration = Duration::from_millis(50);
 
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -106,9 +111,8 @@ async fn run(state: ApiState, Json(mut request): Json<RunRequest>) -> Result<Jso
     state.reply(control::Run { request }).await
 }
 
-async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Instance>> {
-    let after = query.after;
-    state.call(control::List { after }).await.map(Listed)
+async fn list(state: ApiState, Query(query): Query<InstanceQuery>) -> Result<Listed<Instance>> {
+    state.call(control::List { query }).await.map(Listed)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
@@ -128,6 +132,32 @@ async fn stop(
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>> {
     state.reply(control::Stop { target, request }).await
+}
+
+async fn set(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(mut request): Json<ChangeRequest>,
+) -> Result<Json<Instance>> {
+    request.change = admission::admit(
+        &state,
+        AdmissionOperation::Change,
+        request.request_id,
+        target.clone(),
+        request.change,
+    )
+    .await?;
+    let id = state.call(control::Set { target, request }).await?.id;
+    // Who closes a network relies on it from the answer on.
+    let changed = capsid_host::poll_until_async(CHANGE_TIMEOUT, CHANGE_INTERVAL, || async {
+        state.call(control::GetAsChanged { id }).await
+    })
+    .await?;
+    changed.map(Json).ok_or_else(|| {
+        Error::timed_out(
+            "the change is recorded, but the sandbox doesn't run with it yet; repeat the request to wait on",
+        )
+    })
 }
 
 async fn start(
@@ -602,6 +632,7 @@ pub(crate) fn routes() -> Routes {
             record(ObjectKind::Instance),
             post(stop),
         )
+        .route(route::INSTANCE_SET, record(ObjectKind::Instance), post(set))
         .route(
             route::INSTANCE_START,
             record(ObjectKind::Instance),

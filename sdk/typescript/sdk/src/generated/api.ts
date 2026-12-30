@@ -248,6 +248,11 @@ export type CertificateFile = {
 
 export type Change = "created" | "updated" | "removed";
 
+export type ChangeRequest = {
+  change: SandboxChange;
+  request_id: RequestId;
+};
+
 export type CheckResult = {
   kind: "success";
 } | {
@@ -537,6 +542,10 @@ export type DatasetMount = {
   writable?: boolean;
 };
 
+export type Delay = "never" | {
+  after_ms: number;
+};
+
 export type DeployRequest = {
   lease_ms?: number | null;
   spec: FunctionSpec;
@@ -700,6 +709,18 @@ export type Egress = ("none" | "closed" | "public") | {
 export type EgressAllowed = {
   hosts?: string[];
   public?: boolean;
+  secrets?: string[];
+};
+
+export type EgressChange = {
+  set: Egress;
+} | {
+  edit: EgressEdit;
+};
+
+export type EgressEdit = {
+  allow?: string[];
+  deny?: string[];
   secrets?: string[];
 };
 
@@ -1349,6 +1370,7 @@ export type Instance = {
   arrived?: boolean;
   attempt: AttemptId;
   captured_secrets?: SecretId[];
+  changes?: number;
   completion?: Completion | null;
   created_by?: Principal | null;
   creation_input?: RunSpec | null;
@@ -1368,6 +1390,7 @@ export type Instance = {
   publisher?: WorkloadId | null;
   replaced_by?: InstanceId | null;
   restart?: Control;
+  runs_since: number;
   saves?: Saves;
   script_host?: boolean;
   sleep?: Sleep | null;
@@ -1702,6 +1725,7 @@ export type ObservedState = {
   stage: StartupStage;
 } | {
   application_ready: boolean;
+  changes?: number;
   kind: "running";
   readiness?: CheckStatus | null;
   sidecars?: SidecarStatus[];
@@ -2311,6 +2335,7 @@ export type Restriction = {
     function_warm?: number;
     image_mib?: number;
     instance_gpus?: number;
+    instance_lifetime_ms?: number;
     instance_memory_mib?: number;
     instance_priority?: number;
     instance_vcpus?: number;
@@ -2506,6 +2531,13 @@ export type RunState = {
 export type Runtime = "firecracker" | "gvisor" | "docker" | "host";
 
 export type RuntimeMode = "jailed" | "confined";
+
+export type SandboxChange = {
+  egress?: EgressChange | null;
+  lifetime?: Delay | null;
+  sleep_after?: Delay | null;
+  tags?: Record<string, string | null>;
+};
 
 export type Save = {
   checkpoint: CheckpointId;

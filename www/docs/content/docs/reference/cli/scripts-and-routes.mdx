@@ -314,14 +314,14 @@ Create or change an admission hook: a script or an HTTPS endpoint that sees each
 capsid hook put [OPTIONS] <NAME>
 ```
 
-| Option              | Default                                  | Values                                                  | Meaning                                                                                                                             |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `--script SCRIPT`   | none                                     |                                                         | A script of this project, served by one of its script hosts                                                                         |
-| `--url URL`         | none                                     |                                                         | An HTTPS endpoint that receives a POST for each request                                                                             |
-| `--on OPERATIONS`   | `deploy,create,run,function,pool,object` | `deploy`, `create`, `run`, `function`, `pool`, `object` | The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds |
-| `--mode MODE`       | `validate`                               | `validate`, `mutate`                                    | Whether the hook only refuses requests, or may also change them                                                                     |
-| `--timeout TIMEOUT` |                                          |                                                         | How long the hook may take to answer, such as 500ms; 2s by default                                                                  |
-| `--failure FAILURE` | `deny`                                   | `deny`, `allow`                                         | What a request meets when the hook cannot answer: deny refuses it, and allow lets it through and records the failure                |
+| Option              | Default                                  | Values                                                            | Meaning                                                                                                                             |
+| ------------------- | ---------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--script SCRIPT`   | none                                     |                                                                   | A script of this project, served by one of its script hosts                                                                         |
+| `--url URL`         | none                                     |                                                                   | An HTTPS endpoint that receives a POST for each request                                                                             |
+| `--on OPERATIONS`   | `deploy,create,run,function,pool,object` | `deploy`, `create`, `run`, `change`, `function`, `pool`, `object` | The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds |
+| `--mode MODE`       | `validate`                               | `validate`, `mutate`                                              | Whether the hook only refuses requests, or may also change them                                                                     |
+| `--timeout TIMEOUT` |                                          |                                                                   | How long the hook may take to answer, such as 500ms; 2s by default                                                                  |
+| `--failure FAILURE` | `deny`                                   | `deny`, `allow`                                                   | What a request meets when the hook cannot answer: deny refuses it, and allow lets it through and records the failure                |
 
 **Rules**
 

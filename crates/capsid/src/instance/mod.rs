@@ -9,6 +9,7 @@ mod link;
 pub(crate) mod local;
 pub(crate) mod logs;
 pub(crate) mod screen;
+mod set;
 pub(crate) mod shell;
 pub(crate) mod terminal;
 
@@ -29,7 +30,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
+    cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs, parse},
     instance::terminal::Sink,
     output::{self, Output, Table, joined, or_dash},
     wait::{self, Progress},
@@ -48,7 +49,15 @@ pub(crate) enum Command {
     Run(Box<create::RunArgs>),
 
     #[command(about = "List the instances")]
-    Ps,
+    Ps {
+        #[arg(
+            long = "tag",
+            value_name = "KEY=VALUE",
+            value_parser = parse::label,
+            help = "Only those with this tag; repeat for several, which they must all have"
+        )]
+        tags: Vec<(String, String)>,
+    },
 
     #[command(about = "Show an instance, one of its attempts, or the request that created it")]
     Inspect {
@@ -120,6 +129,11 @@ pub(crate) enum Command {
         #[command(flatten)]
         change: ChangeArgs,
     },
+
+    #[command(
+        about = "Change a sandbox that may already run: how long it lives, when it sleeps, its tags, and what it may reach"
+    )]
+    Set(Box<set::SetArgs>),
 
     #[command(about = "Stop an instance; its files stay")]
     Stop(ChangeArgs),
@@ -196,7 +210,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Forward(args) => forward::run(args, client, output).await,
         Command::Screen(args) => screen::run(args, client, output).await,
         Command::Link(command) => link::run(command, client, output).await,
-        Command::Ps => list(client, output).await,
+        Command::Ps { tags } => list(client, tags, output).await,
         Command::Cancel { request } => cancel(client, request, output).await,
         Command::Inspect {
             target,
@@ -211,6 +225,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => inspect(client, &target, request, attempt, output).await,
         Command::Attempts(args) => attempts(client, &args.target, output).await,
         Command::Start { attach, change } => start(client, change, attach, output).await,
+        Command::Set(args) => set::run(*args, client, output).await,
         Command::Stop(args) => {
             show_change(client, args, Change::Stop, "stop", output).await?;
             Ok(ExitCode::SUCCESS)
@@ -415,8 +430,13 @@ async fn inspect(
     Ok(ExitCode::SUCCESS)
 }
 
-async fn list(client: &Client, output: Output) -> Result<ExitCode> {
-    let mut instances: Vec<Instance> = client.list(route::INSTANCES).await?;
+async fn list(client: &Client, tags: Vec<(String, String)>, output: Output) -> Result<ExitCode> {
+    let query = tags
+        .into_iter()
+        .fold(Query::new(route::INSTANCES), |query, (key, value)| {
+            query.with("tag", format_args!("{key}={value}"))
+        });
+    let mut instances: Vec<Instance> = client.list(&query.into_path()).await?;
     instances.sort_by(|one, other| one.spec.name.cmp(&other.spec.name));
     let mut table = Table::listing(client, "NAME\tSTATE\tRUNTIME\tPORTS\tID\tATTEMPT").await?;
     for instance in &instances {

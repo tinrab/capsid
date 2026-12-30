@@ -1,3 +1,5 @@
+mod change;
+
 use capsid_core::len_u64;
 use capsid_database::{
     Resource, Result, StoreError,
@@ -389,7 +391,11 @@ pub(crate) fn get_creation(
         return Ok(None);
     };
     let matches = match (&old.creation_input, input) {
-        (None, CreationLookup::Resolved(spec)) => &old.spec == spec,
+        (None, CreationLookup::Resolved(spec)) => {
+            let mut expected = spec.clone();
+            expected.adopt_changes(&old.spec);
+            old.spec == expected
+        }
         (None, CreationLookup::Forked(spec)) => {
             old.spec.name == spec.name && old.spec.check_restorable_as(spec).is_ok()
         }
@@ -1251,6 +1257,7 @@ fn begin_attempt(
     // A wake goes on with the lifetime of the run that fell asleep.
     if instance.sleep.is_none() {
         instance.lifetime_ends_at = lifetime_ends_at(&instance.spec, now);
+        instance.runs_since = now;
     }
 
     instance.startup_workspaces = workspaces::startup_mounts(connection, id)?;

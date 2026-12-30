@@ -127,16 +127,20 @@ export class Client {
     return new Browser(this.transport, name);
   }
 
-  // The project's sandboxes, and its other instances.
-  sandboxes(): AsyncGenerator<Instance> {
-    return this.pages('/instances');
+  // The project's sandboxes, and its other instances, with `tags` only those
+  // that have all of them.
+  sandboxes(options: { tags?: Record<string, string> } = {}): AsyncGenerator<Instance> {
+    const tag = Object.entries(options.tags ?? {}).map(([key, value]) => `${key}=${value}`);
+    return this.pages('/instances', { tag });
   }
 
   // Every record of a list that the API answers in pages.
-  private async *pages<T>(route: string): AsyncGenerator<T> {
+  private async *pages<T>(route: string, query: Query = {}): AsyncGenerator<T> {
     let after: string | undefined;
     do {
-      const { body, headers } = await this.transport.read('GET', route, { query: { after } });
+      const { body, headers } = await this.transport.read('GET', route, {
+        query: { ...query, after },
+      });
       yield* JSON.parse(body.toString()) as T[];
       const next = headers[NEXT_HEADER];
       after = typeof next === 'string' ? next : undefined;

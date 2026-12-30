@@ -553,7 +553,7 @@ impl<N> Shared<'_, N> {
 }
 
 // An attempt runs at most this long; the supervisor stops it then.
-const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
+pub(crate) const MAX_LIFETIME_MS: u64 = 30 * DAY_MS;
 
 const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
 
@@ -894,21 +894,35 @@ impl InstanceSpec {
         self.mounts.iter().map(|mount| mount.volume)
     }
 
+    // Takes over what a change to an instance can make of its spec. A network
+    // card is a part of the machine, so none comes or goes.
+    pub fn adopt_changes(&mut self, changed: &Self) {
+        self.tags.clone_from(&changed.tags);
+        self.lifetime_ms = changed.lifetime_ms;
+        self.sleep_after_ms = changed.sleep_after_ms;
+        if self.has_network_card() == changed.has_network_card() {
+            self.egress = changed.egress;
+        }
+    }
+
+    pub fn has_network_card(&self) -> bool {
+        self.egress != EgressPolicy::None
+    }
+
     // Checks that a restore of a checkpoint captured with `captured` may run
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
-    // has its own name, placement, tags, network attachment, volumes, time to
-    // sleep after, memory reserve, and checkpoint settings, and its screen is
-    // an entry in the edges' table.
+    // has its own name, placement, network attachment, volumes, memory reserve,
+    // checkpoint settings, and what a change can make of a spec, and its screen
+    // is an entry in the edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
         expected.placement.clone_from(&self.placement);
-        expected.tags.clone_from(&self.tags);
+        expected.adopt_changes(self);
         expected.private_network.clone_from(&self.private_network);
         expected.screen = self.screen;
-        expected.sleep_after_ms = self.sleep_after_ms;
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;
         expected.checkpoint = self.checkpoint;
@@ -949,9 +963,10 @@ impl InstanceSpec {
     }
 
     // Whether this is the captured spec of the same instance, which may have
-    // moved to another worker since, with its volumes.
+    // changed since, and moved to another worker with its volumes.
     pub fn continues(&self, captured: &Self) -> bool {
         let mut expected = captured.clone();
+        expected.adopt_changes(self);
         expected.placement.node = self.placement.node;
         if expected.mounts.len() == self.mounts.len() {
             for (expected, own) in expected.mounts.iter_mut().zip(&self.mounts) {

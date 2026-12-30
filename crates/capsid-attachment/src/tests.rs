@@ -176,6 +176,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -242,6 +243,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
                 application_ready: true,
                 readiness: None,
                 sidecars: Vec::new(),
+                changes: 0,
             },
             UnixMillis::now(),
         )?;

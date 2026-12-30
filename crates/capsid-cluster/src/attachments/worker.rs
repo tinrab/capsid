@@ -514,7 +514,6 @@ impl Running<'_> {
             .serves_traffic(instance.spec.process.readiness.is_some())
             || self.config.instance != instance.id
             || self.config.attempt != attempt
-            || self.config.spec != instance.spec
         {
             return Err(Error::denied(
                 "TCP attachment requires the current ready attempt",

@@ -9,6 +9,7 @@ use capsid_model::{
     restart::Control,
     standby::Saves,
     testing::instance_spec,
+    time::UnixMillis,
     versions,
 };
 
@@ -62,6 +63,8 @@ impl Fixture {
             sleep_error: None,
             stalled_since: None,
             lifetime_ends_at: None,
+            runs_since: UnixMillis::from_ms(0),
+            changes: 0,
             handover: None,
             captured_secrets: BTreeSet::new(),
             stops_for: None,

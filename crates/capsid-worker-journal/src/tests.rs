@@ -112,6 +112,7 @@ fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_co
         application_ready: false,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     };
     f.journal.observe_execution(id, attempt, running.clone())?;
     assert_eq!(accept_execution(&mut f.journal, &f.delivery)?, receipt);

@@ -154,7 +154,9 @@ pub(crate) fn asked(
     egress: &Egress,
 ) -> Result<Policy> {
     match egress {
-        Egress::Allow(asked) => Ok(allowed::entry(connection, project, asked)?.policy),
+        Egress::Allow(asked) => {
+            Ok(allowed::entry(connection, project, Policy::from(asked))?.policy)
+        }
         Egress::Policy(name) => Ok(current(connection, project, name.as_str())?
             .ok_or_else(|| StoreError::missing(Resource::EgressPolicy, name.as_str()))?
             .policy),

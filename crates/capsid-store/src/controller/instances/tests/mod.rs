@@ -1,3 +1,4 @@
+mod change;
 mod copies;
 mod creation;
 mod lifecycle;

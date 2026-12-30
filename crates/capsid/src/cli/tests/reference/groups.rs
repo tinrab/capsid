@@ -30,6 +30,7 @@ pub(crate) const GROUPS: &[Group] = &[
             "screen",
             "link",
             "start",
+            "set",
             "stop",
             "sleep",
             "cancel",

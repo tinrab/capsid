@@ -8,6 +8,7 @@ pub mod bucket;
 pub mod bundle;
 pub mod ca;
 pub mod certificate;
+pub mod change;
 pub mod checkpoint;
 pub mod cluster;
 pub mod cluster_file;

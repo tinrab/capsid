@@ -213,6 +213,7 @@ impl Worker {
 
         if snapshot.is_some() {
             write_fault(&directory, instance.fault.as_ref())?;
+            self.hand_over_changes(instance)?;
         }
 
         self.start(instance, all, &directory, snapshot.as_ref())
@@ -536,6 +537,7 @@ impl Worker {
                 application_ready: true,
                 readiness: None,
                 sidecars: Vec::new(),
+                changes: instance.changes,
             },
         )?;
         Ok(())

@@ -194,6 +194,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
             application_ready: false,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         CleanupState::Pending,
     )?;
@@ -346,6 +347,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -381,6 +383,7 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         CleanupState::Pending,
     )?;

@@ -134,6 +134,7 @@ impl ControllerStore {
                 };
                 let unseen = !self.commits().loads().record_egress(
                     owner.attempt,
+                    known,
                     seen.map(Status::from),
                     Instant::now(),
                 );
@@ -215,6 +216,17 @@ impl ControllerStore {
         )?;
         tx.commit()?;
         Ok(given)
+    }
+
+    // Whether the helper of the current attempt has what the instance may reach
+    // now.
+    pub(crate) fn follows_newest_egress(&self, instance: &Instance) -> Result<bool> {
+        if !instance.spec.egress.is_governed() {
+            return Ok(true);
+        }
+
+        let version = followed(&self.connection, instance.spec.egress)?.version()?;
+        Ok(self.commits().loads().egress_terms(instance.attempt) == Some(version))
     }
 
     // What the current attempt reached, as its worker last told this leader.

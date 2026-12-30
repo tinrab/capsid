@@ -910,6 +910,7 @@ dependencies = [
  "capsid-host",
  "capsid-identity",
  "capsid-model",
+ "capsid-protocol",
  "capsid-raft",
  "rusqlite",
  "serde",

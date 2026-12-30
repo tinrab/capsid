@@ -57,6 +57,21 @@ with socket.create_connection((sys.argv[1], 443), 10) as stream:
         print(reply.readline().decode().strip())
 """
 
+# Holds a connection open in the background, and notes when it ended.
+HOLD = """
+import os, pathlib, socket, sys
+stream = socket.create_connection((sys.argv[1], 80), 10)
+if os.fork() == 0:
+    os.setsid()
+    for descriptor in range(3):
+        os.close(descriptor)
+    try:
+        stream.recv(1)
+    except OSError:
+        pass
+    pathlib.Path("/tmp/ended").touch()
+"""
+
 
 class Lab:
     def __init__(self, args, report):
@@ -232,6 +247,50 @@ def forks(lab):
     lab.report.check("a fork has the same network and trusts the same gateway")
 
 
+def changes(lab):
+    """A sandbox changes while it runs, and a change holds once its call returns."""
+    session = lab.session
+    lab.start("changed", "--allow-host", "page.capsid.test:80", "--lifetime", "1h")
+    api = "https://api.capsid.test/changed"
+    assert lab.fetch("changed", api)["status"] is None
+    session.command("set", "changed", "--secret-host", "api@api.capsid.test")
+    opened = lab.fetch("changed", api)
+    assert opened["Authorization"] == f"Bearer {CHANGED}", opened
+    session.command("set", "changed", "--deny-host", "api.capsid.test")
+    assert lab.fetch("changed", api)["status"] is None
+    assert lab.fetch("changed", "http://page.capsid.test/")["status"] == 200
+    lab.report.check("hosts and secrets come and go while a sandbox runs")
+
+    def ended():
+        return session.command(
+            *("exec", "changed", "--", "/bin/sh", "-c"),
+            "test ! -e /tmp/ended || echo ended",
+        )
+
+    session.command("set", "changed", "--egress", "public")
+    assert lab.fetch("changed", "http://other.capsid.test/")["status"] == 200
+    lab.python("changed", HOLD, "page.capsid.test")
+    assert ended() == ""
+    session.command("set", "changed", "--egress", "closed")
+    assert lab.fetch("changed", "http://page.capsid.test/")["status"] is None
+    session.wait(ended, 10)
+    lab.report.check("closing the network also ends the connections")
+
+    session.command("fork", "changed", "--name", "copy")
+    assert lab.fetch("copy", "http://page.capsid.test/")["status"] is None
+    session.command("set", "copy", "--allow-host", "page.capsid.test:80")
+    assert lab.fetch("copy", "http://page.capsid.test/")["status"] == 200
+    lab.report.check("a fork starts as its source was changed")
+
+    session.command("set", "changed", "--tag", "kind=agent", "--lifetime", "3s")
+    tagged = session.json("ps", "--tag", "kind=agent")
+    assert [each["spec"]["name"] for each in tagged] == ["changed"], tagged
+    session.wait(
+        lambda: session.inspect("changed")["observed"]["kind"] == "stopped", 60
+    )
+    lab.report.check("a sandbox ends when its changed lifetime does")
+
+
 def main():
     args = suite_parser(
         __doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT
@@ -243,6 +302,7 @@ def main():
         policy(lab)
         images(lab)
         forks(lab)
+        changes(lab)
         report.succeed()
 
 

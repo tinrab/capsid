@@ -398,6 +398,7 @@ class Sandbox:
         workdir: str | None = None,
         node: str | None = None,
         labels: Mapping[str, str] | None = None,
+        tags: Mapping[str, str] | None = None,
         lifetime: float | None = None,
         sleep_after: float | None = None,
         standby: str = "none",
@@ -428,7 +429,8 @@ class Sandbox:
         sleep to make room for others. With `screen`, its image has a VNC server
         on port 5900, which a route with screens shows. With `containers`, it can
         run containers of its own, as BuildKit and Podman do. It runs on a worker that
-        has every label of `labels`, or on `node`. `gpu` takes kinds and a
+        has every label of `labels`, or on `node`. `tags` are your own, by which
+        `Sandbox.find` finds it. `gpu` takes kinds and a
         number, as in `"a100-40gb,a100-80gb:2"`. The `runtime` is Firecracker,
         or gVisor with a GPU or if no worker has KVM.
         `datasets` maps directories to datasets, and `volumes` maps directories
@@ -475,6 +477,8 @@ class Sandbox:
             command += ["--node", node]
         for key, value in (labels or {}).items():
             command += ["--label", f"{key}={value}"]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}={value}"]
         if lifetime is not None:
             command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if screen:
@@ -513,6 +517,18 @@ class Sandbox:
         sandbox._wait_running(timeout=0)
         return sandbox
 
+    @classmethod
+    def find(
+        cls, *, tags: Mapping[str, str] | None = None, cli: Cli | None = None
+    ) -> list[dict[str, Any]]:
+        """The records of the project's instances, or of those with all of `tags`."""
+        flags = [
+            flag
+            for key, value in (tags or {}).items()
+            for flag in ("--tag", f"{key}={value}")
+        ]
+        return (cli or Cli.default()).json("ps", *flags)
+
     def __enter__(self) -> Self:
         return self
 
@@ -525,6 +541,38 @@ class Sandbox:
     def inspect(self) -> dict[str, Any]:
         """The instance record: `id`, `attempt`, `worker`, `observed`, and the spec."""
         return self.cli.json("inspect", self.name)
+
+    def update(
+        self,
+        *,
+        lifetime: "float | Literal['never'] | None" = None,
+        sleep_after: "float | Literal['never'] | None" = None,
+        tags: Mapping[str, str | None] | None = None,
+        egress: str | None = None,
+        allow_hosts: Iterable[str] = (),
+        secret_hosts: Iterable[str] = (),
+        deny_hosts: Iterable[str] = (),
+    ) -> None:
+        """Change the sandbox, and return once it runs with the change.
+
+        `lifetime` (seconds) counts from now, and `sleep_after` (seconds) is how
+        long it idles before it sleeps; both also take `"never"`. A tag of `None`
+        goes away. `allow_hosts` and `secret_hosts` add to what the sandbox
+        reaches, `deny_hosts` takes hosts away with the secrets there, and
+        `egress` replaces everything: `"closed"` or `"public"`. A sandbox that
+        started with `egress="none"` has no network card, so its egress stays.
+        """
+        command = ["set", self.name]
+        for flag, value in (("--lifetime", lifetime), ("--sleep-after", sleep_after)):
+            if value is not None:
+                text = value if value == "never" else f"{_milliseconds(value)}ms"
+                command += [flag, text]
+        for key, value in (tags or {}).items():
+            command += ["--tag", f"{key}-" if value is None else f"{key}={value}"]
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
+        for host in deny_hosts:
+            command += ["--deny-host", host]
+        self.cli.output(*command)
 
     def exec(
         self,

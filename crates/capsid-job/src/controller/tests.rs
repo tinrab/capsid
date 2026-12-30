@@ -112,6 +112,7 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     })?;
     fixture.poll(1000)?;
     let report = WorkerPresence {
@@ -204,6 +205,7 @@ fn test_a_retried_job_counts_its_new_attempt_only_once_it_was_prepared() -> Resu
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     })?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Stopped {

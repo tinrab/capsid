@@ -1,3 +1,4 @@
+mod edit;
 mod reach;
 mod rule;
 mod via;

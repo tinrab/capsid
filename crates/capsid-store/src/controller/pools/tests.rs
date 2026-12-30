@@ -33,6 +33,7 @@ fn running() -> ObservedState {
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     }
 }
 

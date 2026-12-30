@@ -3,18 +3,28 @@ use std::collections::BTreeSet;
 use capsid_core::units::MINUTE_MS;
 use capsid_model::{
     LinkId, Valid,
+    change::{Change, ChangeRequest, Delay},
     edge::links::{CreateLink, LinkKind},
     files::{CreateFileLink, Direction},
     standby::Standby,
 };
 
 use super::*;
-use crate::control::{edge, file_links};
+use crate::{
+    control::{edge, file_links},
+    pages::InstanceQuery,
+};
 
 pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(
         &[route::INSTANCES],
-        dispatch(instances::List { after: None }, &mut world.core).map(|page| page.records),
+        dispatch(
+            instances::List {
+                query: InstanceQuery::default(),
+            },
+            &mut world.core,
+        )
+        .map(|page| page.records),
     )?;
     cases.empty(
         &[route::PENDING],
@@ -102,6 +112,22 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             instances::Stop {
                 target: target(),
                 request: instance_request(),
+            },
+            &mut world.core,
+        ),
+    );
+    cases.hidden(
+        &[route::INSTANCE_SET],
+        dispatch(
+            instances::Set {
+                target: target(),
+                request: ChangeRequest {
+                    request_id: RequestId::new(),
+                    change: Change {
+                        lifetime: Some(Delay::Never),
+                        ..Change::default()
+                    },
+                },
             },
             &mut world.core,
         ),

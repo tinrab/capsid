@@ -103,6 +103,10 @@ List the instances.
 capsid ps [OPTIONS]
 ```
 
+| Option            | Meaning                                                                |
+| ----------------- | ---------------------------------------------------------------------- |
+| `--tag KEY=VALUE` | Only those with this tag; repeat for several, which they must all have |
+
 ## capsid inspect
 
 Show an instance, one of its attempts, or the request that created it.
@@ -283,6 +287,36 @@ capsid start [OPTIONS] <TARGET>
 | `-a`, `--attach`          | Follow the output until the attempt ends                             |
 | `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid set
+
+Change a sandbox that may already run: how long it lives, when it sleeps, its tags, and what it may reach.
+
+```txt
+capsid set [OPTIONS] <TARGET>
+```
+
+| Argument | Default  | Meaning                                          |
+| -------- | -------- | ------------------------------------------------ |
+| `TARGET` | required | The sandbox, which may run, sleep, or be stopped |
+
+| Option                                          | Values                     | Meaning                                                                                                                                                                   |
+| ----------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--lifetime TIME`                               |                            | Stop it this long from now, such as 2h, or `never`; a later start gives it the same time again                                                                            |
+| `--sleep-after TIME`                            |                            | Let it sleep after this long without use, or `never`                                                                                                                      |
+| `--tag KEY=VALUE\|KEY-`                         |                            | A tag to set, or as `KEY-` one to remove; repeat for several                                                                                                              |
+| `--egress-policy NAME`                          |                            | The egress policy it follows                                                                                                                                              |
+| `--deny-host HOST[:PORT]`                       |                            | A host that it may no longer reach, with the secrets there; repeat for several                                                                                            |
+| `--request-id REQUEST_ID`                       |                            | Give the request this ID, which a retry repeats to have it done once                                                                                                      |
+| `--egress none\|closed\|public`                 | `none`, `closed`, `public` | Where it may connect from now on: `closed`, which also ends its connections, or `public`. A sandbox that started with `none` has no network card, so this can't change it |
+| `--allow-host HOST[:PORT]`                      |                            | A host that it may reach as well, at port 443 unless you name one; repeat for several                                                                                     |
+| `--secret-host [ENV=]SECRET@HOST[:PORT][:FORM]` |                            | A host at which Capsid adds the secret to each request from now on, written as for `capsid run`; repeat for several                                                       |
+
+**Rules**
+
+- `--egress-policy` can't be used with `--deny-host`, `--egress`, `--allow-host`, or `--secret-host`.
+- `--deny-host` can't be used with `--egress`.
+- `--egress` can't be used with `--allow-host`.
 
 ## capsid stop
 

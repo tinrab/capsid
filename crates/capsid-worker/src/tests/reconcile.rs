@@ -95,6 +95,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         application_ready: true,
         readiness: None,
         sidecars: Vec::new(),
+        changes: 0,
     };
     worker
         .journal

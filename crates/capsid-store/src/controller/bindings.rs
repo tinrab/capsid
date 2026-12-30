@@ -179,6 +179,21 @@ const LAUNCH_BUNDLES: &[(&str, &str)] = launches!(mounted_bundles);
 
 const LAUNCH_IMAGES: &[(&str, &str)] = launches!(named_images);
 
+// A checkpoint holds the spec that its forks start with.
+macro_rules! checkpoints {
+    ($select:ident) => {
+        (
+            "checkpoints",
+            $select!(
+                "COALESCE(r.name, r.id)",
+                "r.project",
+                "checkpoints r",
+                "r.state <> 'deleted'"
+            ),
+        )
+    };
+}
+
 // What keeps an image besides a launch.
 macro_rules! image_records {
     ($select:ident) => {
@@ -193,15 +208,7 @@ macro_rules! image_records {
                     "o.state <> 'removed'"
                 ),
             ),
-            (
-                "checkpoints",
-                $select!(
-                    "COALESCE(r.name, r.id)",
-                    "r.project",
-                    "checkpoints r",
-                    "r.state <> 'deleted'"
-                ),
-            ),
+            checkpoints!($select),
         ]
     };
 }
@@ -209,6 +216,8 @@ macro_rules! image_records {
 const IMAGE_USERS: &[(&str, &str)] = image_records!(users);
 
 const KEPT_IMAGES: &[(&str, &str)] = image_records!(named_images);
+
+const EGRESS_USERS: &[(&str, &str)] = &[checkpoints!(users)];
 
 // Where a record names the image that it runs, as the path and the key of the
 // value.
@@ -355,6 +364,7 @@ impl Bound<'_> {
     fn sources(self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let others: &'static [(&str, &str)] = match self {
             Self::Secret(_) => SECRET_USERS,
+            Self::Egress(_) => EGRESS_USERS,
             Self::Image(_) => IMAGE_USERS,
             _ => &[],
         };

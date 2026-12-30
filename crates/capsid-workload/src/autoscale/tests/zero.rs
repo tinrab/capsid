@@ -131,6 +131,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

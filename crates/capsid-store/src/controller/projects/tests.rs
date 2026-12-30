@@ -367,6 +367,7 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -408,6 +409,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

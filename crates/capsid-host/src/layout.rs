@@ -208,9 +208,6 @@ directory! {
         gateway_certificate = "gateway-certificate.pem";
         launch_intent = "launch.intent";
         network = "network.json";
-        // Asks the supervisor to take the attempt off its uplink, and its answer.
-        isolate = "isolate.json";
-        isolated = "isolated.json";
         result = "result";
         startup = "startup.json";
         // How far the attempt's output was sent to a log sink.

@@ -166,17 +166,7 @@ impl Worker {
                 }
                 Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
             },
-            egress: if instance.spec.egress.is_governed() {
-                Some(gateway::Context {
-                    api_socket: self.egress()?.socket(),
-                    owner: Owner {
-                        instance: instance.id,
-                        attempt: instance.attempt,
-                    },
-                })
-            } else {
-                None
-            },
+            egress: self.egress_context(instance)?,
             restore,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
@@ -189,6 +179,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),
+            changes: instance.changes,
             lifetime_ends_at: instance.lifetime_ends_at,
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
@@ -199,6 +190,40 @@ impl Worker {
         directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.launch_supervisor(instance.attempt, &instance.spec)
+    }
+
+    fn egress_context(&self, instance: &Instance) -> Result<Option<gateway::Context>> {
+        if !instance.spec.egress.is_governed() {
+            return Ok(None);
+        }
+
+        Ok(Some(gateway::Context {
+            api_socket: self.egress()?.socket(),
+            owner: Owner {
+                instance: instance.id,
+                attempt: instance.attempt,
+            },
+        }))
+    }
+
+    // Writes the changes of an instance that its attempt runs without into the
+    // configuration, where its supervisor finds them.
+    pub(crate) fn hand_over_changes(&self, instance: &Instance) -> Result<()> {
+        if instance.runs_as_changed() {
+            return Ok(());
+        }
+
+        let mut config = SupervisorConfig::load(&self.root, instance.attempt)?;
+        if config.changes >= instance.changes {
+            return Ok(());
+        }
+
+        config.spec.clone_from(&instance.spec);
+        config.lifetime_ends_at = instance.lifetime_ends_at;
+        config.egress = self.egress_context(instance)?;
+        config.changes = instance.changes;
+        let directory = self.root.attempt(instance.attempt);
+        Ok(capsid_host::atomic_json(&directory.supervisor(), &config)?)
     }
 
     fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {

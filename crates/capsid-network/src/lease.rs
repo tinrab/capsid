@@ -354,17 +354,45 @@ impl NetworkLease {
             protected
         };
         create_link(self.link)?;
+        self.load_policy(&protected)?;
+        self.reach_fault("network_instance_policy")?;
+        command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "up"])?;
+        self.spawn_daemon(Kind::Helper)?;
+        self.wait_ready(Kind::Helper)
+    }
+
+    fn load_policy(&self, protected: &BTreeSet<Ipv4Addr>) -> Result<()> {
         let policy = policy::Instance {
             public: self.record.uplink.public(),
             gateway: self.record.uplink.gateway().is_some(),
             services: self.record.private_context.is_some(),
-            protected: &protected,
+            protected,
             mib_per_second: self.record.mib_per_second,
         }
         .render()?;
-        command::nft(Namespace::Current, &policy)?;
-        self.reach_fault("network_instance_policy")?;
-        command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "up"])?;
+        command::nft(Namespace::Current, &policy)
+    }
+
+    // Changes what an instance that runs may reach. The connections that its
+    // helper carries end with that helper.
+    pub fn change_uplink(&mut self, uplink: Uplink) -> Result<()> {
+        if uplink.is_present() != self.record.uplink.is_present() {
+            return Err(Error::internal(
+                "an uplink comes and goes only with the network of an attempt",
+            ));
+        }
+
+        self.record.uplink = uplink;
+        self.record.write(&self.directory)?;
+        self.load_policy(&self.record.node_addresses.iter().copied().collect())?;
+        if let Some(index) = self
+            .daemons
+            .iter()
+            .position(|daemon| daemon.kind() == Kind::Helper)
+        {
+            self.daemons.remove(index).stop()?;
+        }
+
         self.spawn_daemon(Kind::Helper)?;
         self.wait_ready(Kind::Helper)
     }
@@ -461,14 +489,6 @@ impl NetworkLease {
 
     pub fn runtime_started(&mut self) {
         self.before_runtime = false;
-    }
-
-    // Takes the instance off its uplink for good.
-    pub fn isolate(&self) -> Result<()> {
-        if self.record.uplink.is_present() {
-            uplink::detach()?;
-        }
-        Ok(())
     }
 
     pub fn check(&mut self) -> Result<()> {

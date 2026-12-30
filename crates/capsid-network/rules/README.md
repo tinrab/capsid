@@ -16,14 +16,14 @@ Forwarding is limited to the uplink and conntrack replies, and NAT translates th
 [public-protected.nft](public-protected.nft) adds the protected node addresses to it.
 
 [closed.nft](closed.nft) is the policy of every other instance with a network.
-It forwards nothing: what such a guest reaches, the helper connects for it.
+It forwards nothing and refuses connections at once: what such a guest reaches, the helper connects for it.
 
 Two fragments go after either of them.
 [services.nft](services.nft) redirects the addresses of private services, in `198.19.0.0/16`, to the helper.
 [gateway.nft](gateway.nft) does the same for `198.18.0.0/16`, whose addresses the helper's DNS server gives out for the names that an egress policy allows, so the gateway learns the name from the address.
 Both ranges belong to a block that is reserved for benchmarks and never routed on the internet.
 
-[replace.nft](replace.nft) goes before a policy that takes the place of the loaded one.
+[replace.nft](replace.nft) goes before a policy, so that it takes the place of a loaded one in one transaction, as `capsid set --egress` does for an instance that runs.
 
 [node.nft](node.nft) is the node-side table for one instance uplink, and [protection.nft](protection.nft) replaces the protected node addresses in it.
 The table name starts with `capsid_`, and its `lease4` and `protected4` sets hold the uplink address and the protected node addresses; `src/policy.rs` names them for the ownership checks.

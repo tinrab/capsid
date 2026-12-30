@@ -310,7 +310,7 @@ fn verified_manifest(root: &StateRoot, record: &Checkpoint, directory: &Path) ->
     }
 
     let config = SupervisorConfig::load(root, record.source_attempt)?;
-    if manifest.spec != config.spec {
+    if !config.spec.continues(&manifest.spec) {
         return Err(Error::corrupt(
             "checkpoint manifest changed instance configuration",
         ));

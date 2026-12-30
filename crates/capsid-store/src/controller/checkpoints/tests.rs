@@ -89,6 +89,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -368,6 +369,7 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;
@@ -506,6 +508,7 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
             application_ready: true,
             readiness: None,
             sidecars: Vec::new(),
+            changes: 0,
         },
         UnixMillis::now(),
     )?;

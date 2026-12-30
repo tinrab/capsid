@@ -135,6 +135,10 @@ pub enum ObservedState {
 
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sidecars: Vec<SidecarStatus>,
+
+        // The last of the instance's changes that the attempt runs with.
+        #[serde(default, skip_serializing_if = "is_default")]
+        changes: u64,
     },
 
     Stopped {
@@ -201,6 +205,7 @@ impl fmt::Display for ObservedState {
                 application_ready,
                 readiness,
                 sidecars,
+                ..
             } => {
                 match (application_ready, readiness) {
                     (true, _) => formatter.write_str("application is ready")?,
@@ -404,6 +409,13 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifetime_ends_at: Option<UnixMillis>,
 
+    // When the current run was first asked to start, also if it slept since.
+    pub runs_since: UnixMillis,
+
+    // How often its spec changed since it was created.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub changes: u64,
+
     // A stop that waits until the current attempt answers it, or its deadline
     // passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,6 +520,14 @@ impl Instance {
     pub fn is_running(&self) -> bool {
         self.desired == DesiredState::Running
             && matches!(self.observed, ObservedState::Running { .. })
+    }
+
+    // Whether an attempt that runs does so with every change to the instance.
+    pub fn runs_as_changed(&self) -> bool {
+        match self.observed {
+            ObservedState::Running { changes, .. } => changes >= self.changes,
+            _ => true,
+        }
     }
 
     pub fn serves_traffic(&self) -> bool {

@@ -1,12 +1,13 @@
 use capsid_error::{Error, Result};
+use capsid_model::change::Delay;
 use clap::{ArgAction, Args, Parser};
 use http::Uri;
 use url::form_urlencoded;
 
 use crate::{
     browser::start::{self, Secret},
+    cli::parse,
     egress::EgressArgs,
-    sleep::SleepAfter,
 };
 
 // What whoever connects an agent decides about the sandboxes that its tools
@@ -41,9 +42,10 @@ pub(crate) struct Settings {
     #[arg(
         long,
         value_name = "TIME",
+        value_parser = parse::delay,
         help = "Let each sandbox sleep after this long without use, until its next call, or `never`; 10m by default"
     )]
-    pub(crate) sleep_after: Option<SleepAfter>,
+    pub(crate) sleep_after: Option<Delay>,
 
     #[arg(
         long,

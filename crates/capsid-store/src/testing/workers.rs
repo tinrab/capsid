@@ -176,6 +176,7 @@ impl Workers {
                     application_ready: true,
                     readiness: None,
                     sidecars: Vec::new(),
+                    changes: 0,
                 },
                 CleanupState::Pending,
             ),
