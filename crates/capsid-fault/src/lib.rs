@@ -1,10 +1,4 @@
-use std::{
-    fmt::Display,
-    fs::{self, File},
-    path::PathBuf,
-    str, thread,
-    time::Duration,
-};
+use std::{fmt::Display, fs, path::PathBuf, thread, time::Duration};
 
 use capsid_core::Category;
 use capsid_error::{Error, Result};
@@ -18,8 +12,6 @@ const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
 
 const FAST_RESTART_DELAY: Duration = Duration::from_millis(10);
-
-const MAX_SELECTION_BYTES: u64 = 32;
 
 // What a reached fault was acting on, recorded under its kind's name.
 #[derive(Serialize)]
@@ -243,18 +235,6 @@ pub async fn reply(root: &StateRoot, name: &str, subject: &(impl Display + ?Size
     ))
 }
 
-pub async fn delay_reply(
-    root: &StateRoot,
-    name: &str,
-    subject: &(impl Display + ?Sized),
-) -> Result<()> {
-    if !ENABLED {
-        return Ok(());
-    }
-
-    hold_reply(root, name, subject.to_string()).await.map(drop)
-}
-
 async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<bool> {
     let (root, name) = (root.to_owned(), name.to_owned());
     task::spawn_blocking(move || {
@@ -266,32 +246,6 @@ async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<boo
             fault.hold()?;
         }
         Ok(true)
-    })
-    .await?
-}
-
-pub async fn reject_egress_launch(root: &StateRoot, attempt: AttemptId) -> Result<()> {
-    if !ENABLED {
-        return Ok(());
-    }
-
-    let root = root.to_owned();
-    task::spawn_blocking(move || {
-        let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {
-            return Ok(());
-        };
-        let selection =
-            capsid_protocol::read_bounded(File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
-        let code = str::from_utf8(&selection)
-            .ok()
-            .and_then(|selection| selection.strip_suffix('\n'))
-            .and_then(|name| name.parse::<Category>().ok())
-            .ok_or_else(|| Error::invalid("invalid rejection fault selection"))?;
-        fault.reach(attempt.record())?;
-        Err(Error::failure(
-            code,
-            "REJECTION_CANARY: raw controller diagnostic must not be persisted",
-        ))
     })
     .await?
 }

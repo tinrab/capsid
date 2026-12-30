@@ -86,16 +86,16 @@ pub use capsid_protocol::{
     Selector, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     name::{DURABLE_KEY, IMAGE_ALIAS, NAME, SECRET_NAME, SELECTOR},
 };
-pub use egress::{Egress, EgressPolicy, EgressSelector, PolicyReference};
+pub use egress::{Egress, EgressPolicy, EgressSelector, PolicyReference, PolicyUse};
 pub use error::{Error, Result};
 pub use ids::{
     AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,
-    ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId,
-    EgressId, FaultId, FunctionId, HookId, ImageNameId, IssuerId, JobGroupId, JobRunId, KindId,
-    KmsKeyId, LeaseId, LeaseToken, LedgerId, LinkId, NetworkId, NodeId, OidcId, OperationId,
-    PassId, PoolId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
-    RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId, UploadId,
-    VolumeId, VolumeKeyId, WorkloadId,
+    ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressId,
+    FaultId, FunctionId, HookId, ImageNameId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
+    LeaseId, LeaseToken, LedgerId, LinkId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId,
+    ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
+    ServiceId, SessionId, SharedAddressId, TicketId, TokenId, UploadId, VolumeId, VolumeKeyId,
+    WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,

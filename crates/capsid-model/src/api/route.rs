@@ -27,8 +27,6 @@ macro_rules! routes {
 // Served on the socket of a worker's egress authority, not by the API.
 pub const EGRESS_LOCAL: &str = "/v1/egress/local";
 
-pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
-
 routes! {
     paths {
         HEALTH = "/v1/health";
@@ -365,10 +363,6 @@ routes! {
         LEDGER_SNAPSHOTS, ledger_snapshots = "/v1/ledgers/{target}/snapshots" (target);
         LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshots/{index}" (target, index);
 
-        EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);
-        EGRESS_GRANT_INSPECTION, egress_grant_inspection = "/v1/egress/grants/{id}/inspection" (id);
-        EGRESS_GRANT_OPERATIONS, egress_grant_operations = "/v1/egress/grants/{id}/operations" (id);
-        EGRESS_GRANT_REVOKE, egress_grant_revoke = "/v1/egress/grants/{id}/revoke" (id);
         EGRESS_NAME, egress_name = "/v1/egress/names/{name}" (name);
         EGRESS_REVISION, egress_revision = "/v1/egress/revisions/{id}/{revision}" (id, revision);
 

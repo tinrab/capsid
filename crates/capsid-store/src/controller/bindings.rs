@@ -256,19 +256,8 @@ const SECRET_USERS: &[(&str, &str)] = &[
     ),
 ];
 
-// Policies name broker routes.
-const EGRESS_USERS: &[(&str, &str)] = &[(
-    "egress policies",
-    users!(
-        "o.name",
-        "o.project",
-        "egress_revisions r JOIN egress_catalog o ON o.id = r.id",
-        "o.name IS NOT NULL"
-    ),
-)];
-
-// Policies and broker routes that were removed, or that the leader made for a
-// launch. They count only through what still uses them.
+// Policies that were removed, or that the leader made for a launch. They count
+// only through what still uses them.
 const LIST_UNNAMED_EGRESS: &str = binding!(
     "o.id",
     "o.project",
@@ -289,7 +278,6 @@ const LIST_BINDING_SERVICES: &str = binding!(
 pub(crate) enum Bound<'a> {
     Secret(SecretId),
 
-    // A network policy or a broker route.
     Egress(EgressId),
 
     Bucket(BucketId),
@@ -308,7 +296,7 @@ impl Bound<'_> {
     fn resource(self) -> Resource {
         match self {
             Self::Secret(_) => Resource::Secret,
-            Self::Egress(_) => Resource::EgressRevision,
+            Self::Egress(_) => Resource::EgressPolicy,
             Self::Bucket(_) => Resource::Bucket,
             Self::Ledger(_) => Resource::Ledger,
             Self::Issuer(_) => Resource::Issuer,
@@ -353,9 +341,8 @@ impl Bound<'_> {
                 "$.headers#*",
                 "$.spec#admin_secret",
                 "$#login_secret",
-                "$.definition.spec.secret#id",
             ],
-            Self::Egress(_) => &["*.egress.*#id", "$.definition.spec.brokers.*#id"],
+            Self::Egress(_) => &["*.egress.*#id"],
             // A script binds a bucket by name alone.
             Self::Bucket(_) => &["*.buckets#*", "*.buckets[[]*#name"],
             Self::Ledger(_) => &["*.ledgers[[.]*#name"],
@@ -368,7 +355,6 @@ impl Bound<'_> {
     fn sources(self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let others: &'static [(&str, &str)] = match self {
             Self::Secret(_) => SECRET_USERS,
-            Self::Egress(_) => EGRESS_USERS,
             Self::Image(_) => IMAGE_USERS,
             _ => &[],
         };
@@ -452,7 +438,7 @@ fn collect(
         }
     }
 
-    if let Bound::Secret(_) | Bound::Egress(_) = bound {
+    if let Bound::Secret(_) = bound {
         let unnamed: Vec<EgressId> =
             bound.query(connection, project, LIST_UNNAMED_EGRESS, name.as_deref())?;
         for id in unnamed {

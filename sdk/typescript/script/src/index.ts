@@ -293,7 +293,6 @@ export interface CapsidEnv {
   CAPSID: ProjectApi;
   // Set when the script has a `[sandboxes]` budget.
   SANDBOXES?: Sandboxes;
-  CAPSID_BROKER_URL?: string;
 }
 
 export interface AlarmInfo {

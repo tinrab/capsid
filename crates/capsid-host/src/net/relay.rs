@@ -54,7 +54,8 @@ impl Activity {
         self.last.subscribe()
     }
 
-    async fn idle(&self) {
+    // Ends once no byte has moved for the idle time.
+    pub async fn until_idle(&self) {
         let mut activity = self.last.subscribe();
         loop {
             let deadline = *activity.borrow_and_update() + self.idle;
@@ -76,7 +77,7 @@ impl Activity {
                 // no-slop-allow: no-discarded-error -- `Elapsed` says only that the time passed, which the message states
                 result.map_err(|_| timed_out("relay session lifetime").into_io())?
             }
-            () = self.idle() => Err(timed_out("relay idle deadline").into_io().into()),
+            () = self.until_idle() => Err(timed_out("relay idle deadline").into_io().into()),
         }
     }
 }
@@ -91,6 +92,10 @@ pub struct Tracked<T> {
 impl<T> Tracked<T> {
     pub fn new(inner: T, activity: Activity) -> Self {
         Self { inner, activity }
+    }
+
+    pub fn get_ref(&self) -> &T {
+        &self.inner
     }
 }
 

@@ -16,29 +16,21 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::{Moment, Registry};
 use capsid_core::{ErrorReport as _, OCTET_STREAM, units::bytes_usize};
-use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
-use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::{
-    StateRoot,
     net::{self, hop},
     secret::Value,
 };
 use capsid_identity::PeerDigest;
-use capsid_model::{
-    AttemptId, NodeId, edge::calls::Reply as EdgeReply, time::UnixMillis, versions,
-};
+use capsid_model::{NodeId, edge::calls::Reply as EdgeReply, time::UnixMillis, versions};
 use capsid_p2p::PeerId;
 use capsid_proxy::routes::{Close, RoutePoll};
 use capsid_raft::Request as RaftRequest;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    http::{
-        HeaderValue, Request, Response, StatusCode,
-        header::{CACHE_CONTROL, CONTENT_TYPE},
-    },
+    http::{HeaderValue, Request, Response, StatusCode, header::CONTENT_TYPE},
     upgrade::{self, OnUpgrade},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -53,7 +45,7 @@ use crate::{
         certificates,
         passes::EnterRequest,
     },
-    egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
+    egress_authority::{self, EgressCall, SecretBody},
     keys::LedgerKeyRequest,
     log_export::LogSinksRequest,
     transport::Connection,
@@ -215,7 +207,7 @@ async fn respond(
         Route::WorkspaceData => workspaces::open(received).await,
         Route::Attachments => json(&polls::attachments(received).await?),
         Route::Attachment => attachments::serve(received).await,
-        Route::Egress | Route::EgressCredential => egress(received).await,
+        Route::Egress => egress(received).await,
         Route::Execution => json(&polls::execution(received).await?),
         Route::Observations => worker_call::<WorkerReport>(received).await,
         Route::Image => worker_call::<ImageRequest>(received).await,
@@ -393,67 +385,24 @@ async fn edge_call(received: Received<'_>) -> Result<EdgeReply> {
 }
 
 async fn egress(received: Received<'_>) -> Result<Reply> {
-    let route = received.route;
-    let permit = net::admit(&received.connection.operations.egress, "gateway authority")?;
-    let bytes = grant(received).await?;
-    let body = Bytes::from_owner(SecretBody::new(Value::new(Zeroizing::new(bytes)), permit));
-    if route != Route::EgressCredential {
-        return Ok(typed(StatusCode::OK, body, JSON));
-    }
-
-    let mut response = typed(StatusCode::OK, body, OCTET_STREAM);
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
-}
-
-async fn grant(received: Received<'_>) -> Result<Vec<u8>> {
     let Received {
         request,
         route,
         peer,
         connection,
     } = received;
+    let permit = net::admit(&connection.operations.egress, "gateway authority")?;
     let peer = connection.admit(route, peer).await?;
     let body = body(request, route).await?;
     // no-slop-allow: no-discarded-error -- a malformed request reads like every other refusal
     let request = serde_json::from_slice(&body).map_err(|_| egress_authority::denied())?;
-    let channel = if route == Route::EgressCredential {
-        AuthorityRoute::Credential
-    } else {
-        AuthorityRoute::Grant
-    };
-    let call = EgressCall { request, channel };
-    let termination = call.termination();
-    let reply = submit(connection, peer, call).await?;
-    if route == Route::Egress {
-        grant_faults(&connection.root, &reply, termination).await?;
-    }
-    reply.encode()
-}
-
-async fn grant_faults(
-    root: &StateRoot,
-    reply: &EgressReply,
-    termination: Option<AttemptId>,
-) -> Result<()> {
-    match reply {
-        EgressReply::Grant(handle) => {
-            let attempt = handle.scope.attempt;
-            fault::reject_egress_launch(root, attempt).await?;
-            fault::delay_reply(root, "egress_launch_delayed", &attempt).await?;
-            fault::reply(root, "egress_launch_reply", &attempt).await?;
-        }
-        // Hold a termination acknowledgement after the durable cleanup transaction.
-        EgressReply::Done => {
-            if let Some(attempt) = termination {
-                fault::reply(root, "egress_termination_reply", &attempt).await?;
-            }
-        }
-        EgressReply::Account(_) | EgressReply::Credential(_) => {}
-    }
-    Ok(())
+    let answer = submit(connection, peer, EgressCall(request)).await?;
+    let value = Value::new(Zeroizing::new(serde_json::to_vec(&answer)?));
+    Ok(typed(
+        StatusCode::OK,
+        Bytes::from_owner(SecretBody::new(value, permit)),
+        JSON,
+    ))
 }
 
 // Registry metadata, such as relay liveness, must not wait behind image
@@ -593,11 +542,7 @@ mod tests {
 
     #[test]
     fn test_peer_management_paths_cannot_cross_control_and_bulk_classes() {
-        for route in [Route::Egress, Route::EgressCredential] {
-            assert_eq!(route.traffic(), Traffic::Bulk);
-            assert!(!traffic_allows(Some(CONTROL_PROTOCOL), route.traffic()));
-            assert!(traffic_allows(Some(BULK_PROTOCOL), route.traffic()));
-        }
+        assert_eq!(Route::Egress.traffic(), Traffic::Bulk);
         for traffic in [Traffic::Control, Traffic::Bulk] {
             assert!(traffic_allows(None, traffic));
         }

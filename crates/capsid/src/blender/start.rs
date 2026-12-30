@@ -178,7 +178,7 @@ pub(crate) async fn prepare(
 ) -> Result<RunRequest> {
     let request_id = args.request.announce("run", output);
     let runtime = runtime::choose(client, args.runtime, args.gpu.is_some()).await?;
-    let egress = args.egress.choice(client).await?.unwrap_or_default();
+    let egress = args.egress.choice()?.unwrap_or_default();
     let program = args.program.unwrap_or_else(|| {
         let usual = if args.image == IMAGE {
             PROGRAM
@@ -191,7 +191,7 @@ pub(crate) async fn prepare(
     let mut launch = Launch::new(args.image);
     launch.entrypoint = Some("/bin/sh".to_owned());
     launch.argv = vec![START.to_owned(), program];
-    if egress == Egress::None {
+    if matches!(egress, Egress::None | Egress::Closed) {
         launch.argv.push(OFFLINE.to_owned());
     }
 

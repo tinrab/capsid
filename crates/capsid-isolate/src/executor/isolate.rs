@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, env, ptr, time::Instant};
+use std::{collections::BTreeMap, ptr, time::Instant};
 
 use capsid_core::{ErrorReport, units::mib};
 use capsid_model::{
@@ -11,7 +11,6 @@ use capsid_model::{
 use capsid_protocol::{
     entries,
     guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
-    network::BROKER_URL,
 };
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -458,15 +457,8 @@ fn runtime<'s>(
     context: v8::Local<'s, v8::Context>,
     version: &LoadedVersion,
 ) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), LoadError> {
-    // A host under brokered egress names its broker in its environment, which
-    // scripts reach only through `env`.
-    let mut env = version.env.clone();
-    if let Ok(url) = env::var(BROKER_URL) {
-        env.insert(BROKER_URL.to_owned(), url);
-    }
-
     let config = serde_json::to_string(&Config {
-        values: &env,
+        values: &version.env,
         durables: DurableBindings::of(version),
         guest: GuestBindings::of(version),
     })?;

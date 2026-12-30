@@ -1,2 +1,0 @@
-# Appended to egress.nft: the node addresses an instance must not reach.
-add element inet capsid_egress protected4 { @CAPSID_PROTECTED@ }

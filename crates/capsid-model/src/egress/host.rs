@@ -9,7 +9,7 @@ const MAX_HOSTNAME_BYTES: usize = 253;
 const MAX_LABEL_BYTES: usize = 63;
 
 string_newtype! {
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct Hostname(String);
     error = Error;
 }
@@ -72,6 +72,19 @@ impl HostPattern {
             Some(suffix) => host.as_str().ends_with(suffix),
             None => self.0 == host.as_str(),
         }
+    }
+
+    // Whether it includes every host that `other` does.
+    pub fn includes(&self, other: &Self) -> bool {
+        match self.0.strip_prefix('*') {
+            Some(suffix) => other.0.ends_with(suffix),
+            None => self.0 == other.0,
+        }
+    }
+
+    // The one host that it stands for, if it isn't a pattern.
+    pub fn exact(&self) -> Option<&str> {
+        (!self.0.starts_with('*')).then_some(self.0.as_str())
     }
 }
 

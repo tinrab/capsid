@@ -700,6 +700,12 @@ CREATE TABLE IF NOT EXISTS ssh_gateway_keys (
     public_key TEXT NOT NULL,
     envelope BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gateway_authority (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    key TEXT NOT NULL,
+    certificate TEXT NOT NULL,
+    envelope BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS oidc_providers (
     id TEXT PRIMARY KEY,
     project TEXT,
@@ -800,26 +806,10 @@ CREATE TABLE IF NOT EXISTS egress_revisions (
     record TEXT NOT NULL,
     PRIMARY KEY(id, revision)
 );
-CREATE TABLE IF NOT EXISTS egress_grants (
-    id TEXT PRIMARY KEY,
-    instance TEXT NOT NULL REFERENCES instances(id),
-    attempt TEXT NOT NULL UNIQUE,
-    record TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS egress_operations (
-    id TEXT PRIMARY KEY,
-    grant_id TEXT NOT NULL REFERENCES egress_grants(id),
-    state TEXT NOT NULL,
-    outcome TEXT,
-    record TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS egress_operations_grant_id ON egress_operations(grant_id, id);
-CREATE INDEX IF NOT EXISTS egress_operations_state ON egress_operations(grant_id, state, id);
-CREATE INDEX IF NOT EXISTS egress_operations_outcome ON egress_operations(grant_id, outcome, id);
-CREATE TABLE IF NOT EXISTS egress_terminated (
-    attempt TEXT PRIMARY KEY,
-    instance TEXT NOT NULL REFERENCES instances(id),
-    record TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS egress_usage (
+    instance TEXT PRIMARY KEY REFERENCES instances(id),
+    requests INTEGER NOT NULL,
+    bytes INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS datasets (
     id TEXT PRIMARY KEY,

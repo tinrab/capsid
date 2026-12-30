@@ -21,7 +21,6 @@ use capsid_checkpoint::{
 use capsid_core::{ErrorReport, files, thread::JoinExt as _, units::mib};
 use capsid_dataset as dataset;
 use capsid_disk::{self as disk, Disk, DiskClaims};
-use capsid_egress::gateway::{self, Proxied};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{
@@ -32,7 +31,7 @@ use capsid_model::{
     logs::LogStream, standby::Standby, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
-use capsid_protocol::{network::PROXY_ADDRESS, reason};
+use capsid_protocol::reason;
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Launcher, Process, Purpose, RuntimeConfig, Switchboard,
@@ -102,15 +101,18 @@ fn lock(directory: &AttemptDir) -> Result<FileLock> {
 }
 
 fn validate(config: &SupervisorConfig) -> Result<()> {
-    let restricted = config.spec.egress.policy().is_some();
-    let context_matches = config.restricted_context.as_ref().is_some_and(|context| {
-        context.handle.scope.instance == config.instance
-            && context.handle.scope.attempt == config.attempt
-            && context.api_socket.is_absolute()
-    });
-    if (restricted && !context_matches) || (!restricted && config.restricted_context.is_some()) {
+    let owned = match &config.egress {
+        Some(context) => {
+            config.spec.egress.is_governed()
+                && context.owner.instance == config.instance
+                && context.owner.attempt == config.attempt
+                && context.api_socket.is_absolute()
+        }
+        None => !config.spec.egress.is_governed(),
+    };
+    if !owned {
         return Err(Error::internal(
-            "restricted supervisor context does not match execution",
+            "the attempt and the context of its gateway don't match",
         ));
     }
 
@@ -593,8 +595,7 @@ impl Attempt<'_> {
     fn start_network(&self) -> Result<Option<NetworkLease>> {
         let config = self.config;
         let public_egress = config.spec.egress.public();
-        if !public_egress && config.private_context.is_none() && config.restricted_context.is_none()
-        {
+        if !public_egress && config.private_context.is_none() && config.egress.is_none() {
             return Ok(None);
         }
 
@@ -613,7 +614,7 @@ impl Attempt<'_> {
             mode: config.mode,
             options: config.network.clone(),
             mib_per_second: config.network_mib,
-            uplink: Uplink::new(public_egress, config.restricted_context.clone()),
+            uplink: Uplink::new(public_egress, config.egress.clone()),
             private: config.private_context.clone(),
             link,
         };
@@ -840,25 +841,11 @@ impl Attempt<'_> {
 
 // What the host adds to the application's environment.
 fn launch_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironment>> {
-    let proxied = gateway::proxied(config.spec.egress);
-    if proxied == Proxied::Nothing && config.gpus.is_none() {
+    let Some(gpus) = &config.gpus else {
         return Ok(None);
-    }
-
+    };
     let mut launch = LaunchEnvironment::new(&config.spec.environment);
-    let address = PROXY_ADDRESS;
-    match proxied {
-        Proxied::Everything => {
-            launch.configure_proxy(address, config.spec.private_network.as_ref());
-        }
-        Proxied::Brokers => launch.configure_broker(address),
-        Proxied::Nothing => {}
-    }
-
-    if let Some(gpus) = &config.gpus {
-        launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
-    }
-
+    launch.configure_gpus(&gpus.uuids(), gpu::library_path(config.spec.runtime));
     launch.validate_launch(
         &config.spec.argv,
         &config.spec.process,

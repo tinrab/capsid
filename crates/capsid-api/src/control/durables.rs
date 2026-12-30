@@ -32,7 +32,10 @@ impl Request for CreateClass {
 
     fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
         let mut request = self.request;
-        context.store.resolve_egress(&mut request.spec.egress)?;
+        context.store.resolve_egress(
+            &mut request.spec.egress,
+            Some(&mut request.spec.environment),
+        )?;
         if let Some(class) =
             context
                 .store
@@ -86,7 +89,10 @@ impl Request for UpdateClass {
 
     fn run(self, mut context: Context<'_>) -> Result<DurableClass> {
         let mut request = self.request;
-        context.store.resolve_egress(&mut request.spec.egress)?;
+        context.store.resolve_egress(
+            &mut request.spec.egress,
+            Some(&mut request.spec.environment),
+        )?;
         let target = target::Target::from(&self.target);
         if let Some(class) =
             context

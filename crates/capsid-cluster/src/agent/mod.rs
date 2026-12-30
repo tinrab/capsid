@@ -677,7 +677,7 @@ impl Services {
             workspace_gateway: Some(workspace_gateway.handle()),
             guest_gateway: Some(guest_gateway.handle()),
             private_socket: reach.ingress().then(|| root.private_socket()),
-            egress: Some(egress.source()),
+            egress: Some(egress.source().clone()),
             budget,
             ..WorkerConfig::new(host)
         })?;

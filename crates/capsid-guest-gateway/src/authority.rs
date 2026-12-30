@@ -20,13 +20,12 @@ use capsid_model::{
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
-    guest_api::{Broker, Upstream},
     kind::Reconciler,
     kms, ledger,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
-use capsid_protocol::{identity::IssueRequest, network::PROXY_ADDRESS};
+use capsid_protocol::identity::IssueRequest;
 use capsid_store::{ControllerStore, EventFilter, Holder, Parent, Readable, Scope};
 use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
@@ -232,7 +231,6 @@ fn dispatch(
             children::execute(root, store, caller.parent(), operation, now)?
         }
         GuestOperation::Function(operation) => function(root, store, caller, operation, now)?,
-        GuestOperation::Brokers => GuestReply::Brokers(brokers(store, instance, now)?),
         GuestOperation::Script(operation) => script(store, keyring, instance, operation, now)?,
         GuestOperation::Workload => GuestReply::Workload(store.acting_workload(instance)?.id),
         GuestOperation::Kind(operation) => kind(store, caller, operation, now)?,
@@ -899,31 +897,4 @@ fn events(
         limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
     };
     Ok(store.list_events(&filter)?)
-}
-
-fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Vec<Broker>> {
-    if instance.spec.egress.policy().is_none() {
-        return Ok(Vec::new());
-    }
-
-    let grant = store
-        .get_attempt_egress_grant(instance.attempt)?
-        .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
-    let inspection = store.inspect_egress_grant(grant.id, now)?;
-    Ok(inspection
-        .brokers
-        .into_iter()
-        .map(|(name, broker)| Broker {
-            url: format!("http://{PROXY_ADDRESS}/broker/{name}"),
-            name,
-            upstream: Upstream {
-                host: broker.route.upstream.host.to_string(),
-                port: broker.route.upstream.port,
-            },
-            methods: broker.route.methods,
-            paths: broker.route.paths,
-            usage: broker.usage,
-            remaining: broker.remaining,
-        })
-        .collect())
 }

@@ -420,7 +420,7 @@ const RECORDS: [(&str, &[&str], &str); 7] = [
         "egress policies",
         &[
             "INSERT INTO egress_catalog (id, project, name, revision)
-            VALUES ('0194e0f2-0000-7000-8000-000000000001', ?1, 'broker', 2)",
+            VALUES ('0194e0f2-0000-7000-8000-000000000001', ?1, 'agent', 2)",
             "INSERT INTO egress_revisions (id, revision, record)
             SELECT id, 1, '{}' FROM egress_catalog",
             "INSERT INTO egress_revisions (id, revision, record)
@@ -443,9 +443,9 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
             b"value",
             UnixMillis::now(),
         )?;
-        // Egress brokers name a secret by ID; the rest bind it by name.
+        // Egress policies keep the ID of a secret; the rest bind it by name.
         let record = if kind == "egress policies" {
-            serde_json::json!({ "definition": { "spec": { "secret": stored.reference } } })
+            serde_json::json!({ "secrets": { "database": stored.reference.id } })
         } else {
             serde_json::json!({ "spec": { "secrets": { "environment": { "TOKEN": "database" } } } })
         }

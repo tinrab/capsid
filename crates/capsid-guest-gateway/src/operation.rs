@@ -48,8 +48,6 @@ pub enum GuestOperation {
 
     Function(FunctionOperation),
 
-    Brokers,
-
     // What a script host serves; only a script host may ask.
     Script(ScriptOperation),
 

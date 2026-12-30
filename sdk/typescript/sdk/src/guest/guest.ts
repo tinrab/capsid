@@ -1,6 +1,4 @@
-import { NotFound } from '../errors.ts';
 import type {
-  Broker,
   Certificate,
   ChildInspection,
   Event,
@@ -77,20 +75,6 @@ export class Guest {
   // Posts this attempt's result, at most 1 MiB; a later post replaces it.
   async result(data: Uint8Array | string): Promise<void> {
     await this.transport.call('POST', '/result', { raw: Buffer.from(data) });
-  }
-
-  // The broker routes of this sandbox, with what each may still use.
-  brokers(): Promise<Broker[]> {
-    return this.transport.call('GET', '/brokers');
-  }
-
-  // The URL of the broker route `name`.
-  async broker(name: string): Promise<string> {
-    const found = (await this.brokers()).find((route) => route.name === name);
-    if (found === undefined) {
-      throw new NotFound(`no broker route ${name}`);
-    }
-    return found.url;
   }
 
   private async *pages<T>(route: string, query: Query, after?: number): AsyncGenerator<T> {

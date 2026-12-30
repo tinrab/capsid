@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NodeId, OperationId, ProjectId,
-    RunSpec, SecretId, WorkloadId, access::Principal, fault::InstanceFault, gpu, relocation::VolumeMove,
-    restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
+    RunSpec, SecretId, WorkloadId, access::Principal, fault::InstanceFault, gpu,
+    relocation::VolumeMove, restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
 };
 
 named_enum! {

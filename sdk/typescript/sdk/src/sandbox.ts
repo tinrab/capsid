@@ -230,10 +230,10 @@ export interface CreateOptions {
   writableMib?: number;
   // `firecracker` by default, or `gvisor` with a GPU or if no worker has KVM.
   runtime?: RunSpec['runtime'];
-  // `none` by default, `public`, or `{ allow: { hosts, brokers } }`, where a
-  // host is `HOST[:PORT]`, and a broker, by the name that programs in the
-  // sandbox use, `SECRET@HOST[:PORT][:HEADER]`. `public: true` in place of
-  // `hosts` allows all of them.
+  // `none` by default, `public`, or `{ allow: { hosts, secrets } }`. A host is
+  // `HOST[:PORT]`, and a secret `[ENV=]SECRET@HOST[:PORT][:FORM]`: Capsid adds
+  // it to the requests for that host, and programs in the sandbox can't read
+  // it. `public: true` in place of `hosts` allows all of them.
   egress?: Egress;
   // The private network it joins, by name or ID.
   network?: string;

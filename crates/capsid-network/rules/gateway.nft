@@ -1,0 +1,5 @@
+# Appended when an instance has an egress policy: the addresses that stand for
+# the names it allows terminate at the helper. HTTP/3 falls back to TCP at once.
+add rule inet capsid_instance names iifname "guest0" ip saddr 172.30.0.2 ip daddr 198.18.0.0/16 meta l4proto tcp redirect to :1055
+insert rule inet capsid_instance input iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 1055 accept
+insert rule inet capsid_instance forward iifname "guest0" ip saddr 172.30.0.2 ip daddr 198.18.0.0/16 reject

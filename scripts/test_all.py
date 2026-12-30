@@ -131,22 +131,6 @@ HOST = [
     ("browser", "network", "test_browser.py", []),
     ("blender", "network", "test_blender.py", []),
     ("egress", "network", "test_egress.py", []),
-    ("egress-faults", "network", "test_egress_faults.py", []),
-    ("egress-proxy", "network", "test_egress_proxy.py", []),
-    *(
-        (
-            f"restricted-{case}",
-            "network",
-            "test_restricted_network.py",
-            ["--case", case],
-        )
-        for case in (
-            "workloads",
-            "enrolled",
-            "admission-busy",
-            "grant-denied",
-        )
-    ),
     ("remote", "network", "test_remote.py", []),
     ("remote-ingress", "network", "test_remote_ingress.py", []),
     ("public-api", "network", "test_public_api.py", []),
@@ -161,34 +145,6 @@ ROOT = [
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
     ("egress-gvisor", "root", "test_egress.py", GVISOR),
-    *(
-        (
-            f"restricted-{case}",
-            "root",
-            "test_restricted_network.py",
-            ["--case", case],
-        )
-        for case in (
-            "sandbox",
-            "sandbox-gvisor",
-            "sandbox-docker",
-            "sandbox-docker-brokered",
-            "sandbox-revocation",
-            "tap",
-            "agents",
-            "recovery",
-            "recovery-relay",
-            "pressure",
-            "owner-proxy",
-            "owner-supervisor",
-            "cleanup-stop",
-            "cleanup-remove",
-            "accounting-loss",
-            "grant-loss",
-            "grant-stop",
-            "grant-remove",
-        )
-    ),
     ("gvisor", "root", "test_gvisor.py", []),
     ("build-gvisor", "root", "test_build.py", GVISOR),
     ("browser-gvisor", "root", "test_browser.py", GVISOR),
@@ -215,12 +171,6 @@ ROOT = [
     ),
     # Host suites again, as root in the test VM, where Firecracker runs jailed.
     ("private-network-jailed", "jailed", "test_private_network.py", []),
-    (
-        "restricted-workloads-jailed",
-        "jailed",
-        "test_restricted_network.py",
-        ["--case", "workloads"],
-    ),
 ]
 
 
@@ -244,15 +194,6 @@ def build():
             "--locked",
             "--features",
             "capsid/fault-injection",
-        ],
-        [
-            "cargo",
-            "build",
-            "--locked",
-            "-p",
-            "capsid-daemon",
-            "--example",
-            "egress_proxy",
         ],
         [sys.executable, "scripts/build_fixtures.py"],
     ):

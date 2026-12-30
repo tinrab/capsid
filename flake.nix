@@ -239,7 +239,6 @@
             iptables
             nftables
             conntrack-tools
-            dnsmasq
             passt # pasta: the uplink of a confined sandbox.
 
             # BGP and VRRP for the addresses that edges share.

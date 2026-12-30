@@ -137,7 +137,8 @@ pub struct WorkerConfig {
     // The gateway that guests' private connections go to.
     pub private_socket: Option<PathBuf>,
 
-    // The network authority, which restricted egress needs.
+    // The way to the leader for the gateways of attempts whose network is
+    // governed.
     pub egress: Option<Source>,
 
     // The budget to share with the controller on this host.

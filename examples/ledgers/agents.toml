@@ -1,5 +1,5 @@
-# A planner and three answerers calling Anthropic's API through a broker, which
-# adds the key outside the sandboxes.
+# A planner and three answerers calling Anthropic's API, with a key that Capsid
+# adds outside the sandboxes.
 #
 #   capsid build . -t ledger-examples --egress public
 #   capsid secret put anthropic-key < api-key.txt
@@ -16,7 +16,7 @@ argv = [
     "3",
     "What is a microVM?",
     "What is a ledger?",
-    "What is a credential broker?",
+    "What is a credential?",
 ]
 environment = { MODEL = "claude-haiku-5-5" }
 ledgers = [{ name = "tasks", access = "append" }, { name = "answers", access = "append" }]
@@ -24,7 +24,7 @@ children = { max = 1, vcpus = 3, memory_mib = 768, images = ["ledger-examples"] 
 
 [egress.allow]
 public = true
-brokers = { model = "anthropic-key@api.anthropic.com:x-api-key" }
+secrets = ["ANTHROPIC_API_KEY=anthropic-key@api.anthropic.com:x-api-key"]
 
 [resources]
 vcpus = 1

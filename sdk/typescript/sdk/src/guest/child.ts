@@ -19,7 +19,7 @@ export interface ChildDefinition {
   replicas?: number;
   env?: Record<string, string>;
   resources?: Record<string, number>;
-  // What of this sandbox's own egress it has, `none` by default.
+  // At most what this sandbox reaches, `none` by default.
   egress?: Egress;
   // This sandbox's ledgers by binding name, with `read` or `append`.
   ledgers?: Record<string, 'read' | 'append'>;

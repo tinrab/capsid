@@ -19,12 +19,10 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         slot: Some(1),
         options: NetworkOptions::default(),
         mib_per_second: 8,
-        uplink: Uplink::Public { broker: None },
+        uplink: Uplink::Public { gateway: None },
         private_context: None,
         node_addresses: Vec::new(),
-        dns: None,
-        gateway: None,
-        proxy: None,
+        helper: None,
         uplink_helper: None,
     };
     let table = serde_json::json!({"nftables":[

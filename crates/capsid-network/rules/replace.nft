@@ -1,0 +1,5 @@
+# Goes before a policy, which then takes the place of the one that is loaded.
+add table netdev capsid_guest
+delete table netdev capsid_guest
+add table inet capsid_instance
+delete table inet capsid_instance

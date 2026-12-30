@@ -104,12 +104,7 @@ async fn launch(client: &Client, found: &Found, args: &RunArgs, output: Output) 
     )
     .await?;
     let mut launch = found.launch(image, &lock, runtime, args.gpu.clone());
-    launch.egress = args
-        .egress
-        .clone()
-        .choice(client)
-        .await?
-        .unwrap_or(Egress::Public);
+    launch.egress = args.egress.clone().choice()?.unwrap_or(Egress::Public);
     launch.tags = tags(found, None)?;
     Ok(launch)
 }

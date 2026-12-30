@@ -1,9 +1,10 @@
 use std::{
     fs::File,
+    io,
     net::{SocketAddr, TcpStream},
     os::unix::fs::MetadataExt,
     path::PathBuf,
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio},
     thread::JoinHandle,
     time::Duration,
 };
@@ -14,6 +15,7 @@ use capsid_host::{AttemptDir, StateRoot, output};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
 use capsid_task::{AttemptTask, Invocation};
+use rustix::process::{Pid, Signal, kill_process};
 
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
@@ -21,7 +23,10 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+// The helper of an instance with a policy first asks the leader for it.
+const HELPER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+const HELPER_STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
 const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
 
@@ -29,36 +34,29 @@ const MAX_LOG_DETAIL: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
-    Dns,
-    Gateway,
-    Proxy,
+    // Answers DNS, and carries private services and what a policy allows.
+    Helper,
     Uplink,
 }
 
 impl Kind {
     fn task(self) -> AttemptTask {
         match self {
-            Self::Dns => AttemptTask::NetworkDns,
-            Self::Gateway => AttemptTask::NetworkGateway,
-            Self::Proxy => AttemptTask::NetworkProxy,
+            Self::Helper => AttemptTask::NetworkHelper,
             Self::Uplink => AttemptTask::NetworkUplink,
         }
     }
 
     fn log(self, directory: &AttemptDir) -> PathBuf {
         match self {
-            Self::Dns => directory.dns_log(),
-            Self::Gateway => directory.gateway_log(),
-            Self::Proxy => directory.proxy_log(),
+            Self::Helper => directory.network_log(),
             Self::Uplink => directory.uplink_log(),
         }
     }
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Dns => "instance DNS service",
-            Self::Gateway => "private service gateway",
-            Self::Proxy => "restricted proxy",
+            Self::Helper => "network helper",
             Self::Uplink => "network uplink",
         }
     }
@@ -67,17 +65,15 @@ impl Kind {
     // the attempt's namespace.
     pub(crate) fn address(self) -> Option<&'static str> {
         match self {
-            Self::Dns => Some(network::DNS_ADDRESS),
-            Self::Gateway => Some(network::PRIVATE_GATEWAY_ADDRESS),
-            Self::Proxy => Some(network::PROXY_ADDRESS),
+            Self::Helper => Some(network::DNS_ADDRESS),
             Self::Uplink => None,
         }
     }
 
     pub(crate) fn startup_timeout(self) -> Duration {
         match self {
-            Self::Dns | Self::Gateway | Self::Uplink => STARTUP_TIMEOUT,
-            Self::Proxy => PROXY_STARTUP_TIMEOUT,
+            Self::Helper => HELPER_STARTUP_TIMEOUT,
+            Self::Uplink => STARTUP_TIMEOUT,
         }
     }
 }
@@ -191,13 +187,13 @@ impl Daemon {
         )))
     }
 
-    pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
-        Ok(capsid_core::poll_until(timeout, POLL_INTERVAL, || {
-            self.child.try_wait()
-        })?)
-    }
-
     pub(crate) fn stop(mut self) -> Result<()> {
+        if self.kind == Kind::Helper && self.child.try_wait()?.is_none() {
+            // It gives back what it holds of a policy's limits.
+            kill_process(Pid::from_child(&self.child), Signal::TERM).map_err(io::Error::from)?;
+            capsid_core::poll_until(HELPER_STOP_TIMEOUT, POLL_INTERVAL, || self.child.try_wait())?;
+        }
+
         if self.child.try_wait()?.is_none() {
             self.child.kill()?;
         }

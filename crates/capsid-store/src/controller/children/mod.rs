@@ -14,8 +14,7 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore,
-        egress::allowed,
+        ControllerStore, egress,
         workloads::{self, Owner, deploy, find_revision, get_owner},
     },
     receipts::{self, RequestKind},
@@ -169,16 +168,12 @@ pub struct ChildDefinition {
 }
 
 impl ChildDefinition {
-    pub fn create(store: &ControllerStore, parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
+    pub fn create(store: &mut ControllerStore, parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
-        // A child may only take its parent's own policy, so there is nothing
-        // to make here.
-        if let Egress::Allow(allowed) = &spec.template.launch.egress {
-            let policy = allowed::policy(&store.connection, parent.project(), allowed)?;
-            spec.template.launch.egress = policy.into();
-        }
-
         check_definition(parent, &spec)?;
+        check_egress(&store.connection, parent, &spec.template.launch.egress)?;
+        let launch = &mut spec.template.launch;
+        store.resolve_egress(&mut launch.egress, Some(&mut launch.environment))?;
         // A sandbox's children follow it: onto its runtime, no higher than
         // its priority, and onto workers that carry its labels. A script's
         // sandboxes take what they ask for within the project's terms.
@@ -260,6 +255,23 @@ fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     Ok(depth)
 }
 
+// A child reaches no more than its parent does now. One that follows the same
+// policy may, since who may change that decides for both.
+fn check_egress(connection: &Connection, parent: Parent<'_>, asked: &Egress) -> Result<()> {
+    if *asked == Egress::None || *asked == (*parent.egress()).into() {
+        return Ok(());
+    }
+
+    let own = egress::policy_of(connection, *parent.egress())?;
+    let asked = egress::asked(connection, parent.project(), asked)?;
+    if *parent.egress() == EgressPolicy::None || !own.covers(&asked) {
+        return Err(StoreError::denied(
+            "a child cannot reach further than its parent",
+        ));
+    }
+    Ok(())
+}
+
 fn check_definition(parent: Parent<'_>, spec: &Spec) -> Result<()> {
     let budget = parent.budget()?;
     if !budget.images.contains(&spec.template.launch.image) {
@@ -317,15 +329,6 @@ fn check_definition(parent: Parent<'_>, spec: &Spec) -> Result<()> {
     if !parent.functions_allow(spec) {
         return Err(StoreError::denied(
             "a child can call only its parent's functions",
-        ));
-    }
-
-    if !parent
-        .egress()
-        .permits_child(&spec.template.launch.egress.policy()?)
-    {
-        return Err(StoreError::denied(
-            "a child cannot reach further than its parent",
         ));
     }
 

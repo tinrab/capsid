@@ -1,16 +1,10 @@
-// What the guest API answers a program about its own sandbox, its broker
-// routes, and its children.
-use std::num::NonZeroU16;
-
+// What the guest API answers a program about its own sandbox and its children.
 use capsid_protocol::{ExitOutcome, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
-    egress::{Allowance, Usage},
-    job::State,
-    ledger::Access,
-    workload::Inspection,
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, job::State,
+    ledger::Access, workload::Inspection,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,35 +40,6 @@ pub struct BoundLedger {
     pub name: String,
 
     pub access: Access,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(rename = "BrokerUpstream"))]
-#[serde(deny_unknown_fields)]
-pub struct Upstream {
-    pub host: String,
-
-    pub port: NonZeroU16,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Broker {
-    pub name: String,
-
-    pub url: String,
-
-    pub upstream: Upstream,
-
-    pub methods: Vec<String>,
-
-    pub paths: Vec<String>,
-
-    pub usage: Usage,
-
-    pub remaining: Allowance,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -252,8 +252,8 @@ fn allows(terms: &Terms, shape: &Shape<'_>) -> Result<()> {
 
     if !policy.egress.allows(&shape.egress) {
         let (kind, mode) = match shape.egress {
-            EgressPolicy::Public | EgressPolicy::Brokered(_) => ("public", "public"),
-            _ => ("policy", "policies"),
+            EgressPolicy::Follows(followed) if !followed.public => ("policy", "policies"),
+            _ => ("public", "public"),
         };
         return Err(refuse(
             terms,

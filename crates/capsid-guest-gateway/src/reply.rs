@@ -7,7 +7,7 @@ use capsid_model::{
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
-    guest_api::{Broker, Child, ChildCommand, ChildLogs},
+    guest_api::{Child, ChildCommand, ChildLogs},
     kind::{CustomObject, Work},
     kms, ledger,
     private_network::ServiceView,
@@ -29,8 +29,6 @@ const AUTHORITY: &str = "the guest authority";
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestReply {
-    Brokers(Vec<Broker>),
-
     Children(Vec<Child>),
 
     Child(Box<Child>),
@@ -173,7 +171,6 @@ macro_rules! replies {
 }
 
 replies! {
-    Brokers(brokers) => Vec<Broker> = brokers;
     Children(children) => Vec<Child> = children;
     Child(child) => Child = *child;
     Logs(logs) => ChildLogs = logs;

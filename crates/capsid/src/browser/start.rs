@@ -276,7 +276,7 @@ async fn run_spec(client: &Client, args: StartArgs, runtime: Runtime) -> Result<
     launch.readiness = Some(Probe::File {
         path: READY_FILE.to_owned(),
     });
-    launch.egress = args.egress.choice(client).await?.unwrap_or(Egress::Public);
+    launch.egress = args.egress.choice()?.unwrap_or(Egress::Public);
     launch.private_network = args.network.attachment();
     launch.checkpoint = args.checkpoint.settings();
     let usual_reserve = RESERVE_MIB.min(args.memory_mib);

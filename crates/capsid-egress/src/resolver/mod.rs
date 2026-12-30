@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::{net, with_deadline};
+use capsid_host::with_deadline;
 use hickory_resolver::{
     TokioResolver,
     config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
@@ -20,7 +20,7 @@ use crate::{
     error::{Error, Result},
 };
 
-const MAX_LOOKUPS: usize = 8;
+const MAX_LOOKUPS: usize = 32;
 
 const MAX_ADDRESSES: usize = 16;
 
@@ -110,7 +110,7 @@ impl Resolved {
 pub struct Resolver {
     resolver: TokioResolver,
 
-    slots: Arc<Semaphore>,
+    slots: Semaphore,
 
     blocked: Vec<Ipv4Net>,
 
@@ -148,7 +148,7 @@ impl Resolver {
             resolver: builder.build().map_err(|error| {
                 Error::internal("restricted DNS resolver configuration failed").with_source(error)
             })?,
-            slots: Arc::new(Semaphore::new(MAX_LOOKUPS)),
+            slots: Semaphore::new(MAX_LOOKUPS),
             blocked,
             protected,
             protection: None,
@@ -205,13 +205,12 @@ impl Resolver {
     }
 
     pub async fn resolve(&self, destination: &Destination) -> Result<Resolved> {
-        let _slot = net::admit(&self.slots, "restricted DNS")?;
-        let answers = with_deadline(
-            DNS_TIMEOUT,
-            "restricted DNS lookup",
+        let answers = with_deadline(DNS_TIMEOUT, "restricted DNS lookup", async {
+            let _slot = self.slots.acquire().await;
             self.resolver
-                .lookup_ip(format!("{}.", destination.host.as_str())),
-        )
+                .lookup_ip(format!("{}.", destination.host.as_str()))
+                .await
+        })
         .await?
         .map_err(|error| match error {
             NetError::Timeout => Error::timed_out("restricted DNS lookup timed out"),

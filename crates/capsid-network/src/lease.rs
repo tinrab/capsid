@@ -4,7 +4,6 @@ use std::{
     io,
     net::Ipv4Addr,
     os::unix::{fs::MetadataExt, net::UnixListener},
-    time::Duration,
 };
 
 use capsid_attempt::{network::NetworkOptions, private_network};
@@ -20,7 +19,7 @@ use rustix::process::{getegid, geteuid};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    FaultPoint, cleanup,
+    cleanup,
     command::{self, Namespace, THREAD_NAMESPACE},
     daemons::{self, Daemon, Kind},
     pasta,
@@ -29,8 +28,6 @@ use crate::{
     slots::{self, SLOTS},
     uplink,
 };
-
-const PROXY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 const GUEST_LINK: &str = "guest0";
 
@@ -49,24 +46,24 @@ pub enum GuestLink {
     Veth,
 }
 
-// How the namespace reaches the node. A public uplink NATs guest traffic,
-// optionally with a broker authority for credentialed routes; a restricted one
-// carries only the proxy's own upstream connections.
+// How the namespace reaches the node. A public uplink carries the guest's own
+// connections, and those of the gateway for hosts with a secret; a governed one
+// carries only the gateway's.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Uplink {
     None,
 
-    Public { broker: Option<gateway::Context> },
+    Public { gateway: Option<gateway::Context> },
 
-    Restricted { authority: gateway::Context },
+    Governed { gateway: gateway::Context },
 }
 
 impl Uplink {
-    pub fn new(public: bool, authority: Option<gateway::Context>) -> Self {
-        match (public, authority) {
-            (true, broker) => Self::Public { broker },
-            (false, Some(authority)) => Self::Restricted { authority },
+    pub fn new(public: bool, gateway: Option<gateway::Context>) -> Self {
+        match (public, gateway) {
+            (true, gateway) => Self::Public { gateway },
+            (false, Some(gateway)) => Self::Governed { gateway },
             (false, None) => Self::None,
         }
     }
@@ -79,10 +76,10 @@ impl Uplink {
         matches!(self, Self::Public { .. })
     }
 
-    pub fn authority(&self) -> Option<&gateway::Context> {
+    pub fn gateway(&self) -> Option<&gateway::Context> {
         match self {
-            Self::Public { broker } => broker.as_ref(),
-            Self::Restricted { authority } => Some(authority),
+            Self::Public { gateway } => gateway.as_ref(),
+            Self::Governed { gateway } => Some(gateway),
             Self::None => None,
         }
     }
@@ -106,10 +103,9 @@ impl NetworkPlan {
     fn verify(&self, attempt: AttemptId) -> Result<()> {
         let private = self.private.as_ref();
         let mismatch = private.is_some_and(|private| private.attempt != attempt)
-            || self.uplink.authority().is_some_and(|context| {
-                context.handle.scope.attempt != attempt
-                    || private
-                        .is_some_and(|private| private.instance != context.handle.scope.instance)
+            || self.uplink.gateway().is_some_and(|context| {
+                context.owner.attempt != attempt
+                    || private.is_some_and(|private| private.instance != context.owner.instance)
             });
         if mismatch {
             return Err(Error::conflict("network namespace attempt mismatch"));
@@ -146,13 +142,7 @@ pub struct LeaseRecord {
     pub node_addresses: Vec<Ipv4Addr>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dns: Option<ProcessIdentity>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) gateway: Option<ProcessIdentity>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) proxy: Option<ProcessIdentity>,
+    pub(crate) helper: Option<ProcessIdentity>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) uplink_helper: Option<ProcessIdentity>,
@@ -227,15 +217,9 @@ impl LeaseRecord {
         Ok(slots::address(self.slot()?, 2))
     }
 
-    pub fn proxied(&self) -> bool {
-        self.uplink.authority().is_some()
-    }
-
     fn set_daemon(&mut self, kind: Kind, identity: ProcessIdentity) {
         let slot = match kind {
-            Kind::Dns => &mut self.dns,
-            Kind::Gateway => &mut self.gateway,
-            Kind::Proxy => &mut self.proxy,
+            Kind::Helper => &mut self.helper,
             Kind::Uplink => &mut self.uplink_helper,
         };
         *slot = Some(identity);
@@ -244,9 +228,7 @@ impl LeaseRecord {
     // In stopping order, the reverse of startup.
     pub(crate) fn daemons(&self) -> impl Iterator<Item = (Kind, &ProcessIdentity)> {
         [
-            (Kind::Proxy, &self.proxy),
-            (Kind::Gateway, &self.gateway),
-            (Kind::Dns, &self.dns),
+            (Kind::Helper, &self.helper),
             (Kind::Uplink, &self.uplink_helper),
         ]
         .into_iter()
@@ -286,7 +268,6 @@ impl NetworkLease {
             ));
         }
 
-        command::tool("dnsmasq", &["--version"])?;
         let parent = File::open(THREAD_NAMESPACE)?;
         let confined = plan.mode == RuntimeMode::Confined;
         // A confined attempt leaves the node's namespace alone, so it takes no
@@ -314,9 +295,7 @@ impl NetworkLease {
             uplink: plan.uplink,
             private_context: plan.private,
             node_addresses: protected.iter().copied().collect(),
-            dns: None,
-            gateway: None,
-            proxy: None,
+            helper: None,
             uplink_helper: None,
         };
         let directory = root.attempt(attempt);
@@ -332,7 +311,6 @@ impl NetworkLease {
             before_runtime: true,
             closed: false,
         };
-        network.fault_point().reach("network_reserved")?;
         if confined {
             // The uplink has to start in the node's namespaces, which the
             // supervisor is about to leave for good.
@@ -345,7 +323,7 @@ impl NetworkLease {
             unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
         }
 
-        network.fault_point().reach("network_namespace")?;
+        network.reach_fault("network_namespace")?;
         network.configure(protected)?;
         if network.record.node_side() {
             protection::refresh(
@@ -357,20 +335,13 @@ impl NetworkLease {
         Ok(network)
     }
 
-    fn fault_point(&self) -> FaultPoint<'_> {
-        FaultPoint {
-            root: &self.root,
-            attempt: self.record.attempt,
-        }
+    fn reach_fault(&self, name: &str) -> Result<()> {
+        capsid_fault::point(&self.root, name, self.record.attempt)
     }
 
     fn configure(&mut self, protected: BTreeSet<Ipv4Addr>) -> Result<()> {
         let protected = if self.record.node_side() {
-            let fault_point = FaultPoint {
-                root: &self.root,
-                attempt: self.record.attempt,
-            };
-            uplink::attach(&mut self.record, &self.directory, &self.parent, fault_point)?
+            uplink::attach(&mut self.record, &self.directory, &self.parent)?
         } else {
             if let Some(uplink) = self
                 .daemons
@@ -378,31 +349,24 @@ impl NetworkLease {
                 .find(|daemon| daemon.kind() == Kind::Uplink)
             {
                 uplink.release()?;
-                self.wait_ready(Kind::Uplink, "network_uplink_ready")?;
+                self.wait_ready(Kind::Uplink)?;
             }
             protected
         };
         create_link(self.link)?;
         let policy = policy::Instance {
             public: self.record.uplink.public(),
-            proxy: self.record.uplink.authority().is_some(),
+            gateway: self.record.uplink.gateway().is_some(),
             services: self.record.private_context.is_some(),
             protected: &protected,
             mib_per_second: self.record.mib_per_second,
         }
         .render()?;
         command::nft(Namespace::Current, &policy)?;
-        self.fault_point().reach("network_instance_policy")?;
+        self.reach_fault("network_instance_policy")?;
         command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "up"])?;
-        self.start_daemon(Kind::Dns, "network_dns_ready")?;
-        if self.record.private_context.is_some() {
-            self.start_daemon(Kind::Gateway, "network_gateway_ready")?;
-        }
-
-        if self.record.proxied() {
-            self.start_daemon(Kind::Proxy, "network_proxy_ready")?;
-        }
-        Ok(())
+        self.spawn_daemon(Kind::Helper)?;
+        self.wait_ready(Kind::Helper)
     }
 
     fn spawn_daemon(&mut self, kind: Kind) -> Result<()> {
@@ -412,12 +376,7 @@ impl NetworkLease {
         self.record.write(&self.directory)
     }
 
-    fn start_daemon(&mut self, kind: Kind, ready: &str) -> Result<()> {
-        self.spawn_daemon(kind)?;
-        self.wait_ready(kind, ready)
-    }
-
-    fn wait_ready(&mut self, kind: Kind, ready: &str) -> Result<()> {
+    fn wait_ready(&mut self, kind: Kind) -> Result<()> {
         let started =
             capsid_core::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
                 self.probe(kind)
@@ -428,7 +387,7 @@ impl NetworkLease {
                 kind.as_str()
             )));
         }
-        self.fault_point().reach(ready)
+        Ok(())
     }
 
     fn probe(&mut self, kind: Kind) -> Result<Option<()>> {
@@ -497,7 +456,7 @@ impl NetworkLease {
         ] {
             command::ip(container, args)?;
         }
-        self.fault_point().reach("network_container_attached")
+        Ok(())
     }
 
     pub fn runtime_started(&mut self) {
@@ -522,13 +481,9 @@ impl NetworkLease {
         }
 
         while let Some(daemon) = self.daemons.pop() {
-            match daemon.kind() {
-                Kind::Proxy => self.stop_proxy(daemon)?,
-                Kind::Dns | Kind::Gateway | Kind::Uplink => daemon.stop()?,
-            }
+            daemon.stop()?;
         }
 
-        self.fault_point().reach("network_dns_stopped")?;
         // A confined supervisor can't go back to the node's namespace, and has
         // nothing there to release.
         if self.record.slot.is_some() {
@@ -536,26 +491,11 @@ impl NetworkLease {
             // node-side ownership lookup and explicit deletion after setns.
             let _private_namespace = File::open(THREAD_NAMESPACE)?;
             setns(&self.parent, CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
-            cleanup::release(&self.record, Some(self.fault_point()))?;
+            cleanup::release(&self.record)?;
         }
 
         self.closed = true;
         Ok(())
-    }
-
-    // The proxy settles its open operations with the grant authority before it
-    // exits, so it is asked to stop rather than killed.
-    fn stop_proxy(&self, mut proxy: Daemon) -> Result<()> {
-        capsid_host::atomic_json(&self.directory.proxy_stop(), &true)?;
-        let Some(status) = proxy.wait_for_exit(PROXY_STOP_TIMEOUT)? else {
-            return Err(Error::timed_out("restricted proxy cleanup timed out"));
-        };
-        if !status.success() {
-            return Err(Error::internal(
-                "restricted proxy cleanup remains uncertain",
-            ));
-        }
-        proxy.stop()
     }
 }
 

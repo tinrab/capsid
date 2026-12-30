@@ -5,8 +5,6 @@
   "packets_per_mib": 2500,
   "packet_burst_per_mib": 512,
   "byte_burst_per_mib": 131072,
-  "dns_tcp_workers": 8,
-  "dns_address_space_mib": 64,
-  "dns_descriptors": 128,
+  "helper_descriptors": 4096,
   "kernel_memory_mib": 128
 }

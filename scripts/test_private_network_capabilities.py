@@ -32,7 +32,7 @@ def main():
             root,
             report.directory,
             args.assets,
-            environment={"PATH": path_without("dnsmasq", report.root / "programs")},
+            environment={"PATH": path_without("nft", report.root / "programs")},
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
@@ -59,7 +59,7 @@ def main():
 
         report["pending"] = session.wait(held, 30)
         for entry in report["pending"]:
-            assert "dnsmasq" in entry["blocked"]["reason"], json.dumps(entry)
+            assert "nft" in entry["blocked"]["reason"], json.dumps(entry)
         assert session.json("ps") == []
         assert not list((root / "attempts").iterdir())
         report.check("work waits for a worker with network tools and says so")

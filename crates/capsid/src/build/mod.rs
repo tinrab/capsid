@@ -262,12 +262,7 @@ async fn build(
         cache_size_mib: options.cache_mib,
         no_cache: options.no_cache,
         pull: options.pull,
-        egress: options
-            .egress
-            .or_public()
-            .choice(client)
-            .await?
-            .unwrap_or_default(),
+        egress: options.egress.or_public().choice()?.unwrap_or_default(),
         resources: Resources {
             vcpus: options.cpus,
             memory_mib: options.memory_mib,

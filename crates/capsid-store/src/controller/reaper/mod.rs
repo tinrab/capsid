@@ -88,9 +88,7 @@ const REVISION: Rows = Rows {
 };
 
 const LIST_EXPIRED_EGRESS: &str = "
-    SELECT id, project FROM egress_catalog e
-    WHERE removed_at <= ?1
-        AND NOT EXISTS (SELECT 1 FROM egress_grants g WHERE instr(g.record, e.id) > 0)";
+    SELECT id, project FROM egress_catalog WHERE removed_at <= ?1";
 
 const EGRESS: Rows = Rows {
     children: &["DELETE FROM egress_revisions WHERE id = ?1"],
@@ -260,11 +258,7 @@ const KINDS: [Kind; 19] = [
                 "DELETE FROM relocations WHERE instance = ?1",
                 "DELETE FROM workspace_attachments WHERE instance = ?1",
                 "DELETE FROM workspace_storage_uids WHERE storage = ?1",
-                "
-                DELETE FROM egress_operations
-                WHERE grant_id IN (SELECT id FROM egress_grants WHERE instance = ?1)",
-                "DELETE FROM egress_grants WHERE instance = ?1",
-                "DELETE FROM egress_terminated WHERE instance = ?1",
+                "DELETE FROM egress_usage WHERE instance = ?1",
                 "DELETE FROM operations WHERE instance = ?1",
                 "DELETE FROM execution_assignments WHERE instance = ?1",
                 // A pool forgets a removed member once its instance is gone.
@@ -372,8 +366,7 @@ impl ControllerStore {
     }
 }
 
-// The network policies and broker routes without a name that no launch and no
-// named policy resolves any more.
+// The egress policies without a name that nothing follows any more.
 fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<String>> {
     let removed: Vec<(EgressId, ProjectId)> =
         records::rows(connection, LIST_EXPIRED_EGRESS, [horizon], |row| {

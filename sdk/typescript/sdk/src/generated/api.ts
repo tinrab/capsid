@@ -164,21 +164,6 @@ export type BoundLedger = {
   name: string;
 };
 
-export type Broker = {
-  methods: string[];
-  name: string;
-  paths: string[];
-  remaining: EgressAllowance;
-  upstream: BrokerUpstream;
-  url: string;
-  usage: EgressUsage;
-};
-
-export type BrokerUpstream = {
-  host: string;
-  port: number;
-};
-
 export type BucketAccess = "read" | "write";
 
 export type BucketBinding = {
@@ -704,37 +689,57 @@ export type DisruptionBudget = {
   max_unavailable: number;
 };
 
-export type Egress = ("none" | "public") | {
-  restricted: PolicyReference;
-} | {
-  brokered: PolicyReference;
+export type Egress = ("none" | "closed" | "public") | {
+  policy: string;
 } | {
   allow: EgressAllowed;
-};
-
-export type EgressAllowance = {
-  bytes: number;
-  concurrent: number;
-  requests: number;
+} | {
+  follows: PolicyUse;
 };
 
 export type EgressAllowed = {
-  brokers?: Record<string, string>;
   hosts?: string[];
   public?: boolean;
+  secrets?: string[];
+};
+
+export type EgressHostTraffic = {
+  host: string;
+  port: number;
+  traffic: EgressTraffic;
 };
 
 export type EgressId = string;
 
-export type EgressPolicy = ("none" | "public") | {
-  restricted: PolicyReference;
-} | {
-  brokered: PolicyReference;
+export type EgressLeft = {
+  bytes?: number | null;
+  requests?: number | null;
 };
 
-export type EgressUsage = {
-  active: number;
+export type EgressPolicy = ("none" | "closed" | "public") | {
+  follows: PolicyUse;
+};
+
+export type EgressRefusal = {
+  at: number;
+  host: string;
+  port?: number | null;
+  reason: EgressRefusalReason;
+};
+
+export type EgressRefusalReason = "not_allowed" | "no_rule" | "certificate_refused" | "protected_address" | "limit_reached";
+
+export type EgressStatus = {
+  hosts: EgressHostTraffic[];
+  left?: EgressLeft | null;
+  policy?: PolicyReference | null;
+  refusals: EgressRefusal[];
+  refused: number;
+};
+
+export type EgressTraffic = {
   bytes: number;
+  connections: number;
   requests: number;
 };
 
@@ -1834,6 +1839,11 @@ export type Plan = {
 export type PolicyReference = {
   id: EgressId;
   revision: number;
+};
+
+export type PolicyUse = {
+  id: EgressId;
+  public: boolean;
 };
 
 export type Preference = {

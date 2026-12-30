@@ -18,8 +18,9 @@ const REWRAP_INTERVAL: Duration = Duration::from_secs(1);
 // identity keys.
 const IDENTITY_INTERVAL: Duration = Duration::from_secs(1);
 
-// How often the leader checks that the SSH gateway's keys exist.
-const SSH_GATEWAY_KEYS_INTERVAL: Duration = Duration::from_secs(1);
+// How often the leader checks that the keys of the SSH gateway and of the
+// egress gateways' authority exist.
+const GATEWAY_KEYS_INTERVAL: Duration = Duration::from_secs(1);
 
 // How often the leader rotates the KMS keys whose period has passed.
 const KMS_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
@@ -33,7 +34,7 @@ pub(crate) struct Sealing {
 
     kms: Every,
 
-    ssh_gateway_keys: Every,
+    gateway_keys: Every,
 
     reported: Repeated,
 }
@@ -45,7 +46,7 @@ impl Default for Sealing {
             rewrapped: Every::new(REWRAP_INTERVAL),
             identity: Every::new(IDENTITY_INTERVAL),
             kms: Every::new(KMS_ROTATION_INTERVAL),
-            ssh_gateway_keys: Every::new(SSH_GATEWAY_KEYS_INTERVAL),
+            gateway_keys: Every::new(GATEWAY_KEYS_INTERVAL),
             reported: Repeated::default(),
         }
     }
@@ -75,8 +76,8 @@ impl Sealing {
             report("workload identity keys", maintain_identity(store, keyring));
         }
 
-        if self.ssh_gateway_keys.due() {
-            report("SSH gateway keys", ensure_ssh_gateway_keys(store, keyring));
+        if self.gateway_keys.due() {
+            report("gateway keys", ensure_gateway_keys(store, keyring));
         }
 
         if self.kms.due() {
@@ -92,8 +93,10 @@ fn rewrap(store: &mut ControllerStore, keyring: &Keyring) -> Result<u64> {
     Ok(store.rewrap_keyring(&keyring.root()?)?)
 }
 
-fn ensure_ssh_gateway_keys(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {
-    Ok(store.ensure_ssh_gateway_keys(&keyring.root()?)?)
+fn ensure_gateway_keys(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {
+    let root = keyring.root()?;
+    let made = store.ensure_ssh_gateway_keys(&root)?;
+    Ok(store.ensure_gateway_authority(&root, UnixMillis::now())? || made)
 }
 
 fn maintain_identity(store: &mut ControllerStore, keyring: &Keyring) -> Result<bool> {

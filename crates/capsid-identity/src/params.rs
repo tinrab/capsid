@@ -16,6 +16,9 @@ use crate::{
 // still accepts a certificate issued now.
 pub(crate) const CLOCK_MARGIN: Duration = Duration::from_mins(5);
 
+// Some programs refuse a certificate with a longer one.
+const MAX_COMMON_NAME_BYTES: usize = 64;
+
 // A CA that signs leaves only.
 pub(crate) fn authority(name: &str, now: UnixMillis, ttl: Duration) -> Result<CertificateParams> {
     let mut params = CertificateParams::default();
@@ -41,7 +44,8 @@ pub(crate) fn leaf(
     ttl: Duration,
 ) -> Result<CertificateParams> {
     let mut params = CertificateParams::default();
-    params.distinguished_name = subject(subject_name);
+    params.distinguished_name =
+        subject(subject_name.filter(|name| name.len() <= MAX_COMMON_NAME_BYTES));
     params.subject_alt_names = names;
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = usages;

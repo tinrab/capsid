@@ -61,7 +61,7 @@ class Browser(Sandbox):
         egress: str | None = None,
         egress_policy: str | None = None,
         allow_hosts: Iterable[str] = (),
-        brokers: Mapping[str, str] | None = None,
+        secret_hosts: Iterable[str] = (),
         network: str | None = None,
         allow: Iterable[str] = (),
         window_size: tuple[int, int] | None = None,
@@ -87,7 +87,7 @@ class Browser(Sandbox):
         `SECRET@HOST`: a secret of the project, and the only host whose pages it
         is typed into. On the private `network`, it opens the `allow` services,
         each as `SERVICE:PORT`. Elsewhere it reaches the public internet, unless
-        `egress`, `egress_policy`, or the `allow_hosts` and `brokers` of
+        `egress`, `egress_policy`, or the `allow_hosts` and `secret_hosts` of
         `Sandbox.create` say otherwise. `extensions` are directories here with
         unpacked Chromium extensions. `record` keeps videos
         of the screen in the sandbox's `/var/lib/recordings`. After `sleep_after`
@@ -110,7 +110,7 @@ class Browser(Sandbox):
             command += ["--page-cache", page_cache]
         if track_changes:
             command.append("--track-changes")
-        command += _egress_flags(egress, allow_hosts, brokers)
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
         if egress_policy is not None:
             command += ["--egress-policy", egress_policy]
         if network is not None:

@@ -356,13 +356,13 @@ def _give_up(cli, name, request, error):
     return f"{name} didn't start: {reason}"
 
 
-def _egress_flags(egress, allow_hosts, brokers):
+def _egress_flags(egress, allow_hosts, secret_hosts):
     """What a sandbox may reach, as flags."""
     flags = [] if egress is None else ["--egress", egress]
     for host in allow_hosts:
         flags += ["--allow-host", host]
-    for name, broker in (brokers or {}).items():
-        flags += ["--broker", f"{name}={broker}"]
+    for secret in secret_hosts:
+        flags += ["--secret-host", secret]
     return flags
 
 
@@ -391,7 +391,7 @@ class Sandbox:
         runtime: str | None = None,
         egress: str | None = None,
         allow_hosts: Iterable[str] = (),
-        brokers: Mapping[str, str] | None = None,
+        secret_hosts: Iterable[str] = (),
         env: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
         secret_files: Mapping[str, str] | None = None,
@@ -438,9 +438,9 @@ class Sandbox:
 
         Outside, it reaches nothing, everything with `egress="public"`, or only
         `allow_hosts`, each as `HOST[:PORT]` or with `*.` in front for the hosts
-        below it. `brokers` maps names to `SECRET@HOST[:PORT][:HEADER]`: APIs
-        that it calls at `$CAPSID_BROKER_URL/NAME`, to which Capsid adds the
-        secret, so that programs in the sandbox can't read it. They go with
+        below it. `secret_hosts`, each as `[ENV=]SECRET@HOST[:PORT][:FORM]`, are
+        hosts at which Capsid adds a secret of the project to each request, so
+        that programs in the sandbox use it but can't read it. They go with
         `allow_hosts`, with `egress="public"`, or alone.
         """
         cli = cli or Cli.default()
@@ -454,7 +454,7 @@ class Sandbox:
         command += ["--memory-mib", memory_mib, "--writable-mib", writable_mib]
         if memory_reserve_mib is not None:
             command += ["--memory-reserve-mib", memory_reserve_mib]
-        command += _egress_flags(egress, allow_hosts, brokers)
+        command += _egress_flags(egress, allow_hosts, secret_hosts)
         if runtime is not None:
             command += ["--runtime", runtime]
         if gpu is not None:

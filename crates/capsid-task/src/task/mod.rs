@@ -51,9 +51,10 @@ named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum AttemptTask {
         Supervise = "supervise",
-        NetworkGateway = "network-gateway",
-        NetworkProxy = "network-proxy",
-        NetworkDns = "network-dns",
+
+        // Answers DNS in an attempt's namespace, and carries private services
+        // and what its egress policy allows.
+        NetworkHelper = "network-helper",
 
         // Waits in the node's namespaces for a confined attempt's, then becomes
         // the `pasta` that connects them.

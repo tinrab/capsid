@@ -31,7 +31,7 @@ pub use worker_protocol::WorkerProtocol;
 
 pub const MAX_CONTROLLER_BODY_BYTES: u64 = 64 * MIB;
 
-pub const MAX_EGRESS_BODY_BYTES: u64 = 8 * KIB;
+pub const MAX_EGRESS_BODY_BYTES: u64 = 128 * KIB;
 
 pub const CHUNK_BYTES: usize = bytes_usize(MIB);
 

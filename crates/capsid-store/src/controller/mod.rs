@@ -21,6 +21,7 @@ mod failure;
 mod faults;
 mod forks;
 mod functions;
+mod gateway_ca;
 mod gpus;
 mod identity;
 mod image_builds;
@@ -232,12 +233,12 @@ impl ControllerStore {
         self.scope.project().unwrap_or(ProjectId::DEFAULT)
     }
 
-    // Puts what the leader keeps in place of what a launch describes: the ID
-    // of the network it names, and a policy for the hosts and brokers it
-    // allows itself.
+    // Puts what the leader keeps in place of what a launch describes: the IDs
+    // of the network and the egress policy it names, and a policy for the hosts
+    // and secrets it allows itself.
     pub fn resolve_launch(&mut self, launch: &mut Launch) -> Result<()> {
         self.resolve_private_network(launch)?;
-        self.resolve_egress(&mut launch.egress)
+        self.resolve_egress(&mut launch.egress, Some(&mut launch.environment))
     }
 
     // Whether a record of `project` is visible to the current request; the

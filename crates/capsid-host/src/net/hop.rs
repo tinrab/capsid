@@ -251,7 +251,7 @@ pub fn switched(
 }
 
 // The fields belong to one hop, so each hop writes its own.
-fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
+pub fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
     headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     headers.insert(header::UPGRADE, protocol.clone());
 }

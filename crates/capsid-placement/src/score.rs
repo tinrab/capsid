@@ -731,7 +731,7 @@ fn missing_capability(
         Some(Rejection::Workspaces)
     } else if demand.private_network && !report.serves_private_networks() {
         Some(Rejection::PrivateNetwork)
-    } else if demand.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
+    } else if demand.egress.is_governed() && !report.has(Capability::RestrictedEgress) {
         Some(Rejection::RestrictedEgress)
     } else if demand.egress.public()
         && !capabilities.public_egress

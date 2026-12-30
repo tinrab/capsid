@@ -323,20 +323,6 @@ impl WorkerJournal {
         Ok(find_intent(&self.connection, id)?.instance)
     }
 
-    pub fn accepted_execution_command(&self, instance: &Instance) -> Result<NonZeroU64> {
-        let accepted = find_intent(&self.connection, instance.id)?;
-        if accepted.instance.attempt != instance.attempt
-            || accepted.instance.spec != instance.spec
-            || accepted.instance.worker != instance.worker
-            || accepted.instance.desired != DesiredState::Running
-        {
-            return Err(StoreError::busy(
-                "secret request no longer matches accepted worker intent",
-            ));
-        }
-        Ok(accepted.command)
-    }
-
     pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         list_attempts(&self.connection, id)
     }

@@ -286,7 +286,7 @@ impl Controller {
             request: boot.request,
             config: SupervisorConfig {
                 vm_files,
-                restricted_context: None,
+                egress: None,
                 restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,

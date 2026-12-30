@@ -26,10 +26,9 @@ named_enum! {
 impl EgressMode {
     pub fn allows(self, egress: &EgressPolicy) -> bool {
         match egress {
-            EgressPolicy::None => true,
-            EgressPolicy::Restricted(_) => self != Self::None,
-            // Apart from its broker routes, brokered egress is public.
-            EgressPolicy::Public | EgressPolicy::Brokered(_) => self == Self::Public,
+            EgressPolicy::None | EgressPolicy::Closed => true,
+            EgressPolicy::Follows(policy) if !policy.public => self != Self::None,
+            EgressPolicy::Public | EgressPolicy::Follows(_) => self == Self::Public,
         }
     }
 }

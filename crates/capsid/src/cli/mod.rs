@@ -349,7 +349,7 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
-        about = "Egress policies and broker routes, and what instances did under them"
+        about = "Egress policies, and what sandboxes reached and were refused"
     )]
     Egress(egress::Command),
 

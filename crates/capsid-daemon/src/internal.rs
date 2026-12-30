@@ -13,7 +13,7 @@ use capsid_task::{AttemptTask, Invocation, Task};
 use capsid_volume as volume;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::{helper_process, runtime};
+use crate::{network_helper, runtime};
 
 pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let Invocation { state_dir, task } = Invocation::parse(args)
@@ -48,9 +48,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
 fn run_attempt(state: &StateRoot, kind: AttemptTask, attempt: AttemptId) -> Result<()> {
     match kind {
         AttemptTask::Supervise => capsid_supervisor::run(state, attempt),
-        AttemptTask::NetworkGateway => helper_process::run_gateway(state, attempt),
-        AttemptTask::NetworkProxy => helper_process::run_proxy(state, attempt),
-        AttemptTask::NetworkDns => helper_process::run_dns(state, attempt),
+        AttemptTask::NetworkHelper => network_helper::run(state, attempt),
         AttemptTask::NetworkUplink => match capsid_network::run_uplink(state, attempt)? {},
         AttemptTask::HostUnpack => host::run_unpack(state, attempt),
         AttemptTask::HostLaunch => host::run_launch(state, attempt),

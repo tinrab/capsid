@@ -8,6 +8,7 @@ use capsid_core::sync;
 use capsid_model::{
     AttemptId, NodeId, WorkloadId,
     autoscale::Status,
+    egress,
     image::RuntimeImage,
     load::{Calls, Load, PreparedImage, Reporter, Shortage, Usage, Wakes},
     time::UnixMillis,
@@ -46,6 +47,9 @@ impl Received {
     }
 }
 
+// Longer than a sandbox that sleeps or moves is silent.
+const EGRESS_TTL: Duration = Duration::from_hours(1);
+
 type Usages = (BTreeMap<AttemptId, Usage>, Instant);
 
 // When a sandbox that may sleep was last busy: what its worker reported, or
@@ -82,6 +86,9 @@ pub struct Loads {
 
     // The images that each worker got ready ahead of an instance.
     images: Mutex<HashMap<NodeId, (Vec<PreparedImage>, Instant)>>,
+
+    // What attempts under an egress policy reached, and when each was heard of.
+    egress: Mutex<HashMap<AttemptId, (egress::Status, Instant)>>,
 
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
@@ -249,6 +256,32 @@ impl Loads {
         (now.saturating_duration_since(known.heard) < USAGE_TTL).then_some(known.at)
     }
 
+    // False if nothing is known of what the attempt reached.
+    pub fn record_egress(
+        &self,
+        attempt: AttemptId,
+        seen: Option<egress::Status>,
+        at: Instant,
+    ) -> bool {
+        let mut egress = sync::lock(&self.egress);
+        if let Some(seen) = seen {
+            egress.retain(|_, (_, heard)| at.saturating_duration_since(*heard) < EGRESS_TTL);
+            egress.insert(attempt, (seen, at));
+            return true;
+        }
+
+        let Some((_, heard)) = egress.get_mut(&attempt) else {
+            return false;
+        };
+        *heard = at;
+        true
+    }
+
+    pub fn egress(&self, attempt: AttemptId) -> Option<egress::Status> {
+        let egress = sync::lock(&self.egress);
+        Some(egress.get(&attempt)?.0.clone())
+    }
+
     pub fn record_table(&self, node: NodeId, at: Instant) {
         sync::lock(&self.tables).insert(node, at);
     }
@@ -279,6 +312,7 @@ impl Loads {
         sync::lock(&self.busy).clear();
         sync::lock(&self.shortages).clear();
         sync::lock(&self.images).clear();
+        sync::lock(&self.egress).clear();
         sync::lock(&self.tables).clear();
     }
 }

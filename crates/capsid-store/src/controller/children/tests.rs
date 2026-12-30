@@ -1,5 +1,3 @@
-use std::num::NonZeroU64;
-
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     bundle,
@@ -138,34 +136,6 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
 }
 
 #[test]
-fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
-    use capsid_model::{EgressId, EgressPolicy, PolicyReference};
-    let reference = |id| PolicyReference {
-        id: EgressId::from_uuid(uuid::Uuid::from_u128(id)),
-        revision: NonZeroU64::MIN,
-    };
-    let (none, public) = (EgressPolicy::None, EgressPolicy::Public);
-    let (restricted, brokered) = (
-        EgressPolicy::Restricted(reference(1)),
-        EgressPolicy::Brokered(reference(1)),
-    );
-    let other = EgressPolicy::Brokered(reference(2));
-    for parent in [none, public, restricted, brokered] {
-        assert!(parent.permits_child(&none));
-    }
-    assert!(public.permits_child(&public));
-    assert!(brokered.permits_child(&public));
-    assert!(!restricted.permits_child(&public));
-    assert!(!public.permits_child(&restricted));
-    assert!(!public.permits_child(&brokered));
-    assert!(restricted.permits_child(&restricted));
-    assert!(brokered.permits_child(&restricted));
-    assert!(brokered.permits_child(&brokered));
-    assert!(!restricted.permits_child(&brokered));
-    assert!(!brokered.permits_child(&other));
-}
-
-#[test]
 fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result {
     let mut store = testing::store()?;
     let team = testing::limited_project(
@@ -236,7 +206,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
         spec: &spec,
     };
 
-    let definition = ChildDefinition::create(&store, on(&first), child("a")?)?;
+    let definition = ChildDefinition::create(&mut store, on(&first), child("a")?)?;
     let made = store.spawn_child(on(&first), RequestId::new(), definition, UnixMillis::now())?;
     assert_eq!(
         made.workload.name,
@@ -246,7 +216,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
     assert_eq!(store.find_child(on(&second), "a")?.id, made.workload.id);
     assert_eq!(store.list_children(Parent::Instance(&first))?.len(), 0);
 
-    let definition = ChildDefinition::create(&store, on(&second), child("b")?)?;
+    let definition = ChildDefinition::create(&mut store, on(&second), child("b")?)?;
     assert!(matches!(
         store.spawn_child(on(&second), RequestId::new(), definition, UnixMillis::now()),
         Err(ref error) if error.category() == Category::QuotaExceeded
@@ -254,12 +224,12 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
     let mut writer = child("writer")?;
     writer.template.launch.buckets = vec!["files".parse()?];
     assert!(matches!(
-        ChildDefinition::create(&store, on(&first), writer),
+        ChildDefinition::create(&mut store, on(&first), writer),
         Err(ref error) if error.category() == Category::PermissionDenied
     ));
     let mut caller = child("caller")?;
     caller.template.launch.functions = [valid_name("embed")].into();
-    assert!(ChildDefinition::create(&store, on(&first), caller).is_err());
+    assert!(ChildDefinition::create(&mut store, on(&first), caller).is_err());
 
     // The hosts stopping leaves the script's sandboxes; removing the script
     // ends them.

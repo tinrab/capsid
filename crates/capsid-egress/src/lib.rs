@@ -1,8 +1,9 @@
 pub mod access;
-mod conversion;
+pub mod dns;
 mod error;
 pub mod gateway;
-pub mod grants;
+pub mod lease;
+mod names;
 pub mod resolver;
 
 pub use error::{Error, Result};

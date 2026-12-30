@@ -1,11 +1,8 @@
 use capsid_controller::{Context, Request};
 use capsid_database::records::Page;
-use capsid_egress::{
-    access::{Entry, PutRequest, RemoveRequest},
-    grants::{Grant, Inspection, OperationFilter, OperationPage},
-};
+use capsid_egress::access::{Entry, PutRequest, RemoveRequest};
 use capsid_error::{Error, Result};
-use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid};
+use capsid_model::{PolicyReference, RequestId, Valid, egress};
 
 pub(crate) struct Put {
     pub name: String,
@@ -24,12 +21,12 @@ impl Request for Put {
         let PutRequest {
             request_id,
             expected,
-            definition,
+            policy,
         } = self.request;
-        let definition = Valid::create(definition)?;
+        let policy = Valid::create(policy)?;
         Ok(context
             .store
-            .put_egress(request_id, &self.name, expected, definition, context.wall)?)
+            .put_egress(request_id, &self.name, expected, policy, context.wall)?)
     }
 }
 
@@ -56,7 +53,7 @@ impl Request for Get {
         context
             .store
             .get_named_egress(&self.name)?
-            .ok_or_else(|| Error::not_found("network configuration not found"))
+            .ok_or_else(|| Error::not_found("egress policy not found"))
     }
 }
 
@@ -92,89 +89,15 @@ impl Request for Remove {
     }
 }
 
-pub(crate) struct GetGrant {
-    pub id: EgressGrantId,
-}
-
-impl Request for GetGrant {
-    type Reply = Grant;
-
-    fn run(self, context: Context<'_>) -> Result<Grant> {
-        Ok(context.store.find_egress_grant(self.id)?)
-    }
-}
-
-pub(crate) struct InspectGrant {
-    pub id: EgressGrantId,
-}
-
-impl Request for InspectGrant {
-    type Reply = Inspection;
-
-    fn run(self, context: Context<'_>) -> Result<Inspection> {
-        Ok(context.store.inspect_egress_grant(self.id, context.wall)?)
-    }
-}
-
 pub(crate) struct Status {
     pub target: String,
 }
 
 impl Request for Status {
-    type Reply = Inspection;
+    type Reply = egress::Status;
 
-    fn run(self, context: Context<'_>) -> Result<Inspection> {
-        capsid_model::SELECTOR.validate(&self.target)?;
+    fn run(self, context: Context<'_>) -> Result<egress::Status> {
         let instance = context.store.find_instance(&self.target)?;
-        let grant = context
-            .store
-            .get_attempt_egress_grant(instance.attempt)?
-            .ok_or_else(|| {
-                Error::not_found("no restricted-network grant issued for the current attempt")
-            })?;
-        if grant.scope.instance != instance.id || grant.scope.attempt != instance.attempt {
-            return Err(Error::internal(
-                "network grant does not match the current execution",
-            ));
-        }
-        Ok(context.store.inspect_egress_grant(grant.id, context.wall)?)
-    }
-}
-
-pub(crate) struct Operations {
-    pub id: EgressGrantId,
-
-    pub filter: OperationFilter,
-
-    pub after: Option<RequestId>,
-}
-
-impl Request for Operations {
-    type Reply = OperationPage;
-
-    fn run(self, context: Context<'_>) -> Result<OperationPage> {
-        Ok(context
-            .store
-            .list_egress_operations(self.id, self.filter, self.after)?)
-    }
-}
-
-pub(crate) struct Revoke {
-    pub id: EgressGrantId,
-
-    pub request: IdempotentRequest,
-}
-
-impl Request for Revoke {
-    type Reply = Grant;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Grant> {
-        Ok(context
-            .store
-            .revoke_egress_grant(self.request.request_id, self.id, context.wall)?)
+        Ok(context.store.egress_status(&instance)?)
     }
 }

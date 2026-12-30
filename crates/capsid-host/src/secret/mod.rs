@@ -93,6 +93,7 @@ enum Purpose {
     LedgerKey = 21,
     ClusterCaKey = 22,
     FileLink = 23,
+    GatewayAuthorityKey = 24,
 }
 
 // What a sealed envelope is for, bound into its authentication: an envelope
@@ -201,6 +202,11 @@ impl Context {
     // key.
     pub fn cluster_ca_key(authority: AuthorityEpoch, cluster: ClusterId) -> Result<Self> {
         Self::of_cluster(Purpose::ClusterCaKey, authority, cluster.as_uuid())
+    }
+
+    // The key of the authority for egress gateways, sealed by the root key.
+    pub fn gateway_authority_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::GatewayAuthorityKey, authority, key)
     }
 
     // An OpenID Connect provider's client secret, sealed by the root key.

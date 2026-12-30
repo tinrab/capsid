@@ -39,8 +39,9 @@ capsid_core::named_enum! {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupervisorConfig {
+    // For an attempt whose network Capsid governs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restricted_context: Option<gateway::Context>,
+    pub egress: Option<gateway::Context>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreSource>,

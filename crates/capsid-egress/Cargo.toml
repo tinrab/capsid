@@ -1,6 +1,6 @@
 [package]
 name = "capsid-egress"
-description = "Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver."
+description = "Controls what Capsid guests reach on the network: access policies, leases, the egress gateway, and its DNS server and resolver."
 version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
@@ -20,12 +20,11 @@ capsid-host.workspace = true
 capsid-identity.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
-futures-util.workspace = true
 hickory-resolver.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 ipnet.workspace = true
+nix = { workspace = true, features = ["net", "socket"] }
 percent-encoding.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 serde.workspace = true

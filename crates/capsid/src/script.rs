@@ -186,7 +186,7 @@ impl HostArgs {
             || self.runtime.is_some()
     }
 
-    async fn apply(self, client: &Client, settings: &mut HostSettings) -> Result<()> {
+    fn apply(self, settings: &mut HostSettings) -> Result<()> {
         if let Some(replicas) = self.replicas {
             // A fixed count stays fixed, and a range reaches at least as far.
             let fixed = settings.max_replicas == settings.replicas;
@@ -208,7 +208,7 @@ impl HostArgs {
             settings.memory_mib = memory_mib;
         }
 
-        if let Some(egress) = self.egress.choice(client).await? {
+        if let Some(egress) = self.egress.choice()? {
             settings.egress = egress;
         }
 
@@ -687,7 +687,7 @@ async fn host(client: &Client, args: HostArgs, output: Output) -> Result<()> {
     let mut status: HostStatus = client.get(route::SCRIPT_HOST).await?;
     if args.changes() {
         let mut settings = status.settings.clone();
-        args.apply(client, &mut settings).await?;
+        args.apply(&mut settings)?;
         settings.validate()?;
         status = client.post(route::SCRIPT_HOST, &settings).await?;
     }

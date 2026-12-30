@@ -1,16 +1,9 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt, str,
-};
+use std::{collections::BTreeMap, fmt, str};
 
-use capsid_model::{AttemptId, private_network::Attachment};
+use capsid_model::AttemptId;
 use capsid_protocol::{
-    GuestAction, GuestRequest, ProcessSettings, VERSION,
-    network::{self, BROKER_URL},
-    secrets::validate_environment_value,
-    validate_process_input,
-    workspace::RequiredMount,
-    write_frame,
+    GuestAction, GuestRequest, ProcessSettings, VERSION, secrets::validate_environment_value,
+    validate_process_input, workspace::RequiredMount, write_frame,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -40,39 +33,6 @@ impl LaunchEnvironment {
         &self.values
     }
 
-    pub fn configure_proxy(&mut self, endpoint: &str, private: Option<&Attachment>) {
-        for key in [
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "NO_PROXY",
-            "no_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-        ] {
-            if let Some(mut old) = self.values.remove(key) {
-                old.zeroize();
-            }
-        }
-
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-            self.values.insert(key.into(), format!("http://{endpoint}"));
-        }
-
-        let mut bypass = BTreeSet::from(["127.0.0.1", network::HOST_ADDRESS, "localhost"]);
-        for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
-            bypass.insert(permission.service.as_str());
-        }
-
-        let bypass = bypass.into_iter().collect::<Vec<_>>().join(",");
-        for key in ["NO_PROXY", "no_proxy"] {
-            self.values.insert(key.into(), bypass.clone());
-        }
-
-        self.configure_broker(endpoint);
-    }
-
     // What an image says about GPUs never counts. The libraries come last, so
     // that those of the image go first.
     pub fn configure_gpus(&mut self, devices: &str, libraries: Option<&str>) {
@@ -90,15 +50,6 @@ impl LaunchEnvironment {
 
             path.push_str(libraries);
         }
-    }
-
-    pub fn configure_broker(&mut self, endpoint: &str) {
-        if let Some(mut old) = self.values.remove(BROKER_URL) {
-            old.zeroize();
-        }
-
-        self.values
-            .insert(BROKER_URL.into(), format!("http://{endpoint}/broker"));
     }
 
     pub fn validate_launch(

@@ -494,11 +494,7 @@ def main():
     with suite(args, jailed=jailed()) as report:
         lab = Lab(args, report)
         if fault_injection(args.capsid):
-            for point in (
-                "network_namespace",
-                "network_instance_policy",
-                "network_gateway_ready",
-            ):
+            for point in ("network_namespace", "network_instance_policy"):
                 setup_crash(lab, point)
         for part in (
             database,

@@ -201,11 +201,11 @@ directory! {
         checkpoint_handled = "checkpoint-handled.json";
         checkpoint_failure = "checkpoint-error.json";
         checkpoint_captured = "checkpoint-captured.json";
-        proxy_stop = "proxy-stop.json";
-        dns_log = "dns-log.json";
-        gateway_log = "private-gateway-log.json";
-        proxy_log = "proxy-log.json";
+        network_log = "network-log.json";
         uplink_log = "uplink-log.json";
+        // The authority that the guest has to trust for its gateway, which the
+        // network helper got from the leader.
+        gateway_certificate = "gateway-certificate.pem";
         launch_intent = "launch.intent";
         network = "network.json";
         // Asks the supervisor to take the attempt off its uplink, and its answer.
