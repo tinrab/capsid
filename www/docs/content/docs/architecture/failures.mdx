@@ -24,7 +24,7 @@ If a program ends, the [restart policy](/docs/architecture/workers#when-capsid-d
 The instance keeps its files and starts as a new attempt, after a delay that grows with each failure.
 Its memory is gone, and so is what it hadn't written to disk.
 
-If the DNS server, the egress proxy, or the private gateway of an instance dies, its supervisor ends the attempt, and the restart policy decides here too.
+If the network helper of an instance dies, which has the DNS server and both gateways, its supervisor ends the attempt, and the restart policy decides here too.
 
 If a supervisor dies, the worker stops its VM, since nothing watches the VM's lifetime and network rules any more.
 Nobody knows how the program ended, so the attempt ends as `unknown`.

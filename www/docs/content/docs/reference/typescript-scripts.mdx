@@ -82,11 +82,10 @@ Durations are in milliseconds, such as `waitMs` and `lifetimeMs`.
 
 `CapsidEnv` has the names that Capsid adds to `env`:
 
-| Name                | Type         | Meaning                                                                                                        |
-| ------------------- | ------------ | -------------------------------------------------------------------------------------------------------------- |
-| `CAPSID`            | `ProjectApi` | The [project API](/docs/reference/script-bindings#the-project-api)                                             |
-| `SANDBOXES`         | `Sandboxes`  | The script's [sandboxes](/docs/reference/script-bindings#sandboxes), if the script file has `[sandboxes]`      |
-| `CAPSID_BROKER_URL` | `string`     | The address of the [broker routes](/docs/reference/egress#broker-route), if the script's egress policy has any |
+| Name        | Type         | Meaning                                                                                                   |
+| ----------- | ------------ | --------------------------------------------------------------------------------------------------------- |
+| `CAPSID`    | `ProjectApi` | The [project API](/docs/reference/script-bindings#the-project-api)                                        |
+| `SANDBOXES` | `Sandboxes`  | The script's [sandboxes](/docs/reference/script-bindings#sandboxes), if the script file has `[sandboxes]` |
 
 Extend it with a property for each name in the script file:
 

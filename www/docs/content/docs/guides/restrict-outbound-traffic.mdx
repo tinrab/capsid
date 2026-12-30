@@ -1,10 +1,10 @@
 ---
 title: Restrict outbound traffic
-description: Let a Capsid sandbox reach only the hosts you list, and let it use an API without giving it the key.
+description: Let a Capsid sandbox reach only the hosts you list, open and close its network while it runs, and let it use an API without giving it the key.
 ---
 
 A sandbox can't reach anything by default, and `--egress public` lets it reach the whole internet.
-In this guide, you start one sandbox that can install Python packages and reach nothing else.
+In this guide, you start one sandbox that can install Python packages and reach nothing else, and close its network once it has them.
 Then you start another that calls Anthropic's API with a key that it can't read.
 
 ## Before you start
@@ -34,150 +34,151 @@ capsid exec installer -- python3 -c \
   "import urllib.request; urllib.request.urlopen('https://example.com')"
 ```
 
-The last line of the error names the refusal:
+For the sandbox, the name doesn't exist:
 
 ```txt
-urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>
+urllib.error.URLError: <urlopen error [Errno -2] Name or service not known>
 ```
 
-Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox, and the proxy at that address checks each connection.
-Most programs use these variables.
-A program that ignores them can't connect at all.
+To see what the sandbox reached and what it was refused:
+
+```sh
+capsid egress status installer
+```
+
+The list of refused hosts tells you which one to add if a program doesn't work.
 
 A host is allowed at port 443, unless you name another port, as in `--allow-host example.com:8443`.
 `--allow-host '*.example.com'` covers every name below `example.com`.
 IP addresses, and names that lead to a private address, don't work.
 
+## Close the network again
+
+`capsid set` changes what the sandbox can reach while it runs.
+The packages are installed, so close its network before it runs code that you don't trust:
+
+```sh
+capsid set installer --egress closed
+capsid exec installer -- python3 -c "import requests; print(requests.__version__)"
+```
+
+`requests` still works, and the sandbox reaches nothing.
+To open a host later, use `--allow-host` again:
+
+```sh
+capsid set installer --allow-host pypi.org
+```
+
 ## Keep API keys out of the sandbox
 
 Any code in a sandbox can read a key that you put there.
-With `--broker`, the key stays outside: the sandbox sends its requests to a local address, and Capsid adds the key and passes them to the API.
+With `--secret-host`, the key stays outside: the sandbox calls the API as usual, and Capsid adds the key to its requests on the way.
 
-Store the key as a secret, and start a sandbox that can use it for Anthropic's API:
+Store the key as a secret, and start a sandbox that can use it at Anthropic's API:
 
 ```sh
 printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put anthropic-key
 capsid run -d --name asker \
-  --broker model=anthropic-key@api.anthropic.com:x-api-key \
+  --secret-host ANTHROPIC_API_KEY=anthropic-key@api.anthropic.com:x-api-key \
+  --allow-host pypi.org --allow-host files.pythonhosted.org \
   docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec asker -- pip install anthropic
 ```
 
-- `model` is the name that the sandbox uses for the API.
 - `anthropic-key` is the secret, and `api.anthropic.com` the host that gets it.
 - `x-api-key` is the header in which Anthropic takes keys.
-  Without it, Capsid sends `authorization: Bearer KEY`, as most other APIs want it.
+  Without it, Capsid sends `Authorization: Bearer KEY`, as most other APIs want it.
+- `ANTHROPIC_API_KEY` is a variable that gets a placeholder.
+  Anthropic's library doesn't start without a key, but takes any text.
 
 This program asks the model a question.
-It finds the API at `CAPSID_BROKER_URL`, followed by the name `model`, and sends no key:
+Nothing in it knows about Capsid:
 
 ```python title="ask.py"
-import json
-import os
-import urllib.request
+import anthropic
 
-request = urllib.request.Request(
-    f"{os.environ['CAPSID_BROKER_URL']}/model/v1/messages",
-    data=json.dumps(
-        {
-            "model": "claude-haiku-5-5",
-            "max_tokens": 100,
-            "messages": [{"role": "user", "content": "Name one planet."}],
-        }
-    ).encode(),
-    headers={"content-type": "application/json", "anthropic-version": "2023-06-01"},
+message = anthropic.Anthropic().messages.create(
+    model="claude-haiku-5-5",
+    max_tokens=1000,
+    messages=[{"role": "user", "content": "Name one planet."}],
 )
-with urllib.request.urlopen(request) as response:
-    print(json.load(response)["content"][0]["text"])
+print("".join(block.text for block in message.content if block.type == "text"))
 ```
 
 ```sh
 capsid exec -i asker -- python3 - < ask.py
+capsid exec asker -- printenv ANTHROPIC_API_KEY
 ```
 
-The answer to the question appears.
-The sandbox reaches nothing but this API.
-Code in it can use the API as much as the key allows, but it can't read the key.
+The answer to the question appears, and then the placeholder:
 
-An SDK works the same way: set its base URL to `$CAPSID_BROKER_URL/model`, and its key to any text.
+```txt
+added-by-capsid-outside-the-sandbox
+```
 
-To let the sandbox reach more, add `--allow-host` for single hosts, or `--egress public` for the whole internet.
+Code in the sandbox can use the API as much as the key allows, but it can't read the key.
+To make that work, Capsid opens the encrypted connection to `api.anthropic.com` outside the sandbox, and the sandbox trusts a certificate of Capsid for this host.
+[Egress](/docs/reference/egress#requests-to-a-host-with-a-secret) lists what doesn't work this way, such as APIs that want signed requests.
 
-The sandbox uses the value that the secret had when you started it.
-After you replace the key, start the sandbox again.
+When you replace the secret, the sandbox uses the new key within seconds.
 
 ## Set limits
 
-The sandbox can call every path of the API, up to a million times.
-To allow less, describe the API as a **broker route**, with the ID that `capsid secret inspect anthropic-key` shows in place of `SECRET_ID`:
-
-```json title="anthropic.json"
-{
-  "kind": "broker",
-  "spec": {
-    "upstream": { "host": "api.anthropic.com", "port": 443 },
-    "methods": ["POST"],
-    "paths": ["/v1/messages"],
-    "secret": { "id": "SECRET_ID", "revision": 1 },
-    "credential_header": "x-api-key",
-    "limits": { "requests": 100 }
-  }
-}
-```
-
-Store it, which prints its ID after the name:
-
-```sh
-capsid egress put anthropic --file anthropic.json
-```
-
-An **egress policy** has the hosts and the broker routes of a sandbox.
-Put the ID from the last command in place of `ROUTE_ID`:
+The sandbox can call every path of the API as often as it wants.
+To allow less, write an **egress policy**:
 
 ```json title="asker.json"
 {
-  "kind": "policy",
-  "spec": {
-    "permissions": [{ "destination": { "host": "pypi.org", "port": 443 }, "operation": "connect" }],
-    "brokers": { "model": { "id": "ROUTE_ID", "revision": 1 } }
-  }
+  "reach": ["pypi.org", "files.pythonhosted.org"],
+  "secrets": [
+    {
+      "secret": "anthropic-key",
+      "host": "api.anthropic.com",
+      "form": "x-api-key",
+      "methods": ["POST"],
+      "paths": ["/v1/messages"]
+    }
+  ],
+  "limits": { "requests": 100 }
 }
 ```
 
-`operation` is `connect` for HTTPS and `http` for plain HTTP.
-
-Store it, and start the sandbox again with it:
+Store it, and let the sandbox follow it:
 
 ```sh
 capsid egress put asker --file asker.json
-capsid stop asker && capsid rm asker
-capsid run -d --name asker --egress-policy asker \
-  docker.io/library/python:3.13-slim -- sleep infinity
+capsid set asker --egress-policy asker
 ```
 
 `ask.py` still works.
-Only `POST /v1/messages` gets through, every other method or path gets a 403, and the 101st request a 429.
-A restart of the sandbox starts the count again.
+Only `POST /v1/messages` gets through, and every other method or path gets a 403.
+After 100 requests and connections, everything is refused, also after a restart of the sandbox.
 
-To see what the sandbox has left:
+`capsid egress status asker` shows how many are left.
+
+Several sandboxes can follow one policy.
+When you change it, all of them get the change within seconds:
 
 ```sh
-capsid egress status asker
+capsid egress put asker --file asker.json --expect REFERENCE
 ```
+
+`REFERENCE` is what the first `put` printed after the name.
 
 ## Clean up
 
-`capsid egress ls` shows the ID and revision of the policy and the route, which `capsid egress rm` takes so that you don't remove one that somebody else has changed:
+`capsid egress ls` shows the ID and revision of the policy, which `capsid egress rm` takes so that you don't remove one that somebody else has changed:
 
 ```sh
 capsid stop installer && capsid rm installer
 capsid stop asker && capsid rm asker
 capsid egress rm POLICY_ID:1
-capsid egress rm ROUTE_ID:1
 capsid secret rm anthropic-key
 ```
 
 ## Next
 
+- [Let an agent push to GitHub without the token](/docs/guides/let-an-agent-push-to-github): the same for Git, `gh`, and npm
 - [Egress](/docs/reference/egress): every field and limit
 - [The egress gateway](/docs/architecture/egress-gateway): how the limits are enforced
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a program that needs the value itself

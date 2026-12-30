@@ -20,42 +20,25 @@ A site can still see that a program drives the browser, and Capsid does nothing 
 ## Store the password
 
 ```sh
-printf '%s' 'PASSWORD' | capsid secret put proxy-password --json | jq -c .reference
-```
-
-```txt
-{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
+printf '%s' 'PASSWORD' | capsid secret put proxy-password
 ```
 
 ## Write the policy
 
-An [egress policy](/docs/reference/egress#a-proxy-of-your-own) names the proxy in `via`.
-Put your secret's ID in place of `SECRET_ID`:
+An [egress policy](/docs/reference/egress#a-proxy-of-your-own) names the proxy in `via`, and the secret with its password:
 
 ```json title="germany.json"
 {
-  "kind": "policy",
-  "spec": {
-    "permissions": "any",
-    "via": {
-      "proxy": { "host": "proxy.example.net", "port": 8080 },
-      "login": {
-        "username": "ana",
-        "secret": { "id": "SECRET_ID", "revision": 1 }
-      }
-    },
-    "limits": {
-      "concurrent": 64,
-      "requests": 1000000,
-      "bytes": 10737418240,
-      "lifetime_ms": 3600000,
-      "idle_ms": 120000
-    }
-  }
+  "reach": "any",
+  "via": {
+    "proxy": { "host": "proxy.example.net", "port": 8080 },
+    "login": { "username": "ana", "secret": "proxy-password" }
+  },
+  "limits": { "bytes": 10737418240 }
 }
 ```
 
-`"any"` lets the browser open every site.
+`"any"` lets the browser open every site, and `bytes` stops it after 10 GiB, since many proxies cost by the gigabyte.
 To keep it on a few, [list their hosts](/docs/guides/keep-a-browser-signed-in#limit-the-sites) instead.
 
 ```sh
@@ -74,7 +57,7 @@ capsid browser start visitor https://example.com \
 Every connection of this sandbox goes through the proxy.
 Capsid logs in to the proxy on the host, so neither the browser nor the agent's code can read the password.
 
-If the proxy refuses, the browser shows `ERR_TUNNEL_CONNECTION_FAILED` for a page over HTTPS.
+If the proxy refuses, the browser shows `ERR_CONNECTION_RESET`.
 In most cases the name or the password is wrong.
 
 ## Keep one address for each browser
@@ -95,7 +78,7 @@ capsid egress put germany --file germany.json \
   --expect "$(capsid egress inspect germany --json | jq -r '.reference | "\(.id):\(.revision)"')"
 ```
 
-A browser that runs keeps the old policy, so start it again.
+Browsers that run use the changed policy within seconds.
 Each browser that you start with this policy has an address of its own, and keeps it for as long as the company allows.
 The company's documentation says how its names are built.
 

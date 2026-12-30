@@ -254,15 +254,17 @@ impl Tools {
 
 // The hosts with a login come first, since a client may cut what is long.
 fn instructions(settings: &Settings) -> String {
+    let reach = settings.egress.reach();
     let hosts = settings.egress.secret_hosts();
     if hosts.is_empty() {
-        return INSTRUCTIONS.to_owned();
+        return format!("{reach}.\n\n{INSTRUCTIONS}");
     }
 
     let hosts = hosts.into_iter().collect::<Vec<_>>().join(", ");
     format!(
         "Requests from a sandbox to {hosts} already get a login, which Capsid adds outside the \
-         sandbox. Leave the credentials there as they are, and ask for none.\n\n{INSTRUCTIONS}"
+         sandbox. Leave the credentials there as they are, and ask for none. {reach}.\n\n\
+         {INSTRUCTIONS}"
     )
 }
 

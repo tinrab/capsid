@@ -82,12 +82,13 @@ If none is running but the service can wake or start one, the call waits for it 
 
 A service that can reach more than its caller could carry the caller's data out, so Capsid refuses the call.
 
-| The caller's egress | Services it may call                                                        |
-| ------------------- | --------------------------------------------------------------------------- |
-| `public`            | Any                                                                         |
-| `brokered`          | Those with `none` or `public`, or with the same policy at the same revision |
-| `restricted`        | Those with `none`, or `restricted` to the same policy at the same revision  |
-| `none`              | Those with `none`                                                           |
+| The caller's egress | Services it may call                                            |
+| ------------------- | --------------------------------------------------------------- |
+| `public`            | Any                                                             |
+| Hosts or a policy   | Those with `none` or `closed`, or with the same hosts or policy |
+| `none`, `closed`    | Those with `none` or `closed`                                   |
+
+A policy whose `reach` is `"public"` lets the caller reach services with `public` too.
 
 ## HTTP rules
 

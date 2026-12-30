@@ -29,7 +29,7 @@ A sandbox starts with no network, and with `--egress public`, private ranges, th
 The host runtime is the exception, since it uses the host's network.
 
 It can use everything that you gave it, and send a secret anywhere that the sandbox can connect to.
-An [egress policy](/docs/architecture/egress-gateway) limits where that is, and a broker route keeps a credential outside the sandbox.
+An [egress policy](/docs/architecture/egress-gateway) limits where that is, and a [secret at a host](/docs/architecture/egress-gateway#secrets-that-stay-outside) stays outside the sandbox.
 
 ## A hostile customer
 
@@ -325,6 +325,7 @@ SSH certificates last 8 hours by default, and never more than 24.
   Root in a Docker container is root to the host's kernel, with Docker's reduced privileges.
 - **Look inside allowed HTTPS connections.**
   If a policy allows `github.com`, a program can send data to any repository there.
+  Capsid looks only into connections to hosts at which it adds a secret, where a policy can also list the paths.
 
 ## Where the code is
 
@@ -337,7 +338,7 @@ SSH certificates last 8 hours by default, and never more than 24.
 | `capsid-api`        | Tokens, what each route requires, and OAuth in `src/oauth/`                                                                               |
 | `capsid-oidc`       | Sign-in through a provider, and the fetch of apps' documents                                                                              |
 | `capsid-acme`       | The ACME client                                                                                                                           |
-| `capsid-egress`     | Egress policies and brokers                                                                                                               |
+| `capsid-egress`     | Egress policies, and the gateway that adds secrets to requests                                                                            |
 | `capsid-checkpoint` | The sealed files of checkpoints, and opened copies in `src/opened/`                                                                       |
 | `capsid-runtime`    | The jail and the containers                                                                                                               |
 | `capsid-cluster`    | What workers check of each other, in `src/durables.rs`, `src/replicas.rs`, `src/blobs/`, `src/private_services.rs`, and `src/vouchers.rs` |

@@ -103,6 +103,31 @@ impl EgressArgs {
             .collect()
     }
 
+    // Where it connects, in words for a model.
+    pub(crate) fn reach(&self) -> String {
+        if self.egress_policy.is_some() {
+            return "Sandboxes reach only the hosts that a policy allows, and the names of others \
+                    don't resolve"
+                .to_owned();
+        }
+
+        if !self.has_network() {
+            return "Sandboxes have no network".to_owned();
+        }
+
+        if self.egress == Some(Network::Public) {
+            return "Sandboxes reach the public internet".to_owned();
+        }
+
+        let secrets = self.secret_hosts.iter().map(|at| at.host.to_string());
+        let hosts = self.allowed_hosts.iter().map(ToString::to_string);
+        let hosts: BTreeSet<_> = hosts.chain(secrets).collect();
+        format!(
+            "Sandboxes reach only these hosts, and the names of others don't resolve: {}",
+            hosts.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    }
+
     pub(crate) fn without_secrets(self) -> Self {
         Self {
             secret_hosts: Vec::new(),

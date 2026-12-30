@@ -281,12 +281,12 @@ readiness = { kind = "file", path = "/tmp/shipping" }
 
 ## Network
 
-| Field             | Default  | Range                                                                                                                           | Meaning                                                                                       |
-| ----------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `egress`          | `"none"` | `none`, `public`, [hosts and APIs](/docs/reference/egress#hosts-and-keys), or an [egress policy](/docs/reference/egress#policy) | What the sandbox can reach outside                                                            |
-| `published_ports` | none     | up to 16 of `[ADDRESS:]HOST_PORT:GUEST_PORT`                                                                                    | Guest ports to open on the host                                                               |
-| `exposed_ports`   | none     | 1 to 65,535 each                                                                                                                | Guest ports that [routes](/docs/reference/route) can lead to                                  |
-| `screen`          | `false`  | `true`, `false`                                                                                                                 | Whether a [route to screens](/docs/reference/route#screens) shows the VNC server on port 5900 |
+| Field             | Default  | Range                                                                                                                               | Meaning                                                                                       |
+| ----------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `egress`          | `"none"` | `none`, `closed`, `public`, [hosts](/docs/reference/egress#hosts-and-secrets), or an [egress policy](/docs/reference/egress#policy) | What the sandbox can reach outside                                                            |
+| `published_ports` | none     | up to 16 of `[ADDRESS:]HOST_PORT:GUEST_PORT`                                                                                        | Guest ports to open on the host                                                               |
+| `exposed_ports`   | none     | 1 to 65,535 each                                                                                                                    | Guest ports that [routes](/docs/reference/route) can lead to                                  |
+| `screen`          | `false`  | `true`, `false`                                                                                                                     | Whether a [route to screens](/docs/reference/route#screens) shows the VNC server on port 5900 |
 
 **Rules**
 

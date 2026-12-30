@@ -79,13 +79,13 @@ Each network has limits, so one guest can't use up what the host has:
 A [profile](/docs/reference/profiles) can set another bandwidth with `--network-speed`.
 The `default` project has 1 GiB a second.
 
-An instance with an egress policy has a lower limit on [connections through its proxy](/docs/architecture/egress-gateway#one-proxy-for-each-instance).
+Connections through the [egress gateway](/docs/architecture/egress-gateway) have a lower limit, 256 at a time, which a policy can change.
 
 ## DNS
 
 The guest's resolver is `172.30.0.1`, a DNS server that runs in the instance's namespace.
 With public egress, it forwards public names.
-With an allowlist or only a private network, it answers no public name; under an allowlist, the proxy looks names up.
+With a list of hosts, it answers for these with addresses in `198.18.0.0/16`, which lead to the [egress gateway](/docs/architecture/egress-gateway), and says that every other name doesn't exist.
 
 It answers the names of private services itself.
 
@@ -110,8 +110,8 @@ If the daemon runs as root, the publisher is a service of its own, and the port 
 
 ## Policies and private networks
 
-With an allowlist, the guest can reach only the DNS server, the private services it's allowed to call, and a proxy in its own namespace.
-The proxy decides about each connection to the internet.
+With a list of hosts, the guest can reach only the DNS server, the private services that it's allowed to call, and a gateway in its own namespace.
+The gateway decides about each connection to the internet.
 [The egress gateway](/docs/architecture/egress-gateway) describes it.
 
 Private services have addresses in `198.19.0.0/16`.
@@ -124,7 +124,7 @@ If the supervisor dies, the worker stops the instance and removes its network.
 Each interface and table carries the ID of its attempt, so the worker removes only what belonged to that attempt.
 The supervisor does the same cleanup itself when an attempt ends normally.
 
-If the DNS server, the proxy, or the private gateway of an instance dies, the supervisor ends the attempt.
+If the network helper of an instance dies, which has the DNS server and both gateways, the supervisor ends the attempt.
 The instance's [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides whether it starts again.
 
 ## Where the code is

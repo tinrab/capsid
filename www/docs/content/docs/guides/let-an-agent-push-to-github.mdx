@@ -1,0 +1,169 @@
+---
+title: Let an agent push to GitHub without the token
+description: Give a coding agent in a Capsid sandbox Git, the GitHub CLI, and npm with your login, and keep the tokens outside the sandbox.
+---
+
+A coding agent that opens pull requests needs a GitHub token, and anything that the agent runs can read what the agent can.
+In this guide, you start a sandbox in which `git push` and `gh pr create` work, and no token is in it.
+Capsid adds the token to the requests outside the sandbox.
+
+## Before you start
+
+You need a repository on GitHub, here `acme/shop`, and a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for it.
+Choose only this repository, and give the token these permissions:
+
+- **Contents**, read and write, to clone and push.
+- **Pull requests**, read and write, to open pull requests.
+
+Capsid keeps the token from being stolen, but the agent can do everything that the token allows.
+So give the token no more than the agent should do, and [protect the main branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) on GitHub.
+
+## Store the token
+
+With the token in the variable `GITHUB_TOKEN`:
+
+```sh
+printf '%s' "$GITHUB_TOKEN" | capsid secret put github-token
+```
+
+## Make an image with Git
+
+Install Git and the GitHub CLI once, and save the result as an image:
+
+```sh
+capsid run -d --name git-setup --egress public docker.io/library/debian:13-slim -- sleep infinity
+capsid exec git-setup -- sh -c \
+  'apt-get update && apt-get install -y --no-install-recommends ca-certificates git gh'
+capsid commit git-setup git-tools
+capsid stop git-setup && capsid rm git-setup
+```
+
+## Start the sandbox
+
+GitHub takes the token in two ways: Git sends it as a password to `github.com`, and `gh` as a bearer token to `api.github.com`.
+
+```sh
+capsid run -d --name coder \
+  --secret-host github-token@github.com:basic \
+  --secret-host GH_TOKEN=github-token@api.github.com \
+  git-tools -- sleep infinity
+```
+
+- `basic` sends the token as a password, with the user name that GitHub expects for tokens.
+- `GH_TOKEN` gets a placeholder, because `gh` refuses to start without a token.
+  It doesn't matter what it holds.
+
+The sandbox can reach these two hosts and nothing else.
+If the agent also needs packages or a model, add their hosts with `--allow-host`, or with another `--secret-host`.
+
+## Push a branch
+
+```sh
+capsid exec -i coder -- sh -e <<'EOS'
+git config --global user.name "Shop agent"
+git config --global user.email agent@example.com
+git clone https://github.com/acme/shop.git /root/shop
+cd /root/shop
+git switch -c try-capsid
+date > capsid.txt
+git add capsid.txt
+git commit -m "Add a file from a sandbox"
+git push -u origin try-capsid
+gh pr create --fill
+EOS
+```
+
+The last line of the output is the address of the pull request.
+Git asked for no password, and none is stored in the sandbox.
+
+Use `https://` addresses for repositories.
+Git over SSH would need a key in the sandbox.
+
+## Publish a package to npm
+
+npm works the same way, with a token of the npm registry.
+The host needs one more line, since npm looks for a token in its own settings before it sends anything:
+
+```sh
+printf '%s' "$NPM_TOKEN" | capsid secret put npm-token
+capsid set coder --secret-host npm-token@registry.npmjs.org
+capsid exec coder -- sh -c \
+  "echo '//registry.npmjs.org/:_authToken=any-text' > /root/.npmrc"
+```
+
+`npm publish` in the sandbox then uses the real token.
+The image of this guide has no npm, so install it in the image first if you want to try it.
+
+## See and stop what the agent does
+
+```sh
+capsid egress status coder
+```
+
+This shows how many requests went to each host, and which other hosts the sandbox tried to reach.
+
+To take the access away while the agent runs:
+
+```sh
+capsid set coder --deny-host github.com --deny-host api.github.com
+```
+
+To replace the token, for example because the old one ends, put the new one with the reference that the first `put` printed.
+Sandboxes that run use it within seconds:
+
+```sh
+printf '%s' "$NEW_GITHUB_TOKEN" | capsid secret put github-token --expect REFERENCE
+```
+
+## Allow only Git
+
+The token decides what the agent can do at GitHub, and an egress policy can narrow it further.
+With this one, the sandbox can clone and push one repository, and can't use the API:
+
+```json title="shop.json"
+{
+  "reach": [],
+  "secrets": [
+    {
+      "secret": "github-token",
+      "host": "github.com",
+      "form": "basic",
+      "paths": ["/acme/shop.git/*"]
+    }
+  ]
+}
+```
+
+```sh
+capsid egress put shop --file shop.json
+capsid set coder --egress-policy shop
+```
+
+## What doesn't work
+
+- **Git LFS files and the files of releases** are on other hosts, and GitHub answers with signed addresses for them.
+  Allow these hosts with `--allow-host`, which `capsid egress status` names.
+  The sandbox can read those addresses, which work for one file and a short time.
+- **Container registries** such as `ghcr.io` answer a login with a token of their own, which the sandbox can read.
+- **GitHub Actions secrets** aren't protected by this.
+  An agent that can push workflow files can run code that reads them, so don't give the token the permission **Workflows**.
+
+## Clean up
+
+```sh
+capsid stop coder && capsid rm coder
+capsid egress ls
+capsid egress rm POLICY_ID:1
+capsid secret rm github-token
+capsid secret rm npm-token
+capsid image rm git-tools --yes
+```
+
+`POLICY_ID:1` is the reference of `shop` in the output of `capsid egress ls`.
+Delete the tokens on GitHub and npm, and the branch `try-capsid`.
+
+## Next
+
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): hosts, limits, and other APIs
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): give an agent sandboxes as tools
+- [Egress](/docs/reference/egress#requests-to-a-host-with-a-secret): what happens to a request with a secret

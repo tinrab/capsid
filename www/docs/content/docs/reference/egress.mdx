@@ -1,309 +1,354 @@
 ---
 title: Egress
-description: The values of egress, how to allow single hosts and APIs, the fields of policies and broker routes, and the answers a blocked program sees.
+description: The values of egress, how to allow single hosts and add secrets to requests, the fields of a policy, and what a program sees when it's refused.
 ---
 
-Egress is what a sandbox can reach outside: nothing, the public internet, or only the hosts and APIs that you list.
+Egress is what a sandbox can reach outside: nothing, the public internet, or only the hosts that you list.
 [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) shows it in use.
 
 ```sh
 capsid run --allow-host pypi.org --allow-host files.pythonhosted.org \
-  --broker model=anthropic-key@api.anthropic.com:x-api-key \
+  --secret-host ANTHROPIC_API_KEY=anthropic-key@api.anthropic.com:x-api-key \
   docker.io/library/python:3.13-slim -- python3 agent.py
 ```
 
-This sandbox can open two hosts.
-It can also call Anthropic's API, and Capsid adds the key to its requests outside the sandbox.
+This sandbox can open three hosts.
+Capsid adds the secret `anthropic-key` to its requests to `api.anthropic.com`, outside the sandbox.
 
 ## Values
 
-| In a manifest                                | On the command line                    | The sandbox can reach                                           |
-| -------------------------------------------- | -------------------------------------- | --------------------------------------------------------------- |
-| `egress = "none"`                            | `--egress none`                        | Nothing outside, which is the default                           |
-| `egress = "public"`                          | `--egress public`                      | The public internet, without private networks and the host      |
-| `egress = { allow = { … } }`                 | `--allow-host HOST`, `--broker NAME=…` | The [hosts and APIs that you list](#hosts-and-keys)             |
-| `egress = { restricted = { id, revision } }` | `--egress-policy NAME`                 | The hosts that a [policy](#policy) lists, and its broker routes |
-| `egress = { brokered = { id, revision } }`   | `--egress-policy brokered:NAME`        | The public internet, and the policy's broker routes             |
+| In a manifest                  | On the command line                  | The sandbox can reach                                           |
+| ------------------------------ | ------------------------------------ | --------------------------------------------------------------- |
+| `egress = "none"`              | `--egress none`                      | Nothing outside, which is the default. It has no network card   |
+| `egress = "closed"`            | `--egress closed`                    | Nothing outside, until you [open it](#change-a-running-sandbox) |
+| `egress = "public"`            | `--egress public`                    | The public internet, without private networks and the host      |
+| `egress = { allow = { … } }`   | `--allow-host HOST`, `--secret-host` | The [hosts that you list](#hosts-and-secrets)                   |
+| `egress = { policy = "NAME" }` | `--egress-policy NAME`               | What the [policy](#policy) of that name allows, at every moment |
 
 These commands take the options:
 
 - `capsid run`
 - `capsid deploy`, in place of the `egress` of the manifest
+- `capsid set`, for a sandbox that [already runs](#change-a-running-sandbox)
 - `capsid build` and `capsid browser build`
 - `capsid browser start`, `capsid blender start`, and `capsid blender run`
 - `capsid script host`, for the `fetch` of scripts
 - `capsid dev run`
 - `capsid mcp`, for all the sandboxes that its tools start
 
-**Rules**
-
-- In place of the `NAME` of a policy, you can write `ID:REVISION`.
-- A manifest names a policy by the ID and revision that `capsid egress inspect NAME` prints:
-
-  ```toml
-  egress = { restricted = { id = "POLICY_ID", revision = 1 } }
-  ```
-
-- `brokered` ignores the policy's `permissions`, since the sandbox reaches the public internet without the policy.
-- A sandbox keeps the revision that it was created with.
-
-## Hosts and keys
+## Hosts and secrets
 
 The command at the top does the same as this manifest:
 
 ```toml
 [egress.allow]
 hosts = ["pypi.org", "files.pythonhosted.org"]
-brokers = { model = "anthropic-key@api.anthropic.com:x-api-key" }
+secrets = ["ANTHROPIC_API_KEY=anthropic-key@api.anthropic.com:x-api-key"]
 ```
 
-| Field     | Option                           | Form                                     | Meaning                                                                                                                                      |
-| --------- | -------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hosts`   | `--allow-host`                   | up to 64 of `HOST[:PORT]`                | The hosts that the sandbox may reach, at port 443 if you don't name another                                                                  |
-| `brokers` | `--broker NAME=…`                | up to 8 of `SECRET@HOST[:PORT][:HEADER]` | The APIs that it calls [at `$CAPSID_BROKER_URL/NAME`](#inside-the-sandbox), and the [secret](/docs/guides/pass-secrets) with the key of each |
-| `public`  | `--egress public` and `--broker` | `true`, `false`                          | Whether it also reaches the public internet                                                                                                  |
+| Field     | Option                                | Form                                          | Meaning                                                                              |
+| --------- | ------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `hosts`   | `--allow-host`                        | up to 64 of `HOST[:PORT]`                     | The hosts that the sandbox can reach, at port 443 if you don't name another          |
+| `secrets` | `--secret-host`                       | up to 32 of `[ENV=]SECRET@HOST[:PORT][:FORM]` | The hosts at which Capsid adds a [secret](/docs/guides/pass-secrets) to each request |
+| `public`  | `--egress public` and `--secret-host` | `true`, `false`                               | Whether it also reaches the public internet                                          |
+
+The parts of a secret at a host:
+
+| Part     | Default  | Meaning                                                                                                                        |
+| -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `ENV`    | none     | A variable that gets the text `added-by-capsid-outside-the-sandbox`, for programs that don't start without a key               |
+| `SECRET` | required | The name of the secret, of the project or of a project above that shares it                                                    |
+| `HOST`   | required | The host that gets it, without a `*`                                                                                           |
+| `PORT`   | 443      | The port, which has to speak TLS                                                                                               |
+| `FORM`   | `bearer` | How the request carries it: `bearer`, `basic`, `basic/USER`, or the name of a header, as described [below](#forms-of-a-secret) |
 
 **Rules**
 
-- A sandbox with only `brokers` reaches nothing else.
-  `public` goes together with `brokers`, and not with `hosts`.
-- `--allow-host` excludes `--egress` and `--egress-policy`, and `--broker` excludes `--egress-policy`.
-- Hosts follow the [rules of policies](#policy), and `*.example.com` covers every host below `example.com`.
-  The host of a broker can't have a `*`.
-- `HEADER` is `authorization`, where `Bearer ` comes before the key, or `x-api-key`.
-  Without it, the header is `authorization`.
-- The secret belongs to the project, or to a project above that shares it.
-- An API gets every method and path, up to the largest [limits](#limits).
-  To allow less, or to share the same rules between sandboxes under a name, write a [policy](#policy) and [broker routes](#broker-route).
-- The sandbox uses the value that the secret has when it's launched.
-  After a change, launch it again, or deploy the workload again.
-- A secret can't be removed while a sandbox uses it like this.
-- For every combination of hosts and brokers, Capsid keeps a policy without a name in the project.
+- A host has at least one dot, and can't be an IP address.
+  `pypi.org` doesn't cover `files.pypi.org` or any other name below it.
+  `*.pypi.org` covers them all, and doesn't cover `pypi.org`.
+- A host with a secret can be reached too, so you don't list it in `hosts` as well.
+- A sandbox with only `secrets` reaches nothing else.
+  `public` goes together with `secrets`, and not with `hosts`.
+- `--allow-host` excludes `--egress` and `--egress-policy`, and `--secret-host` excludes `--egress-policy`.
+- For every combination of hosts and secrets, Capsid keeps a policy without a name in the project.
   `capsid egress ls` doesn't list it, and it's removed some time after the last sandbox that used it.
+- A request carries the newest value of the secret.
+  After you replace it, running sandboxes use the new value within seconds.
+
+### Forms of a secret
+
+| `FORM`       | What Capsid adds to the request                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `bearer`     | `Authorization: Bearer SECRET`                                                                                |
+| `basic`      | `Authorization: Basic …` with the user `x-access-token` and the secret as password, which Git on GitHub takes |
+| `basic/USER` | The same with the user `USER`                                                                                 |
+| A header     | The header with the secret as its value, such as `x-api-key`                                                  |
+
+**Rules**
+
+- The secret has to be one word of visible ASCII characters.
+  A newline at its end is left out.
+- A header that belongs to the connection or the body can't be named, such as `host`, `cookie`, `content-type`, or `proxy-authorization`.
+- A host can get several secrets, each in a header of its own.
 
 ## Policy
 
-An **egress policy** lists the hosts that sandboxes may reach, and has a name that several of them can use.
+An **egress policy** says what sandboxes can reach, and has a name that several of them can use.
+A sandbox follows the policy: when you change it, running sandboxes get the change within seconds.
 
-```json title="pypi.json"
+```json title="agent.json"
 {
-  "kind": "policy",
-  "spec": {
-    "permissions": [
-      {
-        "destination": { "host": "pypi.org", "port": 443 },
-        "operation": "connect"
-      }
-    ],
-    "limits": { "requests": 1000, "bytes": 1073741824 }
-  }
+  "reach": ["pypi.org", "files.pythonhosted.org"],
+  "secrets": [
+    {
+      "secret": "anthropic-key",
+      "host": "api.anthropic.com",
+      "form": "x-api-key",
+      "methods": ["POST"],
+      "paths": ["/v1/messages"]
+    }
+  ],
+  "limits": { "requests": 1000 }
 }
 ```
 
 ```sh
-capsid egress put pypi --file pypi.json
-capsid run --egress-policy pypi docker.io/library/python:3.13-slim -- pip download requests
+capsid egress put agent --file agent.json
+capsid run --egress-policy agent docker.io/library/python:3.13-slim -- python3 agent.py
 ```
 
-| Field         | Default  | Range                           | Meaning                                                          |
-| ------------- | -------- | ------------------------------- | ---------------------------------------------------------------- |
-| `permissions` | required | `"any"`, or a list of up to 128 | The destinations that the sandbox may reach                      |
-| `limits`      |          |                                 | The [limits](#limits) of everything that goes through the policy |
-| `brokers`     | none     | up to 8                         | Broker routes, each under the name that the sandbox uses for it  |
-| `via`         | none     |                                 | The [proxy](#a-proxy-of-your-own) that all of this goes through  |
-
-Each entry of `permissions` has these fields:
-
-| Field              | Default  | Range             | Meaning                                                      |
-| ------------------ | -------- | ----------------- | ------------------------------------------------------------ |
-| `destination.host` | required | up to 253 bytes   | A host name, or `*.` and a name for every host below it      |
-| `destination.port` | required | 1 to 65,535       | The port                                                     |
-| `operation`        | required | `connect`, `http` | `connect` for HTTPS and other tunnels, `http` for plain HTTP |
+| Field     | Default  | Range                                  | Meaning                                                         |
+| --------- | -------- | -------------------------------------- | --------------------------------------------------------------- |
+| `reach`   | required | `"public"`, `"any"`, or up to 64 hosts | What the sandbox can reach                                      |
+| `secrets` | none     | up to 32                               | The [rules](#rules-for-secrets) that add secrets to requests    |
+| `via`     | none     |                                        | The [proxy](#a-proxy-of-your-own) that all of this goes through |
+| `limits`  |          |                                        | The [limits](#limits) of everything that the policy carries     |
 
 **Rules**
 
-- `permissions` can be empty, for a sandbox that uses only broker routes.
-- `"any"` is every host name at any port, with both operations.
-  A sandbox can use such a policy only if the project's [profile](/docs/reference/profiles#policy) allows `public` egress.
-- A host has at least one dot, and can't be an IP address.
-  `pypi.org` doesn't cover `files.pypi.org` or any other name below it.
-  `*.pypi.org` covers them all, and doesn't cover `pypi.org`.
+- `reach` lists hosts as [`--allow-host`](#hosts-and-secrets) does, and can be empty for a sandbox that uses only hosts with a secret.
+- `"public"` is every public address, which the sandbox reaches directly.
+  `limits` and `capsid egress status` then count only the requests to hosts with a secret.
+- `"any"` is every host name at any port.
+  Capsid carries and counts all of it, and an address in place of a name can't be reached.
+- A sandbox can use a policy with `"public"` or `"any"` only if the project's [profile](/docs/reference/profiles#policy) allows `public` egress.
 - A host that leads to a private address can't be reached.
-- An entry of `brokers` has the `id` and `revision` of a broker route: `{ "model": { "id": "ROUTE_ID", "revision": 1 } }`.
-- No permission and no broker route appears twice.
+- A change can't turn a list of hosts into `"public"` or `"any"`, or the other way around.
+  Put another policy for that.
 
-## A proxy of your own
+### Rules for secrets
 
-With `via`, everything that `permissions` allows goes through an HTTP proxy that you run or rent:
-
-```json title="abroad.json"
-{
-  "kind": "policy",
-  "spec": {
-    "permissions": "any",
-    "via": {
-      "proxy": { "host": "proxy.example.net", "port": 8080 },
-      "login": {
-        "username": "ana-session-{instance}",
-        "secret": { "id": "SECRET_ID", "revision": 1 }
-      }
-    }
-  }
-}
-```
-
-| Field            | Default  | Range                    | Meaning                                                                              |
-| ---------------- | -------- | ------------------------ | ------------------------------------------------------------------------------------ |
-| `proxy`          | required | a `host` and a `port`    | The proxy                                                                            |
-| `tls`            | `false`  | `true`, `false`          | Whether the connection to the proxy itself uses TLS                                  |
-| `login.username` | none     | up to 256 characters     | The name to log in with. `{instance}` in it becomes the sandbox's ID, without dashes |
-| `login.secret`   | none     | an `id` and a `revision` | The [secret](/docs/guides/pass-secrets) with the password                            |
+| Field     | Default     | Range                        | Meaning                                             |
+| --------- | ----------- | ---------------------------- | --------------------------------------------------- |
+| `secret`  | required    |                              | The name of the secret                              |
+| `host`    | required    | one host, without a `*`      | The host that gets it                               |
+| `port`    | 443         | 1 to 65,535                  | The port                                            |
+| `form`    | `bearer`    | a [form](#forms-of-a-secret) | How the request carries it                          |
+| `methods` | all of them | up to 16                     | The methods that get it, in capitals such as `POST` |
+| `paths`   | all of them | up to 64                     | The paths that get it                               |
 
 **Rules**
 
-- Capsid logs in to the proxy outside the sandbox, so programs in the sandbox can't read the password.
-- The proxy looks up the names of hosts.
-  Capsid doesn't check what addresses they lead to, so a proxy that can reach a private network lets the sandbox reach it too.
-- The proxy itself has to be on the public internet, and SOCKS proxies don't work.
-- Requests to broker routes don't go through the proxy.
-- A sandbox can't use the policy as `brokered:NAME`, since it would then reach the internet without the proxy.
-- A restart keeps the sandbox's ID, and a fork gets one of its own.
-- The username has visible ASCII characters without a colon, and no braces except `{instance}`.
-  The password has 1 to 4,096 visible ASCII characters.
-
-## Broker route
-
-A **broker route** sends requests to one API, and adds a key to them on the way.
-Policies name it in `brokers`.
-
-```json title="anthropic.json"
-{
-  "kind": "broker",
-  "spec": {
-    "upstream": { "host": "api.anthropic.com", "port": 443 },
-    "methods": ["POST"],
-    "paths": ["/v1/messages"],
-    "secret": { "id": "SECRET_ID", "revision": 1 },
-    "credential_header": "x-api-key",
-    "limits": { "requests": 1000 }
-  }
-}
-```
-
-`SECRET_ID` comes from `capsid secret put`, and `capsid secret inspect` shows it again.
-
-| Field               | Default                                               | Range                        | Meaning                                                     |
-| ------------------- | ----------------------------------------------------- | ---------------------------- | ----------------------------------------------------------- |
-| `upstream`          | required                                              | a `host` and a `port`        | The API, which Capsid always reaches over TLS               |
-| `methods`           | all of them                                           | 1 to 7                       | The methods that pass                                       |
-| `paths`             | `["/*"]`                                              | 1 to 64                      | The paths that pass                                         |
-| `secret`            | required                                              | an `id` and a `revision`     | The [secret](/docs/guides/pass-secrets) with the credential |
-| `credential_header` | `authorization`                                       | `authorization`, `x-api-key` | The header that gets the credential                         |
-| `credential_prefix` | `"Bearer "` for `authorization`, `""` for `x-api-key` | up to 64 bytes               | Text before the credential                                  |
-| `limits`            |                                                       |                              | The [limits](#limits) of the requests through this route    |
-| `request_headers`   | `["*"]`                                               | `["*"]`, or up to 16 names   | The headers of a request that pass to the API               |
-| `response_headers`  | `["*"]`                                               | `["*"]`, or up to 16 names   | The headers of an answer that pass back                     |
-
-**Rules**
-
-- Methods are `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`.
+- A request to a host with a secret passes only if a rule covers it.
+  All other requests to that host are refused.
+- If several rules with the same header cover a request, the one with the longest path wins, and then the one that names methods.
 - A path has up to 2,048 bytes of letters, digits, and `/-._~`, without `.` and `..` segments.
   It covers only itself, unless it ends in `/*`.
 - `/v1/*` covers `/v1/models` and everything below it, but not `/v1` or `/v10`.
   It also refuses what an API could read as another path, such as `/v1/../admin`, `/v1//admin`, or a segment with an encoded slash.
 - The query of a request passes unchecked.
-- `accept`, `content-type`, and `content-length` always pass to the API.
-- `content-type`, `content-length`, `content-encoding`, `cache-control`, and `retry-after` always pass back.
-- The names in both lists are lowercase, with up to 64 bytes.
-- Headers with credentials or routing never pass and can't be listed: the credential headers, `cookie`, `set-cookie`, `host`, `location`, `via`, `forwarded`, those that ask for another method or path, such as `x-http-method-override`, and names that start with `proxy-`, `sec-`, or `x-forwarded-`.
-- The credential has 1 to 4,096 visible ASCII characters.
-- The secret's revision has to exist when you put the route.
 
-## Limits
+### Limits
 
-A policy and a broker route each have these limits:
-
-| Field         | Default             | Range                          | Meaning                                |
-| ------------- | ------------------- | ------------------------------ | -------------------------------------- |
-| `concurrent`  | 64                  | 1 to 64                        | Connections at the same time           |
-| `requests`    | 1,000,000           | 1 to 1,000,000                 | Connections and requests in total      |
-| `bytes`       | 1,099,511,627,776   | 1 to 1,099,511,627,776 (1 TiB) | Data in both directions, in total      |
-| `lifetime_ms` | 3,600,000           | 1 to 3,600,000 (1 hour)        | The longest that a connection may last |
-| `idle_ms`     | 300,000 (5 minutes) | 1 to 3,600,000                 | How long a connection may be silent    |
+| Field         | Default            | Range                        | Meaning                                                    |
+| ------------- | ------------------ | ---------------------------- | ---------------------------------------------------------- |
+| `requests`    | none               | 1 or more                    | Requests to hosts with a secret, and connections to others |
+| `bytes`       | none               | 1 or more                    | Data in both directions                                    |
+| `concurrent`  | 256                | 1 to 512                     | Connections at the same time. One more waits for a place   |
+| `lifetime_ms` | none               | 1 to 2,592,000,000 (30 days) | The longest that a connection may last                     |
+| `idle_ms`     | 3,600,000 (1 hour) | 1 to 86,400,000 (1 day)      | How long a connection may be silent                        |
 
 **Rules**
 
-- Limits count for one attempt of a sandbox, so a restart starts from zero.
-- A request to a broker route counts against the limits of the route and of the policy, and the lower `idle_ms` holds.
-- `lifetime_ms` is a maximum, and a connection can be cut much sooner.
-  Time runs in periods as long as the shortest `lifetime_ms` of the policy and its broker routes.
-  All open connections end with the period, so one that opens late in it is cut early.
+- Each sandbox has the limits for itself.
+- `requests` and `bytes` count for the whole life of a sandbox, also over restarts.
+- A sandbox's host takes portions of up to 32 requests and 4 MiB from what's left.
+  If the host is lost, its last portion counts as used.
+
+### A proxy of your own
+
+With `via`, everything in `reach` goes through an HTTP proxy that you run or rent:
+
+```json title="abroad.json"
+{
+  "reach": "any",
+  "via": {
+    "proxy": { "host": "proxy.example.net", "port": 8080 },
+    "login": { "username": "ana-session-{instance}", "secret": "proxy-password" }
+  }
+}
+```
+
+| Field            | Default  | Range                 | Meaning                                                                              |
+| ---------------- | -------- | --------------------- | ------------------------------------------------------------------------------------ |
+| `proxy`          | required | a `host` and a `port` | The proxy                                                                            |
+| `tls`            | `false`  | `true`, `false`       | Whether the connection to the proxy itself uses TLS                                  |
+| `login.username` | none     | up to 256 characters  | The name to log in with. `{instance}` in it becomes the sandbox's ID, without dashes |
+| `login.secret`   | none     |                       | The name of the [secret](/docs/guides/pass-secrets) with the password                |
+
+**Rules**
+
+- `via` doesn't go together with `"reach": "public"`.
+- Capsid logs in to the proxy outside the sandbox, so programs in the sandbox can't read the password.
+- The proxy looks up the names of hosts.
+  Capsid doesn't check what addresses they lead to, so a proxy that can reach a private network lets the sandbox reach it too.
+- The proxy itself has to be on the public internet, and SOCKS proxies don't work.
+- Requests to hosts with a secret don't go through the proxy.
+- A restart keeps the sandbox's ID, and a fork gets one of its own.
+- The username has visible ASCII characters without a colon, and no braces except `{instance}`.
 
 ## Inside the sandbox
 
-A sandbox reaches the hosts that you allow, or that its `restricted` policy lists, through a proxy.
-Capsid sets `HTTP_PROXY` and `HTTPS_PROXY`, and their lowercase forms, to its address, and replaces the values that the image or the manifest gives.
-A program that ignores these variables can't connect at all.
-`NO_PROXY` has the sandbox's own addresses and the services of its private network.
+Programs open an allowed host by its name, as they would anywhere else, and need no setting for it.
+What they see depends on what they ask for:
 
-A broker is at `$CAPSID_BROKER_URL/NAME/PATH`, where `NAME` is its name in `brokers` or in `--broker`:
+| The program                                   | Gets                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------ |
+| Looks up an allowed name                      | An address in `198.18.0.0/16`, which stands for the host in this sandbox |
+| Looks up another name                         | The answer that the name doesn't exist                                   |
+| Connects to an allowed host at another port   | A connection that is reset at once                                       |
+| Connects to an address that it didn't look up | A connection that is refused                                             |
+| Sends UDP, for example HTTP/3                 | A refusal, so clients fall back to TCP                                   |
+
+With `public` egress, names have their real addresses, except hosts with a secret.
+
+### Requests to a host with a secret
+
+At these hosts, Capsid ends the program's TLS connection outside the sandbox and opens its own to the host.
+It checks the host's certificate, removes the login that the program sent, adds the secret, and passes the request on.
+
+**Rules**
+
+- HTTP/1.1, HTTP/2, and WebSockets over HTTP/1.1 work.
+- Capsid removes the headers `Authorization`, `X-Api-Key`, and `Proxy-Authorization` of the program, and the header that gets the secret.
+  Cookies pass.
+- A request has up to 128 headers with 64 KiB in total.
+- The TLS server name and the `Host` header have to name the host that the program connected to.
+- Headers that ask for another method or path are refused, such as `X-HTTP-Method-Override`.
+- If the host repeats the secret in an answer, or returns a new login for it, the sandbox can read that.
+
+These things don't work at a host with a secret:
+
+- Programs that accept only one certificate for the host, or that sign in with a client certificate.
+- Requests that are signed with the key, as the AWS APIs want it, and keys in the URL.
+
+When Capsid refuses a request, it answers with JSON such as `{"failure": "permission_denied", "reason": "…"}`:
+
+| Status | Meaning                                                         |
+| ------ | --------------------------------------------------------------- |
+| 400    | The request is malformed                                        |
+| 403    | No rule covers the method and path, or a header asks for others |
+| 421    | The `Host` header names another host than the connection        |
+| 429    | One of the policy's limits is used up                           |
+| 502    | The host can't be reached, or its certificate isn't valid       |
+
+### The certificate
+
+For a host with a secret, programs see a certificate that Capsid's own authority signed.
+Each cluster has such an authority, whose key never leaves the controllers.
+Capsid adds it to what programs in the sandbox trust, at the start and when a running sandbox gets its first secret at a host:
+
+- The certificate files of Debian, Alpine, Arch, Red Hat, SUSE, and Nix, and the sources from which `update-ca-certificates` and `update-ca-trust` write them.
+- Variables that point tools with files of their own to the system's, such as `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, and `GIT_SSL_CAINFO`.
+  If the image or the manifest sets one, its file stays in use, with the certificate added.
+- A trust store for Java, which `JAVA_TOOL_OPTIONS` names.
+- Chromium's policies, if `/etc/chromium/policies/managed` exists.
+
+A program that trusts only its own list, such as a container inside the sandbox, needs `/run/capsid/trust/ca.pem` added to it.
+[`capsid commit`](/docs/concepts/images#images-from-a-sandbox) leaves all of this out of the image.
+The authority needs an open [keyring](/docs/concepts/secrets-and-identity#the-keyring).
+
+## Change a running sandbox
+
+`capsid set` changes what a sandbox can reach, without a restart:
 
 ```sh
-curl "$CAPSID_BROKER_URL/model/v1/messages" \
-  -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
-  -d @question.json
+capsid set agent --allow-host api.github.com
+capsid set agent --deny-host pypi.org --deny-host files.pythonhosted.org
+capsid set agent --secret-host github-token@api.github.com
+capsid set agent --egress closed
 ```
 
 **Rules**
 
-- A request to a broker route or over plain HTTP has up to 64 headers, 16 KiB of headers, and 8 KiB of URL.
-- Upgrades and trailers are refused in such a request, so a WebSocket needs a `connect` permission.
-- An SDK works with a broker route if you set its base URL to `$CAPSID_BROKER_URL/NAME`, and its key to any text.
+- `--allow-host` and `--secret-host` add to what the sandbox can reach, and `--deny-host` takes a host away together with its secrets.
+- `--egress` and `--egress-policy` replace everything.
+- A change that takes something away ends the connections to it.
+  `--egress closed` ends all of them.
+- The command returns once the sandbox runs with the change.
+  If that takes more than 20 seconds, it fails with `timed_out`, and the sandbox still gets the change.
+- A sandbox that started with `none` has no network card, and can't get one later.
+  Start it with `--egress closed` if you want to open its network later.
+- A sandbox that follows a named policy can't get single hosts.
+  [Change the policy](#change-and-remove-a-policy), or give it `--egress closed` first.
+- A running program can't get another variable, so `--secret-host` takes no `ENV=` here, unless the sandbox started with it.
+- Replicas of workloads, members of pools, and the sandboxes of functions change with their own definitions.
+- The project's profile has to allow the new egress.
 
-### Answers
+`capsid set` also changes how long a sandbox lives, when it sleeps, and its tags, as [Instances](/docs/concepts/instances#change-a-running-sandbox) describes.
 
-When Capsid refuses or loses a request, the answer has the header `x-capsid-egress-error`:
-
-| Status | `x-capsid-egress-error`         | Meaning                                                                             |
-| ------ | ------------------------------- | ----------------------------------------------------------------------------------- |
-| 400    | `invalid_request`               | The request is malformed, too large, or asks for an upgrade                         |
-| 403    | `policy_denied`                 | The policy or the broker route doesn't allow it, or the sandbox's grant was revoked |
-| 429    | `quota_exceeded`                | One of the limits is used up                                                        |
-| 502    | `upstream_or_authority_failure` | The connection to the host failed                                                   |
-| 502    | `proxy_refused`                 | The policy's proxy refused the login, or didn't open a connection to the host       |
-| 503    | `authority_unavailable`         | No controller could check the request                                               |
-| 504    | `operation_timeout`             | The host or a controller took too long                                              |
-
-For HTTPS, the status answers the `CONNECT` request, and most programs show only that the tunnel failed.
-
-## Change and remove
-
-To change a policy or a broker route, put it again with the reference that `capsid egress ls` shows:
+## See what a sandbox reached
 
 ```sh
-capsid egress put pypi --file pypi.json --expect POLICY_ID:1
+capsid egress status agent
+```
+
+```txt
+policy: 0e0a9d3e-6b0a-4f43-8b8a-6b1f2f7d1c55
+requests left: 988
+bytes left: -
+HOST               PORT  CONNECTIONS  REQUESTS  BYTES
+api.anthropic.com  443   2            11        48210
+pypi.org           443   1            1         73544
+
+REFUSED      PORT  AGE  REASON
+example.com  -     12s  not_allowed
+```
+
+At a host with a secret, `REQUESTS` counts each request.
+Elsewhere it counts connections, since Capsid can't see into them.
+The list of refusals has the last 32, with one of these reasons:
+
+| Reason                | Meaning                                                            |
+| --------------------- | ------------------------------------------------------------------ |
+| `not_allowed`         | Nothing allows the host, or that port of it                        |
+| `no_rule`             | The host has a secret, but no rule covers the method and path      |
+| `certificate_refused` | The program didn't accept [Capsid's certificate](#the-certificate) |
+| `protected_address`   | The name leads to a private address, or to one of the host         |
+| `limit_reached`       | One of the policy's limits is used up                              |
+
+## Change and remove a policy
+
+To change a policy, put it again with the reference that `capsid egress ls` shows:
+
+```sh
+capsid egress put agent --file agent.json --expect POLICY_ID:1
 ```
 
 **Rules**
 
 - A change makes a new revision, and is refused if `--expect` isn't the current one.
-  Without `--expect`, `put` only creates a new entry.
-- A policy can't become a broker route, or the other way around.
-- To rotate a credential, put the secret, then the broker route with the secret's new revision, and then the policy with the route's new revision.
-  For the password of a proxy, put the secret and then the policy.
-- `capsid egress rm ID:REVISION` removes an entry and takes its current revision.
-  It doesn't check whether something uses the entry, and sandboxes that do keep it.
-
-## Grants
-
-A **grant** is the permission that one attempt of a sandbox gets from its policy, with what it has used.
-[`capsid egress status`](/docs/reference/cli/network-and-secrets#capsid-egress-status) shows a sandbox's grant and what is left of its limits.
-`capsid egress operations` lists the connections and requests under a grant, and `capsid egress revoke` ends the sandbox's egress under it.
+  Without `--expect`, `put` only creates a new policy.
+- `capsid egress rm ID:REVISION` removes a policy and takes its current revision.
+  It fails while a sandbox, a workload, or a kept checkpoint uses the policy.
+- A secret can't be removed while a policy names it.
 
 ## Access
 
-Policies and broker routes are objects of the kind `egress` in a project.
+Policies are objects of the kind `egress` in a project.
 The roles `viewer` and `developer` can see them, and `member` and `admin` can change them.
-Whoever may start a sandbox in the project may allow it hosts, and use the project's secrets in its brokers, without a right to `egress`.
-`capsid egress status` needs only access to the sandbox.
-`grant` and `operations` need `cluster.read`, and `revoke` needs `cluster.write`.
+Whoever may start a sandbox in the project may allow it hosts, and use the project's secrets at them, without a right to `egress`.
+`capsid egress status` needs only access to the sandbox, and `capsid set` needs `instance.write`.
+
+A sandbox that may [start children](/docs/reference/guest-api#child-sandboxes) can't give them more than it can reach itself.
