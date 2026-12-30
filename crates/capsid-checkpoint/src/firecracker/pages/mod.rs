@@ -25,7 +25,7 @@ use capsid_model::RuntimeMode;
 use capsid_runtime::{firecracker::MEMORY_SOCKET, guest_user};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    io::Errno,
+    io::{Errno, retry_on_intr},
     net::sockopt,
     process::{PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
@@ -135,7 +135,7 @@ fn accept(listener: &UnixListener, vmm: u32) -> Result<(UnixStream, OwnedFd)> {
 
 fn exited(process: &OwnedFd) -> Result<bool> {
     let mut fds = [PollFd::new(process, PollFlags::IN)];
-    Ok(poll(&mut fds, Some(&Timespec::default()))? > 0)
+    Ok(retry_on_intr(|| poll(&mut fds, Some(&Timespec::default())))? > 0)
 }
 
 // Reads Firecracker's one message: the regions as JSON, with the

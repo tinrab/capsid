@@ -280,10 +280,10 @@ rusqlite = { version = "0.40", features = [
 ] }
 russh = { version = "0.66.2", default-features = false, features = ["aws-lc-rs"] }
 russh-sftp = "2.1.1"
-rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "xml"] }
 rustix = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
+rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "xml"] }
 ruzstd = "0.8.3"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
