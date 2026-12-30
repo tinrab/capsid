@@ -5,10 +5,9 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_authority::read_header;
+use capsid_authority::{ControllerStatus, read_header};
 use capsid_client::Client;
 use capsid_cluster::{Succeeded, SuccessionOptions};
-use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -22,6 +21,7 @@ use serde::Serialize;
 
 use crate::{
     cli::Scope,
+    download,
     output::{Output, elapsed, or_dash},
     piped, session,
 };
@@ -32,6 +32,11 @@ pub(crate) enum Command {
         about = "Write the controllers' replicated state and the cluster CA to FILE, encrypted under a key the keyring's root key seals"
     )]
     Save { file: PathBuf },
+
+    #[command(
+        about = "Let hosts delete what a restored or rebuilt state doesn't have, once you have checked that it's the right one"
+    )]
+    Accept,
 
     #[command(flatten)]
     Host(HostCommand),
@@ -97,7 +102,7 @@ impl From<SuccessionArgs> for SuccessionOptions {
 impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Save { .. } => Scope::Daemon,
+            Self::Save { .. } | Self::Accept => Scope::Daemon,
             Self::Host(_) => Scope::Host,
         }
     }
@@ -147,7 +152,10 @@ pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) 
         writeln!(out, "the files it had are in {}", replaced.display())?;
     }
 
-    writeln!(out, "\nStart its daemon now.")?;
+    writeln!(
+        out,
+        "\nStart its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`."
+    )?;
     if !succession.expected.is_empty() {
         writeln!(out, "These workers reconnect automatically:")?;
         for node in &succession.expected {
@@ -188,6 +196,18 @@ pub(crate) async fn run(
             })
             .await
         }
+        Command::Accept => {
+            session::run(target, async |client| {
+                let status: ControllerStatus =
+                    client.post_empty(route::CLUSTER_SNAPSHOT_ACCEPT).await?;
+                output.line(
+                    &status,
+                    "accepted: hosts now delete what this state doesn't have",
+                )?;
+                Ok(ExitCode::SUCCESS)
+            })
+            .await
+        }
         Command::Host(HostCommand::Inspect { file }) => {
             let header = read_header(&mut File::open(&file)?)?;
             output.show(&header, |out| describe(out, &header))?;
@@ -216,11 +236,8 @@ pub(crate) async fn run(
 }
 
 async fn save(client: &Client, file: &Path, output: Output) -> Result<()> {
-    let bytes = client
-        .post_empty_for_bytes(route::CLUSTER_SNAPSHOTS)
-        .await?;
-    let header = read_header(&mut bytes.as_slice())?;
-    files::atomic_write(file, |out| out.write_all(&bytes))?;
+    download::into_file(file, async |out| Ok(client.save_snapshot(out).await?)).await?;
+    let header = read_header(&mut File::open(file)?)?;
     let saved = Saved { path: file, header };
     output.line(
         &saved,
@@ -244,6 +261,7 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
         header.controller, header.member
     )?;
     writeln!(out, "entry\t{}", header.index)?;
+    writeln!(out, "release\t{}", header.release)?;
     writeln!(out, "schema\t{}", header.schema)?;
     writeln!(out, "age\t{age}")?;
     let seal = if header.root_seal.is_empty() {

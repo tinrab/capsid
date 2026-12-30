@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, Validate};
 
+// This build's release. `scripts/release.py --version` builds one of another
+// version, for the suites that upgrade.
+pub const RELEASE: &str = match option_env!("CAPSID_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub const RELEASE_FILE: &str = "release.json";
 
 pub const RELEASE_SCHEMA: u32 = 1;

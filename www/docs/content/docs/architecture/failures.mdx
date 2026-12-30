@@ -111,6 +111,9 @@ With replicas on only two workers, durables and ledgers wait until the worker re
 The moves need most of the replicas to answer.
 [Durable storage](/docs/architecture/durable-storage) and [Ledgers](/docs/architecture/segment-log) describe them.
 
+If you forget most of the workers that kept a ledger or a shard, it continues from what is left, and an event says that its newest writes may be missing.
+If you forget the last one, it's lost: calls are refused until you remove the ledger or the durable class.
+
 ### Leases
 
 A sandbox with `--standby always` starts on another worker without anyone asking, so Capsid must know that the old one has stopped, on a host that it can't reach.
@@ -146,6 +149,7 @@ A snapshot from before the sandbox changed workers knows only the old one, and w
 ### When it isn't coming back
 
 Tell Capsid, with [`capsid cluster forget NODE --yes`](/docs/reference/cli/clusters#capsid-cluster-forget).
+Without `--yes`, the command lists what would be lost and changes nothing.
 
 <Callout type="warn">
 
@@ -163,7 +167,7 @@ After that:
 - sandboxes with a restart policy start again elsewhere;
 - sandboxes with `--standby always` resume from their last save;
 - sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys) or last save, and those with neither lose their memory;
-- volumes are restored from their newest backup, unless a standby brought them along;
+- volumes are restored from their newest backup whose files a controller has, unless a standby brought them along;
 - other workers get copies of the replicas of durables and ledgers that were there.
 
 If the old host turns up again, it's refused.
@@ -243,10 +247,13 @@ If they don't, one controller can take over the cluster alone, in one of two way
 
 After both, the workers connect automatically and tell the controller what they run.
 What only the controller has is lost, as after `capsid cluster forget`, and what only the worker has is stopped.
+No host deletes a file for being unknown to the controller until you run [`capsid cluster snapshot accept`](/docs/guides/back-up-the-controllers#accept-the-restore).
 
 - An instance that started again after the snapshot keeps running as it is now.
 - A volume that was created after the snapshot isn't in the cluster.
-  Its files stay on its worker, in case you restore a later snapshot.
+  Its files stay on its worker, also after you accept the restore.
+- Backups, ledgers, durables, datasets, images, and objects from after the snapshot aren't in the cluster either.
+  Their files stay until you accept the restore, in case you restore a later snapshot.
 - An instance that moved to another worker after the snapshot is lost.
 - A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
 - A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and one whose labels or taints changed has the old ones again.

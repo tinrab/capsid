@@ -806,6 +806,7 @@ impl ControllerStore {
             .map(|party| party.instance.id)
             .collect();
         routes.faults = faults::call_faults(&self.connection, &here)?;
+        routes.keep_unnamed = self.held_since()?.is_some();
         Ok(routes)
     }
 

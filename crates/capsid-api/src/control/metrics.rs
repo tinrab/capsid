@@ -26,6 +26,8 @@ impl Request for Measure {
 pub(crate) struct Gauges {
     pub measures: Measures,
 
+    pub restore_held: bool,
+
     // Whether each worker can be reached.
     pub workers: BTreeMap<NodeId, bool>,
 
@@ -57,6 +59,7 @@ impl Request for MeasureCluster {
             .collect();
         Ok(Gauges {
             measures: context.store.measures(Scope::All)?,
+            restore_held: context.store.held_since()?.is_some(),
             workers,
             capacities,
             addresses: Reported::load(context.root, context.store)?

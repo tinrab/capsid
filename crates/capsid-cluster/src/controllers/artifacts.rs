@@ -166,6 +166,8 @@ async fn replicate(
 // What the records name and this controller has no copy of. It also removes
 // the copies of what the records no longer name.
 fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec<Missing>> {
+    let held = store.held_since()?.is_some();
+    let sweep = sweep && !held;
     let mut missing = Vec::new();
     let blobs = ImageBlobs::of(root);
     let images = store.list_image_records()?;
@@ -183,7 +185,10 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
     // The leader's pruning sweeps its own bundles; this sweeps the copies a
     // follower kept of removed ones.
     let bundles = store.referenced_bundles()?;
-    bundle::sweep(root, &bundles)?;
+    if !held {
+        bundle::sweep(root, &bundles)?;
+    }
+
     for bundle in bundles {
         if !root.bundle(&bundle).try_exists()? {
             missing.push(Missing::Bundle(bundle));
@@ -210,7 +215,10 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
     );
 
     let payloads = store.call_files()?;
-    payload::sweep(root, &payloads)?;
+    if !held {
+        payload::sweep(root, &payloads)?;
+    }
+
     for payload in payloads {
         if !root.payload(&payload).try_exists()? {
             missing.push(Missing::Payload(payload));

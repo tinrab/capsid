@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
 
-pub const SNAPSHOT_FORMAT: u32 = 2;
+pub const SNAPSHOT_FORMAT: u32 = 3;
 
 // The clear part of a snapshot file: what it holds and the keys that open
 // the rest, each sealed so that only the cluster's root key opens them.
@@ -13,12 +13,18 @@ pub const SNAPSHOT_FORMAT: u32 = 2;
 pub struct SnapshotHeader {
     pub format: u32,
 
+    // The release that made it, which can restore it.
+    pub release: String,
+
     pub id: Uuid,
 
     pub cluster: ClusterId,
 
     // The authority history the snapshot belongs to; a restore keeps it.
     pub authority: AuthorityEpoch,
+
+    // Which restore of that history it was made after.
+    pub era: u64,
 
     // The controller that made it, and its member number in the group.
     pub controller: NodeId,

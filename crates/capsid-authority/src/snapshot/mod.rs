@@ -15,10 +15,12 @@ use capsid_host::{
 };
 use capsid_model::{
     AuthorityEpoch,
+    release::RELEASE,
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
 };
 use capsid_raft::MemberId;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
@@ -37,6 +39,8 @@ const MAX_IDENTITY_BYTES: u64 = MIB;
 // Both databases at one replicated entry, built by the leader.
 pub struct Backup {
     pub epoch: AuthorityEpoch,
+
+    pub era: u64,
 
     pub member: MemberId,
 
@@ -63,6 +67,7 @@ impl Authority {
         file.seek(SeekFrom::Start(0))?;
         Ok(Backup {
             epoch: replica.epoch,
+            era: self.era(),
             member: replica.member,
             index,
             file,
@@ -95,6 +100,7 @@ pub fn write_snapshot(
 ) -> Result<SnapshotHeader> {
     let key = SealingKey::random()?;
     header.format = SNAPSHOT_FORMAT;
+    RELEASE.clone_into(&mut header.release);
     header.data_key = root.seal_key(Context::snapshot_key(header.authority, header.id)?, &key)?;
     let encoded = serde_json::to_vec(&header)?;
     out.write_all(MAGIC)?;
@@ -173,11 +179,31 @@ pub fn read_header(input: &mut impl Read) -> Result<SnapshotHeader> {
     }
 
     let encoded = read_frame(input, MAX_HEADER_BYTES)?;
-    let header: SnapshotHeader = serde_json::from_slice(&encoded)?;
-    if header.format != SNAPSHOT_FORMAT {
-        return Err(invalid_snapshot("unknown format version"));
+    let origin: Origin = serde_json::from_slice(&encoded)?;
+    if origin.format != SNAPSHOT_FORMAT {
+        return Err(foreign(
+            "format",
+            origin.format,
+            SNAPSHOT_FORMAT,
+            &origin.release,
+        ));
     }
-    Ok(header)
+    Ok(serde_json::from_slice(&encoded)?)
+}
+
+// What the headers of all formats say.
+// no-slop-allow: require-deny-unknown-fields -- another release may have written the rest
+#[derive(Deserialize)]
+struct Origin {
+    format: u32,
+
+    release: String,
+}
+
+fn foreign(what: &str, theirs: u32, ours: u32, release: &str) -> StoreError {
+    StoreError::invalid(format!(
+        "the snapshot has {what} {theirs} and this release {ours}; restore it with release {release:?}, which made it"
+    ))
 }
 
 // The decrypted payload of a snapshot file, read after its header.
@@ -244,11 +270,12 @@ pub fn restore_snapshot(
 ) -> Result<RestoredSnapshot> {
     let header = read_header(input)?;
     if header.schema != versions::STORE_SCHEMA {
-        return Err(StoreError::invalid(format!(
-            "the snapshot has schema {} and this binary {}; restore it with the binary that made it",
+        return Err(foreign(
+            "schema",
             header.schema,
-            versions::STORE_SCHEMA
-        )));
+            versions::STORE_SCHEMA,
+            &header.release,
+        ));
     }
 
     let key = root

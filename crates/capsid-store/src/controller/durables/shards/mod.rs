@@ -201,6 +201,7 @@ pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> 
             shard.replicas.clear();
             shard.waiting = None;
         }
+
         if shard != before {
             update(connection, &shard)?;
         }

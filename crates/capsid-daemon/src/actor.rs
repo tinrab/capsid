@@ -140,8 +140,11 @@ fn purge(context: &mut Context<'_>) -> Result<()> {
 
 // Removes the code bundles and boot snapshots that nothing references.
 fn sweep_bundles(context: &Context<'_>) -> Result<()> {
-    bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
-    payload::sweep(context.root, &context.store.call_files()?)?;
+    if context.store.held_since()?.is_none() {
+        bundle::sweep(context.root, &context.store.referenced_bundles()?)?;
+        payload::sweep(context.root, &context.store.call_files()?)?;
+    }
+
     snapshot::sweep(context.root)?;
     Ok(())
 }

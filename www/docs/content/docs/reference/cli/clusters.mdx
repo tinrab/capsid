@@ -102,6 +102,14 @@ Write the controllers' replicated state and the cluster CA to FILE, encrypted un
 capsid cluster snapshot save [OPTIONS] <FILE>
 ```
 
+#### capsid cluster snapshot accept
+
+Let hosts delete what a restored or rebuilt state doesn't have, once you have checked that it's the right one.
+
+```txt
+capsid cluster snapshot accept [OPTIONS]
+```
+
 #### capsid cluster snapshot inspect
 
 Print what a snapshot file holds, without opening it.

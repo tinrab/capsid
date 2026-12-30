@@ -501,9 +501,11 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
     let node = NodeId::new();
     let header = SnapshotHeader {
         format: 0,
+        release: String::new(),
         id: snapshot_id(),
         cluster: ClusterId::new(),
         authority: backup.epoch,
+        era: 0,
         controller: node,
         member: backup.member,
         index: backup.index,

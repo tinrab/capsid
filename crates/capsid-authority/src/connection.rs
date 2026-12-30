@@ -63,10 +63,10 @@ impl ReplicatedConnection {
         controller.parent().unwrap_or(controller)
     }
 
-    pub fn status(&self) -> ControllerStatus {
+    pub fn status(&self) -> Result<ControllerStatus> {
         let metrics = self.replica.group.metrics();
         let membership = metrics.membership_config.membership();
-        ControllerStatus {
+        Ok(ControllerStatus {
             member: metrics.id,
             role: metrics.state.into(),
             term: metrics.current_term,
@@ -76,7 +76,8 @@ impl ReplicatedConnection {
             last_log: metrics.last_log_index,
             applied: metrics.last_applied.map(|log_id| log_id.index),
             snapshot: metrics.snapshot.map(|log_id| log_id.index),
-        }
+            held_since: self.held_since()?,
+        })
     }
 
     pub fn open_controller(authority: &Authority) -> Result<Self> {

@@ -289,6 +289,10 @@ impl ControllerStore {
 
     // Which of the blobs on `node` it keeps; it deletes the others.
     pub fn blobs_kept(&self, node: NodeId, blobs: &[HeldBlob]) -> Result<Vec<bool>> {
+        if self.held_since()?.is_some() {
+            return Ok(vec![true; blobs.len()]);
+        }
+
         blobs
             .iter()
             .map(|blob| {

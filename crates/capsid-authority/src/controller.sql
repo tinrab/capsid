@@ -1028,3 +1028,8 @@ CREATE TABLE IF NOT EXISTS usage_clock (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     sampled_at INTEGER NOT NULL
 );
+-- Has a row from a restore or a rebuild until somebody accepts its state.
+CREATE TABLE IF NOT EXISTS restore_hold (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    since INTEGER NOT NULL
+);

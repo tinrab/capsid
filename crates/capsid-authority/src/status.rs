@@ -1,4 +1,5 @@
 use capsid_core::named_enum;
+use capsid_model::time::UnixMillis;
 use capsid_raft::{MemberId, ServerState};
 use serde::{Deserialize, Serialize};
 
@@ -45,4 +46,8 @@ pub struct ControllerStatus {
     pub applied: Option<u64>,
 
     pub snapshot: Option<u64>,
+
+    // When the state was restored or rebuilt, until somebody accepts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<UnixMillis>,
 }

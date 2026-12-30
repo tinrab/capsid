@@ -1,16 +1,20 @@
+use std::{fs::File, io::Seek as _};
+
 use axum::{
     Json,
+    body::Body,
     extract::Path,
     response::Response,
     routing::{get, post},
 };
-use capsid_authority::{ControllerStatus, write_snapshot};
+use capsid_authority::ControllerStatus;
 use capsid_cluster_protocol::{
     Binding, Grant, InitRequest, RecoveryCertificate, RecoveryRequest, ReplaceRequest,
     TokenRequest, sessions::Node,
 };
 use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     ClusterId, IdempotentRequest, Name, NodeId,
@@ -289,20 +293,19 @@ async fn recover(
 // A snapshot file of the authority and the cluster CA, made by the leader.
 async fn snapshot(state: ApiState) -> Result<Response> {
     let source = state.call(control::Snapshot).await?;
-    let bytes = task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let control::SnapshotSource {
-            header,
-            root,
-            identity,
-            mut backup,
-        } = source;
-        let mut bytes = Vec::new();
-        write_snapshot(&mut bytes, header, &root, &identity, &mut backup.file)?;
-        Ok(bytes)
+    let file = task::spawn_blocking(move || -> Result<File> {
+        let mut file = tempfile::tempfile_in(&*state.root)?;
+        source.write(&mut file)?;
+        file.rewind()?;
+        Ok(file)
     })
     .await
     .map_err(|error| Error::internal("the snapshot writer stopped").with_source(error))??;
-    Ok(octet_stream(bytes))
+    Ok(octet_stream(Body::from_stream(net::read_pieces(file))))
+}
+
+async fn accept_snapshot(state: ApiState) -> Result<Json<ControllerStatus>> {
+    state.reply(control::AcceptRestore).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -317,6 +320,11 @@ pub(crate) fn routes() -> Routes {
         .route(route::CLUSTER_RECOVER, Access::Internal, post(recover))
         .route(route::CLUSTER_NODES, CLUSTER_WIDE, get(nodes))
         .route(route::CLUSTER_SNAPSHOTS, CLUSTER_WIDE, post(snapshot))
+        .route(
+            route::CLUSTER_SNAPSHOT_ACCEPT,
+            CLUSTER_WIDE,
+            post(accept_snapshot),
+        )
         .route(route::CLUSTER_RELAYS, CLUSTER_WIDE, get(relays))
         .route(
             route::CLUSTER_SSH_HOST_KEY,

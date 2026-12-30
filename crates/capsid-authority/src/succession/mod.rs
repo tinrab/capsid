@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::{
     database::{Database, registry_path},
+    hold,
     log::{
         EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, beside, label, log_path, number,
         regular, replaced_path,
@@ -207,9 +208,10 @@ fn replace_controllers(
     })
 }
 
-// Makes the channels of workers wait for their inventories, and starts their
-// generations past those of any controller of an earlier era.
-fn fence_workers(controller: &Path, era: u64) -> Result<()> {
+// Makes the channels of workers wait for their inventories, starts their
+// generations past those of any controller of an earlier era, and has them keep
+// what this state doesn't name.
+fn fence_workers(controller: &Path, era: u64, now: UnixMillis) -> Result<()> {
     let mut store = Connection::open(controller)?;
     let tx = store.transaction()?;
     records::execute(&tx, ADOPT_CHANNELS, [])?;
@@ -217,6 +219,7 @@ fn fence_workers(controller: &Path, era: u64) -> Result<()> {
         records::execute(&tx, pass, [era])?;
     }
 
+    hold::begin(&tx, now)?;
     tx.commit()?;
     Ok(())
 }
@@ -244,7 +247,7 @@ pub(crate) fn succeed(
         lost,
         expected,
     } = replace_controllers(&registry, member, predecessor, successor)?;
-    fence_workers(controller, era)?;
+    fence_workers(controller, era, successor.now)?;
 
     let log = log_path(controller);
     let databases = [

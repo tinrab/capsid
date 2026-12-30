@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, net::Ipv4Addr, num::NonZeroU16};
 
+use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -54,6 +55,9 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     faults: Vec<CallFault>,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    keep_unnamed: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +183,7 @@ impl From<Routes> for Packed {
             lost_ledgers: routes.lost_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
+            keep_unnamed: routes.keep_unnamed,
         }
     }
 }
@@ -237,6 +242,7 @@ impl TryFrom<Packed> for Routes {
             lost_ledgers: packed.lost_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
+            keep_unnamed: packed.keep_unnamed,
         })
     }
 }

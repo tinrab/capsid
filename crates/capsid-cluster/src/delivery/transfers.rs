@@ -423,7 +423,6 @@ impl Transfers {
 
         dataset::retain(root, &attempts)?;
 
-        // Without routes, nobody can tell which copies are still wanted.
         if let Some(copies) = kept_copies(root)? {
             let restores = journal
                 .list_restore_sources()?
@@ -580,25 +579,29 @@ fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
 }
 
 // The routes of the checkpoints that this worker copies or has a copy of.
-fn copies(root: &StateRoot) -> Result<Option<Vec<CheckpointRoute>>> {
+fn copies(root: &StateRoot, table: RouteTable) -> Result<impl Iterator<Item = CheckpointRoute>> {
     let here = load_membership(root, Role::Worker)?.node();
-    Ok(RouteTable::load(root)?.map(|table| {
-        table
-            .checkpoints
-            .into_iter()
-            .filter(|route| route.copy.as_ref().is_some_and(|copy| copy.node == here))
-            .collect()
-    }))
+    Ok(table
+        .checkpoints
+        .into_iter()
+        .filter(move |route| route.copy.as_ref().is_some_and(|copy| copy.node == here)))
 }
 
+// `None` while nobody can tell which copies are still wanted.
 fn kept_copies(root: &StateRoot) -> Result<Option<Vec<CheckpointId>>> {
-    Ok(copies(root)?.map(|routes| routes.into_iter().map(|route| route.checkpoint).collect()))
+    let Some(table) = RouteTable::load(root)?.filter(|table| !table.routes.keep_unnamed) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        copies(root, table)?.map(|route| route.checkpoint).collect(),
+    ))
 }
 
 fn unfinished_copies(root: &StateRoot) -> Result<Vec<CheckpointId>> {
-    Ok(copies(root)?
-        .unwrap_or_default()
-        .into_iter()
+    let Some(table) = RouteTable::load(root)? else {
+        return Ok(Vec::new());
+    };
+    Ok(copies(root, table)?
         .filter(|route| route.copy.as_ref().is_some_and(|copy| !copy.whole))
         .map(|route| route.checkpoint)
         .collect())

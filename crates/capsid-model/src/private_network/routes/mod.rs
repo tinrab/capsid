@@ -328,6 +328,10 @@ pub struct Routes {
 
     // The faults that partition or delay calls to or from its instances.
     pub faults: Vec<CallFault>,
+
+    // The controllers' state was restored and nobody has accepted it, so the
+    // worker deletes nothing for not being named here.
+    pub keep_unnamed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

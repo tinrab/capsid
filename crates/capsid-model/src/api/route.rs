@@ -104,6 +104,7 @@ routes! {
         CLUSTER_EDGES = "/v1/cluster/edges";
         CLUSTER_ADDRESSES = "/v1/cluster/addresses";
         CLUSTER_SNAPSHOTS = "/v1/cluster/snapshots";
+        CLUSTER_SNAPSHOT_ACCEPT = "/v1/cluster/snapshots/accept";
         CLUSTER_TOKENS = "/v1/cluster/tokens";
         CLUSTER_RECOVER = "/v1/cluster/recover";
         KEYRING = "/v1/cluster/keyring";

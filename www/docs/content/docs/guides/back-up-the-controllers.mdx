@@ -13,7 +13,8 @@ A snapshot has no volumes, images, checkpoints, datasets, or objects of buckets.
 
 - You need root on a controller that was set up with [`capsid install`](/docs/installation).
 - You need a place on another host for the copies.
-- To restore, you need Capsid in the version that made the snapshot.
+- To restore, you need the release of Capsid that made the snapshot.
+  `capsid cluster snapshot inspect` prints it.
 
 ## Copy the seal file
 
@@ -47,7 +48,8 @@ cluster	4231a86a-da3c-4c29-82f1-578fce9dd3d3
 authority	ba9cee16-4fff-468f-8a2f-e8cffb9b34b8
 controller	9f0bc231-fdc2-47ab-b6e7-07055d3aa4ad (member 1)
 entry	898
-schema	37
+release	0.1.0-alpha.7
+schema	50
 age	12s
 opens with	seal file or shares
 ```
@@ -73,12 +75,11 @@ Copy these from one controller, after the snapshot, so that the copy has every f
 
 ```sh
 cd /var/lib/capsid
-sudo rsync -aHS volume-backups datasets image-blobs operator@backup.example:capsid/
+sudo rsync -aH volume-backups datasets image-blobs operator@backup.example:capsid/
 ```
 
 Leave out a directory that isn't there: Capsid creates it with the first backup, dataset, or image.
 If you can pull or build all of your images again, you don't need `image-blobs`.
-`-S` keeps the empty parts of a volume from taking room.
 
 Backups of Firecracker volumes are encrypted, and only a restored snapshot can open them.
 Those of gVisor volumes, the datasets, and the images are readable to whoever has the copy.
@@ -93,6 +94,7 @@ If one of them still has its disk, [rebuild the cluster from it](/docs/guides/re
 
 A restore takes the cluster back to the time of the snapshot.
 Projects, secrets, and workloads from after it are gone, and sandboxes that were created after it are stopped.
+Files that the snapshot doesn't know stay on their hosts until you [accept the restore](#accept-the-restore).
 
 </Callout>
 
@@ -126,7 +128,7 @@ restored entry 898 of cluster 4231a86a-da3c-4c29-82f1-578fce9dd3d3, saved 9h ago
 this host is controller 1 as node 9f0bc231-fdc2-47ab-b6e7-07055d3aa4ad, at 10.0.0.10:7000
 the files it had are in /var/lib/capsid/replaced-1796117400000
 
-Start its daemon now.
+Start its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`.
 These workers reconnect automatically:
   ea4b271b-5a42-4229-b6c5-76d5bd588640
 `capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`.
@@ -157,7 +159,7 @@ sudo capsid-VERSION/bin/capsid cluster snapshot restore first.snapshot \
 Put the other files beside it, while no daemon runs yet:
 
 ```sh
-sudo rsync -aHS --chown=root:root operator@backup.example:capsid/ /var/lib/capsid/
+sudo rsync -aH --chown=root:root operator@backup.example:capsid/ /var/lib/capsid/
 ```
 
 Then install Capsid with the flags that you wrote down:
@@ -218,8 +220,8 @@ sudo capsid workload ls
 The restored controller is the leader and the only voter:
 
 ```txt
-MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG  APPLIED  SNAPSHOT
-1       leader  2     1       1       -         908  908      898
+MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG  APPLIED  SNAPSHOT  RESTORE
+1       leader  2     1       1       -         908  908      898       held 2m
 ```
 
 A worker that hasn't come back since the restore is `awaited`.
@@ -228,6 +230,25 @@ One that joined later has no labels or taints, so [set them again](/docs/guides/
 The controller then compares what runs there with the snapshot, keeps what both know, and [gives up the rest](/docs/architecture/failures#continue-with-one-controller).
 
 If you had more controllers, [bring them back into the cluster](/docs/guides/recover-a-cluster#bring-the-other-controllers-back).
+
+## Accept the restore
+
+Backups, ledgers, durables, datasets, images, and objects that were made after the snapshot are still on their hosts, but the cluster doesn't know them.
+Until you accept the restore, no host deletes them.
+So if this was the wrong snapshot, you can restore a later one and have them back.
+
+Once everything that you need is there, accept it:
+
+```sh
+sudo capsid cluster snapshot accept
+```
+
+```txt
+accepted: hosts now delete what this state doesn't have
+```
+
+You can't undo this.
+The hosts start to delete within seconds.
 
 ## Clean up
 

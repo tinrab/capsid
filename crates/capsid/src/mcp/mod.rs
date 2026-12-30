@@ -20,6 +20,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, RequestId, Selector,
     api::{FailureBody, route},
+    release::RELEASE,
 };
 use http::request::Parts;
 use rmcp::{
@@ -41,7 +42,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use crate::{output::Output, session, version::VERSION};
+use crate::{output::Output, session};
 
 pub(crate) use self::settings::Settings;
 
@@ -163,7 +164,7 @@ pub(crate) async fn run(
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("capsid", VERSION))
+            .with_server_info(Implementation::new("capsid", RELEASE))
             .with_instructions(INSTRUCTIONS)
     }
 

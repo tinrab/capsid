@@ -77,23 +77,36 @@ Capsid doesn't give your program an empty disk in its place.
 ## Backing up a volume in use
 
 A copy of a disk made while a program writes to it mixes old and new data.
-When a running VM has the volume mounted, Capsid therefore takes these steps:
+When a running sandbox can write to the volume, Capsid therefore has its filesystem frozen: Linux finishes the writes in progress, and new ones wait.
+In a VM, the guest agent does that.
+Under gVisor, the sandbox's launcher does it on the host.
 
-1. It asks the guest agent to freeze the filesystem.
-   Linux finishes the writes in progress, and new ones wait.
-2. It copies the file.
-3. It thaws the filesystem, and the waiting writes continue.
+How long the filesystem stays frozen depends on the worker's filesystem:
 
-The agent thaws the filesystem after 30 seconds even if nobody asks it to, so a backup that crashes can't stop your program for longer.
-Capsid discards a copy that wasn't finished by then.
+- On one that can clone files, such as XFS or Btrfs, Capsid clones the volume's file and thaws the filesystem right after.
+- On others, such as ext4, it first reads and sends the volume while the program writes to it.
+  Then it freezes the filesystem, reads the volume again, and copies only the parts that changed since.
 
-The copy is in the state that a power cut would have left: the filesystem is consistent, and holds what your program had written by that moment.
+The filesystem thaws after 30 seconds even if nobody asks for it, so a backup that crashes can't stop your program for longer.
+A backup that wasn't finished by then fails.
+
+The backup is in the state that a power cut would have left: the filesystem is consistent, and holds what your program had written by that moment.
 Databases are built to recover from that.
 
 A volume that nothing uses, or that is mounted read-only, is copied without a freeze.
+A Docker volume can't be backed up.
 
-A volume that a running gVisor sandbox can write to can't be backed up until the sandbox stops.
-A Docker volume can't be backed up at all.
+### What a backup stores
+
+The worker cuts the volume into pieces of 4 MiB and names each by its SHA-256.
+It asks the controller which pieces it lacks, and sends only those.
+A manifest lists the pieces of one backup, and the other controllers copy the manifest and the pieces that they lack.
+
+A project's backups share their pieces, so a piece that didn't change since the last backup takes no more room.
+This also works for encrypted volumes, since the same data at the same place has the same ciphertext.
+Empty pieces aren't stored.
+
+Each backup counts toward the project's quota with what the volume held, without the empty pieces.
 
 ## What a write survives
 
@@ -108,7 +121,7 @@ So a test that kills VMs, with `capsid fault kill` for example, doesn't find eve
 ## Copying between hosts
 
 Capsid sends a file in pieces of up to 1 MiB.
-For volumes, backups, and checkpoints, it sends only the length of an empty stretch in place of its zeros.
+For volumes and checkpoints, it sends only the length of an empty stretch in place of its zeros.
 Images are sent with their zeros.
 
 If the connection drops, the copy continues after the last piece that arrived.

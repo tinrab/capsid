@@ -200,7 +200,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     // The leader's daemon promotes caught-up learners on every tick.
     wait(|| {
         a.store()?.promote_controllers()?;
-        Ok(a.store()?.controllers().voters == [1, 2, 3])
+        Ok(a.store()?.controllers()?.voters == [1, 2, 3])
     })
     .await?;
     // The leader keeps one connection per follower instead of one per message.
@@ -224,7 +224,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     } else {
         &mut c
     };
-    assert!(leader.store()?.controllers().term > 1);
+    assert!(leader.store()?.controllers()?.term > 1);
     assert_eq!(ledger(leader.store()?)?, expected);
 
     // The old leader restarts from its own state and rejoins as a follower.
@@ -261,7 +261,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     let mut c = join(&a).await?;
     wait(|| {
         a.store()?.promote_controllers()?;
-        Ok(a.store()?.controllers().voters == [1, 2, 3])
+        Ok(a.store()?.controllers()?.voters == [1, 2, 3])
     })
     .await?;
     let removed = identity(&c)?.node;
@@ -277,7 +277,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     // Repeating an interrupted removal completes it without error.
     remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
-    assert_eq!(a.store()?.controllers().voters, [1, 2]);
+    assert_eq!(a.store()?.controllers()?.voters, [1, 2]);
     assert_eq!(
         Registry::open(&authority, Arc::clone(&leader))?
             .controller_endpoints()?
@@ -301,7 +301,7 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     let mut b = join(&a).await?;
     wait(|| {
         a.store()?.promote_controllers()?;
-        Ok(a.store()?.controllers().voters == [1, 2])
+        Ok(a.store()?.controllers()?.voters == [1, 2])
     })
     .await?;
     // Raft carries the whole changeset, which can exceed the 32 KiB limit
@@ -362,7 +362,7 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
     // The same credential again would take the log away from a voter.
     wait(|| {
         b.store()?.promote_controllers()?;
-        Ok(b.store()?.controllers().voters.len() == 2)
+        Ok(b.store()?.controllers()?.voters.len() == 2)
     })
     .await?;
     let root = StateRoot::new(a.root.path());

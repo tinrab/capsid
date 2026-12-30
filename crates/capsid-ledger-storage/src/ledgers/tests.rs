@@ -551,9 +551,20 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     ledgers.route(fixture.nodes[1], &held)?;
     assert!(directory.exists());
 
+    // Neither does it go because a restored state doesn't know it.
+    let restored = Routes {
+        keep_unnamed: true,
+        ..Routes::default()
+    };
+    ledgers.route(fixture.nodes[1], &restored)?;
+    assert!(directory.exists());
+
     fixture.publish(&fixture.route)?;
     ledgers.store(fixture.ledger).await?;
     assert!(directory.exists());
+
+    ledgers.route(fixture.nodes[1], &Routes::default())?;
+    assert!(!directory.exists());
     Ok(())
 }
 

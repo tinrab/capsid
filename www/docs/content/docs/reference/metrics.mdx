@@ -119,20 +119,21 @@ The sum over `node` is the number of edges that have the address, which is 1 for
 
 Only `/v1/metrics` has these metrics.
 
-| Metric                              | Type    | Labels                  | Meaning                                                                                      |
-| ----------------------------------- | ------- | ----------------------- | -------------------------------------------------------------------------------------------- |
-| `capsid_worker_online`              | gauge   | `node`                  | 1 if a controller hears from the worker, else 0                                              |
-| `capsid_worker_memory_mib`          | gauge   | `node`                  | The memory of the worker that Capsid may use, in MiB                                         |
-| `capsid_worker_memory_reserved_mib` | gauge   | `node`                  | What instances on the worker reserve of it                                                   |
-| `capsid_worker_memory_granted_mib`  | gauge   | `node`                  | What they have now [beyond that](/docs/architecture/workers#promising-memory-more-than-once) |
-| `capsid_gpus`                       | gauge   | `node`, `kind`, `state` | GPUs of the worker                                                                           |
-| `capsid_gpu_busy_percent`           | gauge   | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                                                        |
-| `capsid_gpu_memory_used_mib`        | gauge   | `node`, `gpu`, `kind`   | Memory in use on the GPU, in MiB                                                             |
-| `capsid_gpu_power_watts`            | gauge   | `node`, `gpu`, `kind`   | The power that the GPU draws                                                                 |
-| `capsid_gpu_temperature_celsius`    | gauge   | `node`, `gpu`, `kind`   | The GPU's temperature                                                                        |
-| `capsid_gpu_waiting`                | gauge   | `kinds`                 | Instances that wait for a GPU, by the kinds that they accept                                 |
-| `capsid_gpu_oldest_wait_seconds`    | gauge   | `kinds`                 | How long the first of them has waited                                                        |
-| `capsid_api_requests_total`         | counter | `route`, `status`       | Requests that this daemon answered                                                           |
+| Metric                              | Type    | Labels                  | Meaning                                                                                                 |
+| ----------------------------------- | ------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `capsid_worker_online`              | gauge   | `node`                  | 1 if a controller hears from the worker, else 0                                                         |
+| `capsid_restore_held`               | gauge   | -                       | 1 from a restore until you [accept it](/docs/guides/back-up-the-controllers#accept-the-restore), else 0 |
+| `capsid_worker_memory_mib`          | gauge   | `node`                  | The memory of the worker that Capsid may use, in MiB                                                    |
+| `capsid_worker_memory_reserved_mib` | gauge   | `node`                  | What instances on the worker reserve of it                                                              |
+| `capsid_worker_memory_granted_mib`  | gauge   | `node`                  | What they have now [beyond that](/docs/architecture/workers#promising-memory-more-than-once)            |
+| `capsid_gpus`                       | gauge   | `node`, `kind`, `state` | GPUs of the worker                                                                                      |
+| `capsid_gpu_busy_percent`           | gauge   | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                                                                   |
+| `capsid_gpu_memory_used_mib`        | gauge   | `node`, `gpu`, `kind`   | Memory in use on the GPU, in MiB                                                                        |
+| `capsid_gpu_power_watts`            | gauge   | `node`, `gpu`, `kind`   | The power that the GPU draws                                                                            |
+| `capsid_gpu_temperature_celsius`    | gauge   | `node`, `gpu`, `kind`   | The GPU's temperature                                                                                   |
+| `capsid_gpu_waiting`                | gauge   | `kinds`                 | Instances that wait for a GPU, by the kinds that they accept                                            |
+| `capsid_gpu_oldest_wait_seconds`    | gauge   | `kinds`                 | How long the first of them has waited                                                                   |
+| `capsid_api_requests_total`         | counter | `route`, `status`       | Requests that this daemon answered                                                                      |
 
 Workers measure their GPUs every 10 seconds, and a GPU that doesn't report its power or temperature has no value for it.
 `capsid_worker_online` leaves out workers that you revoked.

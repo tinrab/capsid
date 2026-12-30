@@ -49,6 +49,10 @@ def main():
         # Changes after the snapshot: the restore loses them.
         session.json("secret", "put", "later", input="after the snapshot")
         after = sandbox(session, "after", node)
+        ledger = session.json("ledger", "create", "later")["id"]
+        session.command("ledger", "append", "later", "a note")
+        entries = worker.root / "ledgers" / ledger
+        assert entries.is_dir(), entries
         assert runtime(after["attempt"]) == "running"
 
         session.stop_daemon()
@@ -80,6 +84,13 @@ def main():
         assert current["observed"]["kind"] == "running", current
         assert current["attempt"] == before["attempt"], current
         report.check("the worker stops instances the snapshot never held")
+
+        assert session.json("cluster", "controllers")["held_since"]
+        assert entries.is_dir(), "a ledger that the snapshot doesn't have is gone"
+        accepted = session.json("cluster", "snapshot", "accept")
+        assert "held_since" not in accepted, accepted
+        session.wait(lambda: not entries.exists(), 60)
+        report.check("the worker deletes what the snapshot lacks only once told to")
 
         session.command("stop", "before")
         session.wait(

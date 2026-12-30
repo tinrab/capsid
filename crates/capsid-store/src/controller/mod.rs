@@ -23,6 +23,7 @@ mod forks;
 mod functions;
 mod gateway_ca;
 mod gpus;
+mod hold;
 mod identity;
 mod image_builds;
 mod images;
@@ -150,7 +151,7 @@ impl ControllerStore {
         self.connection.remove_member(member)
     }
 
-    pub fn controllers(&self) -> ControllerStatus {
+    pub fn controllers(&self) -> Result<ControllerStatus> {
         self.connection.status()
     }
 

@@ -504,6 +504,16 @@ fn render_cluster(
     now: UnixMillis,
 ) {
     text.family(
+        "capsid_restore_held",
+        "gauge",
+        "Whether a restored state waits for `capsid cluster snapshot accept`.",
+    );
+    text.sample(
+        "capsid_restore_held",
+        &Vec::new(),
+        u8::from(gauges.restore_held),
+    );
+    text.family(
         "capsid_worker_online",
         "gauge",
         "Whether a controller hears from a worker.",

@@ -24,6 +24,7 @@ use capsid_model::{
     cluster::{Endpoint, Labels, MarkRequest, Marks, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::{ForgetPreview, LostWorker},
+    time::UnixMillis,
 };
 use capsid_p2p::PeerId;
 use capsid_placement::node::Capacity;
@@ -37,7 +38,7 @@ use crate::{
     address,
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
     cluster_up,
-    output::{JsonFile, Output, Table, joined, or_dash},
+    output::{JsonFile, Output, Table, elapsed, joined, or_dash},
     peer, rebuild, session,
     sign_in::known_host,
     snapshot,
@@ -367,6 +368,13 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         DaemonCommand::Nodes => {
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
             output.table(&nodes, list_nodes(&nodes))?;
+            let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
+            if let Some(since) = status.held_since {
+                output.progress(format_args!(
+                    "the controllers were restored {} ago; hosts keep what the restored state doesn't have until you run `capsid cluster snapshot accept`",
+                    elapsed(since, UnixMillis::now())
+                ));
+            }
             Ok(ExitCode::SUCCESS)
         }
         DaemonCommand::Label(MarkArgs { node, changes }) => {
@@ -691,9 +699,9 @@ fn blockers(out: &mut impl Write, node: NodeId, drain: &Drain) -> io::Result<()>
 
 fn controllers(status: &ControllerStatus) -> Table {
     let mut table =
-        Table::new("MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT");
+        Table::new("MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT\tRESTORE");
     table.row(format_args!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         status.member,
         status.role,
         status.term,
@@ -703,6 +711,11 @@ fn controllers(status: &ControllerStatus) -> Table {
         or_dash(status.last_log),
         or_dash(status.applied),
         or_dash(status.snapshot),
+        or_dash(
+            status
+                .held_since
+                .map(|since| format!("held {}", elapsed(since, UnixMillis::now())))
+        ),
     ));
     table
 }

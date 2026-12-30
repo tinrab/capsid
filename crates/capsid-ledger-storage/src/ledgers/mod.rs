@@ -233,13 +233,15 @@ impl Ledgers {
                 .collect();
         }
 
-        for (ledger, directory) in
-            capsid_host::named_entries::<LedgerId>(&self.0.root.ledgers(), Entries::Skip)?
-        {
-            if !kept.contains(&ledger) {
-                // The sequencer that just stopped may still be writing.
-                let _idle = left.get(&ledger).map(|store| lock(store));
-                capsid_host::remove_tree(&directory)?;
+        if !routes.keep_unnamed {
+            for (ledger, directory) in
+                capsid_host::named_entries::<LedgerId>(&self.0.root.ledgers(), Entries::Skip)?
+            {
+                if !kept.contains(&ledger) {
+                    // The sequencer that just stopped may still be writing.
+                    let _idle = left.get(&ledger).map(|store| lock(store));
+                    capsid_host::remove_tree(&directory)?;
+                }
             }
         }
 

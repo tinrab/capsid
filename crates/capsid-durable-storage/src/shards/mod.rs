@@ -238,6 +238,9 @@ impl Shards {
             kept
         };
 
+        if routes.keep_unnamed {
+            return Ok(());
+        }
         remove_others(&self.0.root, |class, shard| kept.contains(&(class, shard)))
     }
 

@@ -13,6 +13,9 @@ pub(crate) const WAKE_TIMEOUT: Duration = waiting(WAKE_WAIT_MS);
 // majority of the replicas before the next.
 pub(crate) const LEDGER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 
+// The leader first writes the whole snapshot of the controllers to a file.
+pub(crate) const CLUSTER_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
+
 // As long as the daemon takes the body of a bundle or a piece of a file.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 

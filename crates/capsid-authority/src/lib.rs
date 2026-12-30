@@ -3,6 +3,7 @@ mod connection;
 mod database;
 mod fence;
 mod group;
+mod hold;
 mod load;
 mod log;
 mod replica;

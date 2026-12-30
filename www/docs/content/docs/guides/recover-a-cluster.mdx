@@ -38,8 +38,8 @@ sudo capsid cluster controllers
 ```
 
 ```txt
-MEMBER  ROLE       TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
-2       candidate  41    -       1,2,3   -         1169  1169     898
+MEMBER  ROLE       TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT  RESTORE
+2       candidate  41    -       1,2,3   -         1169  1169     898       -
 ```
 
 If a controller's disk is intact, bring that host back with the same address, and start its daemon:
@@ -87,7 +87,7 @@ controller 2, last active 6m ago: term 41, last entry 1171; it knew that the ent
 this host is controller 2 as node 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10, at 10.0.0.12:7000
 the files it had are in /var/lib/capsid/replaced-1796117400000
 
-Start its daemon now.
+Start its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`.
 These workers reconnect automatically:
   ea4b271b-5a42-4229-b6c5-76d5bd588640
 These hosts had controllers, and come back with `capsid node join-controller --replace`:
@@ -227,6 +227,13 @@ sudo capsid workload ls
 
 All controllers are in `VOTERS`, all workers are `online`, and workloads have their replicas.
 A worker that hasn't come back since a rebuild or a restore is `awaited`.
+
+After a rebuild or a restore, hosts keep files that the cluster doesn't know.
+Once nothing is missing, [let them delete those files](/docs/guides/back-up-the-controllers#accept-the-restore):
+
+```sh
+sudo capsid cluster snapshot accept
+```
 
 ## Clean up
 
