@@ -191,6 +191,7 @@ This starts the rest:
 
 - Services start on the new hosts, once their images are there.
 - Each volume gets its newest backup, and is `ready` after that.
+  The volumes of services come back when the services start, so the command names only the others.
 - Objects of buckets, ledgers, and durables come back to the new workers.
   Capsid looks for lost ones every 15 seconds.
   Until one is back, requests for it fail, and a ledger is `restoring`.

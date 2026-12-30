@@ -32,7 +32,7 @@ use crate::{
     cluster_backup::{BucketArgs, credentials},
     download,
     install::record::HostRecord,
-    output::{Output, Table, elapsed, or_dash},
+    output::{Output, Table, elapsed},
     piped, session,
 };
 
@@ -313,13 +313,16 @@ impl Restored {
 }
 
 fn describe_controller(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
-    writeln!(
+    write!(
         out,
-        "this host is controller {} as node {}, at {}",
-        succession.member,
-        succession.node,
-        or_dash(succession.endpoint)
+        "this host is controller {} as node {}",
+        succession.member, succession.node
     )?;
+    match succession.endpoint {
+        Some(endpoint) => writeln!(out, ", at {endpoint}")?,
+        None => writeln!(out)?,
+    }
+
     if let Some(replaced) = &succession.replaced {
         writeln!(out, "the files it had are in {}", replaced.display())?;
     }
