@@ -34,7 +34,7 @@ class NodeObserver:
         root = self.session.root
         for path in (root / "attempts").glob("*/network.json"):
             lease = json.loads(path.read_bytes())
-            for key in ("supervisor", "dns", "gateway", "proxy"):
+            for key in ("supervisor", "helper", "uplink_helper"):
                 if (record := lease.get(key)) is not None:
                     self._record(record)
         for path in (root / "disk-leases/owners").glob("*.json"):
