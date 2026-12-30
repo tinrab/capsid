@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::{Write, stdout},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     str::FromStr,
 };
@@ -20,8 +20,9 @@ use clap::Subcommand;
 use hyper::{Method, body::Bytes};
 
 use crate::{
+    build::build_manifest,
     cli::{ConfirmArgs, PlacementArgs, RequestArgs, TargetArgs},
-    definition::read_definition,
+    definition::read_manifest,
     http,
     instance::forward,
     output::{Output, Table, or_dash},
@@ -230,7 +231,7 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             placement,
             request,
         } => {
-            let mut spec: ClassSpec = read_definition(&file)?;
+            let mut spec = read_class(&file, client, output).await?;
             spec.placement = placement.over(spec.placement)?;
             let request = ClassRequest {
                 spec,
@@ -245,7 +246,7 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             request,
         } => {
             let request = ClassRequest {
-                spec: read_definition(&file)?,
+                spec: read_class(&file, client, output).await?,
                 request_id: request.announce("durable class change", output),
             };
             let path = route::durable_class(&target);
@@ -282,6 +283,16 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
         }
     }
     Ok(())
+}
+
+async fn read_class(file: &Path, client: &Client, output: Output) -> Result<ClassSpec> {
+    let (mut spec, build): (ClassSpec, _) = read_manifest(file)?;
+    if let Some(build) = build
+        && let Some(image) = &mut spec.image
+    {
+        build_manifest(client, image, build, output).await?;
+    }
+    Ok(spec)
 }
 
 fn show_class(class: &DurableClass, output: Output) -> Result<()> {

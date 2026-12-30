@@ -6,13 +6,14 @@ use capsid_model::{
     IdempotentRequest, Name, RequestId, Selector, Validate,
     api::route,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
-    workload::Inspection as WorkloadInspection,
+    workload::{Inspection as WorkloadInspection, Spec as WorkloadSpec},
 };
 use clap::Subcommand;
 
 use crate::{
+    build::build_manifest,
     cli::{RequestArgs, TargetArgs, parse},
-    definition::read_definition,
+    definition::read_manifest,
     exit,
     output::{Output, Table},
     wait,
@@ -145,8 +146,13 @@ async fn submit(
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
+    let (mut spec, build): (WorkloadSpec, _) = read_manifest(&file)?;
+    if let Some(build) = build {
+        build_manifest(client, &mut spec.template.launch.image, build, output).await?;
+    }
+
     let request = SubmitRequest {
-        spec: read_definition(&file)?,
+        spec,
         request_id: request.announce("job group submission", output),
     };
     let path = route::job_group_submit(&target);

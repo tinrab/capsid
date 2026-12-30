@@ -21,7 +21,8 @@ max_total = 50
 | Field              | Default              | Range                                                | Meaning                                                                                              |
 | ------------------ | -------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `name`             | required             | 1 to 63 letters, digits, `-`, or `_`                 | The pool's name in its project, which starts with a letter or digit                                  |
-| `image`            | required             |                                                      | An image that's prepared already, because a pool never pulls                                         |
+| `image`            | required             |                                                      | An [image of the project](/docs/concepts/images), because a pool never pulls                         |
+| `build`            | none                 | a directory or a table                               | How to [build](/docs/reference/manifest#build) the image before the deploy                           |
 | `ready`            | 1                    | 0 to `max_total`                                     | How many sandboxes to keep waiting                                                                   |
 | `ready_max`        | `max_total`          | `ready` to `max_total`                               | The most sandboxes to keep waiting because of `buffer_percent`                                       |
 | `buffer_percent`   | 0                    | 0 to 1,000                                           | How many sandboxes to keep waiting, as a percentage of the claimed ones, if that's more than `ready` |

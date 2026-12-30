@@ -23,7 +23,7 @@ const NETWORK: &str = "dev";
 fn provided(found: &Found) -> Result<Vec<ServicePort>> {
     let mut ports = Vec::new();
     for name in found.file.services.keys() {
-        let spec = found.file.service(name)?;
+        let (spec, _) = found.file.service(name)?;
         let service: DnsLabel = name.as_str().parse()?;
         for port in &spec.template.launch.exposed_ports {
             ports.push(ServicePort {

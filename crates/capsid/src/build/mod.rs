@@ -4,16 +4,22 @@ mod follow;
 use std::{collections::BTreeMap, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{millis, units::MIB_PER_GIB};
+use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, RegistryReference, Resources, Runtime,
     api::route,
-    image::build::{Build, BuildRequest, State},
+    image::{
+        build::{
+            Build, BuildRequest, DEFAULT_MEMORY_MIB, DEFAULT_VCPUS, DEFAULT_WRITABLE_MIB, Spec,
+            State,
+        },
+        version::{Tagged, validate_name},
+    },
 };
 use capsid_protocol::secrets::SecretBinding;
 use clap::Args;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use self::files::Files;
 use crate::{
@@ -24,12 +30,6 @@ use crate::{
     output::Output,
     runtime,
 };
-
-const DEFAULT_CPUS: u8 = 2;
-
-const DEFAULT_MEMORY_MIB: u32 = 4096;
-
-const DEFAULT_WRITABLE_MIB: u32 = 20 * MIB_PER_GIB;
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -92,6 +92,9 @@ struct RecipeArgs {
 
 // How a build runs, whatever it builds.
 #[derive(Args)]
+#[command(mut_arg("egress", |arg| arg.help(
+    "Where the build may connect: `public`, which is the default, or `none`"
+)))]
 pub(crate) struct Options {
     #[arg(
         long,
@@ -126,7 +129,7 @@ pub(crate) struct Options {
     pull: bool,
 
     #[command(flatten)]
-    pub(crate) egress: EgressArgs,
+    egress: EgressArgs,
 
     #[arg(
         long,
@@ -134,7 +137,7 @@ pub(crate) struct Options {
     )]
     runtime: Option<Runtime>,
 
-    #[arg(long, default_value_t = DEFAULT_CPUS, help = "The virtual CPUs of the build")]
+    #[arg(long, default_value_t = DEFAULT_VCPUS, help = "The virtual CPUs of the build")]
     cpus: u8,
 
     #[arg(long, default_value_t = DEFAULT_MEMORY_MIB, help = "The memory of the build")]
@@ -171,8 +174,55 @@ pub(crate) async fn build_own(
     build(client, name, files, RecipeArgs::default(), options, output).await
 }
 
-// Sends the files, has the leader run the build, and shows its output, on
-// standard error, until it ends. An interrupt ends the build too.
+// Builds `image` as `spec`, the `build` of a manifest, says, and has it name the
+// version that came out.
+pub(crate) async fn build_manifest(
+    client: &Client,
+    image: &mut String,
+    spec: Spec,
+    output: Output,
+) -> Result<()> {
+    let dockerfile = spec.dockerfile.map(|path| spec.context.join(path));
+    let files = Files::find(&spec.context, dockerfile.as_deref(), false)?;
+    let request = BuildRequest {
+        target: spec.target,
+        arguments: spec.args,
+        secrets: spec.secrets,
+        ssh: spec.ssh,
+        cache: spec.cache,
+        egress: spec.egress,
+        ..BuildRequest::new(image.clone(), runtime::choose(client, None, false).await?)
+    };
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let built = match start(client, files, request, &mut interrupts, output).await? {
+        Some(build) => finish(client, build, &mut interrupts, output).await?,
+        None => None,
+    };
+    let built = built.ok_or_else(|| Error::conflict("the build was cancelled"))?;
+    output.progress(format_args!("built {built}"));
+    *image = built.to_string();
+    Ok(())
+}
+
+// Has `image`, which a deploy would build first, name its newest version, if it
+// has one.
+pub(crate) async fn take_newest(client: &Client, image: &mut String, output: Output) -> Result<()> {
+    let found = image::find(client, image).await?;
+    match found.and_then(|found| found.name) {
+        Some(name) => {
+            let newest = name.tagged().to_string();
+            output.progress(format_args!(
+                "a deploy builds {image} first; this is the plan for {newest}"
+            ));
+            *image = newest;
+        }
+        None => output.progress(format_args!(
+            "a deploy builds {image}, which has no version yet"
+        )),
+    }
+    Ok(())
+}
+
 async fn build(
     client: &Client,
     name: String,
@@ -181,31 +231,22 @@ async fn build(
     options: Options,
     output: Output,
 ) -> Result<ExitCode> {
-    let request_id = options.request.announce("build", output);
-    let arguments = parse::variables("--build-arg", recipe.arguments)?;
-    let secrets = parse_secrets(recipe.secrets)?;
-    let egress = options.egress.choice(client).await?.unwrap_or_default();
-    let runtime = runtime::choose(client, options.runtime, false).await?;
-    let mut interrupts = signal(SignalKind::interrupt())?;
-    let (context, dockerfile) = tokio::select! {
-        sent = files.send(client, &name, output) => sent?,
-        _ = interrupts.recv() => return Ok(ExitCode::from(INTERRUPTED)),
-    };
     let request = BuildRequest {
-        request_id,
-        name,
-        context,
-        dockerfile,
+        request_id: options.request.announce("build", output),
         target: recipe.target,
-        arguments,
-        secrets,
+        arguments: parse::variables("--build-arg", recipe.arguments)?,
+        secrets: parse_secrets(recipe.secrets)?,
         ssh: recipe.ssh,
         cache: options.cache,
         cache_size_mib: options.cache_mib,
         no_cache: options.no_cache,
         pull: options.pull,
-        egress,
-        runtime,
+        egress: options
+            .egress
+            .or_public()
+            .choice(client)
+            .await?
+            .unwrap_or_default(),
         resources: Resources {
             vcpus: options.cpus,
             memory_mib: options.memory_mib,
@@ -213,33 +254,65 @@ async fn build(
             ..Resources::default()
         },
         timeout_ms: options.timeout.map(millis),
+        ..BuildRequest::new(name, runtime::choose(client, options.runtime, false).await?)
     };
-    let build: Build = client.post(route::IMAGE_BUILDS, &request).await?;
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let Some(build) = start(client, files, request, &mut interrupts, output).await? else {
+        return Ok(ExitCode::from(INTERRUPTED));
+    };
     if options.detach {
         output.line(&build, build.id())?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let ended = tokio::select! {
-        biased;
-        _ = interrupts.recv() => {
-            let _: Build = client
-                .post(&route::image_build_cancel(request_id), &())
-                .await?;
-            return Ok(ExitCode::from(INTERRUPTED));
-        }
-        ended = follow::to_end(client, build, output) => ended?,
-    };
-    let image = match ended.state {
-        State::Built { image } => image,
-        State::Failed { category, reason } => return Err(Error::failure(category, reason)),
-        state => return Err(Error::conflict(format!("the build was {}", state.kind()))),
+    let Some(image) = finish(client, build, &mut interrupts, output).await? else {
+        return Ok(ExitCode::from(INTERRUPTED));
     };
     output.line(&image, &image)?;
     if let Some(reference) = options.push {
         image::push(client, image.to_string(), reference, output).await?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// Sends the files and has the leader build them, unless an interrupt comes first.
+async fn start(
+    client: &Client,
+    files: Files,
+    mut request: BuildRequest,
+    interrupts: &mut Signal,
+    output: Output,
+) -> Result<Option<Build>> {
+    validate_name(&request.name)?;
+    tokio::select! {
+        sent = files.send(client, &mut request, output) => sent?,
+        _ = interrupts.recv() => return Ok(None),
+    }
+    Ok(Some(client.post(route::IMAGE_BUILDS, &request).await?))
+}
+
+// Shows a build's output, on standard error, until it ends. An interrupt ends
+// the build too, and leaves no image.
+async fn finish(
+    client: &Client,
+    build: Build,
+    interrupts: &mut Signal,
+    output: Output,
+) -> Result<Option<Tagged>> {
+    let id = build.id();
+    let ended = tokio::select! {
+        biased;
+        _ = interrupts.recv() => {
+            let _: Build = client.post(&route::image_build_cancel(id), &()).await?;
+            return Ok(None);
+        }
+        ended = follow::to_end(client, build, output) => ended?,
+    };
+    match ended.state {
+        State::Built { image } => Ok(Some(image)),
+        State::Failed { category, reason } => Err(Error::failure(category, reason)),
+        state => Err(Error::conflict(format!("the build was {}", state.kind()))),
+    }
 }
 
 // `ID=SECRET`, or an ID that is the secret's name too.

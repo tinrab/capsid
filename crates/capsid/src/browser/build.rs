@@ -39,13 +39,12 @@ pub(crate) struct BuildArgs {
     options: Options,
 }
 
-pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
+pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let context = tempfile::tempdir()?;
     for (name, content) in FILES {
         fs::write(context.path().join(name), content).await?;
     }
 
-    args.options.egress = args.options.egress.or_public();
     let directory = context.path().to_owned();
     build::build_own(client, args.name, directory, args.options, output).await
 }

@@ -29,6 +29,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
+    build::build_manifest,
     cli::{ConfirmArgs, WaitArgs},
     dev::{
         Found, TAG_ENVIRONMENT, build,
@@ -234,7 +235,12 @@ async fn deploy_services(
     let usual = runtime::choose(&target.client, None, false).await?;
     let mut services = Vec::new();
     for name in found.file.services.keys() {
-        let mut spec = found.file.service(name)?;
+        let (mut spec, build) = found.file.service(name)?;
+        if let Some(build) = build {
+            let image = &mut spec.template.launch.image;
+            build_manifest(&target.client, image, build.within(&found.root), output).await?;
+        }
+
         if !found.file.names_runtime(name) {
             spec.template.launch.runtime = usual;
         }

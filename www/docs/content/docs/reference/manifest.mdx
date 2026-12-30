@@ -24,7 +24,7 @@ port = 8080
 path = "/"
 ```
 
-Only `name`, `kind`, and `image` are required.
+Only `name`, `kind`, and `image` or [`build`](#build) are required.
 In TOML, put plain fields such as `replicas` before the first `[table]`.
 
 In these tables, an empty range means that there is no limit beyond the type.
@@ -90,7 +90,8 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 
 | Field               | Default     | Range                                       | Meaning                                                                                         |
 | ------------------- | ----------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `image`             | required    |                                             | An image reference, or the name of an image you committed                                       |
+| `image`             | required    |                                             | A registry reference, or an [image of the project](/docs/concepts/images), such as `web@3`      |
+| `build`             | none        | a directory or a table                      | How to [build](#build) the image before the deploy                                              |
 | `pull_policy`       | `"missing"` | `missing`, `never`                          | Whether to pull an image that isn't prepared                                                    |
 | `entrypoint`        | the image's | up to 4,096 bytes                           | One program that replaces the image's entrypoint                                                |
 | `argv`              | the image's | up to 128 arguments, each up to 4,096 bytes | The arguments that follow the entrypoint                                                        |
@@ -118,6 +119,38 @@ With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-repl
 - `on_failure` doesn't restart a program that exited with 0.
 - A job can't have `restart`; it has [`retry`](#jobs).
 - `containers` is for the `firecracker` and `gvisor` runtimes, and nothing can be mounted at `/var/lib/containers` with it.
+
+### `build`
+
+With `build`, `capsid deploy` first builds a Dockerfile as [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) does, and the workload gets the version of the image that came out.
+
+```toml title="web.toml"
+name = "web"
+kind = "service"
+build = "."
+```
+
+`build` is the directory with the files that the Dockerfile copies, or a table for more:
+
+| Field        | Default                    | Range                                   | Meaning                                                                                    |
+| ------------ | -------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `context`    | `"."`                      | a directory                             | The files that the build can copy, relative to the manifest's directory                    |
+| `dockerfile` | the context's `Dockerfile` | a path                                  | The Dockerfile, relative to the context                                                    |
+| `target`     | the last stage             |                                         | The stage to build                                                                         |
+| `args`       | empty                      | up to 64                                | Values for the Dockerfile's `ARG`s                                                         |
+| `secrets`    | none                       | up to 8, each `NAME` or `NAME@REVISION` | The [secrets](/docs/guides/pass-secrets) that `RUN --mount=type=secret,id=ID` reads, by ID |
+| `ssh`        | none                       | a secret                                | The secret with the private key that `RUN --mount=type=ssh` signs with                     |
+| `cache`      | as in `capsid build`       | a name                                  | The cache that keeps the build's steps                                                     |
+| `egress`     | `"public"`                 | as for the workload                     | What the build can [reach](#network)                                                       |
+
+**Rules**
+
+- `image` is the name that gets the new version, and the manifest's `name` if you leave it out.
+- If the files, the arguments, and the base images are the same and the cache still has the steps, the build gives the version that's there already, and the deploy changes nothing.
+- `capsid deploy --plan` doesn't build.
+  It plans with the newest version of the image.
+- The build has 2 vCPUs, 4 GiB of memory, and 20 GiB of disk.
+  For another size, run `capsid build` yourself, and name the image in the manifest.
 
 ### `[resources]`
 

@@ -19,8 +19,9 @@ use capsid_protocol::{
 use clap::{Args, Subcommand};
 
 use crate::{
+    build::build_manifest,
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
-    definition::read_definition,
+    definition::read_manifest,
     output::{Output, Table},
     secret,
 };
@@ -362,8 +363,12 @@ async fn deploy(
     request: RequestArgs,
     output: Output,
 ) -> Result<()> {
-    let mut spec: Spec = read_definition(&file)?;
+    let (mut spec, build): (Spec, _) = read_manifest(&file)?;
     spec.placement = placement.over(spec.placement)?;
+    if let Some(build) = build {
+        build_manifest(client, &mut spec.image, build, output).await?;
+    }
+
     let request = DeployRequest {
         spec,
         recreate,

@@ -6,8 +6,9 @@ context that `.dockerignore` leaves, and runs steps, one with a build argument,
 one that reads a secret, and one that deletes what another wrote; the result runs
 as an image and pushes to a registry. A build whose step fails reports BuildKit's
 output and names nothing. A step that an earlier build ran comes from the cache,
-under Firecracker even if that build failed. A build that is left running shows
-in the list, and stops when cancelled. No build leaves its sandbox behind. With
+under Firecracker even if that build failed. `capsid deploy` builds the image of
+a manifest with `build`, and an unchanged context changes nothing. A build that
+is left running shows in the list, and stops when cancelled. No build leaves its sandbox behind. With
 `--runtime gvisor`, the daemon finds no KVM.
 """
 
@@ -44,6 +45,18 @@ RUN ["/bin/busybox", "sh", "-c", "exit $RESULT"]
 ENDLESS = """FROM scratch
 COPY busybox /bin/busybox
 RUN ["/bin/busybox", "sleep", "3600"]
+"""
+
+MANIFEST = """kind = "service"
+name = "greeter"
+build = { context = "context", secrets = { token = "token" } }
+entrypoint = "/bin/busybox"
+argv = ["sleep", "3600"]
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 64
 """
 
 SECRET = "secret-value"
@@ -155,6 +168,28 @@ def main():
             and "exit code: 3" in failed.stderr
             and session.json("image", "inspect", "broken", expected=None) is None,
         )
+
+        manifest = report.root / "greeter.toml"
+        manifest.write_text(MANIFEST)
+
+        def deployed(*argv):
+            result = session.json("deploy", manifest, *argv, timeout=900)
+            return result["workload"]["revision"] if not argv else result["action"]
+
+        def newest():
+            return session.json("image", "inspect", "greeter")["version"]["number"]
+
+        first = deployed()
+        unchanged = (deployed(), deployed("--plan"), newest())
+        (context / "files/message.txt").write_text("changed\n")
+        changed = (deployed(), newest())
+        report.check(
+            "a deploy builds the manifest's image, and does nothing for the same files",
+            unchanged == (first, "unchanged", 1)
+            and changed[0] != first
+            and changed[1] == 2,
+        )
+        session.execute("workload", "rm", "greeter", timeout=120)
 
         (context / "Endless.dockerfile").write_text(ENDLESS)
         started = build(

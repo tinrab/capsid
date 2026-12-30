@@ -213,7 +213,6 @@ capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
 | `--cache-mib CACHE_MIB`                     |          |                                           | The size of the cache of Firecracker builds, 20480 by default; a cache of another size starts over                                                                                                                                                                 |
 | `--no-cache`                                | none     |                                           | Run every step again                                                                                                                                                                                                                                               |
 | `--pull`                                    | none     |                                           | Look up again where the tags of the base images lead                                                                                                                                                                                                               |
-| `--egress EGRESS`                           | none     |                                           | Where it may connect: `none`, which is the default, or `public`                                                                                                                                                                                                    |
 | `--egress-policy EGRESS_POLICY`             | none     |                                           | The egress policy it follows, by name or ID:REVISION                                                                                                                                                                                                               |
 | `--allow-host HOST[:PORT]`                  | none     |                                           | A host it may reach, at port 443 unless you name one; `*.example.com` is every host below example.com; repeat for several                                                                                                                                          |
 | `--broker NAME=SECRET@HOST[:PORT][:HEADER]` | none     |                                           | An API it calls at $CAPSID_BROKER_URL/NAME without having the key: Capsid adds the secret to each request, in the header `authorization` unless you name x-api-key; repeat for several. It may reach nothing else, except with `--allow-host` or `--egress public` |
@@ -223,12 +222,13 @@ capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
 | `--writable-mib WRITABLE_MIB`               | `20480`  |                                           | The sandbox's writable disk                                                                                                                                                                                                                                        |
 | `--timeout TIMEOUT`                         |          |                                           | Stop the build after this long, 1h by default                                                                                                                                                                                                                      |
 | `--request-id REQUEST_ID`                   | none     |                                           | Give the request this ID, which a retry repeats to have it done once                                                                                                                                                                                               |
+| `--egress EGRESS`                           | none     |                                           | Where the build may connect: `public`, which is the default, or `none`                                                                                                                                                                                             |
 
 **Rules**
 
 - `--push` can't be used with `--detach`.
-- `--egress` can't be used with `--egress-policy` or `--allow-host`.
-- `--egress-policy` can't be used with `--allow-host` or `--broker`.
+- `--egress-policy` can't be used with `--allow-host`, `--broker`, or `--egress`.
+- `--allow-host` can't be used with `--egress`.
 
 ## capsid commit
 

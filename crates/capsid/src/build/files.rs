@@ -7,7 +7,7 @@ use std::{
 use capsid_client::Client;
 use capsid_core::{IgnoreNotFound as _, units::MIB};
 use capsid_error::{Error, Result};
-use capsid_model::image::build::{Context, DOCKERFILE, Dockerfile, contexts_name};
+use capsid_model::image::build::{BuildRequest, Context, DOCKERFILE, Dockerfile, contexts_name};
 use capsid_protocol::read_bounded;
 use tempfile::TempDir;
 
@@ -93,13 +93,14 @@ impl Files {
         })
     }
 
+    // Sends them for `request`, which then names them.
     pub(crate) async fn send(
         self,
         client: &Client,
-        image: &str,
+        request: &mut BuildRequest,
         output: Output,
-    ) -> Result<(Option<Context>, Dockerfile)> {
-        let dockerfile = match self.dockerfile {
+    ) -> Result<()> {
+        request.dockerfile = match self.dockerfile {
             Recipe::Inside(path) => Dockerfile { path, bundle: None },
             Recipe::Apart(directory) => Dockerfile {
                 path: DOCKERFILE.to_owned(),
@@ -107,10 +108,10 @@ impl Files {
             },
         };
         let Some(Directory { root, ignore }) = self.context else {
-            return Ok((None, dockerfile));
+            return Ok(());
         };
 
-        let dataset = contexts_name(image)?;
+        let dataset = contexts_name(&request.name)?;
         let source = tree::Source {
             root,
             selection: Selection {
@@ -121,7 +122,8 @@ impl Files {
         };
         let version = tree::take(client, &source, output).await?.number;
         dataset::keep_newest(client, &source.dataset, KEPT_CONTEXTS).await?;
-        Ok((Some(Context { dataset, version }), dockerfile))
+        request.context = Some(Context { dataset, version });
+        Ok(())
     }
 }
 

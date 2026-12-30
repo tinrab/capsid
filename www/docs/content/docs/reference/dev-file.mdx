@@ -147,6 +147,8 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 **Rules**
 
 - A file has at most 16 services, and none can be named `box`.
+- `capsid dev up` builds the image of a service with [`build`](/docs/reference/manifest#build) in the instance's project.
+  The context is relative to the file's directory.
 - Without `runtime`, a service runs in Firecracker, or in gVisor if no online worker has KVM.
 - The box and the other services reach a service as `NAME:PORT`, on the ports in its `exposed_ports`.
 - `sleep_after_ms = 0` keeps the service awake whatever `[dev]` sets.

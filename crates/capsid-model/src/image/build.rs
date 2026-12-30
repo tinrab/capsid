@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use capsid_core::{
     Category, is_default, named_enum, range,
-    units::{DAY_MS, HOUR_MS, MINUTE_MS},
+    units::{DAY_MS, HOUR_MS, MIB_PER_GIB, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, secrets::SecretBinding};
 use serde::{Deserialize, Serialize};
@@ -16,6 +20,14 @@ use crate::{
 };
 
 pub const DOCKERFILE: &str = "Dockerfile";
+
+pub const DEFAULT_VCPUS: u8 = 2;
+
+pub const DEFAULT_MEMORY_MIB: u32 = 4096;
+
+pub const DEFAULT_WRITABLE_MIB: u32 = 20 * MIB_PER_GIB;
+
+const FIELD: &str = "build";
 
 // The logins of the project's registries take more of a sandbox's files.
 const MAX_SECRETS: usize = 8;
@@ -58,6 +70,15 @@ pub struct Dockerfile {
     // Holds a Dockerfile that isn't in the context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle: Option<ContentDigest>,
+}
+
+impl Default for Dockerfile {
+    fn default() -> Self {
+        Self {
+            path: DOCKERFILE.to_owned(),
+            bundle: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +141,34 @@ pub struct BuildRequest {
 }
 
 impl BuildRequest {
+    // A build of the Dockerfile in a context, which has to reach the registries
+    // of its base images.
+    pub fn new(name: String, runtime: Runtime) -> Self {
+        Self {
+            request_id: RequestId::new(),
+            name,
+            context: None,
+            dockerfile: Dockerfile::default(),
+            target: None,
+            arguments: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            ssh: None,
+            cache: None,
+            cache_size_mib: None,
+            no_cache: false,
+            pull: false,
+            egress: Egress::Public,
+            runtime,
+            resources: Resources {
+                vcpus: DEFAULT_VCPUS,
+                memory_mib: DEFAULT_MEMORY_MIB,
+                writable_mib: DEFAULT_WRITABLE_MIB,
+                ..Resources::default()
+            },
+            timeout_ms: None,
+        }
+    }
+
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)
     }
@@ -267,6 +316,71 @@ impl Build {
             }
             None => Ok(CACHE.parse()?),
         }
+    }
+}
+
+// What `build` in a manifest says about the manifest's `image`, which the CLI
+// builds before it sends the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spec {
+    // Relative to the manifest's directory.
+    pub context: PathBuf,
+
+    // Relative to the context.
+    pub dockerfile: Option<PathBuf>,
+
+    pub target: Option<String>,
+
+    pub args: BTreeMap<String, String>,
+
+    pub secrets: BTreeMap<String, SecretBinding>,
+
+    pub ssh: Option<SecretBinding>,
+
+    pub cache: Option<Name>,
+
+    pub egress: Egress,
+}
+
+impl Default for Spec {
+    fn default() -> Self {
+        Self {
+            context: PathBuf::from("."),
+            dockerfile: None,
+            target: None,
+            args: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            ssh: None,
+            cache: None,
+            egress: Egress::Public,
+        }
+    }
+}
+
+impl Spec {
+    // Takes `build` out of a manifest, a table or only the context. The image
+    // gets the manifest's own name when it names none.
+    pub fn take(manifest: &mut toml::Table) -> Result<Option<Self>> {
+        let spec = match manifest.remove(FIELD) {
+            None => return Ok(None),
+            Some(toml::Value::String(context)) => Self {
+                context: context.into(),
+                ..Self::default()
+            },
+            Some(table) => table.try_into().map_err(|error| {
+                Error::invalid(format!("the manifest's `{FIELD}` is not valid")).with_source(error)
+            })?,
+        };
+        if let Some(name) = manifest.get("name").cloned() {
+            manifest.entry("image").or_insert(name);
+        }
+        Ok(Some(spec))
+    }
+
+    pub fn within(mut self, directory: &Path) -> Self {
+        self.context = directory.join(self.context);
+        self
     }
 }
 
