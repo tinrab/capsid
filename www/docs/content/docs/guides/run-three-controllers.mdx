@@ -120,8 +120,8 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
 Instances keep running, and your context reaches the other leader without a change.
 Start the daemon again with `sudo capsid up`, and it follows.
 
-An image that you imported or built has its archive only on the controller that took it.
-If `capsid image push`, `capsid image export`, or `capsid commit` says that the archive is missing, pull or import the image again.
+Every controller copies the images, so new instances of them start as before.
+The leader keeps a pull or an import that runs in memory, so the CLI asks the new leader for it again, and a build continues there.
 
 ## Replace a controller
 

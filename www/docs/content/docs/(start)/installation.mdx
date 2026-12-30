@@ -12,6 +12,7 @@ gVisor and Docker aren't in it: if you want them, [you add them to the host](/do
 
 - An x86-64 machine with KVM (`/dev/kvm`).
   A server without it, such as many rented VMs, can [run sandboxes in gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead, with browsers, sleep, and forks.
+  A controller without a worker, which you install with `--no-worker`, needs neither.
 - Linux 6.1 or later, with `/dev/userfaultfd`, systemd, and cgroup v2.
 - Root.
   You can also [run Capsid without root](/docs/guides/run-capsid-without-root), which you set up by hand.
