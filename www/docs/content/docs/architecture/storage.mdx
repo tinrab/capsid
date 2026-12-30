@@ -123,6 +123,37 @@ Empty pieces aren't stored.
 
 Each backup counts toward the project's quota with what the volume held, without the empty pieces.
 
+## Backups of the whole cluster
+
+With [a bucket](/docs/guides/back-up-a-cluster), the leader makes a backup of the cluster on a schedule.
+It has these steps:
+
+1. The leader reads the [ledgers](/docs/architecture/segment-log) itself: the newest snapshot of each, and the entries after it.
+   It asks the workers for the databases of [durables](/docs/architecture/durable-storage), takes the newest version of each that a majority of the replicas knows of, and has one of them send it.
+2. It saves a snapshot of the controllers, and then lists every file that the snapshot names.
+3. It sends images, code bundles, datasets, and backups of volumes from its own disk, and has workers send the objects of buckets.
+4. It writes an index of all files, which makes the backup complete.
+   Without an index, a backup doesn't exist, so one that broke off is never restored.
+
+Ledgers and durables come before the snapshot, so a snapshot never knows less than the data beside it.
+
+Files are cut into pieces of 4 MiB, and each piece is encrypted and stored once.
+So a backup sends only pieces that the bucket lacks, and still has everything.
+A worker gets a signed URL and the key of each piece that it sends or fetches, never the access key of the bucket.
+The URL is valid for 15 minutes.
+Only the entries and snapshots of ledgers pass through the leader.
+
+If the only copy of something can't be read, the backup takes over what the one before had, and says that it lacks it.
+
+Once a day, the leader also lists what the bucket has, sends what is missing there, and reads 16 files back to compare them.
+It then deletes backups that are older than you want to keep, and pieces that no backup names and that are over a day old.
+
+### What comes back from it
+
+After a restore, the daemon fetches images, bundles, datasets, and backups of volumes from the bucket whenever a controller lacks one.
+Once you accept the restore, the leader looks every 15 seconds for ledgers, shards of durables, and objects that no worker has, and has workers fetch them.
+It does the same in a cluster that was never restored, with its own newest backup, once you give up the last worker that had something.
+
 ## What a write survives
 
 A VM's writes pass through the host's page cache, and a flush in the guest waits until they're on the host's disk.
@@ -180,6 +211,8 @@ If the program exits with another status, there is no new version.
 | `capsid-disk`     | Creating, formatting, and claiming disks                                        |
 | `capsid-volume`   | Volumes, backups, and moves                                                     |
 | `capsid-transfer` | Copying files in pieces                                                         |
+| `capsid-offsite`  | The bucket: its S3 client, pieces, indexes, and keys                            |
+| `capsid-cluster`  | Making backups of the cluster and filling hosts from them, in `offsite`         |
 | `capsid-dataset`  | Dataset versions, their trees, and their disks                                  |
 | `capsid-agent`    | dm-crypt in the guest, in `crypt`, and formatting and freezing, in `volumes.rs` |
 | `capsid-host`     | The key derivation and the directory of keys in `/dev/shm`, in `secret`         |

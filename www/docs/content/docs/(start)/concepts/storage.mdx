@@ -79,6 +79,8 @@ A Docker volume can't be backed up.
 
 In a cluster, backups are stored on the controllers.
 Backups of a project share the parts that didn't change, so frequent backups of a volume that changes little take little room.
+Those copies are lost together with the controllers, so send [backups of the whole cluster](/docs/guides/back-up-a-cluster) to a bucket as well.
+These also cover volumes without a schedule, once a day.
 
 <Callout type="warn">
 

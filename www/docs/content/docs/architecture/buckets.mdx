@@ -97,6 +97,7 @@ A drained worker still serves the blobs that it has, so it can hold the only cop
 If every holder of a blob is lost, the object's row is still there, but its bytes can't be read.
 `capsid bucket inspect` has the number of such objects as `unreadable`, and so does the metric [`capsid_unreadable_objects`](/docs/reference/metrics#projects).
 They can be read again when one of the holders comes back.
+Once you give up the last holder with `capsid cluster forget`, the leader has other workers fetch the blob from the newest [backup of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster), if there is one that has it.
 
 If most of the holders of a put are out of reach, the put fails, and no row is written.
 

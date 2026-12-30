@@ -27,7 +27,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Back up the cluster to an S3 bucket on a schedule: the controllers' state, images, bundles, datasets, and backups of volumes, encrypted with a key that the keyring keeps; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+        about = "Back up the cluster to an S3 bucket on a schedule: the controllers' state, images, bundles, datasets, backups of volumes, objects of buckets, ledgers, and durables, encrypted with a key that the keyring keeps; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
     )]
     Set(SetArgs),
 
@@ -215,7 +215,7 @@ fn summary(backup: &Backup) -> String {
         return made;
     }
     format!(
-        "{made}; it lacks {} files that no controller has, such as of {}",
+        "{made}; it lacks {} files that no host has or could send, such as of {}",
         backup.missing,
         backup.lacks.join(", ")
     )

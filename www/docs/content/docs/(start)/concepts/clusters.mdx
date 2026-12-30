@@ -116,11 +116,14 @@ If one controller of several still has its disk, you don't need a snapshot: the 
 The file is encrypted, so you also need the cluster's [seal file or key shares](/docs/concepts/secrets-and-identity#the-keyring) to restore it.
 It doesn't contain volumes, images, or checkpoints.
 
+`capsid cluster backup set s3://BUCKET/PREFIX` sends [backups of the whole cluster](/docs/guides/back-up-a-cluster) to a bucket instead: the snapshots, and beside them images, datasets, ledgers, durables, objects of buckets, and backups of volumes.
+From these you can bring the cluster back when all of its hosts are gone.
+
 ## Next
 
 - [Set up a cluster](/docs/guides/set-up-a-cluster) from one file, or [add workers](/docs/guides/add-workers) by hand.
 - [Run three controllers](/docs/guides/run-three-controllers) so that you can lose one.
 - [Drain or replace a host](/docs/guides/drain-or-replace-a-host) has the steps for each.
-- [Back up the controllers](/docs/guides/back-up-the-controllers) and practice a restore.
+- [Back up the cluster](/docs/guides/back-up-a-cluster) and practice a restore.
 - [Scheduling](/docs/architecture/scheduling) explains the choice of a worker and the order of what waits.
 - [Failures](/docs/architecture/failures) says what is lost when each part fails.

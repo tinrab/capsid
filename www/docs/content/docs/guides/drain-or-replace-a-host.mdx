@@ -176,7 +176,7 @@ Capsid treats everything there as lost:
 - Sandboxes with a restart policy start elsewhere.
 - Sandboxes with a standby keep their memory and volumes. Other sleeping sandboxes lose their memory.
 - Other volumes are restored from their latest backup. Without one, the data is gone.
-- Ledgers get another worker for the replica that was there.
+- Ledgers, durables, and objects of buckets get another worker for the copy that was there. If it was the only one, they come back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), or not at all.
 
 `capsid cluster nodes` shows the worker as `lost`, and it can't come back under its old ID.
 To use the host again, run `sudo capsid uninstall --purge --yes` on it, and [join it](/docs/guides/add-workers#join-the-second-host) as another worker.

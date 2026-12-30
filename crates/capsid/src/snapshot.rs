@@ -49,7 +49,7 @@ pub(crate) enum Command {
     Accept {
         #[arg(
             long,
-            help = "Give up every worker that hasn't come back, and fill their volumes from the newest backups; other workers must have joined"
+            help = "Give up every worker that hasn't come back, and fill their volumes from the newest backups; at least one worker must be online"
         )]
         new_hosts: bool,
     },
@@ -243,6 +243,10 @@ struct Restored {
 
     succession: Succeeded,
 
+    // No other host is left, so none reconnects.
+    #[serde(skip)]
+    new_hosts: bool,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     backup: Option<FromBucket>,
 }
@@ -262,6 +266,7 @@ impl Restored {
         let Self {
             header,
             succession,
+            new_hosts,
             backup,
         } = self;
         let age = elapsed(header.created_at, succession.at);
@@ -270,17 +275,26 @@ impl Restored {
             "restored entry {} of cluster {}, saved {age} ago",
             header.index, header.cluster
         )?;
-        describe_succession(out, succession)?;
+        if *new_hosts {
+            describe_controller(out, succession)?;
+            writeln!(
+                out,
+                "\nStart its daemon now, and join the other hosts that the cluster needs. Then run `capsid cluster snapshot accept --new-hosts`."
+            )?;
+        } else {
+            describe_succession(out, succession)?;
+        }
+
         if let Some(FromBucket { backup, install }) = backup {
             writeln!(
                 out,
-                "\nThe daemon fetches the {} files of images, bundles, datasets, and backups of volumes from the bucket.",
-                backup.files
+                "\nThe daemon fetches what backup {} has from the bucket: {} files.",
+                backup.name, backup.files
             )?;
             if backup.missing > 0 {
                 writeln!(
                     out,
-                    "The backup lacks {} files, such as of {}.",
+                    "The backup lacks {} of them, such as of {}.",
                     backup.missing,
                     backup.lacks.join(", ")
                 )?;
@@ -298,8 +312,7 @@ impl Restored {
     }
 }
 
-// Who the controller is now, and what it takes to have the cluster back.
-pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
+fn describe_controller(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
     writeln!(
         out,
         "this host is controller {} as node {}, at {}",
@@ -310,7 +323,12 @@ pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) 
     if let Some(replaced) = &succession.replaced {
         writeln!(out, "the files it had are in {}", replaced.display())?;
     }
+    Ok(())
+}
 
+// Who the controller is now, and what it takes to have the cluster back.
+pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
+    describe_controller(out, succession)?;
     writeln!(
         out,
         "\nStart its daemon now. Hosts keep what this state doesn't have until you run `capsid cluster snapshot accept`."
@@ -433,6 +451,7 @@ async fn run_here(command: HostCommand, output: Output) -> Result<ExitCode> {
             let restored = Restored {
                 header: restored.header,
                 succession: restored.succession,
+                new_hosts,
                 backup,
             };
             output.show(&restored, |out| restored.describe(out))?;

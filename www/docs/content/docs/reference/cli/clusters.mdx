@@ -110,9 +110,9 @@ Let hosts delete what a restored or rebuilt state doesn't have, once you have ch
 capsid cluster snapshot accept [OPTIONS]
 ```
 
-| Option        | Meaning                                                                                                                    |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `--new-hosts` | Give up every worker that hasn't come back, and fill their volumes from the newest backups; other workers must have joined |
+| Option        | Meaning                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `--new-hosts` | Give up every worker that hasn't come back, and fill their volumes from the newest backups; at least one worker must be online |
 
 #### capsid cluster snapshot ls
 
@@ -301,7 +301,7 @@ Backups of the cluster in an S3 bucket.
 
 #### capsid cluster backup set
 
-Back up the cluster to an S3 bucket on a schedule: the controllers' state, images, bundles, datasets, and backups of volumes, encrypted with a key that the keyring keeps; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+Back up the cluster to an S3 bucket on a schedule: the controllers' state, images, bundles, datasets, backups of volumes, objects of buckets, ledgers, and durables, encrypted with a key that the keyring keeps; the credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
 
 ```txt
 capsid cluster backup set [OPTIONS] <ADDRESS>

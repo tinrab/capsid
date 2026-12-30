@@ -203,6 +203,8 @@ What a running sandbox uses is plain on its worker.
 | The cluster's certificate authority                      | Controllers                               | Yes                | The keyring's root                    |
 | A controller's own certificate and key                   | That controller                           | No                 |                                       |
 | A snapshot of the controllers                            | Where you save it                         | Yes                | Its own, sealed by the keyring's root |
+| Backups of the cluster in a bucket                       | Your bucket                               | Yes                | Its own, sealed by the keyring's root |
+| The access key of that bucket                            | Controllers                               | Yes                | The keyring's root                    |
 | Firecracker volumes, with their backups and copies       | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
 | gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
 | Docker volumes                                           | The worker's Docker Engine                | No                 |                                       |
@@ -255,6 +257,21 @@ A copy of that database then opens them, and can make certificates for hosts of 
 Once a keyring exists, the leader encrypts these keys in the background.
 
 </Callout>
+
+### Backups in a bucket
+
+The cluster has a key for its [backups in a bucket](/docs/guides/back-up-a-cluster), which the keyring's root encrypts.
+Each project's data gets a key derived from it, and so does each piece of 4 MiB.
+AES-256-GCM-SIV encrypts the pieces and the indexes, and the snapshot of the controllers has a key of its own.
+The names of pieces are HMACs, so whoever owns the bucket can't tell what a piece has, or that two projects have the same file.
+
+They do see the ID of the cluster, its release, when each backup was made, and how many pieces there are, with their sizes.
+They can also delete backups or hide the newest one.
+Capsid sends pieces that were deleted again within a day, but doesn't check that older backups are still there.
+A piece that somebody changed doesn't open, and a restore refuses it.
+
+Whoever has the access key and the seal file can read everything.
+A worker gets signed URLs and keys only for the pieces that it sends or fetches, and the URLs expire after 15 minutes.
 
 ### Checkpoints and setup snapshots
 

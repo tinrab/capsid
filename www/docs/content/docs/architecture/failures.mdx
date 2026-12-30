@@ -179,7 +179,7 @@ If a whole host is suspended for a minute, its VMs can run for a moment when it 
 
 <Callout type="warn">
 
-Don't restore the controllers from a [snapshot](/docs/guides/back-up-the-controllers) while a host that lost contact after the snapshot was taken is still running.
+Don't restore the controllers from a [snapshot](/docs/guides/back-up-a-cluster) while a host that lost contact after the snapshot was taken is still running.
 A snapshot from before the sandbox changed workers knows only the old one, and would give it a lease again.
 
 </Callout>
@@ -206,7 +206,8 @@ After that:
 - sandboxes with `--standby always` resume from their last save;
 - sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys) or last save, and those with neither lose their memory;
 - volumes are restored from their newest backup whose files a controller has, unless a standby brought them along;
-- other workers get copies of the replicas of durables and ledgers that were there.
+- other workers get copies of the replicas of durables and ledgers and of the objects that were there;
+- a durable, a ledger, or an object that had its only copy there comes back from the newest [backup of the cluster in a bucket](/docs/guides/back-up-a-cluster), without later changes, and is lost if there is none.
 
 If the old host turns up again, it's refused.
 Wipe its state directory and join it as a new one.
@@ -276,16 +277,16 @@ Other hosts then refuse such a worker, but its VMs keep running.
 If enough controllers come back, everything continues without you.
 If they don't, one controller can take over the cluster alone, in one of two ways:
 
-|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-the-controllers) |
-| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------- |
-| Starts from           | The disk of a controller that's left                                  | A snapshot, with the seal file or shares        |
-| Where                 | On that controller                                                    | On any host                                     |
-| What you lose         | Changes of the last moments that never reached this controller        | Every change since the snapshot                 |
-| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                            |
+|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-a-cluster)            |
+| --------------------- | --------------------------------------------------------------------- | ---------------------------------------------------- |
+| Starts from           | The disk of a controller that's left                                  | A backup or a snapshot, with the seal file or shares |
+| Where                 | On that controller                                                    | On any host                                          |
+| What you lose         | Changes of the last moments that never reached this controller        | Every change since the backup                        |
+| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                                 |
 
 After both, the workers connect automatically and tell the controller what they run.
 What only the controller has is lost, as after `capsid cluster forget`, and what only the worker has is stopped.
-No host deletes a file for being unknown to the controller until you run [`capsid cluster snapshot accept`](/docs/guides/back-up-the-controllers#accept-the-restore).
+No host deletes a file for being unknown to the controller until you run [`capsid cluster snapshot accept`](/docs/guides/back-up-a-cluster#accept-the-restore).
 
 - An instance that started again after the snapshot keeps running as it is now.
 - A volume that was created after the snapshot isn't in the cluster.
@@ -304,8 +305,13 @@ Workers refuse a controller of an older era, and an older controller that meets 
 Its host can [join again](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) with what runs there.
 Two groups that can't reach each other don't find out, so stop the old controllers first.
 
-Take snapshots regularly, and keep the seal file somewhere else.
-Without it, the secrets in a snapshot can't be opened.
+### All hosts are gone
+
+Then only [backups in a bucket](/docs/guides/back-up-a-cluster), or files that you copied somewhere else, bring the cluster back.
+You restore one on a new host, and give up all others with `capsid cluster snapshot accept --new-hosts`.
+The table in [Know what a backup has](/docs/guides/back-up-a-cluster#know-what-a-backup-has) lists what comes back, and what doesn't.
+
+Backups are encrypted, and without the seal file or enough shares nobody can open them, so keep it somewhere else.
 
 ## The network splits
 
