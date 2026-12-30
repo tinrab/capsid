@@ -1444,6 +1444,13 @@
           },
           "type": "array"
         },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "shared": {
           "type": "boolean"
         },
@@ -6552,6 +6559,13 @@
         },
         "attempt": {
           "$ref": "#/$defs/AttemptId"
+        },
+        "captured_secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretId"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "completion": {
           "anyOf": [
@@ -12365,6 +12379,10 @@
         "private_disk"
       ],
       "type": "object"
+    },
+    "SecretId": {
+      "format": "uuid",
+      "type": "string"
     },
     "SecretsDelivery": {
       "additionalProperties": false,

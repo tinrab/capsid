@@ -312,6 +312,7 @@ export type Checkpoint = {
   purpose?: Purpose;
   replica?: ReplicaOf | null;
   restores: AttemptId[];
+  secrets?: SecretId[];
   shared?: boolean;
   source_attempt: AttemptId;
   state: CheckpointState;
@@ -1342,6 +1343,7 @@ export type Inspection = {
 export type Instance = {
   arrived?: boolean;
   attempt: AttemptId;
+  captured_secrets?: SecretId[];
   completion?: Completion | null;
   created_by?: Principal | null;
   creation_input?: RunSpec | null;
@@ -2542,6 +2544,8 @@ export type SealedFiles = {
   used_memory_bytes: number;
   volumes?: Artifact[];
 };
+
+export type SecretId = string;
 
 export type SecretsDelivery = {
   credentials?: Record<string, CredentialBinding>;

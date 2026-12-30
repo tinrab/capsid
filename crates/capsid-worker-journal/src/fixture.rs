@@ -1,4 +1,4 @@
-use std::{fs, num::NonZeroU64, path::PathBuf};
+use std::{collections::BTreeSet, fs, num::NonZeroU64, path::PathBuf};
 
 use capsid_core::testing::Result;
 use capsid_model::{
@@ -63,6 +63,7 @@ impl Fixture {
             stalled_since: None,
             lifetime_ends_at: None,
             handover: None,
+            captured_secrets: BTreeSet::new(),
             stops_for: None,
             fault: None,
         };

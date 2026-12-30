@@ -623,3 +623,44 @@ fn test_a_failed_checkpoint_goes_with_its_instance_and_a_ready_one_keeps_it() ->
     assert_eq!(store.find_checkpoint(failed)?.state, State::Deleting);
     Ok(())
 }
+
+#[test]
+fn test_projects_below_fork_no_memory_with_a_secret_that_is_not_shared() -> Result {
+    let mut store = testing::store()?;
+    let key = testing::keyring(&mut store)?;
+    let team = testing::project(&mut store, "team")?;
+    store.set_scope(Scope::Project(team));
+    store.put_secret(RequestId::new(), &key, "token", None, b"private", NOW)?;
+    let mut bound = spec("session");
+    bound
+        .secrets
+        .environment
+        .insert("TOKEN".into(), "token".parse()?);
+    testing::running_instance(&mut store, new_instance(RequestId::new(), bound))?;
+    let capture = |instance: &str| CreateRequest {
+        request_id: RequestId::new(),
+        instance: instance.into(),
+        name: Some(format!("{instance}-saved")),
+        keep_running: false,
+        page_cache: None,
+    };
+    let created = store.create_checkpoint(&capture("session"), NOW)?;
+    let record = complete_capture(&mut store, created)?;
+    assert!(store.share_checkpoint("session-saved", true).is_err());
+
+    // The fork binds nothing, and its memory still has the value.
+    testing::running_instance(
+        &mut store,
+        new_instance(RequestId::new(), spec("fork")).fork(record.id),
+    )?;
+    let created = store.create_checkpoint(&capture("fork"), NOW)?;
+    complete_capture(&mut store, created)?;
+    assert!(store.share_checkpoint("fork-saved", true).is_err());
+
+    store.share_secret("token", true, NOW)?;
+    store.share_checkpoint("fork-saved", true)?;
+    assert!(store.share_secret("token", false, NOW).is_err());
+    store.share_checkpoint("fork-saved", false)?;
+    store.share_secret("token", false, NOW)?;
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use capsid_core::{Category, is_default, named_enum};
 use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::RequiredMount};
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CheckpointId, InstanceId, InstanceSpec, JobGroupId, NodeId, OperationId, ProjectId,
-    RunSpec, WorkloadId, access::Principal, fault::InstanceFault, gpu, relocation::VolumeMove,
+    RunSpec, SecretId, WorkloadId, access::Principal, fault::InstanceFault, gpu, relocation::VolumeMove,
     restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
 };
 
@@ -408,6 +408,10 @@ pub struct Instance {
     // passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<Handover>,
+
+    // The secrets in the memory of the checkpoint it was forked from.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub captured_secrets: BTreeSet<SecretId>,
 
     // What follows once it stopped, in the same request.
     #[serde(default, skip_serializing_if = "Option::is_none")]

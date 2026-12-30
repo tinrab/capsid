@@ -9,7 +9,7 @@ use capsid_database::{
 };
 use capsid_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, NAME, NodeId, ObservedState,
-    OperationKind, OperationState, ProjectId, RequestId,
+    OperationKind, OperationState, ProjectId, RequestId, SecretId,
     access::Principal,
     checkpoint::{
         Checkpoint, CheckpointRoute, Copied, CreateRequest, Export, Fill, PageCache, Purpose,
@@ -35,7 +35,7 @@ use crate::{
             update_operation,
         },
         projects::{path_to, quota},
-        relocations, saves,
+        relocations, saves, secrets,
         sleep::standby,
         volumes::{self, keys as volume_keys},
         workloads, workspaces,
@@ -113,6 +113,12 @@ const OPERATION_BUSY: &str = "
 const INSERT_CHECKPOINT: &str = "
     INSERT INTO checkpoints (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+const LIST_SHARED_WITH_SECRET: &str = "
+    SELECT record FROM checkpoints
+    WHERE state NOT IN ('failed', 'deleted') AND json_extract(record, '$.shared')
+        AND EXISTS(SELECT 1 FROM json_each(record, '$.secrets') WHERE value = ?1)
+    ORDER BY rowid";
 
 const LIST_CHECKPOINTS_OF_INSTANCE: &str =
     "SELECT record FROM checkpoints WHERE instance = ?1 ORDER BY rowid";
@@ -503,6 +509,14 @@ fn check_kept(record: &Checkpoint) -> Result<()> {
     Ok(())
 }
 
+// The checkpoints that projects below may fork and that may hold the secret.
+pub(crate) fn shared_with_secret(
+    connection: &Connection,
+    secret: SecretId,
+) -> Result<Vec<Checkpoint>> {
+    records::list(connection, LIST_SHARED_WITH_SECRET, [secret])
+}
+
 // Whether `project` may fork the checkpoint: it is the checkpoint's own, or
 // below a project that shares it.
 fn forkable_from(connection: &Connection, record: &Checkpoint, project: ProjectId) -> Result<bool> {
@@ -813,6 +827,7 @@ pub(crate) fn insert(
             mounted_volumes(connection, instance)?
         },
         replica,
+        secrets: secrets::readable(connection, instance)?,
         shared: false,
     };
     records::execute(
@@ -1109,6 +1124,10 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut record: Checkpoint = named::find_named(&tx, self.scope, target)?;
         check_kept(&record)?;
+        if shared {
+            secrets::check_shared(&tx, &record.secrets)?;
+        }
+
         record.shared = shared;
         update_checkpoint(&tx, &record)?;
         tx.commit()?;

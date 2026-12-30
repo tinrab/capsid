@@ -1,6 +1,9 @@
 pub(crate) mod rewrap;
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{
@@ -25,6 +28,7 @@ use crate::{
     controller::{
         ControllerStore,
         bindings::{self, Bound},
+        checkpoints,
         keyring::{current_project_key, project_key},
         pools,
         projects::{self, path_ids, quota},
@@ -53,6 +57,8 @@ const PUT_SECRET: &str = "
 
 const SECRET_BY_NAME: &str =
     "SELECT id, revision, shared FROM managed_secrets WHERE name = ?1 AND project = ?2";
+
+const SECRET_SHARED: &str = "SELECT name, shared FROM managed_secrets WHERE id = ?1";
 
 const UPDATE_SECRET_SHARED: &str = "UPDATE managed_secrets SET shared = ?2 WHERE id = ?1";
 
@@ -359,6 +365,64 @@ fn ensure_no_heir_uses(connection: &Connection, secret: &SecretMetadata) -> Resu
     )))
 }
 
+// The secrets that the memory or the disk of the instance may hold: those it was
+// given, and those of the checkpoint it was forked from.
+pub(crate) fn readable(
+    connection: &Connection,
+    instance: &Instance,
+) -> Result<BTreeSet<SecretId>> {
+    let mut held = instance.captured_secrets.clone();
+    for binding in pools::delivered_secrets(connection, instance)?.bindings() {
+        if let Some(found) = inherited(connection, instance.project, binding.secret.as_str())? {
+            held.insert(found.reference.id);
+        }
+    }
+    Ok(held)
+}
+
+// Refuses to share what holds a secret that the projects below may not read.
+pub(crate) fn check_shared(connection: &Connection, held: &BTreeSet<SecretId>) -> Result<()> {
+    let mut private = Vec::new();
+    for id in held {
+        match records::row(connection, SECRET_SHARED, [id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })? {
+            Some((_, true)) => {}
+            Some((name, false)) => private.push(name),
+            None => private.push("one that was removed".to_owned()),
+        }
+    }
+
+    if private.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::conflict(format!(
+        "the checkpoint may hold secrets that the projects below can't read: {}; share them \
+         too, or capture a sandbox without them",
+        private.join(", ")
+    )))
+}
+
+fn ensure_no_shared_checkpoint_holds(
+    connection: &Connection,
+    secret: &SecretMetadata,
+) -> Result<()> {
+    let holders = checkpoints::shared_with_secret(connection, secret.reference.id)?;
+    if holders.is_empty() {
+        return Ok(());
+    }
+
+    let names: Vec<String> = holders
+        .into_iter()
+        .map(|record| record.name.unwrap_or_else(|| record.id.to_string()))
+        .collect();
+    Err(StoreError::conflict(format!(
+        "projects below may fork checkpoints that hold secret {}: {}",
+        secret.name,
+        names.join(", ")
+    )))
+}
+
 // The services below that restart when the secret they take changes.
 fn heir_services(connection: &Connection, secret: &SecretMetadata) -> Result<Vec<WorkloadId>> {
     let mut services = Vec::new();
@@ -617,6 +681,7 @@ impl ControllerStore {
         let current = find(&tx, project, name)?;
         bindings::ensure_unused(&tx, project, bound_by(&current))?;
         ensure_no_heir_uses(&tx, &current)?;
+        ensure_no_shared_checkpoint_holds(&tx, &current)?;
 
         let id = current.reference.id;
         records::execute(&tx, DELETE_REVISIONS, [id])?;
@@ -643,6 +708,7 @@ impl ControllerStore {
 
         if !shared {
             ensure_no_heir_uses(&tx, &current)?;
+            ensure_no_shared_checkpoint_holds(&tx, &current)?;
         }
 
         current.shared = shared;

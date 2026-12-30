@@ -1,4 +1,4 @@
-use std::mem;
+use std::{collections::BTreeSet, mem};
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
@@ -729,6 +729,10 @@ impl Creator {
             stalled_since: None,
             lifetime_ends_at,
             handover: None,
+            captured_secrets: match fork {
+                Some(checkpoint) => checkpoints::find(connection, checkpoint)?.secrets,
+                None => BTreeSet::new(),
+            },
             stops_for: None,
             fault: None,
         };
