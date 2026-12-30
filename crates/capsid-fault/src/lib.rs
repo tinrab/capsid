@@ -226,26 +226,22 @@ pub fn wall_clock(root: &StateRoot) -> UnixMillis {
 }
 
 pub async fn reply(root: &StateRoot, name: &str, subject: &(impl Display + ?Sized)) -> Result<()> {
-    if !ENABLED || !hold_reply(root, name, subject.to_string()).await? {
+    if !ENABLED {
         return Ok(());
     }
 
-    Err(Error::internal(
-        "injected lost response after owner side effect",
-    ))
-}
-
-async fn hold_reply(root: &StateRoot, name: &str, binding: String) -> Result<bool> {
-    let (root, name) = (root.to_owned(), name.to_owned());
+    let (root, name, binding) = (root.to_owned(), name.to_owned(), subject.to_string());
     task::spawn_blocking(move || {
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
-            return Ok(false);
+            return Ok(());
         };
         fault.reach_once(Record::Binding(binding.clone()))?;
         if fault.holds_reply()? {
             fault.hold()?;
         }
-        Ok(true)
+        Err(Error::internal(
+            "injected lost response after owner side effect",
+        ))
     })
     .await?
 }

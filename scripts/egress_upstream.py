@@ -2,8 +2,7 @@
 with a certificate that says what each request carried.
 
 Run as a script: `egress_upstream.py DIRECTORY`, which has the certificate
-`page.crt` with its key, and gets the names that were asked for in `names` and
-a line for each request in `requests`.
+`page.crt` with its key, and gets the names that were asked for in `names`.
 """
 
 import http.server
@@ -29,48 +28,34 @@ def asked(query):
     return ".".join(labels)
 
 
-def handler(directory):
-    class Echo(http.server.BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+class Echo(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
 
-        def do_GET(self):
-            if self.headers.get("Upgrade") == "echo":
-                self.send_response(101)
-                self.send_header("Connection", "Upgrade")
-                self.send_header("Upgrade", "echo")
-                self.end_headers()
-                self.wfile.write(self.rfile.readline())
-                self.close_connection = True
-                return
-            length = int(self.headers.get("Content-Length", 0))
-            seen = {
-                "host": self.headers["Host"],
-                "method": self.command,
-                "path": self.path,
-                "body": self.rfile.read(length).decode(),
-                **{name: self.headers.get(name) for name in CREDENTIALS},
-            }
-            with (directory / "requests").open("a") as requests:
-                requests.write(json.dumps(seen) + "\n")
-            body = json.dumps(seen).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+    def do_GET(self):
+        if self.headers.get("Upgrade") == "echo":
+            self.send_response(101)
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Upgrade", "echo")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(self.rfile.readline())
+            self.close_connection = True
+            return
+        body = json.dumps(
+            {name: self.headers.get(name) for name in CREDENTIALS}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
-        do_POST = do_GET
-
-        def log_message(self, *_args):
-            pass
-
-    return Echo
+    def log_message(self, *_args):
+        pass
 
 
 def main():
     directory = Path(sys.argv[1])
-    echo = handler(directory)
-    plain = http.server.ThreadingHTTPServer(("0.0.0.0", 80), echo)
-    secure = http.server.ThreadingHTTPServer(("0.0.0.0", 443), echo)
+    plain = http.server.ThreadingHTTPServer(("0.0.0.0", 80), Echo)
+    secure = http.server.ThreadingHTTPServer(("0.0.0.0", 443), Echo)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(directory / "page.crt", directory / "page.key")
     secure.socket = context.wrap_socket(

@@ -12,8 +12,8 @@ import {
 } from './errors.ts';
 import { Forward } from './forward.ts';
 import type {
-  SandboxChange,
   Checkpoint as CheckpointRecord,
+  Delay,
   Egress,
   Entry,
   ExecOutput,
@@ -27,12 +27,12 @@ import type {
   LinkKind,
   Link as LinkRecord,
   Operation,
-  Delay,
   RemoveRequest,
   RestoreReply,
   RunIntent,
   RunResponse,
   RunSpec,
+  SandboxChange,
   Size,
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';

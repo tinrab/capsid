@@ -34,11 +34,15 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    access::{Destination, Limits, Reach, Route},
+    access::{Destination, Limits, Reach, Route, Via},
     error::{Error, Result},
     gateway::{
-        allowance::Allowance, certificates::Certificates, metered::Metered, places::Places,
-        record::Record, tls::Connector,
+        allowance::Allowance,
+        certificates::Certificates,
+        metered::Metered,
+        places::Places,
+        record::{Record, Tally},
+        tls::Connector,
     },
     lease::{Answer, Ask, Owner, Terms},
     names::Names,
@@ -74,8 +78,7 @@ pub trait Authority: Send + Sync + 'static {
 }
 
 // Where a name leads that a program looks up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lookup {
+pub(crate) enum Lookup {
     // To the gateway, which knows the name by this address.
     Gateway(Ipv4Addr),
 
@@ -94,13 +97,16 @@ pub struct Gateway<A> {
 
     terms: watch::Sender<Arc<Terms>>,
 
+    // That of the terms, unless they ended.
+    version: Mutex<Option<ContentDigest>>,
+
     names: Mutex<Names>,
 
     allowance: Arc<Allowance>,
 
     places: Places,
 
-    record: Record,
+    record: Arc<Record>,
 
     certificates: Certificates,
 
@@ -112,7 +118,8 @@ pub struct Gateway<A> {
 impl<A: Authority> Gateway<A> {
     // Takes the first lease, without which there is no gateway. It waits for a
     // leader that is away for as long as the caller waits for the gateway.
-    pub async fn create(authority: A, resolver: Resolver, owner: Owner) -> Result<Lease<A>> {
+    pub async fn create(authority: A, resolver: Resolver, owner: Owner) -> Result<Arc<Self>> {
+        let errors = ErrorLog::new("egress lease");
         let (version, terms) = loop {
             let ask = Ask::Lease {
                 known: None,
@@ -126,30 +133,91 @@ impl<A: Authority> Gateway<A> {
                 }) => break (version, terms),
                 Ok(Answer::Ended) => return Err(Error::denied("the attempt has ended")),
                 Ok(_) => return Err(Error::unexpected_reply("the egress authority")),
-                Err(error) if matches!(error.category(), Category::Busy | Category::TimedOut) => {
-                    time::sleep(FIRST_LEASE_INTERVAL).await;
-                }
-                Err(error) => return Err(error),
+                Err(error) if error.category() == Category::PermissionDenied => return Err(error),
+                Err(error) => errors.report(&error),
             }
+
+            time::sleep(FIRST_LEASE_INTERVAL).await;
         };
         let gateway = Arc::new(Self {
             authority,
             resolver,
             instance: owner.instance,
             terms: watch::Sender::new(Arc::new(Terms::closed())),
+            version: Mutex::default(),
             names: Mutex::default(),
             allowance: Arc::default(),
             places: Places::default(),
-            record: Record::default(),
+            record: Arc::default(),
             certificates: Certificates::default(),
             connector: Connector::default(),
-            errors: ErrorLog::new("egress lease"),
+            errors,
         });
-        gateway.install(*terms)?;
-        Ok(Lease { gateway, version })
+        gateway.install(version, *terms)?;
+        Ok(gateway)
     }
 
-    fn install(&self, terms: Terms) -> Result<()> {
+    pub async fn serve(self: Arc<Self>, listener: TcpListener, stop: CancellationToken) {
+        let connections = net::serve_connections(
+            listener,
+            MAX_CONNECTIONS,
+            stop,
+            "egress connection failed",
+            |stream| Arc::clone(&self).accept(stream),
+        );
+        tokio::select! {
+            () = connections => {}
+            () = self.renew() => {}
+            () = self.allowance.supply(&self.authority) => {}
+        }
+
+        if let Some(rest) = self.allowance.rest() {
+            // What doesn't arrive counts as used.
+            let _ = time::timeout(RETURN_TIMEOUT, self.authority.ask(Ask::GiveBack(rest))).await;
+        }
+    }
+
+    async fn renew(&self) {
+        // Nothing until the leader has a report, an empty one too: it learns from
+        // one which terms the gateway has.
+        let mut told = None;
+        let mut answered_at = Instant::now();
+        loop {
+            time::sleep(LEASE_INTERVAL).await;
+            let seen = self.record.seen();
+            let ask = Ask::Lease {
+                known: lock(&self.version).clone(),
+                seen: (told.as_ref() != Some(&seen)).then(|| seen.clone()),
+            };
+            match self.authority.ask(ask).await {
+                Ok(Answer::Lease {
+                    version,
+                    terms,
+                    unseen,
+                }) => {
+                    told = (!unseen).then_some(seen);
+                    answered_at = Instant::now();
+                    if let Some(terms) = terms
+                        && let Err(error) = self.install(version, *terms)
+                    {
+                        self.errors.report(&error);
+                    }
+                }
+                Ok(Answer::Ended) => self.close(),
+                Ok(_) => self
+                    .errors
+                    .report(&Error::unexpected_reply("the egress authority")),
+                Err(error) => {
+                    self.errors.report(&error);
+                    if answered_at.elapsed() > LEASE_TTL {
+                        self.close();
+                    }
+                }
+            }
+        }
+    }
+
+    fn install(&self, version: ContentDigest, terms: Terms) -> Result<()> {
         terms.policy.validate()?;
         {
             let mut names = lock(&self.names);
@@ -160,19 +228,22 @@ impl<A: Authority> Gateway<A> {
 
         self.allowance.follow(&terms.policy.limits);
         self.terms.send_replace(Arc::new(terms));
+        *lock(&self.version) = Some(version);
         self.places.recount();
         Ok(())
     }
 
     fn close(&self) {
-        self.terms.send_replace(Arc::new(Terms::closed()));
+        if lock(&self.version).take().is_some() {
+            self.terms.send_replace(Arc::new(Terms::closed()));
+        }
     }
 
     fn terms(&self) -> Arc<Terms> {
         Arc::clone(&self.terms.borrow())
     }
 
-    pub fn look_up(&self, name: &Hostname) -> Lookup {
+    pub(crate) fn look_up(&self, name: &Hostname) -> Lookup {
         let terms = self.terms();
         if terms.policy.carries(name) {
             return lock(&self.names)
@@ -187,17 +258,12 @@ impl<A: Authority> Gateway<A> {
         }
     }
 
-    // The certificate, in PEM, that programs meet at hosts with a secret.
-    pub fn certificate(&self) -> Option<String> {
-        self.terms().authority.clone()
-    }
-
-    pub fn reaches_everything(&self) -> bool {
+    pub(crate) fn reaches_everything(&self) -> bool {
         self.terms().policy.reach == Reach::Public
     }
 
-    pub fn refuse_name(&self, name: &str) {
-        self.record.refuse(name, None, RefusalReason::NotAllowed);
+    pub(crate) fn refuse_name(&self, name: &str) {
+        self.record.refuse_name(name);
     }
 
     async fn accept(self: Arc<Self>, stream: TcpStream) -> Result<()> {
@@ -224,37 +290,34 @@ impl<A: Authority> Gateway<A> {
     }
 
     // Carries one connection until it ends, or until the terms send it another
-    // way than the one it took.
+    // way than the one it took. Another value of a secret doesn't end it.
     async fn carry(self: Arc<Self>, stream: TcpStream, to: Destination) -> Result<()> {
         let mut terms = self.terms.subscribe();
         let current = Arc::clone(&terms.borrow_and_update());
-        let route = current.policy.route(&to);
-        if route == Route::Refused {
-            self.record
-                .refuse(to.host.as_str(), Some(to.port), RefusalReason::NotAllowed);
+        let Some(route) = current.policy.route(&to) else {
+            self.record.refuse_at(&to, RefusalReason::NotAllowed);
             stream.set_zero_linger()?;
             return Ok(());
-        }
+        };
 
         let limits = &current.policy.limits;
         let activity = Activity::within(Duration::from_millis(limits.idle_ms));
-        let traffic = self.record.traffic(&to);
+        let tally = self.record.tally(&to);
         let stream = Tracked::new(
-            Metered::new(stream, Arc::clone(&self.allowance), Arc::clone(&traffic)),
+            Metered::new(stream, Arc::clone(&self.allowance), tally.clone()),
             activity.clone(),
         );
         let carrying = async {
             let _place = self.places.enter(|| self.concurrent()).await;
-            traffic.connected();
-            if route == Route::WithSecret {
-                return http::serve(&self, stream, &to, &traffic).await;
+            tally.connected();
+            match &route {
+                Route::Through(via) => self.pass(stream, &to, *via, &tally).await,
+                Route::WithSecret(_) => http::serve(&self, stream, &to, &tally).await,
             }
-
-            self.pass(stream, &to, &traffic).await
         };
         tokio::select! {
             result = carrying => result,
-            () = rerouted(&mut terms, &to, route) => Ok(()),
+            () = rerouted(&mut terms, &to, &route) => Ok(()),
             () = activity.until_idle() => Ok(()),
             () = lifetime(limits) => Ok(()),
         }
@@ -269,11 +332,15 @@ impl<A: Authority> Gateway<A> {
         &self,
         mut stream: Tracked<Metered<TcpStream>>,
         to: &Destination,
-        traffic: &record::Counted,
+        via: Option<&Via>,
+        tally: &Tally,
     ) -> Result<()> {
         let opened = async {
-            self.request(to, traffic).await?;
-            self.dial(to).await
+            self.request(tally).await?;
+            match via {
+                Some(via) => self.reach_through(via, to).await,
+                None => self.reach(to).await,
+            }
         };
         let mut upstream = match opened.await {
             Ok(upstream) => upstream,
@@ -287,23 +354,21 @@ impl<A: Authority> Gateway<A> {
     }
 
     // Counts one request, once the policy's limits leave one.
-    async fn request(&self, to: &Destination, traffic: &record::Counted) -> Result<()> {
-        if let Err(error) = self.allowance.request().await {
-            self.record
-                .refuse(to.host.as_str(), Some(to.port), RefusalReason::LimitReached);
-            return Err(error);
-        }
-
-        traffic.requested();
+    async fn request(&self, tally: &Tally) -> Result<()> {
+        self.allowance
+            .request()
+            .await
+            .inspect_err(|_| tally.refused(RefusalReason::LimitReached))?;
+        tally.requested();
         Ok(())
     }
 }
 
 // Ends once connections to `to` don't take `route` any more.
-async fn rerouted(terms: &mut watch::Receiver<Arc<Terms>>, to: &Destination, route: Route) {
+async fn rerouted(terms: &mut watch::Receiver<Arc<Terms>>, to: &Destination, route: &Route<'_>) {
     // The gateway, which holds the sender, outlives its connections.
     let _ = terms
-        .wait_for(|terms| terms.policy.route(to) != route)
+        .wait_for(|terms| terms.policy.route(to).as_ref() != Some(route))
         .await;
 }
 
@@ -311,83 +376,6 @@ async fn lifetime(limits: &Limits) {
     match limits.lifetime_ms {
         Some(lifetime) => time::sleep(Duration::from_millis(lifetime)).await,
         None => future::pending().await,
-    }
-}
-
-// A gateway with the version of the terms that it has.
-pub struct Lease<A> {
-    pub gateway: Arc<Gateway<A>>,
-
-    version: ContentDigest,
-}
-
-impl<A: Authority> Lease<A> {
-    pub async fn serve(self, listener: TcpListener, stop: CancellationToken) {
-        let gateway = self.gateway;
-        let connections = net::serve_connections(
-            listener,
-            MAX_CONNECTIONS,
-            stop,
-            "egress connection failed",
-            |stream| Arc::clone(&gateway).accept(stream),
-        );
-        tokio::select! {
-            () = connections => {}
-            () = gateway.renew(self.version) => {}
-            () = gateway.allowance.supply(&gateway.authority) => {}
-        }
-
-        if let Some(rest) = gateway.allowance.rest() {
-            // What doesn't arrive counts as used.
-            let _ = time::timeout(RETURN_TIMEOUT, gateway.authority.ask(Ask::GiveBack(rest))).await;
-        }
-    }
-}
-
-impl<A: Authority> Gateway<A> {
-    async fn renew(&self, version: ContentDigest) {
-        let mut known = Some(version);
-        // Nothing until the leader has a report, an empty one too: it learns from
-        // one which terms the gateway has.
-        let mut told = None;
-        let mut answered_at = Instant::now();
-        loop {
-            time::sleep(LEASE_INTERVAL).await;
-            let seen = self.record.seen();
-            let ask = Ask::Lease {
-                known: known.clone(),
-                seen: (told.as_ref() != Some(&seen)).then(|| seen.clone()),
-            };
-            match self.authority.ask(ask).await {
-                Ok(Answer::Lease {
-                    version,
-                    terms,
-                    unseen,
-                }) => {
-                    told = (!unseen).then_some(seen);
-                    answered_at = Instant::now();
-                    match terms.map(|terms| self.install(*terms)) {
-                        Some(Ok(())) => known = Some(version),
-                        Some(Err(error)) => self.errors.report(&error),
-                        None => {}
-                    }
-                }
-                Ok(Answer::Ended) => {
-                    known = None;
-                    self.close();
-                }
-                Ok(_) => self
-                    .errors
-                    .report(&Error::unexpected_reply("the egress authority")),
-                Err(error) => {
-                    self.errors.report(&error);
-                    if known.is_some() && answered_at.elapsed() > LEASE_TTL {
-                        known = None;
-                        self.close();
-                    }
-                }
-            }
-        }
     }
 }
 

@@ -46,7 +46,7 @@ pub fn require_egress(
         return Ok(());
     }
 
-    require_online_worker(root, store, node, &[Capability::RestrictedEgress])
+    require_online_worker(root, store, node, &[Capability::EgressPolicies])
         .map(drop)
         .map_err(|error| {
             Error::denied("the selected worker can't hold a sandbox to an egress policy")
@@ -56,7 +56,7 @@ pub fn require_egress(
 
 // Every refusal reads the same, so a worker learns nothing about other nodes.
 pub(crate) fn denied() -> Error {
-    Error::denied("enrolled network authority denied")
+    Error::denied("egress authority denied")
 }
 
 pub(crate) struct EgressCall(pub AuthorityRequest);
@@ -73,7 +73,7 @@ pub(crate) fn execute(
     let now = worker.now.wall;
     let session = request.session;
     worker.execute(session, |store, report| {
-        if !report.has(Capability::RestrictedEgress) {
+        if !report.has(Capability::EgressPolicies) {
             return Err(denied());
         }
 

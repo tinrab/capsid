@@ -391,7 +391,7 @@ async fn egress(received: Received<'_>) -> Result<Reply> {
         peer,
         connection,
     } = received;
-    let permit = net::admit(&connection.operations.egress, "gateway authority")?;
+    let permit = net::admit(&connection.operations.egress, "egress authority")?;
     let peer = connection.admit(route, peer).await?;
     let body = body(request, route).await?;
     // no-slop-allow: no-discarded-error -- a malformed request reads like every other refusal

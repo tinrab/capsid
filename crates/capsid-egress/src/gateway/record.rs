@@ -34,7 +34,7 @@ struct Refusals {
 }
 
 #[derive(Default)]
-pub(crate) struct Counted {
+struct Counted {
     connections: AtomicU64,
 
     requests: AtomicU64,
@@ -42,19 +42,35 @@ pub(crate) struct Counted {
     bytes: AtomicU64,
 }
 
-impl Counted {
+// Where one connection writes down what becomes of it.
+#[derive(Clone)]
+pub(crate) struct Tally {
+    record: Arc<Record>,
+
+    to: Destination,
+
+    counted: Arc<Counted>,
+}
+
+impl Tally {
     pub(crate) fn connected(&self) {
-        self.connections.fetch_add(1, Ordering::Relaxed);
+        self.counted.connections.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn requested(&self) {
-        self.requests.fetch_add(1, Ordering::Relaxed);
+        self.counted.requests.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn moved(&self, bytes: u64) {
-        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.counted.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    pub(crate) fn refused(&self, reason: RefusalReason) {
+        self.record.refuse_at(&self.to, reason);
+    }
+}
+
+impl Counted {
     fn traffic(&self) -> Traffic {
         Traffic {
             connections: self.connections.load(Ordering::Relaxed),
@@ -65,7 +81,7 @@ impl Counted {
 }
 
 impl Record {
-    pub(crate) fn traffic(&self, to: &Destination) -> Arc<Counted> {
+    pub(crate) fn tally(self: &Arc<Self>, to: &Destination) -> Tally {
         let mut hosts = lock(&self.hosts);
         if !hosts.contains_key(to) && hosts.len() >= MAX_HOSTS {
             let least = hosts
@@ -76,11 +92,24 @@ impl Record {
                 hosts.remove(&least);
             }
         }
-        Arc::clone(hosts.entry(to.clone()).or_default())
+        Tally {
+            record: Arc::clone(self),
+            to: to.clone(),
+            counted: Arc::clone(hosts.entry(to.clone()).or_default()),
+        }
+    }
+
+    pub(crate) fn refuse_at(&self, to: &Destination, reason: RefusalReason) {
+        self.refuse(to.host.as_str(), Some(to.port), reason);
+    }
+
+    // A name that a program looked up, but may not reach at any port.
+    pub(crate) fn refuse_name(&self, name: &str) {
+        self.refuse(name, None, RefusalReason::NotAllowed);
     }
 
     // A program that tries again takes no second place in the list.
-    pub(crate) fn refuse(&self, host: &str, port: Option<NonZeroU16>, reason: RefusalReason) {
+    fn refuse(&self, host: &str, port: Option<NonZeroU16>, reason: RefusalReason) {
         let mut refusals = lock(&self.refusals);
         refusals.count += 1;
         refusals

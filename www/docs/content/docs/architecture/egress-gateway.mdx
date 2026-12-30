@@ -112,7 +112,8 @@ That's why it applies only to hosts with a secret, and Capsid looks into no othe
 
 The gateway asks the leader for the policy and the secrets, and then once a second whether they are still the same.
 The answer has them only if something changed, so a change reaches a running instance within seconds.
-A connection that the new policy no longer allows ends, and so does one whose host got or lost a secret.
+A connection that the new policy no longer allows ends, and so does one whose rules for secrets or proxy changed.
+Another value of a secret ends nothing: the next request gets it.
 
 The questions go through a service on the worker, which passes them to the leader.
 Only the worker that runs the attempt can ask for it, and only while the attempt runs.
@@ -139,6 +140,7 @@ If the helper process dies, the supervisor ends the attempt, and the instance's 
 The worker sees the change in its feed, and the supervisor of the attempt compares it with what it runs.
 Between two policies, the gateway follows the new one.
 If the kind of network changes, such as from `closed` to `public`, the supervisor writes the namespace's rules again and starts another helper, which ends the open connections.
+Until that helper has its lease, the instance reaches nothing.
 The guest keeps its network card and addresses in every case.
 
 ## A proxy of the project

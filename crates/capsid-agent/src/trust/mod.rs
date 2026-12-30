@@ -51,9 +51,15 @@ const COPIES: [(&str, &str); 5] = [
 ];
 
 // Chromium keeps roots of its own, and takes others from its policies.
-const CHROMIUM_POLICIES: &str = "/etc/chromium/policies/managed";
+macro_rules! chromium_policies {
+    ($suffix:literal) => {
+        concat!("/etc/chromium/policies/managed", $suffix)
+    };
+}
 
-const CHROMIUM_POLICY: &str = "/etc/chromium/policies/managed/capsid-gateway.json";
+const CHROMIUM_POLICIES: &str = chromium_policies!("");
+
+const CHROMIUM_POLICY: &str = chromium_policies!("/capsid-gateway.json");
 
 // Variables that name every root a program trusts, for programs that bring
 // roots of their own.
@@ -93,7 +99,7 @@ impl Trust {
         certificate: &str,
     ) -> Result<Self> {
         let certificate = format!("{}\n", certificate.trim());
-        if certificates(&certificate)?.len() != 1 {
+        if certificates(&certificate).len() != 1 {
             return Err(Error::invalid(
                 "the gateway's authority needs one certificate",
             ));
@@ -145,8 +151,8 @@ impl Trust {
 
         if java::is_installed(root, env) && !java::has_store(env) {
             let path = format!("{DIRECTORY}/java.jks");
-            let bundle = read(root, &self.bundle)?.unwrap_or_default();
-            root.write_file(&path, &java::store(&certificates(&bundle)?)?, None)?;
+            let bundle = read(root, &self.bundle).unwrap_or_default();
+            root.write_file(&path, &java::store(&certificates(&bundle))?, None)?;
             java::use_store(env, &path);
         }
         Ok(())
@@ -162,7 +168,7 @@ impl Trust {
         let mut joined = None;
         let mut roots = None;
         for path in BUNDLES {
-            let Some(content) = read(root, path)? else {
+            let Some(content) = read(root, path) else {
                 continue;
             };
             if content.contains(self.certificate.trim_end()) {
@@ -202,7 +208,7 @@ impl Trust {
     }
 
     fn join_own(&self, root: &ApplicationRoot, name: &str, own: &str) -> Result<Option<String>> {
-        let Some(mut content) = read(root, own)? else {
+        let Some(mut content) = read(root, own) else {
             return Ok(None);
         };
         if content.contains(self.certificate.trim_end()) {
@@ -243,14 +249,18 @@ fn added() -> String {
     format!("{DIRECTORY}/ca.pem")
 }
 
-// A bundle that isn't text is left alone, like one that isn't there.
-fn read(root: &ApplicationRoot, path: &str) -> Result<Option<String>> {
+// A bundle that can't be read, such as a directory, or that isn't text is left
+// alone, like one that isn't there.
+fn read(root: &ApplicationRoot, path: &str) -> Option<String> {
     if !path.starts_with('/') {
-        return Ok(None);
+        return None;
     }
-    Ok(root
-        .read(path, MAX_BUNDLE_BYTES)?
-        .and_then(|bytes| String::from_utf8(bytes).ok()))
+
+    let bytes = root
+        .read(path, MAX_BUNDLE_BYTES)
+        .inspect_err(|error| warn(path, error))
+        .ok()??;
+    String::from_utf8(bytes).ok()
 }
 
 fn body(certificate: &str) -> String {
@@ -260,18 +270,16 @@ fn body(certificate: &str) -> String {
         .collect()
 }
 
-fn certificates(bundle: &str) -> Result<Vec<Vec<u8>>> {
-    let mut found = Vec::new();
-    for block in bundle.split(BEGIN).skip(1) {
-        let (text, _) = block
-            .split_once(END)
-            .ok_or_else(|| Error::invalid("a certificate has no end"))?;
-        let der = STANDARD.decode(body(text)).map_err(|error| {
-            Error::invalid("a certificate is not written in base64").with_source(error)
-        })?;
-        found.push(der);
-    }
-    Ok(found)
+// Programs skip what isn't a certificate in a bundle too.
+fn certificates(bundle: &str) -> Vec<Vec<u8>> {
+    bundle
+        .split(BEGIN)
+        .skip(1)
+        .filter_map(|block| {
+            let (text, _) = block.split_once(END)?;
+            STANDARD.decode(body(text)).ok()
+        })
+        .collect()
 }
 
 fn mozilla() -> String {

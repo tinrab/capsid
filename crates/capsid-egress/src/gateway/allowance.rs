@@ -15,9 +15,11 @@ use crate::{
     lease::{Answer, Ask, Portion},
 };
 
-const REQUESTS: u64 = 32;
-
-const BYTES: u64 = 4 * MIB;
+// What the helper asks the leader for at a time.
+const PORTION: Portion = Portion {
+    requests: 32,
+    bytes: 4 * MIB,
+};
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -107,8 +109,8 @@ impl Purse {
 impl State {
     fn wanted(&self) -> Portion {
         Portion {
-            requests: self.requests.wanted(REQUESTS),
-            bytes: self.bytes.wanted(BYTES),
+            requests: self.requests.wanted(PORTION.requests),
+            bytes: self.bytes.wanted(PORTION.bytes),
         }
     }
 

@@ -76,6 +76,10 @@ const LOG_GRACE: Duration = Duration::from_millis(200);
 // worker reports this to the leader as often.
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 
+// How long a sandbox that runs is left alone after it failed to trust the
+// gateway.
+const TRUST_RETRY_INTERVAL: Duration = Duration::from_secs(10);
+
 const MAX_LOG_PAGES_PER_POLL: usize = 32;
 
 // The instants that end the waits in `Monitor::poll`.
@@ -183,6 +187,12 @@ pub(crate) struct Monitor<'a, 'b> {
     // The guest trusts the authority of the gateway, if its network has one.
     trusted: bool,
 
+    trust_failed: Option<Instant>,
+
+    // The number of the changes that the sandbox runs with. The configuration has
+    // that of those it is getting.
+    changes: u64,
+
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
 
@@ -192,6 +202,14 @@ pub(crate) struct Monitor<'a, 'b> {
     gate: &'a Gate,
 
     sealing: Option<Sealing>,
+}
+
+// The leader tells the helper that runs of other hosts. A network that closes
+// takes the connections with it that it has.
+fn needs_new_uplink(before: EgressPolicy, after: EgressPolicy) -> bool {
+    before.public() != after.public()
+        || before.is_governed() != after.is_governed()
+        || before != after && after == EgressPolicy::Closed
 }
 
 impl<'a, 'b> Monitor<'a, 'b> {
@@ -236,6 +254,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
             state_asked: Instant::now(),
             changed: Instant::now(),
             trusted: false,
+            trust_failed: None,
+            changes: config.changes,
             handover_told: false,
             faulted: None,
             gate,
@@ -315,6 +335,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.follow_changes()?;
+        self.finish_changes()?;
         self.publications.check()?;
         if !matches!(
             self.observed(),
@@ -440,7 +461,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             application_ready: false,
             readiness: None,
             sidecars: Vec::new(),
-            changes: self.attempt.config.changes,
+            changes: self.changes,
         });
     }
 
@@ -483,6 +504,13 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(true);
         }
 
+        if self
+            .trust_failed
+            .is_some_and(|at| at.elapsed() < TRUST_RETRY_INTERVAL)
+        {
+            return Ok(false);
+        }
+
         let path = self.attempt.directory.gateway_certificate();
         let Some(certificate) = fs::read_to_string(path).ignore_not_found()? else {
             return Ok(true);
@@ -490,6 +518,13 @@ impl<'a, 'b> Monitor<'a, 'b> {
         match self.request(limit, label::TRUST, GuestAction::Trust { certificate }) {
             Ok(GuestResult::Accepted) => self.trusted = true,
             Ok(_) => {}
+            Err(error) if self.launched => {
+                self.trust_failed = Some(Instant::now());
+                diagnostic::warning!(
+                    "the sandbox does not trust the gateway's certificate: {}",
+                    error.report()
+                );
+            }
             Err(error) => {
                 self.launch_blocked = Some((StartupStage::Credentials, reason::of(&error)));
             }
@@ -627,26 +662,39 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let new = SupervisorConfig::load(self.attempt.state, old.attempt)?;
         validate(&new)?;
         self.attempt.configured = written;
-        if new.changes <= old.changes {
+        if new.changes == old.changes {
             return Ok(());
         }
 
         self.deadlines.lifetime = lifetime_end(&new);
-        // The leader tells the helper of other hosts. A network that closes takes
-        // the connections with it that it has.
-        let (before, after) = (old.spec.egress, new.spec.egress);
+        let egress = new.spec.egress;
         if let Some(network) = &mut self.network
-            && (before.public() != after.public()
-                || before.is_governed() != after.is_governed()
-                || before != after && after == EgressPolicy::Closed)
+            && needs_new_uplink(old.spec.egress, egress)
         {
-            network.change_uplink(Uplink::new(after.public(), new.egress.clone()))?;
+            network.change_uplink(Uplink::new(egress.public(), new.egress.clone()))?;
         }
 
         self.attempt.config = Arc::new(new);
-        let config = &self.attempt.config;
+        Ok(())
+    }
+
+    // Reports the changes once the network has them. Until then a new helper asks
+    // the leader for its lease, and the sandbox reaches nothing.
+    fn finish_changes(&mut self) -> Result<()> {
+        let wanted = self.attempt.config.changes;
+        if self.changes == wanted {
+            return Ok(());
+        }
+
+        if let Some(network) = &self.network
+            && !network.is_ready()?
+        {
+            return Ok(());
+        }
+
+        self.changes = wanted;
         if let ObservedState::Running { changes, .. } = &mut self.attempt.status.snapshot.observed {
-            *changes = config.changes;
+            *changes = wanted;
         }
         self.persist()
     }
@@ -893,7 +941,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     application_ready,
                     readiness,
                     sidecars,
-                    changes: self.attempt.config.changes,
+                    changes: self.changes,
                 });
                 if set_up {
                     return self.set_up();

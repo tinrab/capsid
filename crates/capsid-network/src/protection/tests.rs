@@ -23,7 +23,7 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
         private_context: None,
         node_addresses: Vec::new(),
         helper: None,
-        uplink_helper: None,
+        uplink_process: None,
     };
     let table = serde_json::json!({"nftables":[
         {"metainfo":{"version":"1.1.1"}},

@@ -4,8 +4,8 @@ A planner asks a model to plan the work, publishes one task per question to
 `tasks`, and starts answerers as its children. Each answerer asks the model
 about its share of the tasks and appends its reply to `answers`. Every model
 call goes through the official Anthropic SDK, and Capsid adds the API key
-outside the sandbox; no sandbox ever holds it. The planner then follows an answerer's live output and runs a
-command in it. `MODEL` selects the model.
+outside the sandbox; no sandbox ever holds it. The planner then follows an
+answerer's live output and runs a command in it. `MODEL` selects the model.
 
     python agents.py plan IMAGE ANSWERERS QUESTION...
     python agents.py answer ANSWERERS

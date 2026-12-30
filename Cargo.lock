@@ -1153,7 +1153,6 @@ dependencies = [
 name = "capsid-daemon"
 version = "0.1.0-alpha.6"
 dependencies = [
- "axum",
  "capsid-acme",
  "capsid-announce",
  "capsid-api",
@@ -1167,7 +1166,6 @@ dependencies = [
  "capsid-cluster-registry",
  "capsid-controller",
  "capsid-core",
- "capsid-database",
  "capsid-dataset",
  "capsid-disk",
  "capsid-edge",
@@ -1201,7 +1199,6 @@ dependencies = [
  "nix 0.31.3",
  "rustix 1.1.5",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1449,7 +1446,6 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-durable-storage",
- "capsid-egress",
  "capsid-error",
  "capsid-host",
  "capsid-identity",
@@ -1590,7 +1586,6 @@ dependencies = [
  "capsid-controller",
  "capsid-core",
  "capsid-dataset",
- "capsid-egress",
  "capsid-error",
  "capsid-fault",
  "capsid-host",

@@ -52,7 +52,7 @@ impl Fixture {
 #[test]
 fn test_only_the_worker_of_an_attempt_learns_what_it_may_reach() -> Result {
     let cluster = Cluster::create()?;
-    let mut report = reporting(&[Capability::Execution, Capability::RestrictedEgress]);
+    let mut report = reporting(&[Capability::Execution, Capability::EgressPolicies]);
     report.boot_id = capsid_host::boot_id()?;
     let own = cluster.connected_worker(report.clone())?;
     let ConnectedWorker {

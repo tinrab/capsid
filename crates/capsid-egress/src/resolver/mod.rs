@@ -60,7 +60,7 @@ impl fmt::Debug for LiveProtection {
 }
 
 #[derive(Debug)]
-pub struct Resolved {
+pub(crate) struct Resolved {
     addresses: Vec<SocketAddrV4>,
 
     protection: Option<LiveProtection>,
@@ -81,28 +81,23 @@ impl Resolved {
         Ok(())
     }
 
-    pub async fn connect(&self) -> Result<TcpStream> {
-        with_deadline(
-            CONNECT_TIMEOUT,
-            "restricted destination connection",
-            async {
-                let mut last_error = None;
-                for address in &self.addresses {
-                    self.check_current_protection()?;
-                    // One unresponsive address cannot consume every fallback attempt.
-                    match time::timeout(ADDRESS_TIMEOUT, TcpStream::connect(*address)).await {
-                        Ok(Ok(stream)) => {
-                            self.check_current_protection()?;
-                            return Ok(stream);
-                        }
-                        Ok(Err(error)) => last_error = Some(error.into()),
-                        Err(_) => last_error = Some(connect_timed_out()),
+    pub(crate) async fn connect(&self) -> Result<TcpStream> {
+        with_deadline(CONNECT_TIMEOUT, "connection to a destination", async {
+            let mut last_error = None;
+            for address in &self.addresses {
+                self.check_current_protection()?;
+                // One unresponsive address cannot consume every fallback attempt.
+                match time::timeout(ADDRESS_TIMEOUT, TcpStream::connect(*address)).await {
+                    Ok(Ok(stream)) => {
+                        self.check_current_protection()?;
+                        return Ok(stream);
                     }
+                    Ok(Err(error)) => last_error = Some(error.into()),
+                    Err(_) => last_error = Some(connect_timed_out()),
                 }
-                Err(last_error
-                    .unwrap_or_else(|| Error::internal("restricted destination has no addresses")))
-            },
-        )
+            }
+            Err(last_error.unwrap_or_else(|| Error::internal("a destination has no addresses")))
+        })
         .await?
     }
 }
@@ -146,7 +141,7 @@ impl Resolver {
         options.negative_max_ttl = Some(MAX_NEGATIVE_TTL);
         Ok(Self {
             resolver: builder.build().map_err(|error| {
-                Error::internal("restricted DNS resolver configuration failed").with_source(error)
+                Error::internal("DNS resolver configuration failed").with_source(error)
             })?,
             slots: Semaphore::new(MAX_LOOKUPS),
             blocked,
@@ -175,7 +170,9 @@ impl Resolver {
         let mut checked = BTreeSet::new();
         for address in addresses {
             let IpAddr::V4(address) = address else {
-                return Err(Error::denied("restricted IPv6 destination denied"));
+                return Err(Error::denied(
+                    "a destination with an IPv6 address is denied",
+                ));
             };
             if self
                 .blocked
@@ -189,14 +186,12 @@ impl Resolver {
 
             checked.insert(SocketAddrV4::new(address, destination.port.get()));
             if checked.len() > MAX_ADDRESSES {
-                return Err(Error::invalid("too many restricted destination addresses"));
+                return Err(Error::invalid("a destination has too many addresses"));
             }
         }
 
         if checked.is_empty() {
-            return Err(Error::internal(
-                "restricted destination has no IPv4 addresses",
-            ));
+            return Err(Error::internal("a destination has no IPv4 address"));
         }
         Ok(Resolved {
             addresses: checked.into_iter().collect(),
@@ -204,8 +199,8 @@ impl Resolver {
         })
     }
 
-    pub async fn resolve(&self, destination: &Destination) -> Result<Resolved> {
-        let answers = with_deadline(DNS_TIMEOUT, "restricted DNS lookup", async {
+    pub(crate) async fn resolve(&self, destination: &Destination) -> Result<Resolved> {
+        let answers = with_deadline(DNS_TIMEOUT, "DNS lookup", async {
             let _slot = self.slots.acquire().await;
             self.resolver
                 .lookup_ip(format!("{}.", destination.host.as_str()))
@@ -213,20 +208,20 @@ impl Resolver {
         })
         .await?
         .map_err(|error| match error {
-            NetError::Timeout => Error::timed_out("restricted DNS lookup timed out"),
-            NetError::Busy => Error::busy("restricted DNS capacity is unavailable"),
-            error => Error::internal("restricted DNS lookup failed").with_source(error),
+            NetError::Timeout => Error::timed_out("DNS lookup timed out"),
+            NetError::Busy => Error::busy("too many DNS lookups at once"),
+            error => Error::internal("DNS lookup failed").with_source(error),
         })?;
         self.screen(destination, answers.iter())
     }
 }
 
 fn denied() -> Error {
-    Error::denied("restricted protected destination denied")
+    Error::denied("a destination with a protected address is denied")
 }
 
 fn connect_timed_out() -> Error {
-    Error::timed_out("restricted destination connection timed out")
+    Error::timed_out("connection to a destination timed out")
 }
 
 #[cfg(test)]

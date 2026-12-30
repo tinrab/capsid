@@ -71,7 +71,7 @@ fn store(connection: &Connection, project: ProjectId, entry: &Entry) -> Result<(
     Ok(())
 }
 
-fn named(connection: &Connection, project: ProjectId, name: &Name) -> Result<Entry> {
+pub(crate) fn named(connection: &Connection, project: ProjectId, name: &Name) -> Result<Entry> {
     current(connection, project, name.as_str())?
         .ok_or_else(|| StoreError::missing(Resource::EgressPolicy, name.as_str()))
 }
@@ -197,11 +197,9 @@ impl ControllerStore {
             Egress::Allow(allowed) => {
                 add_placeholders(allowed, environment)?;
                 let entry = entry(&self.connection, project, Policy::from(&*allowed))?;
-                if !records::exists(&self.connection, POLICY_EXISTS, [entry.id()])? {
-                    let tx = self.connection.write()?;
-                    store(&tx, project, &entry)?;
-                    tx.commit()?;
-                }
+                let tx = self.connection.write()?;
+                store(&tx, project, &entry)?;
+                tx.commit()?;
                 entry
             }
         };

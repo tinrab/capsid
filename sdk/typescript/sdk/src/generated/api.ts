@@ -2140,7 +2140,7 @@ export type Rejection = {
 } | {
   kind: "host_port";
 } | {
-  kind: "restricted_egress";
+  kind: "egress_policies";
 } | {
   kind: "public_egress";
 } | {

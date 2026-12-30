@@ -26,7 +26,10 @@ fn test_a_commit_leaves_out_what_makes_an_image_trust_the_gateway() -> Result<()
     let state = tempfile::tempdir()?;
     let directory = File::open(state.path())?;
     let root = ApplicationRoot::open(image.path())?;
-    let mut env = BTreeMap::from([("CURL_CA_BUNDLE".to_owned(), "/etc/own.pem".to_owned())]);
+    let mut env = BTreeMap::from([
+        ("CURL_CA_BUNDLE".to_owned(), "/etc/own.pem".to_owned()),
+        ("REQUESTS_CA_BUNDLE".to_owned(), "/etc/ssl/certs".to_owned()),
+    ]);
     let trust = Trust::establish(&root, &directory, &certificate)?;
     trust.configure(&root, &mut env)?;
     let joined = format!("{others}{certificate}");
@@ -34,6 +37,7 @@ fn test_a_commit_leaves_out_what_makes_an_image_trust_the_gateway() -> Result<()
     for name in ["CURL_CA_BUNDLE", "SSL_CERT_FILE"] {
         assert_eq!(fs::read_to_string(at(&env[name]))?, joined);
     }
+    assert_eq!(env["REQUESTS_CA_BUNDLE"], "/etc/ssl/certs");
 
     let record =
         Record::load(&directory)?.ok_or_else(|| Error::internal("nothing records what changed"))?;
@@ -51,6 +55,8 @@ fn test_a_commit_leaves_out_what_makes_an_image_trust_the_gateway() -> Result<()
         }
         Ok(files)
     };
+    // A store of Java, which has it in another form.
+    fs::write(at("/etc/ssl/certs/cacerts"), b"..the gateway..")?;
     let own = ("/etc/own.pem".to_owned(), others.clone());
     assert_eq!(files(&record)?, BTreeMap::from([own.clone()]));
 

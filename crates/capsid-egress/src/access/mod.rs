@@ -15,14 +15,14 @@ use capsid_model::{
 };
 use hyper::http::uri::Authority;
 pub use reach::Reach;
-pub(crate) use rule::overrides_method;
-pub use rule::{Request, SecretRule};
+pub use rule::SecretRule;
+pub(crate) use rule::{Request, overrides_target};
 use serde::{Deserialize, Serialize};
 pub use via::{Login, Via};
 
 use crate::error::{Error, Result};
 
-pub(crate) const MAX_CONCURRENT: u16 = 512;
+const MAX_CONCURRENT: u16 = 512;
 
 const DEFAULT_CONCURRENT: u16 = 256;
 
@@ -202,16 +202,15 @@ impl From<&Allowed> for Policy {
     }
 }
 
-// How a connection to a destination goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    Refused,
-
+// How a connection to a destination goes on, with all of the policy that decides
+// it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Route<'a> {
     // As it is, from the program to the host.
-    Through,
+    Through(Option<&'a Via>),
 
-    // Through the gateway's own TLS, which adds the secret.
-    WithSecret,
+    // Through the gateway's own TLS, which adds the secrets of these rules.
+    WithSecret(Vec<&'a SecretRule>),
 }
 
 impl Policy {
@@ -232,18 +231,20 @@ impl Policy {
         }
     }
 
-    pub fn has_secret(&self, destination: &Destination) -> bool {
-        self.secrets.iter().any(|rule| rule.is_at(destination))
+    pub(crate) fn rules_at(&self, destination: &Destination) -> impl Iterator<Item = &SecretRule> {
+        self.secrets.iter().filter(|rule| rule.is_at(destination))
     }
 
-    pub fn route(&self, destination: &Destination) -> Route {
-        if self.has_secret(destination) {
-            Route::WithSecret
-        } else if self.reach.covers(destination) {
-            Route::Through
-        } else {
-            Route::Refused
+    // `None` if it doesn't reach the destination.
+    pub(crate) fn route(&self, destination: &Destination) -> Option<Route<'_>> {
+        let rules: Vec<_> = self.rules_at(destination).collect();
+        if !rules.is_empty() {
+            return Some(Route::WithSecret(rules));
         }
+
+        self.reach
+            .covers(destination)
+            .then_some(Route::Through(self.via.as_ref()))
     }
 
     // Whether any port of the host is reached through the gateway.
@@ -271,13 +272,16 @@ impl Policy {
 
     // The rules whose secrets a request to `destination` gets: for each header
     // the most specific one that covers it.
-    pub fn rules_for(&self, destination: &Destination, request: Request<'_>) -> Vec<&SecretRule> {
+    pub(crate) fn rules_for(
+        &self,
+        destination: &Destination,
+        request: Request<'_>,
+    ) -> Vec<&SecretRule> {
         let mut chosen = BTreeMap::new();
-        for rule in &self.secrets {
-            if !rule.is_at(destination) || !rule.covers(request) {
-                continue;
-            }
-
+        for rule in self
+            .rules_at(destination)
+            .filter(|rule| rule.covers(request))
+        {
             let best = chosen.entry(rule.form.header()).or_insert(rule);
             if rule.specificity() > best.specificity() {
                 *best = rule;
@@ -293,18 +297,19 @@ impl Policy {
             .chain(self.login().map(|login| &login.secret))
     }
 
-    pub fn login(&self) -> Option<&Login> {
+    fn login(&self) -> Option<&Login> {
         self.via.as_ref()?.login.as_ref()
     }
 
-    // Whether a sandbox under it may give `other` to one that it starts.
+    // Whether a sandbox under it may give `other` to one that it starts. One that
+    // reaches everything may name any proxy, but no login that it doesn't have.
     pub fn covers(&self, other: &Self) -> bool {
         self.reach.includes(&other.reach)
             && other
                 .secrets
                 .iter()
                 .all(|rule| self.secrets.iter().any(|own| own.includes(rule)))
-            && (self.via == other.via || self.reach == Reach::Public && self.via.is_none())
+            && (self.via == other.via || self.reach == Reach::Public && other.login().is_none())
             && self.limits.cover(&other.limits)
     }
 }

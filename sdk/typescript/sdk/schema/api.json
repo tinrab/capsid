@@ -10425,7 +10425,7 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
-              "const": "restricted_egress",
+              "const": "egress_policies",
               "type": "string"
             }
           },

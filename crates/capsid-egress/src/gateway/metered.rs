@@ -6,11 +6,12 @@ use std::{
 };
 
 use capsid_core::{Failure, units::KIB};
+use capsid_model::egress::RefusalReason;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, Take};
 
 use crate::{
     error::Error,
-    gateway::{allowance::Allowance, record::Counted},
+    gateway::{allowance::Allowance, record::Tally},
 };
 
 const PIECE_BYTES: u64 = 64 * KIB;
@@ -22,15 +23,15 @@ pub(crate) struct Metered<T> {
 
     allowance: Arc<Allowance>,
 
-    traffic: Arc<Counted>,
+    tally: Tally,
 }
 
 impl<T: AsyncRead + Unpin> Metered<T> {
-    pub(crate) fn new(inner: T, allowance: Arc<Allowance>, traffic: Arc<Counted>) -> Self {
+    pub(crate) fn new(inner: T, allowance: Arc<Allowance>, tally: Tally) -> Self {
         Self {
             inner: inner.take(0),
             allowance,
-            traffic,
+            tally,
         }
     }
 
@@ -40,12 +41,13 @@ impl<T: AsyncRead + Unpin> Metered<T> {
 
     fn settle(&self, reserved: u64, moved: u64) {
         self.allowance.put_back(reserved.saturating_sub(moved));
-        self.traffic.moved(moved);
+        self.tally.moved(moved);
     }
-}
 
-fn over(error: Error) -> io::Error {
-    Failure::wrap(error).into_io()
+    fn over(&self, error: Error) -> io::Error {
+        self.tally.refused(RefusalReason::LimitReached);
+        Failure::wrap(error).into_io()
+    }
 }
 
 fn piece(length: usize) -> u64 {
@@ -63,8 +65,8 @@ impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
             return Poll::Ready(Ok(()));
         }
 
-        let reserved =
-            ready!(this.allowance.poll_bytes(cx, piece(buffer.remaining()))).map_err(over)?;
+        let reserved = ready!(this.allowance.poll_bytes(cx, piece(buffer.remaining())))
+            .map_err(|error| this.over(error))?;
         this.inner.set_limit(reserved);
         let result = Pin::new(&mut this.inner).poll_read(cx, buffer);
         this.settle(reserved, reserved - this.inner.limit());
@@ -83,7 +85,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Metered<T> {
             return Poll::Ready(Ok(0));
         }
 
-        let reserved = ready!(this.allowance.poll_bytes(cx, piece(bytes.len()))).map_err(over)?;
+        let reserved = ready!(this.allowance.poll_bytes(cx, piece(bytes.len())))
+            .map_err(|error| this.over(error))?;
         let length = usize::try_from(reserved).map_or(bytes.len(), |most| most.min(bytes.len()));
         let result = Pin::new(this.inner.get_mut()).poll_write(cx, &bytes[..length]);
         let written = match &result {

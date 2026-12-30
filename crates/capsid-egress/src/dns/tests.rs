@@ -29,10 +29,30 @@ fn server(upstream: Option<SocketAddrV4>) -> Server<Nobody> {
     }
 }
 
-fn question(name: &str, kind: RecordType) -> Result<Vec<u8>> {
+fn question(name: &str, kind: RecordType) -> Result<Message> {
     let mut message = Message::query();
     message.add_query(Query::query(Name::from_ascii(name)?, kind));
-    Ok(message.to_vec()?)
+    Ok(message)
+}
+
+// A program that got a part of the ports would take it for all of them.
+#[tokio::test]
+async fn test_an_answer_that_is_too_long_for_a_datagram_says_so() -> Result {
+    let mut server = server(None);
+    for ordinal in 0..64 {
+        server
+            .zone
+            .add_port("_db._tcp.db", &format!("{ordinal}.db"), 5432);
+    }
+
+    let query = question("_db._tcp.db.", RecordType::SRV)?.to_vec()?;
+    for (transport, truncated) in [(Transport::Udp, true), (Transport::Tcp, false)] {
+        let reply = server.reply(&query, transport).await.ok_or("no reply")?;
+        let reply = Message::from_vec(&reply)?;
+        assert_eq!(reply.metadata.truncation, truncated);
+        assert_eq!(reply.answers.is_empty(), truncated);
+    }
+    Ok(())
 }
 
 #[test]
@@ -51,7 +71,6 @@ fn test_names_of_the_private_network_never_leave_the_host() -> Result {
         let Answer::Ready(reply) = server.answer(&question(name, kind)?) else {
             return Err(format!("{name} {kind} was forwarded or dropped").into());
         };
-        let reply = Message::from_vec(&reply)?;
         assert_eq!(reply.metadata.response_code, code, "{name} {kind}");
         assert_eq!(reply.answers.len(), answers, "{name} {kind}");
     }

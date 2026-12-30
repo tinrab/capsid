@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    error::Error as StdError,
     io,
     sync::{Arc, Mutex},
     time::Duration,
@@ -24,7 +25,7 @@ use hyper::{
     Method, Request, Response, StatusCode, Uri, Version,
     body::Incoming,
     client::conn::{http1 as client_http1, http2 as client_http2},
-    header::{self, HeaderName, HeaderValue},
+    header::{self, HeaderMap, HeaderName, HeaderValue},
     http::uri::{self, PathAndQuery, Scheme},
     rt::Executor,
     server::conn::{http1 as server_http1, http2 as server_http2},
@@ -40,14 +41,14 @@ use tokio::{
     sync::Mutex as AsyncMutex,
     task::JoinSet,
 };
-use tokio_rustls::LazyConfigAcceptor;
+use tokio_rustls::{LazyConfigAcceptor, StartHandshake, server::TlsStream};
 
 use crate::{
-    access::{Destination, Request as RuleRequest, SecretRule, overrides_method},
+    access::{Destination, Policy, Request as RuleRequest, SecretRule, overrides_target},
     error::{Error, Result},
     gateway::{
         Authority, Gateway, credential,
-        record::Counted,
+        record::Tally,
         tls::{HANDSHAKE_TIMEOUT, Protocol},
     },
 };
@@ -55,6 +56,8 @@ use crate::{
 pub(crate) const MAX_HEADERS: usize = 128;
 
 const MAX_HEADER_BYTES: u32 = 1 << 16;
+
+const BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 const MAX_STREAMS: u32 = 128;
 
@@ -102,7 +105,7 @@ struct Session<A> {
 
     protocol: Protocol,
 
-    traffic: Arc<Counted>,
+    tally: Tally,
 
     sender: AsyncMutex<Option<Sender>>,
 
@@ -116,7 +119,7 @@ pub(crate) async fn serve<A, S>(
     gateway: &Arc<Gateway<A>>,
     stream: S,
     to: &Destination,
-    traffic: &Arc<Counted>,
+    tally: &Tally,
 ) -> Result<()>
 where
     A: Authority,
@@ -137,70 +140,17 @@ where
         Ok((sender, protocol)) => (Some(sender), protocol),
         Err(_) => (None, offered[0]),
     };
-    let config = gateway
-        .certificates
-        .config(&to.host, protocol, &gateway.authority)
-        .await?;
-    let accepted = with_deadline(
-        HANDSHAKE_TIMEOUT,
-        "TLS handshake of a program",
-        hello.into_stream(config),
-    )
-    .await?;
-    let stream = accepted.inspect_err(|error| {
-        if refuses_certificate(error) {
-            gateway.record.refuse(
-                to.host.as_str(),
-                Some(to.port),
-                RefusalReason::CertificateRefused,
-            );
-        }
-    })?;
+    let stream = gateway.stand_for(to, hello, protocol, tally).await?;
     let session = Arc::new(Session {
         gateway: Arc::clone(gateway),
         to: to.clone(),
         protocol,
-        traffic: Arc::clone(traffic),
+        tally: tally.clone(),
         sender: AsyncMutex::new(sender),
         switched: Mutex::default(),
-        tasks: tasks.clone(),
+        tasks,
     });
-    let service = service_fn({
-        let session = Arc::clone(&session);
-        move |request| {
-            let session = Arc::clone(&session);
-            async move { Ok::<_, Infallible>(session.answer(request).await) }
-        }
-    });
-    let ended = |error| Error::internal("a program's connection ended").with_source(error);
-    let stream = TokioIo::new(stream);
-    match protocol {
-        Protocol::Http1 => server_http1::Builder::new()
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEADER_READ_TIMEOUT)
-            .max_headers(MAX_HEADERS)
-            .max_buf_size(bytes_usize(64 * KIB))
-            .half_close(true)
-            .serve_connection(stream, service)
-            .with_upgrades()
-            .await
-            .map_err(ended)?,
-        Protocol::Http2 => server_http2::Builder::new(tasks)
-            .max_header_list_size(MAX_HEADER_BYTES)
-            .max_concurrent_streams(MAX_STREAMS)
-            .initial_stream_window_size(STREAM_WINDOW_BYTES)
-            .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
-            .serve_connection(stream, service)
-            .await
-            .map_err(ended)?,
-    }
-
-    let switched = lock(&session.switched).take();
-    if let Some(switched) = switched {
-        let (mut program, mut host) = switched.streams().await?;
-        net::copy(&mut program, &mut host).await?;
-    }
-    Ok(())
+    session.run(stream).await
 }
 
 // The protocols that a program offers, the one it prefers first.
@@ -241,13 +191,39 @@ fn refuses_certificate(error: &io::Error) -> bool {
 }
 
 impl<A: Authority> Gateway<A> {
+    // Finishes the program's handshake with a certificate for the host.
+    async fn stand_for<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        to: &Destination,
+        hello: StartHandshake<S>,
+        protocol: Protocol,
+        tally: &Tally,
+    ) -> Result<TlsStream<S>> {
+        let config = self
+            .certificates
+            .config(&to.host, protocol, &self.authority)
+            .await?;
+        let accepted = with_deadline(
+            HANDSHAKE_TIMEOUT,
+            "TLS handshake of a program",
+            hello.into_stream(config),
+        )
+        .await?;
+        Ok(accepted.inspect_err(|error| {
+            if refuses_certificate(error) {
+                tally.refused(RefusalReason::CertificateRefused);
+            }
+        })?)
+    }
+
+    // Connects to the host itself, since a proxy has no part in a secret.
     async fn open(
         &self,
         to: &Destination,
         offered: &[Protocol],
         tasks: &Tasks,
     ) -> Result<(Sender, Protocol)> {
-        let stream = self.dial(to).await?;
+        let stream = self.reach(to).await?;
         let (stream, protocol) = self.connector.connect(&to.host, offered, stream).await?;
         let failed = |error| Error::internal("HTTP handshake failed").with_source(error);
         let stream = TokioIo::new(stream);
@@ -255,7 +231,7 @@ impl<A: Authority> Gateway<A> {
             Protocol::Http1 => {
                 let (sender, connection) = client_http1::Builder::new()
                     .max_headers(MAX_HEADERS)
-                    .max_buf_size(bytes_usize(64 * KIB))
+                    .max_buf_size(BUFFER_BYTES)
                     .handshake(stream)
                     .await
                     .map_err(failed)?;
@@ -300,6 +276,14 @@ impl Refused {
         }
     }
 
+    fn invalid(error: &impl StdError) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            Category::InvalidInput,
+            reason::of(error),
+        )
+    }
+
     fn denied(reason: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, Category::PermissionDenied, reason)
     }
@@ -329,6 +313,49 @@ impl Refused {
 }
 
 impl<A: Authority> Session<A> {
+    // Answers requests until the program closes the connection, or until one of
+    // them makes something else of it.
+    async fn run<S>(self: Arc<Self>, stream: S) -> Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let service = service_fn(|request| {
+            let session = Arc::clone(&self);
+            async move { Ok::<_, Infallible>(session.answer(request).await) }
+        });
+        let stream = TokioIo::new(stream);
+        let served = match self.protocol {
+            Protocol::Http1 => {
+                server_http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(HEADER_READ_TIMEOUT)
+                    .max_headers(MAX_HEADERS)
+                    .max_buf_size(BUFFER_BYTES)
+                    .half_close(true)
+                    .serve_connection(stream, service)
+                    .with_upgrades()
+                    .await
+            }
+            Protocol::Http2 => {
+                server_http2::Builder::new(self.tasks.clone())
+                    .max_header_list_size(MAX_HEADER_BYTES)
+                    .max_concurrent_streams(MAX_STREAMS)
+                    .initial_stream_window_size(STREAM_WINDOW_BYTES)
+                    .initial_connection_window_size(CONNECTION_WINDOW_BYTES)
+                    .serve_connection(stream, service)
+                    .await
+            }
+        };
+        served
+            .map_err(|error| Error::internal("a program's connection ended").with_source(error))?;
+        let switched = lock(&self.switched).take();
+        if let Some(switched) = switched {
+            let (mut program, mut host) = switched.streams().await?;
+            net::copy(&mut program, &mut host).await?;
+        }
+        Ok(())
+    }
+
     async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
         self.forward(request)
             .await
@@ -340,16 +367,13 @@ impl<A: Authority> Session<A> {
             .then(|| Switch::take(&mut request))
             .flatten();
         self.prepare(&mut request)?;
-        self.gateway
-            .request(&self.to, &self.traffic)
-            .await
-            .map_err(|error| {
-                Refused::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Category::QuotaExceeded,
-                    reason::of(&error),
-                )
-            })?;
+        self.gateway.request(&self.tally).await.map_err(|error| {
+            Refused::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                Category::QuotaExceeded,
+                reason::of(&error),
+            )
+        })?;
         if let Some(switch) = &switch {
             hop::announce(request.headers_mut(), switch.protocol());
         }
@@ -365,70 +389,18 @@ impl<A: Authority> Session<A> {
         Ok(response.map(passed))
     }
 
-    // Checks a request and puts the secret into it.
+    // Checks a request, and puts the secrets into it instead of what the program
+    // sent.
     fn prepare(&self, request: &mut Request<Incoming>) -> Result<(), Refused> {
-        let invalid =
-            |reason: String| Refused::new(StatusCode::BAD_REQUEST, Category::InvalidInput, reason);
-        if !names(request, &self.to) {
-            return Err(Refused::new(
-                StatusCode::MISDIRECTED_REQUEST,
-                Category::InvalidInput,
-                format!("this connection is to {} only", self.to.authority()),
-            ));
-        }
-
         let terms = self.gateway.terms();
-        let rules = terms.policy.rules_for(
-            &self.to,
-            RuleRequest {
-                method: request.method().as_str(),
-                path: request.uri().path(),
-            },
-        );
-        if rules.is_empty() || request.method() == Method::CONNECT {
-            self.gateway.record.refuse(
-                self.to.host.as_str(),
-                Some(self.to.port),
-                RefusalReason::NoRule,
-            );
-            return Err(Refused::denied(format!(
-                "no rule of the egress policy covers this request at {}",
-                self.to.host
-            )));
-        }
-
-        let mut own = terms
-            .policy
-            .secrets
-            .iter()
-            .filter(|rule| rule.is_at(&self.to));
-        if own.clone().any(SecretRule::is_partial) && overrides_method(request.headers()) {
-            return Err(Refused::denied(
-                "a request under rules for methods or paths can't override its own",
-            ));
-        }
-
-        let takes_trailers = self.protocol == Protocol::Http2
-            && request
-                .headers()
-                .get(header::TE)
-                .is_some_and(|value| value == "trailers");
+        let rules = self.check(&terms.policy, request)?;
         let headers = request.headers_mut();
-        hop::strip(headers).map_err(|error| invalid(reason::of(&error)))?;
-        if takes_trailers {
-            headers.insert(header::TE, HeaderValue::from_static("trailers"));
+        self.clean(headers)
+            .map_err(|error| Refused::invalid(&error))?;
+        for rule in terms.policy.rules_at(&self.to) {
+            headers.remove(rule.form.header());
         }
 
-        // hyper has asked the program for its body already.
-        headers.remove(header::EXPECT);
-        // What a program sent of its own is another account's, or a
-        // placeholder.
-        headers.remove(header::AUTHORIZATION);
-        headers.remove(header::PROXY_AUTHORIZATION);
-        headers.remove(API_KEY);
-        own.by_ref().for_each(|rule| {
-            headers.remove(rule.form.header());
-        });
         for rule in rules {
             let (name, value) = credential::header(&terms, &rule.secret, &rule.form)
                 .map_err(|error| Refused::unreachable(&self.to, &error))?;
@@ -436,7 +408,66 @@ impl<A: Authority> Session<A> {
         }
 
         self.address(request)
-            .map_err(|error| invalid(reason::of(&error)))
+            .map_err(|error| Refused::invalid(&error))
+    }
+
+    // The rules that cover a request, of which there is at least one.
+    fn check<'a>(
+        &self,
+        policy: &'a Policy,
+        request: &Request<Incoming>,
+    ) -> Result<Vec<&'a SecretRule>, Refused> {
+        if !is_addressed_to(request, &self.to) {
+            return Err(Refused::new(
+                StatusCode::MISDIRECTED_REQUEST,
+                Category::InvalidInput,
+                format!("this connection is to {} only", self.to.authority()),
+            ));
+        }
+
+        let rules = policy.rules_for(
+            &self.to,
+            RuleRequest {
+                method: request.method().as_str(),
+                path: request.uri().path(),
+            },
+        );
+        if rules.is_empty() || request.method() == Method::CONNECT {
+            self.tally.refused(RefusalReason::NoRule);
+            return Err(Refused::denied(format!(
+                "no rule of the egress policy covers this request at {}",
+                self.to.host
+            )));
+        }
+
+        if policy.rules_at(&self.to).any(SecretRule::is_partial)
+            && overrides_target(request.headers())
+        {
+            return Err(Refused::denied(
+                "a request under rules for methods or paths can't override its own",
+            ));
+        }
+        Ok(rules)
+    }
+
+    // Removes what belongs to the program's connection, and its logins: they are
+    // another account's, or placeholders.
+    fn clean(&self, headers: &mut HeaderMap) -> Result<()> {
+        let takes_trailers = self.protocol == Protocol::Http2
+            && headers
+                .get(header::TE)
+                .is_some_and(|value| value == "trailers");
+        hop::strip(headers)?;
+        if takes_trailers {
+            headers.insert(header::TE, HeaderValue::from_static("trailers"));
+        }
+
+        // hyper has asked the program for its body already.
+        headers.remove(header::EXPECT);
+        headers.remove(header::AUTHORIZATION);
+        headers.remove(header::PROXY_AUTHORIZATION);
+        headers.remove(API_KEY);
+        Ok(())
     }
 
     // Names the host as its own protocol does.
@@ -468,7 +499,7 @@ impl<A: Authority> Session<A> {
     async fn send(&self, mut request: Request<Incoming>) -> Result<Response<Incoming>> {
         let lost = |error| Error::internal("the host ended the request").with_source(error);
         for _ in 0..2 {
-            let failed = match self.sender().await? {
+            let mut failed = match self.sender().await? {
                 Sender::Http1(mut sender) => match sender.try_send_request(request).await {
                     Ok(response) => {
                         *self.sender.lock().await = Some(Sender::Http1(sender));
@@ -481,7 +512,6 @@ impl<A: Authority> Session<A> {
                     Err(failed) => failed,
                 },
             };
-            let mut failed = failed;
             match failed.take_message() {
                 Some(unsent) => request = unsent,
                 None => return Err(lost(failed.into_error())),
@@ -524,7 +554,7 @@ impl<A: Authority> Session<A> {
 
 // Whether a request names the host that its connection is to, wherever it
 // names one.
-fn names(request: &Request<Incoming>, to: &Destination) -> bool {
+fn is_addressed_to(request: &Request<Incoming>, to: &Destination) -> bool {
     let mut named = request
         .uri()
         .authority()

@@ -17,7 +17,7 @@ use capsid_protocol::network;
 use capsid_task::{AttemptTask, Invocation};
 use rustix::process::{Pid, Signal, kill_process};
 
-use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
+use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord, pasta};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -61,12 +61,11 @@ impl Kind {
         }
     }
 
-    // Where a helper listens once it is ready; the uplink listens nowhere in
-    // the attempt's namespace.
-    pub(crate) fn address(self) -> Option<&'static str> {
+    // Asked from inside the attempt's namespace, where the uplink listens nowhere.
+    pub(crate) fn is_ready(self) -> Result<bool> {
         match self {
-            Self::Helper => Some(network::DNS_ADDRESS),
-            Self::Uplink => None,
+            Self::Helper => listening(network::DNS_ADDRESS),
+            Self::Uplink => pasta::ready(),
         }
     }
 
@@ -122,7 +121,7 @@ impl Daemon {
         let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             return Err(abandon(
                 child,
-                Error::internal("network helper has no output pipes"),
+                Error::internal(format!("{} has no output pipes", kind.as_str())),
             ));
         };
         let identity = match capsid_host::process_identity(child.id()) {
@@ -156,10 +155,9 @@ impl Daemon {
 
     // Lets a helper that waits for its start token go on.
     pub(crate) fn release(&mut self) -> Result<()> {
-        let mut start = self
-            .start
-            .take()
-            .ok_or_else(|| Error::internal("network helper was already released"))?;
+        let mut start = self.start.take().ok_or_else(|| {
+            Error::internal(format!("{} was already released", self.kind.as_str()))
+        })?;
         if let Some((stdout, stderr)) = self.output.take() {
             self.log = Some(output::capture(stdout, stderr, self.log_path.clone()));
         }
@@ -231,7 +229,7 @@ fn abandon(mut child: Child, error: Error) -> Error {
     error
 }
 
-pub(crate) fn listening(address: &str) -> Result<bool> {
+fn listening(address: &str) -> Result<bool> {
     let address: SocketAddr = address
         .parse()
         .map_err(|error| Error::internal("invalid helper address").with_source(error))?;

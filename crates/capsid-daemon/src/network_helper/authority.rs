@@ -1,6 +1,7 @@
-use std::time::Duration;
+use std::{io::Write as _, path::PathBuf, time::Duration};
 
 use capsid_client::Client;
+use capsid_core::files;
 use capsid_egress::{
     Result,
     gateway::{Authority, Context},
@@ -16,13 +17,18 @@ pub(crate) struct Leader {
     client: Client,
 
     owner: Owner,
+
+    certificate: PathBuf,
 }
 
 impl Leader {
-    pub(crate) fn new(context: Context) -> Self {
+    // The certificate that programs have to trust goes into a file, where the
+    // supervisor finds it.
+    pub(crate) fn new(context: Context, certificate: PathBuf) -> Self {
         Self {
             client: Client::new(context.api_socket),
             owner: context.owner,
+            certificate,
         }
     }
 }
@@ -33,11 +39,21 @@ impl Authority for Leader {
             owner: self.owner,
             ask,
         };
-        Ok(with_deadline(
+        let answer = with_deadline(
             ANSWER_TIMEOUT,
             "egress authority",
             self.client.post(route::EGRESS_LOCAL, &question),
         )
-        .await??)
+        .await??;
+        if let Answer::Lease {
+            terms: Some(terms), ..
+        } = &answer
+            && let Some(certificate) = &terms.certificate
+        {
+            files::atomic_write(&self.certificate, |file| {
+                file.write_all(certificate.as_bytes())
+            })?;
+        }
+        Ok(answer)
     }
 }

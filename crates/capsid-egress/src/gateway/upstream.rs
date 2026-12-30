@@ -17,16 +17,13 @@ use crate::{
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl<A: Authority> Gateway<A> {
-    // Connects to a host, through the customer's proxy if the policy names one.
-    pub(crate) async fn dial(&self, to: &Destination) -> Result<Attachment> {
-        let terms = self.terms();
-        let Some(via) = &terms.policy.via else {
-            return self.reach(to).await;
-        };
+    // Connects to a host through the customer's proxy.
+    pub(crate) async fn reach_through(&self, via: &Via, to: &Destination) -> Result<Attachment> {
         let login = via
             .login
             .as_ref()
             .map(|login| {
+                let terms = self.terms();
                 let password = credential::value(&terms, &login.secret)?;
                 credential::basic(&login.username(self.instance), password)
             })
@@ -35,17 +32,13 @@ impl<A: Authority> Gateway<A> {
         with_deadline(TUNNEL_TIMEOUT, "proxy tunnel", tunnel(proxy, to, login)).await?
     }
 
-    async fn reach(&self, to: &Destination) -> Result<Attachment> {
+    pub(crate) async fn reach(&self, to: &Destination) -> Result<Attachment> {
         let connecting = async { self.resolver.resolve(to).await?.connect().await };
         match connecting.await {
             Ok(stream) => Ok(Box::new(stream)),
             Err(error) => {
                 if error.category() == Category::PermissionDenied {
-                    self.record.refuse(
-                        to.host.as_str(),
-                        Some(to.port),
-                        RefusalReason::ProtectedAddress,
-                    );
+                    self.record.refuse_at(to, RefusalReason::ProtectedAddress);
                 }
                 Err(error)
             }

@@ -2,17 +2,16 @@
 // private services, and carries what the egress policy allows.
 
 mod authority;
-mod names;
 mod services;
+mod zone;
 
 use std::{
-    io::Write as _,
     net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
 };
 
 use capsid_attempt::network::{NetworkOptions, blocked_networks};
-use capsid_core::{files, units::mib};
+use capsid_core::units::mib;
 use capsid_egress::{
     dns::Server,
     gateway::{self, Gateway},
@@ -52,15 +51,11 @@ async fn serve(root: &StateRoot, lease: LeaseRecord) -> Result<()> {
     let egress = match lease.uplink.gateway() {
         Some(context) => {
             let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
-            let leader = Leader::new(context.clone());
-            let egress = Gateway::create(leader, resolver, context.owner).await?;
-            if let Some(certificate) = egress.gateway.certificate() {
-                let path = root.attempt(context.owner.attempt).gateway_certificate();
-                files::atomic_write(&path, |file| file.write_all(certificate.as_bytes()))?;
-            }
-
+            let certificate = root.attempt(context.owner.attempt).gateway_certificate();
+            let leader = Leader::new(context.clone(), certificate);
+            let gateway = Gateway::create(leader, resolver, context.owner).await?;
             let listener = TcpListener::bind(network::EGRESS_GATEWAY_ADDRESS).await?;
-            Some((egress, listener))
+            Some((gateway, listener))
         }
         None => None,
     };
@@ -69,10 +64,8 @@ async fn serve(root: &StateRoot, lease: LeaseRecord) -> Result<()> {
         None => None,
     };
     let dns = Server {
-        zone: names::zone(lease.private_context.as_ref()),
-        gateway: egress
-            .as_ref()
-            .map(|(egress, _)| Arc::clone(&egress.gateway)),
+        zone: zone::of(lease.private_context.as_ref()),
+        gateway: egress.as_ref().map(|(gateway, _)| Arc::clone(gateway)),
         upstream: lease
             .uplink
             .public()
@@ -84,8 +77,8 @@ async fn serve(root: &StateRoot, lease: LeaseRecord) -> Result<()> {
 
     let answering = dns.serve(queries, streams, stop.clone());
     let governing = async {
-        if let Some((egress, listener)) = egress {
-            egress.serve(listener, stop.clone()).await;
+        if let Some((gateway, listener)) = egress {
+            gateway.serve(listener, stop.clone()).await;
         }
     };
     let connecting = async {

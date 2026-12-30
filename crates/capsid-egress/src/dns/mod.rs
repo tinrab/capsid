@@ -54,12 +54,9 @@ pub struct Server<A> {
 }
 
 enum Answer {
-    Ready(Vec<u8>),
+    Ready(Message),
 
     Forward(SocketAddrV4),
-
-    // Nothing can be said to what isn't a query.
-    Silence,
 }
 
 #[derive(Clone, Copy)]
@@ -143,48 +140,55 @@ impl<A: Authority> Server<A> {
     }
 
     async fn reply(&self, query: &[u8], transport: Transport) -> Option<Vec<u8>> {
-        let upstream = match self.answer(query) {
-            Answer::Ready(reply) => return Some(reply),
-            Answer::Silence => return None,
-            Answer::Forward(upstream) => upstream,
-        };
-        let forwarded = match transport {
-            Transport::Udp => forward::over_udp(upstream, query).await,
-            Transport::Tcp => forward::over_tcp(upstream, query).await,
-        };
-        forwarded.ok().or_else(|| {
-            let query = Message::from_vec(query).ok()?;
-            refusal(&query, ResponseCode::ServFail)
-        })
-    }
-
-    fn answer(&self, query: &[u8]) -> Answer {
         let Ok(message) = Message::from_vec(query) else {
             return malformed(query);
         };
         if message.metadata.message_type != MessageType::Query {
-            return Answer::Silence;
+            return None;
         }
 
-        let ready = |reply: Option<Vec<u8>>| reply.map_or(Answer::Silence, Answer::Ready);
+        let reply = match self.answer(&message) {
+            Answer::Ready(reply) => reply,
+            Answer::Forward(upstream) => {
+                let forwarded = match transport {
+                    Transport::Udp => forward::over_udp(upstream, query).await,
+                    Transport::Tcp => forward::over_tcp(upstream, query).await,
+                };
+                match forwarded {
+                    Ok(reply) => return Some(reply),
+                    Err(_) => refusal(&message, ResponseCode::ServFail),
+                }
+            }
+        };
+        let bytes = reply.to_vec().ok()?;
+        match transport {
+            // The program asks again over TCP.
+            Transport::Udp if bytes.len() > usize::from(message.max_payload()) => {
+                reply.truncate().to_vec().ok()
+            }
+            Transport::Udp | Transport::Tcp => Some(bytes),
+        }
+    }
+
+    fn answer(&self, message: &Message) -> Answer {
         if message.metadata.op_code != OpCode::Query {
-            return ready(refusal(&message, ResponseCode::NotImp));
+            return Answer::Ready(refusal(message, ResponseCode::NotImp));
         }
 
         let [question] = message.queries.as_slice() else {
-            return ready(refusal(&message, ResponseCode::FormErr));
+            return Answer::Ready(refusal(message, ResponseCode::FormErr));
         };
         if question.query_class() != DNSClass::IN {
-            return ready(refusal(&message, ResponseCode::Refused));
+            return Answer::Ready(refusal(message, ResponseCode::Refused));
         }
 
         let name = question.name().to_ascii().to_ascii_lowercase();
         let name = name.trim_end_matches('.');
         if let Some(found) = self.zone.find(name) {
-            return ready(match found {
-                zone::Found::Addresses(address) => addresses(&message, question, address),
-                zone::Found::Ports(ports) => services(&message, question, ports),
-                zone::Found::Nothing => refusal(&message, ResponseCode::NXDomain),
+            return Answer::Ready(match found {
+                zone::Found::Addresses(address) => addresses(message, question, address),
+                zone::Found::Ports(ports) => services(message, question, ports),
+                zone::Found::Nothing => refusal(message, ResponseCode::NXDomain),
             });
         }
 
@@ -196,7 +200,7 @@ impl<A: Authority> Server<A> {
             (None, _) => Lookup::Outside,
         };
         match (lookup, self.upstream) {
-            (Lookup::Gateway(address), _) => ready(addresses(&message, question, address)),
+            (Lookup::Gateway(address), _) => Answer::Ready(addresses(message, question, address)),
             (Lookup::Outside, Some(upstream)) => Answer::Forward(upstream),
             (Lookup::Outside | Lookup::Refused, _) => {
                 if question.query_type() == RecordType::A
@@ -204,7 +208,7 @@ impl<A: Authority> Server<A> {
                 {
                     gateway.refuse_name(name);
                 }
-                ready(refusal(&message, ResponseCode::NXDomain))
+                Answer::Ready(refusal(message, ResponseCode::NXDomain))
             }
         }
     }
@@ -220,14 +224,14 @@ fn response(query: &Message) -> Message {
     response
 }
 
-fn refusal(query: &Message, code: ResponseCode) -> Option<Vec<u8>> {
+fn refusal(query: &Message, code: ResponseCode) -> Message {
     let mut response = response(query);
     response.metadata.response_code = code;
-    response.to_vec().ok()
+    response
 }
 
 // The name has one IPv4 address, and nothing of any other type.
-fn addresses(query: &Message, question: &Query, address: Ipv4Addr) -> Option<Vec<u8>> {
+fn addresses(query: &Message, question: &Query, address: Ipv4Addr) -> Message {
     let mut response = response(query);
     if matches!(question.query_type(), RecordType::A | RecordType::ANY) {
         response.add_answer(Record::from_rdata(
@@ -236,14 +240,16 @@ fn addresses(query: &Message, question: &Query, address: Ipv4Addr) -> Option<Vec
             RData::A(rdata::A(address)),
         ));
     }
-    response.to_vec().ok()
+    response
 }
 
-fn services(query: &Message, question: &Query, ports: &[(String, u16)]) -> Option<Vec<u8>> {
+fn services(query: &Message, question: &Query, ports: &[(String, u16)]) -> Message {
     let mut response = response(query);
     if matches!(question.query_type(), RecordType::SRV | RecordType::ANY) {
         for (target, port) in ports {
-            let target = Name::from_ascii(format!("{target}.")).ok()?;
+            let Ok(target) = Name::from_ascii(format!("{target}.")) else {
+                continue;
+            };
             response.add_answer(Record::from_rdata(
                 question.name().clone(),
                 TTL_SECONDS,
@@ -251,18 +257,18 @@ fn services(query: &Message, question: &Query, ports: &[(String, u16)]) -> Optio
             ));
         }
     }
-    response.to_vec().ok()
+    response
 }
 
-fn malformed(query: &[u8]) -> Answer {
+fn malformed(query: &[u8]) -> Option<Vec<u8>> {
     if query.len() < HEADER_BYTES {
-        return Answer::Silence;
+        return None;
     }
 
     let id = u16::from_be_bytes([query[0], query[1]]);
     Message::error_msg(id, OpCode::Query, ResponseCode::FormErr)
         .to_vec()
-        .map_or(Answer::Silence, Answer::Ready)
+        .ok()
 }
 
 #[cfg(test)]

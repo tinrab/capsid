@@ -121,7 +121,7 @@ def setup_crash(lab, point):
         assert kill(reached["process"])
         flag.unlink()
         lab.guests.remove(name)
-        helpers = [lease.get(key) for key in ("helper", "uplink_helper")]
+        helpers = [lease.get(key) for key in ("helper", "uplink_process")]
         owned = [lease["supervisor"], *filter(None, helpers)]
         session.wait(lambda: not any(map(process, owned)))
         # A confined attempt reserves nothing on the node.

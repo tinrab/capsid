@@ -9,41 +9,37 @@ use uuid::Uuid;
 
 use crate::controller::ControllerStore;
 
-const CERTIFICATE: &str = "SELECT certificate FROM gateway_authority";
+const AUTHORITY_CERTIFICATE: &str = "SELECT certificate FROM gateway_authority";
 
-const KEY: &str = "SELECT key, certificate, envelope FROM gateway_authority";
+const AUTHORITY_KEY: &str = "SELECT key, certificate, envelope FROM gateway_authority";
 
-const INSERT: &str = "
+const INSERT_AUTHORITY: &str = "
     INSERT INTO gateway_authority (id, key, certificate, envelope) VALUES (1, ?1, ?2, ?3)";
 
 // `None` until the leader has made it, which takes a keyring.
 pub(crate) fn certificate(connection: &Connection) -> Result<Option<String>> {
-    records::value(connection, CERTIFICATE, [])
+    records::value(connection, AUTHORITY_CERTIFICATE, [])
 }
 
 impl ControllerStore {
     // True when it made the authority.
     pub fn ensure_gateway_authority(&mut self, root: &SealingKey, now: UnixMillis) -> Result<bool> {
-        if certificate(&self.connection)?.is_some() {
+        let epoch = self.authority_epoch();
+        let tx = self.connection.write()?;
+        if certificate(&tx)?.is_some() {
             return Ok(false);
         }
 
         let authority = gateway_ca::generate_root(now)?;
         let id = Uuid::new_v4();
-        let context = Context::gateway_authority_key(self.authority_epoch(), id)?;
-        let envelope = root.seal(context, &authority.key)?;
-        let tx = self.connection.write()?;
+        let envelope = root.seal(Context::gateway_authority_key(epoch, id)?, &authority.key)?;
         records::execute(
             &tx,
-            INSERT,
+            INSERT_AUTHORITY,
             params![id.to_string(), authority.certificate, envelope],
         )?;
         tx.commit()?;
         Ok(true)
-    }
-
-    pub fn gateway_certificate(&self) -> Result<Option<String>> {
-        certificate(&self.connection)
     }
 
     // The leaf that `request` asks for, for `host`, with the authority below it.
@@ -54,16 +50,17 @@ impl ControllerStore {
         request: &str,
         now: UnixMillis,
     ) -> Result<String> {
-        let (id, certificate, envelope) = records::row(&self.connection, KEY, [], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })?
-        .ok_or_else(|| {
-            StoreError::busy("the leader has not made the egress gateways' authority yet")
-        })?;
+        let (id, certificate, envelope) =
+            records::row(&self.connection, AUTHORITY_KEY, [], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .ok_or_else(|| {
+                StoreError::busy("the leader has not made the egress gateways' authority yet")
+            })?;
         let id: Uuid = id.parse().map_err(|error| {
             StoreError::corrupt("the gateway authority's key ID is not a UUID").with_source(error)
         })?;

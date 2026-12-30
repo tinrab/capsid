@@ -22,7 +22,6 @@ use crate::{
     cleanup,
     command::{self, Namespace, THREAD_NAMESPACE},
     daemons::{self, Daemon, Kind},
-    pasta,
     policy::{self, TABLE_PREFIX},
     preflight, protection,
     slots::{self, SLOTS},
@@ -145,7 +144,7 @@ pub struct LeaseRecord {
     pub(crate) helper: Option<ProcessIdentity>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) uplink_helper: Option<ProcessIdentity>,
+    pub(crate) uplink_process: Option<ProcessIdentity>,
 }
 
 impl LeaseRecord {
@@ -220,7 +219,7 @@ impl LeaseRecord {
     fn set_daemon(&mut self, kind: Kind, identity: ProcessIdentity) {
         let slot = match kind {
             Kind::Helper => &mut self.helper,
-            Kind::Uplink => &mut self.uplink_helper,
+            Kind::Uplink => &mut self.uplink_process,
         };
         *slot = Some(identity);
     }
@@ -229,7 +228,7 @@ impl LeaseRecord {
     pub(crate) fn daemons(&self) -> impl Iterator<Item = (Kind, &ProcessIdentity)> {
         [
             (Kind::Helper, &self.helper),
-            (Kind::Uplink, &self.uplink_helper),
+            (Kind::Uplink, &self.uplink_process),
         ]
         .into_iter()
         .filter_map(|(kind, identity)| Some((kind, identity.as_ref()?)))
@@ -296,7 +295,7 @@ impl NetworkLease {
             private_context: plan.private,
             node_addresses: protected.iter().copied().collect(),
             helper: None,
-            uplink_helper: None,
+            uplink_process: None,
         };
         let directory = root.attempt(attempt);
         record.write(&directory)?;
@@ -374,7 +373,7 @@ impl NetworkLease {
     }
 
     // Changes what an instance that runs may reach. The connections that its
-    // helper carries end with that helper.
+    // helper carries end with that helper; the next one is ready later.
     pub fn change_uplink(&mut self, uplink: Uplink) -> Result<()> {
         if uplink.is_present() != self.record.uplink.is_present() {
             return Err(Error::internal(
@@ -392,9 +391,11 @@ impl NetworkLease {
         {
             self.daemons.remove(index).stop()?;
         }
+        self.spawn_daemon(Kind::Helper)
+    }
 
-        self.spawn_daemon(Kind::Helper)?;
-        self.wait_ready(Kind::Helper)
+    pub fn is_ready(&self) -> Result<bool> {
+        Kind::Helper.is_ready()
     }
 
     fn spawn_daemon(&mut self, kind: Kind) -> Result<()> {
@@ -419,11 +420,7 @@ impl NetworkLease {
     }
 
     fn probe(&mut self, kind: Kind) -> Result<Option<()>> {
-        let ready = match kind.address() {
-            Some(address) => daemons::listening(address)?,
-            None => pasta::ready()?,
-        };
-        if ready {
+        if kind.is_ready()? {
             return Ok(Some(()));
         }
 

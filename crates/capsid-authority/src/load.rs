@@ -48,7 +48,7 @@ impl Received {
     }
 }
 
-// Longer than a sandbox that sleeps or moves is silent.
+// How long what an attempt reached is known after its last report.
 const EGRESS_TTL: Duration = Duration::from_hours(1);
 
 type Usages = (BTreeMap<AttemptId, Usage>, Instant);

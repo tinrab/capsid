@@ -1,6 +1,5 @@
 # The policy of an instance that reaches public addresses directly. Prepend
-# blocked4.nft, and load it atomically with public-protected.nft before guest0
-# comes up.
+# blocked4.nft, and load it atomically with public-protected.nft.
 # Each VM gets its own namespace, so interface names and guest addresses repeat.
 table netdev capsid_guest {
     counter source_ip { }

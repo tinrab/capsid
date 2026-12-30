@@ -104,7 +104,7 @@ pub struct Terms {
     // The certificate, in PEM, that the sandbox has to trust. Absent while the
     // cluster has no keyring.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authority: Option<String>,
+    pub certificate: Option<String>,
 }
 
 impl From<Seen> for Status {
@@ -119,11 +119,11 @@ impl From<Seen> for Status {
 }
 
 impl Terms {
-    pub fn closed() -> Self {
+    pub(crate) fn closed() -> Self {
         Self {
             policy: Policy::closed(),
             secrets: BTreeMap::new(),
-            authority: None,
+            certificate: None,
         }
     }
 }

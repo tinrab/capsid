@@ -157,9 +157,7 @@ pub(crate) fn asked(
         Egress::Allow(asked) => {
             Ok(allowed::entry(connection, project, Policy::from(asked))?.policy)
         }
-        Egress::Policy(name) => Ok(current(connection, project, name.as_str())?
-            .ok_or_else(|| StoreError::missing(Resource::EgressPolicy, name.as_str()))?
-            .policy),
+        Egress::Policy(name) => Ok(allowed::named(connection, project, name)?.policy),
         _ => policy_of(connection, egress.policy()?),
     }
 }

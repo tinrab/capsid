@@ -214,7 +214,7 @@ impl Worker {
         }
 
         let mut config = SupervisorConfig::load(&self.root, instance.attempt)?;
-        if config.changes >= instance.changes {
+        if config.changes == instance.changes {
             return Ok(());
         }
 

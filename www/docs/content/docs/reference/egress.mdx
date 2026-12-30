@@ -262,11 +262,13 @@ Capsid adds it to what programs in the sandbox trust, at the start and when a ru
 - The certificate files of Debian, Alpine, Arch, Red Hat, SUSE, and Nix, and the sources from which `update-ca-certificates` and `update-ca-trust` write them.
 - Variables that point tools with files of their own to the system's, such as `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, and `GIT_SSL_CAINFO`.
   If the image or the manifest sets one, its file stays in use, with the certificate added.
+  One that names a directory stays as it is, without the certificate.
 - A trust store for Java, which `JAVA_TOOL_OPTIONS` names.
 - Chromium's policies, if `/etc/chromium/policies/managed` exists.
 
 A program that trusts only its own list, such as a container inside the sandbox, needs `/run/capsid/trust/ca.pem` added to it.
 [`capsid commit`](/docs/concepts/images#images-from-a-sandbox) leaves all of this out of the image.
+If a tool in the sandbox has put the certificate into a file of another format, such as Java's `cacerts`, the commit leaves out that whole file.
 The authority needs an open [keyring](/docs/concepts/secrets-and-identity#the-keyring).
 
 ## Change a running sandbox
@@ -352,3 +354,4 @@ Whoever may start a sandbox in the project may allow it hosts, and use the proje
 `capsid egress status` needs only access to the sandbox, and `capsid set` needs `instance.write`.
 
 A sandbox that may [start children](/docs/reference/guest-api#child-sandboxes) can't give them more than it can reach itself.
+Children that run already keep what they can reach when you change their parent, so stop them too.

@@ -32,10 +32,10 @@ const OVERRIDES: [&str; 5] = [
 ];
 
 #[derive(Debug, Clone, Copy)]
-pub struct Request<'a> {
-    pub method: &'a str,
+pub(crate) struct Request<'a> {
+    pub(crate) method: &'a str,
 
-    pub path: &'a str,
+    pub(crate) path: &'a str,
 }
 
 // A secret that the gateway adds to requests at one host.
@@ -74,7 +74,7 @@ fn is_https(port: &NonZeroU16) -> bool {
     *port == HTTPS_PORT
 }
 
-pub(crate) fn overrides_method(headers: &HeaderMap) -> bool {
+pub(crate) fn overrides_target(headers: &HeaderMap) -> bool {
     OVERRIDES.iter().any(|name| headers.contains_key(*name))
 }
 
@@ -141,7 +141,7 @@ impl From<&SecretHost> for SecretRule {
 }
 
 impl SecretRule {
-    pub fn is_at(&self, destination: &Destination) -> bool {
+    pub(crate) fn is_at(&self, destination: &Destination) -> bool {
         self.host == destination.host && self.port == destination.port
     }
 

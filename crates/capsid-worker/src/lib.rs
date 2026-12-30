@@ -288,7 +288,7 @@ impl Worker {
     fn egress(&self) -> Result<&Source> {
         self.egress
             .as_ref()
-            .ok_or_else(|| Error::unsupported("this worker has no network authority"))
+            .ok_or_else(|| Error::unsupported("this worker has no egress authority"))
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -308,7 +308,7 @@ impl Worker {
         }
 
         if self.egress.is_some() && network::preflight(self.mode).is_ok() {
-            capabilities.insert(Capability::RestrictedEgress);
+            capabilities.insert(Capability::EgressPolicies);
         }
 
         capabilities

@@ -82,7 +82,7 @@ fn terms(policy: serde_json::Value) -> Result<Terms> {
     Ok(Terms {
         policy,
         secrets,
-        authority: None,
+        certificate: None,
     })
 }
 
@@ -143,19 +143,15 @@ impl Fixture {
             instance: InstanceId::new(),
             attempt: AttemptId::new(),
         };
-        let Lease { gateway, version } = Gateway::create(leader, resolver, owner).await?;
-        let mut gateway =
-            Arc::try_unwrap(gateway).map_err(|_| "somebody else holds the gateway")?;
+        let mut gateway = Arc::try_unwrap(Gateway::create(leader, resolver, owner).await?)
+            .map_err(|_| "somebody else holds the gateway")?;
         gateway.connector = Connector::with(trusting(outside)?);
         let gateway = Arc::new(gateway);
-        let lease = Lease {
-            gateway: Arc::clone(&gateway),
-            version,
-        };
+        let renewed = Arc::clone(&gateway);
         tokio::spawn(async move {
             tokio::join!(
-                lease.gateway.renew(lease.version),
-                lease.gateway.allowance.supply(&lease.gateway.authority),
+                renewed.renew(),
+                renewed.allowance.supply(&renewed.authority),
             )
         });
         Ok(Self {

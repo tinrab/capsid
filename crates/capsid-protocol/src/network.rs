@@ -16,9 +16,8 @@ pub const PRIVATE_SERVICES: &str = "198.19.0.0/16";
 
 pub const PRIVATE_SERVICES_PREFIX: [u8; 2] = [198, 19];
 
-// The addresses that stand for the names a sandbox reaches through its gateway.
-pub const NAMES: &str = "198.18.0.0/16";
-
+// The first bytes of the addresses that stand for the names a sandbox reaches
+// through its gateway.
 pub const NAMES_PREFIX: [u8; 2] = [198, 18];
 
 pub const HOST_MAC: &str = "02:fc:00:00:00:01";

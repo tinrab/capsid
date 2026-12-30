@@ -525,7 +525,7 @@ impl Instance {
     // Whether an attempt that runs does so with every change to the instance.
     pub fn runs_as_changed(&self) -> bool {
         match self.observed {
-            ObservedState::Running { changes, .. } => changes >= self.changes,
+            ObservedState::Running { changes, .. } => changes == self.changes,
             _ => true,
         }
     }

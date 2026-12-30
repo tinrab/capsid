@@ -23,14 +23,18 @@ fn test_a_policy_reaches_only_the_hosts_and_ports_it_names() -> Result {
         "secrets": [{"secret": "key", "host": "api.example.com"}],
     }))?;
     for (host, port, route) in [
-        ("example.com", 443, Route::Through),
-        ("example.com", 80, Route::Refused),
-        ("sub.example.com", 443, Route::Refused),
-        ("a.example.org", 22, Route::Through),
-        ("example.org", 22, Route::Refused),
-        ("badexample.org", 22, Route::Refused),
-        ("api.example.com", 443, Route::WithSecret),
-        ("api.example.com", 80, Route::Refused),
+        ("example.com", 443, Some(Route::Through(None))),
+        ("example.com", 80, None),
+        ("sub.example.com", 443, None),
+        ("a.example.org", 22, Some(Route::Through(None))),
+        ("example.org", 22, None),
+        ("badexample.org", 22, None),
+        (
+            "api.example.com",
+            443,
+            Some(Route::WithSecret(vec![&policy.secrets[0]])),
+        ),
+        ("api.example.com", 80, None),
     ] {
         assert_eq!(policy.route(&at(host, port)?), route, "{host}:{port}");
     }
@@ -58,6 +62,13 @@ fn test_the_most_specific_rule_for_each_header_gives_the_secret() -> Result {
     Ok(())
 }
 
+fn through_proxy(login: serde_json::Value) -> Result<Policy> {
+    policy(json!({"reach": "any", "via": {
+        "proxy": {"host": "proxy.example.net", "port": 8080},
+        "login": login,
+    }}))
+}
+
 #[test]
 fn test_a_child_gets_no_more_than_its_parent() -> Result {
     let hosts = policy(json!({"reach": ["example.com", "*.example.org"]}))?;
@@ -72,6 +83,12 @@ fn test_a_child_gets_no_more_than_its_parent() -> Result {
         (&hosts, policy(json!({"reach": "any"}))?, false),
         (&public, hosts.clone(), true),
         (&public, with_secret.clone(), false),
+        (&public, through_proxy(json!(null))?, true),
+        (
+            &public,
+            through_proxy(json!({"username": "ana", "secret": "password"}))?,
+            false,
+        ),
         (&with_secret, with_secret.clone(), true),
         (&with_secret, public.clone(), true),
         (
