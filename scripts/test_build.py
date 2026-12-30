@@ -62,7 +62,8 @@ RUN ["/bin/busybox", "sleep", "3600"]
 
 MANIFEST = """kind = "service"
 name = "greeter"
-build = { context = "context", secrets = { token = "token" } }
+runtime = "{runtime}"
+build = {{ context = "context", secrets = {{ token = "token" }} }}
 entrypoint = "/bin/busybox"
 argv = ["sleep", "3600"]
 
@@ -210,7 +211,7 @@ def main():
         )
 
         manifest = report.root / "greeter.toml"
-        manifest.write_text(MANIFEST)
+        manifest.write_text(MANIFEST.format(runtime=args.runtime))
 
         def deployed(*argv):
             result = session.json("deploy", manifest, *argv, timeout=900)

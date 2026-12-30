@@ -181,7 +181,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `oidc` module keeps the OIDC providers people sign in through, with their client secrets sealed under the keyring's root, and `sessions` the sessions of people who signed in, by the SHA-256 of their bearers.
   Its `oauth` module keeps the sign-ins in browsers until their clients redeem their codes, the clients that registered, and the refresh tokens of OAuth grants, which rotate and end their session when an old one comes back.
   Its `testing` feature exposes the store fixtures that the higher crates' tests use.
-- `capsid-error`: the host's `Error` and `Result`, their categories, `ImageError`, and the conversions from every lower crate's error.
+- `capsid-error`: the host's `Error` and `Result`, their categories, and the conversions from every lower crate's error.
 - `capsid-fault`: the fault points that acceptance suites trigger; they compile to nothing unless the `fault-injection` feature is on.
 
 ### Node runtime

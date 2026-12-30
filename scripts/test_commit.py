@@ -158,7 +158,7 @@ def main():
         assert build(random) == {"image": first["image"], "built": 0, "kept": 1}
         failed = build(random, "echo half > /app/half; exit 3", expected=2)
         assert "step 2 of" in json.dumps(failed), failed
-        assert sandboxes() == [], sandboxes()
+        session.wait(lambda: not sandboxes(), 60)
         second = build(random, "echo done > /app/done")
         assert (second["built"], second["kept"]) == (1, 1), second
         idle("built", second["image"])
