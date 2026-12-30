@@ -19,9 +19,9 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 // The daemon takes the archive of an image for as long as it goes on arriving.
 const IMAGE_UPLOAD_TIMEOUT: Duration = Duration::from_hours(1);
 
-// A commit and the packages of an environment read their layer before they
-// answer, and a push uploads every layer.
-const COMMIT_TIMEOUT: Duration = copy::LAYER_TIMEOUT.saturating_add(Duration::from_secs(300));
+// A step's commit and the packages of an environment make their layer before
+// they answer, and a push uploads every layer.
+const LAYER_TIMEOUT: Duration = copy::LAYER_TIMEOUT.saturating_add(Duration::from_secs(300));
 
 // The parts of a request that stay the same when it is sent again.
 #[derive(Debug, Clone)]
@@ -70,12 +70,12 @@ fn answer_timeout(method: &Method, path: &str) -> Duration {
     match (method.as_str(), segments.as_slice()) {
         (
             "POST",
-            ["instances", _, "commit" | "commit-step"]
+            ["instances", _, "commit-step"]
             | [
                 "image-pushes" | "nix-layers" | "bundle-pushes" | "bundle-pulls" | "script-pushes"
                 | "script-pulls",
             ],
-        ) => COMMIT_TIMEOUT,
+        ) => LAYER_TIMEOUT,
         ("POST", ["instances", _, ..]) => WAKE_TIMEOUT,
         ("PUT", ["bundles", _] | ["datasets", _, "files"] | ["buckets", _, "blobs"]) => {
             UPLOAD_TIMEOUT

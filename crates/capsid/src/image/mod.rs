@@ -1,7 +1,7 @@
 mod builds;
 pub(crate) mod steps;
 
-use std::{fmt, io::Write, path::PathBuf, process::ExitCode, time::Duration};
+use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::{Category, millis, units::MIB};
@@ -61,6 +61,9 @@ pub(crate) struct CommitArgs {
         help = "Keep the base image's command, working directory, and user instead of the sandbox's"
     )]
     base_process: bool,
+
+    #[command(flatten)]
+    timeout: TimeoutArgs,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -207,7 +210,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name: args.name,
                 base_process: args.base_process,
             };
-            let committed = commit(client, &args.sandbox, &request).await?;
+            let timeout = args.timeout.or(REQUEST_TIMEOUT);
+            let committed = commit(client, &args.sandbox, &request, timeout, output).await?;
             output.line(&committed, &committed)?;
         }
         Command::Image(ImageCommand::Import(args)) => {
@@ -293,14 +297,16 @@ pub(crate) async fn find(client: &Client, image: &str) -> Result<Option<ImageIns
     }
 }
 
-pub(crate) async fn commit(
+async fn commit(
     client: &Client,
-    sandbox: impl fmt::Display,
+    sandbox: &Selector,
     request: &CommitRequest,
+    timeout: Duration,
+    output: Output,
 ) -> Result<Tagged> {
-    Ok(client
-        .post(&route::instance_commit(sandbox), request)
-        .await?)
+    let path = route::instance_commit(sandbox);
+    let ask = async || Ok(client.post(&path, request).await?);
+    finish(client, request.request_id, ask, timeout, output).await
 }
 
 pub(crate) async fn share(client: &Client, name: String, share: Share) -> Result<NamedImage> {
@@ -347,7 +353,7 @@ pub(crate) async fn pull(
         request_id,
         source: Source::Registry { reference },
     };
-    finish(client, request, timeout, output).await
+    request_image(client, &request, timeout, output).await
 }
 
 pub(crate) struct Import {
@@ -385,26 +391,40 @@ pub(crate) async fn import(client: &Client, import: Import, output: Output) -> R
             reference: import.reference,
         },
     };
-    finish(client, request, import.timeout, output).await
+    request_image(client, &request, import.timeout, output).await
 }
 
-// Waits for the version that a pull or an import makes.
-async fn finish(
+async fn request_image(
     client: &Client,
-    request: ImageRequest,
+    request: &ImageRequest,
     timeout: Duration,
     output: Output,
 ) -> Result<Tagged> {
-    let id = request.request_id;
+    let ask = async || Ok(client.post(route::IMAGE_REQUESTS, request).await?);
+    finish(client, request.request_id, ask, timeout, output).await
+}
+
+// Asks for a version of an image, and waits until it's made. A new leader
+// doesn't know the requests of the one before, so it's asked again.
+async fn finish(
+    client: &Client,
+    id: RequestId,
+    ask: impl AsyncFn() -> Result<ImageOperation>,
+    timeout: Duration,
+    output: Output,
+) -> Result<Tagged> {
     let path = route::image_request(id);
-    let mut first = Some(client.post(route::IMAGE_REQUESTS, &request).await?);
+    let mut first = Some(ask().await?);
     let mut previous = String::new();
     wait::until(
         timeout,
         async || {
             let operation = match first.take() {
                 Some(operation) => operation,
-                None => observe(client, &path, &request).await?,
+                None => match client.get(&path).await {
+                    Err(error) if error.category() == Category::NotFound => ask().await?,
+                    found => found?,
+                },
             };
             let stage = stage(&operation.state);
             if stage != previous {
@@ -414,27 +434,13 @@ async fn finish(
 
             match operation.state {
                 State::Ready { image } => Ok(Some(image)),
-                State::Failed { reason, category } => Err(Error::failure(
-                    Category::from(category),
-                    category.diagnostic("image", &reason),
-                )),
+                State::Failed { category, reason } => Err(Error::failure(category, reason)),
                 _ => Ok(None),
             }
         },
         || format!("image request {id} is still pending; retry with the same --request-id"),
     )
     .await
-}
-
-// A new leader doesn't know the requests of the one before, so it gets them
-// again.
-async fn observe(client: &Client, path: &str, request: &ImageRequest) -> Result<ImageOperation> {
-    match client.get(path).await {
-        Err(error) if error.category() == Category::NotFound => {
-            Ok(client.post(route::IMAGE_REQUESTS, request).await?)
-        }
-        found => Ok(found?),
-    }
 }
 
 fn stage(state: &State) -> String {

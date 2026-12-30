@@ -88,10 +88,10 @@ impl Context<'_> {
                 let image = self.store.find_image_record(&image.image)?;
                 return Ok(LaunchImage::Ready(Box::new(image)));
             }
-            State::Failed { reason, category } => {
+            State::Failed { category, reason } => {
                 return Err(Error::failure(
-                    category.into(),
-                    category.diagnostic("image pull", &reason),
+                    category,
+                    format!("the pull of {} failed: {reason}", launch.image),
                 ));
             }
         }))

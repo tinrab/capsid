@@ -16,11 +16,14 @@ use capsid_model::{
     api::{CommitRequest, route},
     image::{
         Image, ObjectSpec,
+        request::ImageOperation,
         steps::{CommitStepRequest, StepImage},
-        version::Tagged,
     },
 };
-use capsid_preparation::Staging;
+use capsid_preparation::{
+    Staging,
+    requests::{Commit, Started, Stored},
+};
 use capsid_protocol::{Hasher, copy};
 use tokio::{
     fs,
@@ -34,7 +37,7 @@ use crate::{
     access::{Routes, record},
     control::{
         commits::{Base, Source},
-        images::{Add, AddStep, Made},
+        images::{AddStep, StartCommit},
     },
     conversion::to_usize,
     layers,
@@ -54,38 +57,35 @@ async fn commit(
     state: ApiState,
     Target(target): Target<String>,
     Json(request): Json<CommitRequest>,
-) -> Result<Json<Tagged>> {
+) -> Result<Json<ImageOperation>> {
     let CommitRequest {
         request_id,
         name,
         base_process,
     } = request;
+    let permit = state.session(&state.uploads, "commit")?;
     let base = source(&state, &target).await?;
-    let made = Made {
-        request_id,
-        name: name.clone(),
-    };
-    if let Some(made) = state.call(made).await? {
-        return Ok(Json(made));
-    }
-
-    let origin = base.origin.clone();
-    let image = add_layer(
-        &state,
-        base,
-        request_id,
-        CREATED_BY.to_owned(),
+    let commit = Commit {
+        instance: base.target.instance,
         base_process,
-    )
-    .await?;
-    state
-        .reply(Add {
-            request_id,
-            name,
-            image,
-            origin,
-        })
-        .await
+    };
+    let start = StartCommit {
+        request_id,
+        name,
+        commit,
+    };
+    let Started { operation, image } = state.call(start).await?;
+    if let Some(image) = image {
+        // The client asks for the request, and may leave.
+        task::spawn(async move {
+            let _permit = permit;
+            let origin = base.origin.clone();
+            let created_by = CREATED_BY.to_owned();
+            let made = add_layer(&state, base, request_id, created_by, base_process).await;
+            let _ = image.send(made.map(|image| Stored { image, origin }));
+        });
+    }
+    Ok(Json(operation))
 }
 
 async fn commit_step(
@@ -94,6 +94,7 @@ async fn commit_step(
     Json(request): Json<CommitStepRequest>,
 ) -> Result<Json<StepImage>> {
     request.validate()?;
+    let _permit = state.session(&state.uploads, "commit")?;
     let CommitStepRequest { step, script } = request;
     let base = source(&state, &target).await?;
     let ran = script.trim();
@@ -125,7 +126,6 @@ async fn add_layer(
     created_by: String,
     base_process: bool,
 ) -> Result<Image> {
-    let _permit = state.session(&state.uploads, "commit")?;
     let staging = Staging::create(&state.root, CancellationToken::new())?;
     let layer = capsid_host::with_deadline(
         copy::LAYER_TIMEOUT,

@@ -58,10 +58,10 @@ pub(crate) enum Report {
 
 // An image whose blobs the leader has now.
 #[derive(Debug)]
-pub(crate) struct Stored {
-    pub(crate) image: Image,
+pub struct Stored {
+    pub image: Image,
 
-    pub(crate) origin: Origin,
+    pub origin: Origin,
 }
 
 // The thread that fetches one image and checks it, which ends with this value.

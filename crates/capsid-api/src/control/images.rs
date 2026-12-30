@@ -8,13 +8,13 @@ use capsid_model::{
         request::{ImageOperation, ImageRequest},
         steps::{StepImage, StepTarget},
         version::{
-            ImageHistory, ImageInspection, ImageList, NamedImage, Origin, PruneRequest,
-            RemoveRequest, RemovedImages, RollbackRequest, ShareRequest, TagRequest, Tagged,
-            validate_name,
+            ImageHistory, ImageInspection, ImageList, NamedImage, PruneRequest, RemoveRequest,
+            RemovedImages, RollbackRequest, ShareRequest, TagRequest, Tagged,
         },
     },
     project,
 };
+use capsid_preparation::requests::{Commit, Started};
 use capsid_protocol::ContentDigest;
 
 use crate::tokens::Caller;
@@ -95,50 +95,25 @@ impl Request for History {
     }
 }
 
-// The version that a request under this ID made before.
-pub(crate) struct Made {
-    pub request_id: RequestId,
-
-    pub name: String,
-}
-
-impl Request for Made {
-    type Reply = Option<Tagged>;
-
-    fn run(self, context: Context<'_>) -> Result<Option<Tagged>> {
-        validate_name(&self.name)?;
-        Ok(context
-            .store
-            .find_image_receipt(self.request_id, Some(&self.name))?)
-    }
-}
-
-// Adds an image whose blobs are stored.
-pub(crate) struct Add {
+pub(crate) struct StartCommit {
     pub request_id: RequestId,
 
     pub name: String,
 
-    pub image: Image,
-
-    pub origin: Origin,
+    pub commit: Commit,
 }
 
-impl Request for Add {
-    type Reply = Tagged;
+impl Request for StartCommit {
+    type Reply = Started;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<Tagged> {
-        Ok(context.store.add_image_version(
-            self.request_id,
-            &self.name,
-            &self.image,
-            self.origin,
-            context.wall,
-        )?)
+    fn run(self, context: Context<'_>) -> Result<Started> {
+        context
+            .images
+            .commit(context.store, self.request_id, self.name, self.commit)
     }
 }
 

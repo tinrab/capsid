@@ -3,7 +3,10 @@ mod worker;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -11,7 +14,7 @@ use capsid_artifact::ImageBlobs;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    PendingReason, RequestId,
+    InstanceId, PendingReason, RequestId,
     image::{
         AssetImage, Image, Layer, ObjectSpec,
         request::{ImageOperation, ImageRequest, Source, State},
@@ -25,7 +28,8 @@ use capsid_registry::{RegistryClient, RegistryOptions};
 use capsid_runtime::GuestAssets;
 use capsid_store::{ControllerStore, Requester, Scope};
 
-use self::worker::{Pull, Report, Stored, Task, Worker};
+pub use self::worker::Stored;
+use self::worker::{Pull, Report, Task, Worker};
 use crate::{
     registry_login,
     turns::{admit, in_turns},
@@ -66,6 +70,9 @@ enum Step {
 
     Running(Worker),
 
+    // Whoever reads the sandbox's layer sends the image that it makes.
+    Committing(Receiver<Result<Stored>>),
+
     // The blobs are stored, and the version isn't.
     Stored(Box<Stored>),
 
@@ -78,6 +85,23 @@ enum Input {
     Source(Source),
 
     Built(Built),
+
+    Commit(Commit),
+}
+
+// The changes of a sandbox, on top of its image.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub instance: InstanceId,
+
+    pub base_process: bool,
+}
+
+// A commit, with where its image goes if it only started.
+pub struct Started {
+    pub operation: ImageOperation,
+
+    pub image: Option<SyncSender<Result<Stored>>>,
 }
 
 // An archive that a build of this project's left on the leader.
@@ -108,8 +132,8 @@ enum Asset {
     Stored(ContentDigest),
 }
 
-// The pulls and imports on the leader. They start over when another controller
-// leads, since whoever waits for one asks again under the same ID.
+// The pulls, imports, and commits on the leader. They start over when another
+// controller leads, since whoever waits for one asks again under the same ID.
 pub struct ImageRequests {
     root: StateRoot,
 
@@ -176,6 +200,38 @@ impl ImageRequests {
         self.accept(store, request_id, name, Input::Built(built))
     }
 
+    // Starts a commit, whose image the caller makes and sends, or finds what
+    // came of it.
+    pub fn commit(
+        &mut self,
+        store: &ControllerStore,
+        request_id: RequestId,
+        name: String,
+        commit: Commit,
+    ) -> Result<Started> {
+        validate_name(&name)?;
+        let input = Input::Commit(commit);
+        if let Some(operation) = self.known(store, request_id, &name, &input)? {
+            return Ok(Started {
+                operation,
+                image: None,
+            });
+        }
+
+        let (image, committed) = mpsc::sync_channel(1);
+        let operation = ImageOperation {
+            request_id,
+            project: store.project(),
+            name,
+            state: State::Transferring,
+        };
+        self.add(store, operation.clone(), input, Step::Committing(committed))?;
+        Ok(Started {
+            operation,
+            image: Some(image),
+        })
+    }
+
     fn accept(
         &mut self,
         store: &ControllerStore,
@@ -183,32 +239,60 @@ impl ImageRequests {
         name: String,
         input: Input,
     ) -> Result<ImageOperation> {
+        if let Some(operation) = self.known(store, request_id, &name, &input)? {
+            return Ok(operation);
+        }
+
+        let operation = ImageOperation {
+            request_id,
+            project: store.project(),
+            name,
+            state: State::Queued { reason: None },
+        };
+        self.add(store, operation.clone(), input, Step::Waiting)?;
+        Ok(operation)
+    }
+
+    // What came of a request that was made before.
+    fn known(
+        &self,
+        store: &ControllerStore,
+        request_id: RequestId,
+        name: &str,
+        input: &Input,
+    ) -> Result<Option<ImageOperation>> {
         let project = store.project();
         if let Some(job) = self.find_job(request_id) {
-            if job.operation.project != project || job.operation.name != name || job.input != input
+            if job.operation.project != project || job.operation.name != name || job.input != *input
             {
                 return Err(Error::conflict(
                     "the request ID was already used for another image",
                 ));
             }
-            return Ok(job.operation.clone());
+            return Ok(Some(job.operation.clone()));
         }
 
-        let operation = |state| ImageOperation {
+        let made = store.find_image_receipt(request_id, Some(name))?;
+        Ok(made.map(|image| ImageOperation {
             request_id,
             project,
-            name: name.clone(),
-            state,
-        };
-        if let Some(image) = store.find_image_receipt(request_id, Some(&name))? {
-            return Ok(operation(State::Ready { image }));
-        }
+            name: name.to_owned(),
+            state: State::Ready { image },
+        }))
+    }
 
+    fn add(
+        &mut self,
+        store: &ControllerStore,
+        operation: ImageOperation,
+        input: Input,
+        step: Step,
+    ) -> Result<()> {
+        let project = operation.project;
         let waiting: Vec<_> = self.unfinished().collect();
         admit("image queue", MAX_QUEUED, project, &waiting, |job| {
             job.operation.project
         })?;
-        let operation = operation(State::Queued { reason: None });
         self.jobs.push(Job {
             input,
             requester: Requester {
@@ -216,11 +300,11 @@ impl ImageRequests {
                 home: store.home(),
                 actor: store.actor().cloned(),
             },
-            operation: operation.clone(),
-            step: Step::Waiting,
+            operation,
+            step,
             disk_bytes: 0,
         });
-        Ok(operation)
+        Ok(())
     }
 
     fn find_job(&self, id: RequestId) -> Option<&Job> {
@@ -417,6 +501,9 @@ impl Job {
                 reference: None,
                 origin: origin.clone(),
             },
+            Input::Commit(_) => {
+                return Err(Error::internal("a commit has no image to fetch"));
+            }
         })
     }
 
@@ -451,6 +538,17 @@ impl Job {
             }
         }
 
+        if let Step::Committing(image) = &self.step {
+            match image.try_recv() {
+                Ok(Ok(stored)) => self.step = Step::Stored(Box::new(stored)),
+                Ok(Err(error)) => return self.settle(error),
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(error @ TryRecvError::Disconnected) => {
+                    return self.settle(Error::internal("the commit stopped").with_source(error));
+                }
+            }
+        }
+
         let Step::Stored(stored) = &self.step else {
             return Ok(());
         };
@@ -479,15 +577,14 @@ impl Job {
     // Fails the request for an error that stays. A store or a keyring that
     // can't answer now is asked again.
     fn settle(&mut self, error: Error) -> Result<()> {
-        if !matches!(self.step, Step::Running(_)) && (error.is_infrastructure() || error.is_busy())
-        {
+        let asks_store = matches!(self.step, Step::Waiting | Step::Stored(_));
+        if asks_store && (error.is_infrastructure() || error.is_busy()) {
             return Err(error);
         }
 
-        let failure = error.image_failure(FailureCategory::Unclassified);
         self.finish(State::Failed {
-            reason: failure.reason,
-            category: failure.category,
+            category: error.category(),
+            reason: error.image_failure(FailureCategory::Unclassified).reason,
         });
         Ok(())
     }

@@ -1,5 +1,5 @@
-use capsid_core::named_enum;
-use capsid_protocol::{ContentDigest, image::FailureCategory};
+use capsid_core::{Category, named_enum};
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use super::version::Tagged;
@@ -70,9 +70,9 @@ pub enum State {
     },
 
     Failed {
-        reason: String,
+        category: Category,
 
-        category: FailureCategory,
+        reason: String,
     },
 }
 
@@ -105,9 +105,9 @@ impl State {
     }
 }
 
-// How far a pull or an import is. The leader keeps it while it runs and for a
-// while after; asking again under the same ID goes on with it, or finds the
-// version that it made.
+// How far a pull, an import, or a commit is. The leader keeps it while it runs
+// and for a while after; asking again under the same ID goes on with it, or
+// finds the version that it made.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

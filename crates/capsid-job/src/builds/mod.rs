@@ -235,7 +235,7 @@ fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<
     )?;
     match operation.state {
         request::State::Ready { image } => Ok(State::Built { image }),
-        request::State::Failed { reason, category } => Err(Error::failure(category.into(), reason)),
+        request::State::Failed { category, reason } => Err(Error::failure(category, reason)),
         _ => Ok(State::Storing { since }),
     }
 }
