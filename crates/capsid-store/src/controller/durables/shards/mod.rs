@@ -1,3 +1,5 @@
+mod restoring;
+
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Duration,
@@ -169,6 +171,7 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
             replicas: Vec::new(),
             previous: Vec::new(),
             lost: false,
+            restoring: false,
             waiting: None,
             moved_at: now,
             stored_bytes: 0,
@@ -197,6 +200,7 @@ pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> 
         let remains = reach::forget(&mut shard.replicas, &mut shard.previous, node);
         if remains == Remains::Nothing {
             shard.lost = true;
+            shard.restoring = false;
             shard.owner = None;
             shard.replicas.clear();
             shard.waiting = None;
@@ -434,6 +438,32 @@ fn blocked(shard: &Shard, workers: &Workers) -> Option<String> {
         ));
     }
     None
+}
+
+// Gives each lost shard that a backup brings back one live worker, which the
+// other replicas copy it from once it has all of it.
+fn place_restoring(
+    connection: &Connection,
+    class: &DurableClass,
+    workers: &mut Workers,
+    now: UnixMillis,
+) -> Result<()> {
+    for mut shard in of_class(connection, class.id)? {
+        let placed = shard.replicas.iter().any(|node| workers.live(*node));
+        if !shard.restoring || placed {
+            continue;
+        }
+
+        let Some(node) = choose(workers, None, &[]).first().copied() else {
+            continue;
+        };
+        workers.replace(&shard.replicas, &[node]);
+        shard.replicas = vec![node];
+        shard.generation += 1;
+        shard.moved_at = now;
+        update(connection, &shard)?;
+    }
+    Ok(())
 }
 
 // Keeps the replicas of each shard of an image class with storage whole: a
@@ -684,6 +714,7 @@ impl ControllerStore {
         let mut workers = observe(&tx, contacts)?;
         let classes: Vec<DurableClass> = records::list(&tx, LIST_STORAGE_CLASSES, [])?;
         for class in &classes {
+            place_restoring(&tx, class, &mut workers, now)?;
             match class.spec.fencing() {
                 Fencing::Shard => assign(&tx, class, &mut workers, now)?,
                 Fencing::Key => assign_keyed(&tx, class, &mut workers, now)?,

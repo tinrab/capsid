@@ -5,6 +5,7 @@ mod files;
 mod job;
 mod ledgers;
 mod refill;
+mod shards;
 pub(crate) mod source;
 mod wire;
 mod worker;

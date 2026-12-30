@@ -64,7 +64,7 @@ async fn send_from_any(sending: &Sending<'_>, blob: &HeldBlob, holders: &[NodeId
 
 async fn send_from(sending: &Sending<'_>, blob: &HeldBlob, holder: NodeId) -> Result<Option<File>> {
     let mut carrier = sending.carriers.to(holder).await?;
-    let Answer::Cut { cut } = carrier.ask(Ask::Cut { blob: blob.clone() }).await? else {
+    let Answer::Blob { cut } = carrier.ask(Ask::OpenBlob { blob: blob.clone() }).await? else {
         return Err(carrier.unexpected());
     };
     let Some(cut) = cut else {
@@ -115,7 +115,7 @@ async fn fetch(
     file: &File,
 ) -> Result<()> {
     let bytes = file.bytes;
-    let hold = Ask::Hold {
+    let hold = Ask::HoldBlob {
         blob: blob.clone(),
         bytes,
     };
@@ -126,7 +126,7 @@ async fn fetch(
             continue;
         }
 
-        let ask = Ask::Fetch {
+        let ask = Ask::FetchBlob {
             blob: blob.clone(),
             bytes,
             offset,

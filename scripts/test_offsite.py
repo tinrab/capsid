@@ -15,6 +15,35 @@ MIB = 1024 * 1024
 
 PROBE = "capsid-plaintext-probe-of-the-offsite-suite"
 
+CLASS = """name = "counters"
+script = "counter"
+export = "Counter"
+shards = 2
+"""
+
+SETTINGS = """name = "counter"
+main = "index.js"
+"""
+
+SOURCE = """export class Counter {
+    constructor(ctx) {
+        this.ctx = ctx;
+    }
+
+    async fetch() {
+        const count = (this.ctx.storage.get("count") ?? 0) + 1;
+        this.ctx.storage.put("count", count);
+        return new Response(String(count));
+    }
+}
+
+export default {
+    async fetch() {
+        return new Response("ok");
+    },
+};
+"""
+
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
@@ -73,6 +102,23 @@ def main():
         session.command("ledger", "snapshot", "put", "events", state, "--index", 3)
         assert append(session, "four")
 
+        def count(session, key):
+            """What a counter says after one more, or None if it can't be reached."""
+            fetch = ("durable", "fetch", f"counters/{key}", "/")
+            result = session.execute(*fetch, expected=None)
+            return None if result.returncode else result.stdout.strip()
+
+        definition = root / "counters.toml"
+        definition.write_text(CLASS)
+        session.json("durable", "class", "create", definition)
+        script = root / "counter"
+        script.mkdir()
+        (script / "script.toml").write_text(SETTINGS)
+        (script / "index.js").write_text(SOURCE)
+        session.json("script", "deploy", script, "--timeout", "300s", timeout=360)
+        session.wait(lambda: count(session, "kitchen") == "1", 60)
+        session.wait(lambda: count(session, "garage") == "1", 60)
+
         source = (s3.address, "--s3-endpoint", s3.url)
         session.json("cluster", "backup", "set", *source)
 
@@ -89,8 +135,9 @@ def main():
         report.check("the bucket gets every file, encrypted")
 
         assert append(session, "five")
+        assert count(session, "kitchen") == "2"
         second = session.json("cluster", "backup", "run")
-        assert second["files"] == first["files"], (first, second)
+        assert second["missing"] == 0, second
         assert second["sent_bytes"] < first["sent_bytes"] / 4, (first, second)
         listed = [backup["name"] for backup in session.json("cluster", "backup", "ls")]
         assert listed[-1] == second["name"] and first["name"] in listed, listed
@@ -162,6 +209,22 @@ def main():
         restored.wait(lambda: append(restored, "six"), 120, 1, description="the ledger")
         assert entries(restored) == (state.read_bytes(), ["four", "five", "six"])
         report.check("a ledger comes back with its snapshot and its newest entries")
+
+        def answers(key, expected):
+            answer = count(restored, key)
+            assert answer in (None, expected), (key, answer)
+            return answer == expected
+
+        for key, expected in (("kitchen", "3"), ("garage", "2")):
+            restored.wait(
+                lambda key=key, expected=expected: answers(key, expected),
+                180,
+                1,
+                description="the durables to come back",
+            )
+        shards = restored.json("durable", "shards", "counters")
+        assert not any(shard.get("lost") for shard in shards), shards
+        report.check("durables come back with their newest state")
 
         third = restored.json("cluster", "backup", "run")
         assert third["name"] > second["name"] and third["missing"] == 0, third

@@ -8,15 +8,20 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::secret::Keyring;
-use capsid_model::{bucket::HeldBlob, ledger::Ledger, offsite::BackupName};
-use capsid_offsite::{Reader, Space};
+use capsid_model::{
+    bucket::HeldBlob,
+    durable::{DurableClass, Shard},
+    ledger::Ledger,
+    offsite::BackupName,
+};
+use capsid_offsite::{File, Reader, Space};
 use capsid_protocol::ContentDigest;
 use capsid_store::OffsiteAccess;
 use futures_util::{StreamExt as _, stream};
 use tokio::time;
 
 use crate::offsite::{
-    CONCURRENT_FILES, blobs, carriers::Carriers, catalog::Catalog, ledgers, source::Source,
+    CONCURRENT_FILES, blobs, carriers::Carriers, catalog::Catalog, ledgers, shards, source::Source,
     with_store,
 };
 
@@ -60,11 +65,13 @@ struct Lost {
     blobs: Vec<(HeldBlob, u64)>,
 
     ledgers: Vec<Ledger>,
+
+    shards: Vec<(DurableClass, Vec<Shard>)>,
 }
 
 impl Lost {
     fn is_empty(&self) -> bool {
-        self.blobs.is_empty() && self.ledgers.is_empty()
+        self.blobs.is_empty() && self.ledgers.is_empty() && self.shards.is_empty()
     }
 }
 
@@ -84,14 +91,19 @@ pub(crate) struct Filling<'a> {
 }
 
 impl Filling<'_> {
-    // The whole content of a small file.
-    pub(crate) async fn read(&self, space: Space, digest: &ContentDigest) -> Result<Vec<u8>> {
-        let file = self.reader.file(space, digest).ok_or_else(|| {
+    // A file that the catalog names.
+    pub(crate) fn file(&self, space: Space, digest: &ContentDigest) -> Result<&File> {
+        self.reader.file(space, digest).ok_or_else(|| {
             Error::corrupt(format!(
                 "backup {} doesn't have {digest}, which its catalog names",
                 self.backup
             ))
-        })?;
+        })
+    }
+
+    // The whole content of a small one.
+    pub(crate) async fn read(&self, space: Space, digest: &ContentDigest) -> Result<Vec<u8>> {
+        let file = self.file(space, digest)?;
         Ok(self.reader.repository().read(file).await?)
     }
 }
@@ -121,8 +133,15 @@ impl Refill {
             ledgers.push(ledgers::restore(&filling, ledger));
         }
 
+        let mut shards = Vec::new();
+        for (class, lost) in &lost.shards {
+            for shard in lost {
+                shards.push(shards::restore(&filling, class, shard));
+            }
+        }
+
         // What comes back does so whatever happens to the rest.
-        let (blobs, ledgers) = tokio::join!(all(blobs), all(ledgers));
+        let (blobs, ledgers, shards) = tokio::join!(all(blobs), all(ledgers), all(shards));
         if blobs.restored > 0 {
             diagnostic::info!(
                 "{} objects of buckets came back from backup {}",
@@ -130,7 +149,17 @@ impl Refill {
                 lost.backup
             );
         }
-        blobs.failure.or(ledgers.failure).map_or(Ok(()), Err)
+
+        if shards.restored > 0 {
+            diagnostic::info!(
+                "{} shards of durables came back from backup {}",
+                shards.restored,
+                lost.backup
+            );
+        }
+
+        let failure = blobs.failure.or(ledgers.failure).or(shards.failure);
+        failure.map_or(Ok(()), Err)
     }
 
     // Nothing while hosts of before a restore may still come back.
@@ -153,6 +182,7 @@ impl Refill {
                 backup,
                 blobs: store.lost_blobs()?,
                 ledgers: store.lost_ledgers()?,
+                shards: store.lost_shards()?,
             };
             Ok(Some(lost).filter(|lost| !lost.is_empty()))
         })

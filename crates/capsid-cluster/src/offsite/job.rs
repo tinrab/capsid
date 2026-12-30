@@ -28,7 +28,9 @@ use crate::{
         carriers::Carriers,
         catalog::Catalog,
         files::{Named, named},
-        ledgers, repository, with_store,
+        ledgers, repository,
+        shards::{self, ShardCopies},
+        with_store,
     },
 };
 
@@ -51,6 +53,8 @@ pub(crate) struct Known {
     files: Files,
 
     pub(crate) catalog: Catalog,
+
+    pub(crate) shards: ShardCopies,
 
     checked: Instant,
 }
@@ -165,11 +169,13 @@ impl Job<'_> {
     ) -> Result<Known> {
         let uploads = Uploads::new(repository.pieces().await?.into_keys());
         let there = backups(repository.bucket()).await?;
+        let mut shards = ShardCopies::new();
         let (files, catalog) = match base.filter(|base| there.contains(base)) {
             Some(base) => {
                 let index = repository.index(base).await?;
                 let files = repository.files(&index).await?;
                 let catalog = Catalog::fetch(repository, &index, &files).await?;
+                shards = shards::fetch(repository, &files, &catalog).await?;
                 (files, catalog)
             }
             None => (Files::default(), Catalog::default()),
@@ -179,6 +185,7 @@ impl Job<'_> {
             uploads,
             files,
             catalog,
+            shards,
             checked: Instant::now(),
         })
     }
@@ -199,8 +206,9 @@ impl Job<'_> {
         let mut sent = Sent::default();
         let mut catalog = Catalog::default();
         // Before the snapshot, which then names the objects that a ledger's own
-        // snapshots name.
+        // snapshots name, and whose generations no durable object is ahead of.
         ledgers::send(&sending, &mut sent, &mut catalog).await?;
+        let shards = shards::send(&sending, &mut sent, &mut catalog).await?;
 
         // Files are listed after the snapshot, so that it names none that the
         // backup doesn't know of.
@@ -252,6 +260,7 @@ impl Job<'_> {
             .await?;
         known.files = files;
         known.catalog = catalog;
+        known.shards = shards;
         Ok(backup)
     }
 

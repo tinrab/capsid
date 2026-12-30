@@ -377,7 +377,7 @@ pub(crate) fn serve(
                 && let Some(writer) = writer
             {
                 // It would shut out every sandbox that the key has after it.
-                if copy.version.writer() > *writer {
+                if copy.object.version.writer() > *writer {
                     return Err(Error::denied(format!(
                         "worker {from} sent a copy that is newer than its own claim"
                     )));

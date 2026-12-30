@@ -616,7 +616,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     handles: &Handles,
 ) -> Result<()> {
     match prepared {
-        Prepared::Offsite => offsite::serve(root, &mut channel).await?,
+        Prepared::Offsite => offsite::serve(root, &handles.shards, &mut channel).await?,
         Prepared::Ledger {
             project,
             from,

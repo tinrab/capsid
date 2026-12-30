@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write as _},
+    io::{self, ErrorKind, Read as _, Seek as _, Write as _},
     os::unix::fs::FileExt as _,
     path::Path,
 };
@@ -66,21 +66,17 @@ pub struct Version {
 
 // The last commit applied to an object's file, with the key it belongs to
 // and its alarm after that commit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
-    generation: u64,
+pub struct Object {
+    pub version: Version,
 
-    claim: u64,
+    pub page_size: u32,
 
-    sequence: u64,
-
-    page_size: u32,
-
-    key: String,
+    pub key: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm_at: Option<UnixMillis>,
+    pub alarm_at: Option<UnixMillis>,
 }
 
 impl Version {
@@ -100,16 +96,6 @@ impl Version {
     }
 }
 
-impl Record {
-    fn version(&self) -> Version {
-        Version {
-            generation: self.generation,
-            claim: self.claim,
-            sequence: self.sequence,
-        }
-    }
-}
-
 // An object's database file as of its last commit.
 #[derive(Debug)]
 pub struct Stored {
@@ -125,14 +111,7 @@ pub struct Stored {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
-    pub version: Version,
-
-    pub page_size: u32,
-
-    pub key: String,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm_at: Option<UnixMillis>,
+    pub object: Object,
 
     #[serde(skip)]
     pub data: Vec<u8>,
@@ -268,7 +247,7 @@ impl ShardStore {
 
     // The version of the object `name` holds, if it holds one.
     pub(crate) fn version(&self, name: &str) -> Result<Option<Version>> {
-        Ok(self.recover(name)?.as_ref().map(Record::version))
+        Ok(self.recover(name)?.map(|object| object.version))
     }
 
     // The objects whose alarm is set, with their keys.
@@ -314,13 +293,13 @@ impl ShardStore {
         let version = Version::of(commit, claim);
         // A commit that arrived again, or after a newer one of its writer.
         if let Some(record) = &held
-            && record.version().writer() == version.writer()
-            && record.sequence >= version.sequence
+            && record.version.writer() == version.writer()
+            && record.version.sequence >= version.sequence
         {
             return Ok(Applied::Applied);
         }
 
-        if held.as_ref().map(Record::version) != base {
+        if held.as_ref().map(|object| object.version) != base {
             return Ok(Applied::Behind);
         }
 
@@ -372,7 +351,7 @@ impl ShardStore {
         let mut inventory = BTreeMap::new();
         for name in names {
             if let Some(record) = self.recover(&name)? {
-                inventory.insert(name, record.version());
+                inventory.insert(name, record.version);
             }
         }
         Ok(inventory)
@@ -385,20 +364,34 @@ impl ShardStore {
             return Ok(None);
         };
 
-        let data = fs::read(self.directory.object(name)).map_err(|error| {
-            Error::corrupt(format!(
-                "durable object {name} of class {} records commit {} without its database",
-                self.class, record.sequence
-            ))
-            .with_source(error)
-        })?;
+        let mut data = Vec::new();
+        self.open_object(name, &record)?.read_to_end(&mut data)?;
         Ok(Some(ObjectFile {
-            version: record.version(),
-            page_size: record.page_size,
-            key: record.key,
-            alarm_at: record.alarm_at,
+            object: record,
             data,
         }))
+    }
+
+    // A copy of the object `name` in a file without a name on the state
+    // directory's disk, if the shard holds it.
+    pub(crate) fn copy(&self, root: &StateRoot, name: &str) -> Result<Option<(Object, File)>> {
+        check_name(name)?;
+        let Some(record) = self.recover(name)? else {
+            return Ok(None);
+        };
+        let mut copy = tempfile::tempfile_in(&**root)?;
+        io::copy(&mut self.open_object(name, &record)?, &mut copy)?;
+        Ok(Some((record, copy)))
+    }
+
+    fn open_object(&self, name: &str, record: &Object) -> Result<File> {
+        File::open(self.directory.object(name)).map_err(|error| {
+            Error::corrupt(format!(
+                "durable {}/{} records commit {} without its database",
+                self.class, record.key, record.version.sequence
+            ))
+            .with_source(error)
+        })
     }
 
     // Takes a whole copy of the object `name` that is newer than the one
@@ -412,6 +405,37 @@ impl ShardStore {
         limit_bytes: u64,
         fencing: Fencing,
     ) -> Result<()> {
+        let length = len_u64(copy.data.len());
+        self.replace(name, &copy.object, length, limit_bytes, fencing, |file| {
+            file.write_all(&copy.data)
+        })
+    }
+
+    // The same with the content in a file.
+    pub(crate) fn install_file(
+        &self,
+        name: &str,
+        object: &Object,
+        content: &mut File,
+        limit_bytes: u64,
+        fencing: Fencing,
+    ) -> Result<()> {
+        let length = content.metadata()?.len();
+        content.rewind()?;
+        self.replace(name, object, length, limit_bytes, fencing, |file| {
+            io::copy(content, file).map(drop)
+        })
+    }
+
+    fn replace(
+        &self,
+        name: &str,
+        copy: &Object,
+        length: u64,
+        limit_bytes: u64,
+        fencing: Fencing,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<()> {
         check_name(name)?;
         if fencing == Fencing::Shard && copy.version.generation > self.state.generation {
             return Err(Error::conflict(format!(
@@ -421,7 +445,6 @@ impl ShardStore {
         }
 
         let page_size = u64::from(copy.page_size);
-        let length = len_u64(copy.data.len());
         if copy.version.sequence == 0
             || !copy.page_size.is_power_of_two()
             || length == 0
@@ -447,7 +470,7 @@ impl ShardStore {
         let held = self.recover(name)?;
         if held
             .as_ref()
-            .is_some_and(|record| record.version() >= copy.version)
+            .is_some_and(|record| record.version >= copy.version)
         {
             return Ok(());
         }
@@ -459,18 +482,8 @@ impl ShardStore {
 
         fs::remove_file(self.directory.object_record(name)).ignore_not_found()?;
         capsid_host::sync_directory(self.directory.objects())?;
-        files::atomic_write(&self.directory.object(name), |file| {
-            file.write_all(&copy.data)
-        })?;
-        let record = Record {
-            generation: copy.version.generation,
-            claim: copy.version.claim,
-            sequence: copy.version.sequence,
-            page_size: copy.page_size,
-            key: copy.key.clone(),
-            alarm_at: copy.alarm_at,
-        };
-        capsid_host::atomic_json(&self.directory.object_record(name), &record)?;
+        files::atomic_write(&self.directory.object(name), write)?;
+        capsid_host::atomic_json(&self.directory.object_record(name), copy)?;
         Ok(())
     }
 
@@ -482,18 +495,12 @@ impl ShardStore {
             return Ok(None);
         };
 
-        let file = File::open(self.directory.object(&name)).map_err(|error| {
-            Error::corrupt(format!(
-                "durable {}/{key} records commit {} without its database",
-                self.class, record.sequence
-            ))
-            .with_source(error)
-        })?;
+        let file = self.open_object(&name, &record)?;
         let length = file.metadata()?.len();
         Ok(Some(Stored {
             file,
             length,
-            sequence: record.sequence,
+            sequence: record.version.sequence,
         }))
     }
 
@@ -507,8 +514,8 @@ impl ShardStore {
         };
         Ok(Some(StoredState {
             bytes: self.object_bytes(&name)?,
-            generation: record.generation,
-            sequence: record.sequence,
+            generation: record.version.generation,
+            sequence: record.version.sequence,
             alarm_at: record.alarm_at,
         }))
     }
@@ -554,8 +561,8 @@ impl ShardStore {
 
     // The object's last applied commit, after finishing one that a crash
     // interrupted.
-    fn recover(&self, name: &str) -> Result<Option<Record>> {
-        let record: Option<Record> =
+    fn recover(&self, name: &str) -> Result<Option<Object>> {
+        let record: Option<Object> =
             capsid_host::read_json_optional(&self.directory.object_record(name))?;
         let pending = self.directory.object_pending(name);
         let Some(encoded) = fs::read(&pending).ignore_not_found()? else {
@@ -567,7 +574,8 @@ impl ShardStore {
             Error::corrupt(format!("{} does not hold a commit", pending.display()))
                 .with_source(error)
         })?;
-        let follows = commit.sequence == record.as_ref().map_or(0, |record| record.sequence) + 1;
+        let follows =
+            commit.sequence == record.as_ref().map_or(0, |record| record.version.sequence) + 1;
         let record = if follows {
             Some(self.write(name, &commit, claim, record.as_ref())?)
         } else {
@@ -586,8 +594,8 @@ impl ShardStore {
         name: &str,
         commit: &Commit,
         claim: u64,
-        held: Option<&Record>,
-    ) -> Result<Record> {
+        held: Option<&Object>,
+    ) -> Result<Object> {
         let first = held.is_none();
         let path = self.directory.object(name);
         let created = !path.try_exists()?;
@@ -615,10 +623,8 @@ impl ShardStore {
             self.index_alarm(name, &commit.key, commit.alarm_at)?;
         }
 
-        let record = Record {
-            generation: commit.generation,
-            claim,
-            sequence: commit.sequence,
+        let record = Object {
+            version: Version::of(commit, claim),
             page_size: commit.page_size,
             key: commit.key.clone(),
             alarm_at: commit.alarm_at,

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use capsid_durable_storage::Object;
 use capsid_error::{Error, Result};
-use capsid_model::{LedgerId, ledger::SnapshotRef};
+use capsid_model::{DurableClassId, LedgerId, ledger::SnapshotRef};
 use capsid_offsite::{Files, Index, Repository, Space};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,26 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
     pub(crate) ledgers: BTreeMap<LedgerId, LedgerCopy>,
+
+    // The files of the cluster with the `ShardCopy` of each shard of each durable class.
+    pub(crate) shards: BTreeMap<DurableClassId, BTreeMap<u16, ContentDigest>>,
+}
+
+// The objects of a durable shard, by name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShardCopy {
+    pub(crate) objects: BTreeMap<String, ObjectCopy>,
+}
+
+// The commit that a copy of a durable object holds, and the file with its
+// database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObjectCopy {
+    pub(crate) object: Object,
+
+    pub(crate) file: ContentDigest,
 }
 
 impl Catalog {

@@ -22,7 +22,7 @@ pub const RAFT_LOG: u32 = 3;
 pub const SEGMENT_LOG: u32 = 2;
 
 // The database files of durable objects on a worker.
-pub const DURABLE_STORAGE: u32 = 2;
+pub const DURABLE_STORAGE: u32 = 3;
 
 // The objects of a cluster's backups in a bucket outside it.
 pub const OFFSITE: u32 = 1;

@@ -3,13 +3,14 @@
 // another, so the bytes of what only workers have never pass through it, and
 // the worker gets no more than one key and one signed URL for each piece.
 
-use std::io::ErrorKind;
+use std::{collections::BTreeMap, io::ErrorKind};
 
 use capsid_attachment::Failure;
 use capsid_core::units::MIB;
+use capsid_durable_storage::{Object, Version};
 use capsid_error::{Error, Result};
 use capsid_host::net::{read_message, write_message};
-use capsid_model::bucket::HeldBlob;
+use capsid_model::{DurableClassId, bucket::HeldBlob};
 use capsid_offsite::{Cut, Pass};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,8 +31,19 @@ pub(crate) struct Opening {
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Ask {
     // Opens a blob to send.
-    Cut {
+    OpenBlob {
         blob: HeldBlob,
+    },
+
+    // Asks what a replica of a durable shard has.
+    ListObjects {
+        shard: ShardName,
+    },
+
+    // Opens a copy of a durable object to send.
+    OpenObject {
+        shard: ShardName,
+        name: String,
     },
 
     // Sends a piece of what was opened last.
@@ -41,13 +53,13 @@ pub(crate) enum Ask {
     },
 
     // Asks how much of a blob is there, which an earlier try may have left.
-    Hold {
+    HoldBlob {
         blob: HeldBlob,
         bytes: u64,
     },
 
     // Fetches the piece `digest` of a blob, which starts at `offset`.
-    Fetch {
+    FetchBlob {
         blob: HeldBlob,
 
         bytes: u64,
@@ -58,29 +70,77 @@ pub(crate) enum Ask {
 
         pass: Pass,
     },
+
+    // Fetches the piece `digest` of a file to install, which starts at `offset`;
+    // the piece at 0 starts another file.
+    Fetch {
+        offset: u64,
+
+        digest: ContentDigest,
+
+        pass: Pass,
+    },
+
+    // Puts the file that was fetched last in the place of a durable object.
+    InstallObject {
+        shard: ShardName,
+
+        name: String,
+
+        object: Object,
+    },
+}
+
+// One shard of a durable class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShardName {
+    pub(crate) class: DurableClassId,
+
+    pub(crate) index: u16,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Answer {
-    // Nothing if the worker doesn't have it.
-    Cut {
+    // Nothing if the worker doesn't have the blob.
+    Blob {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut: Option<Cut>,
+    },
+
+    Objects {
+        versions: BTreeMap<String, Version>,
+    },
+
+    // Nothing if the worker doesn't have the object.
+    Object {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opened: Option<OpenedObject>,
     },
 
     Sent {
         bytes: u64,
     },
 
-    // How much of the blob is there now.
+    // How much of the blob or the file is there now.
     Held {
         bytes: u64,
     },
 
+    Installed,
+
     Failed {
         failure: Failure,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpenedObject {
+    pub(crate) object: Object,
+
+    pub(crate) cut: Cut,
 }
 
 pub(crate) async fn write<T: Serialize>(
