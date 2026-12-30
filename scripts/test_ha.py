@@ -259,7 +259,7 @@ def main():
         current.command("deploy", definition("job", COUNTER))
         # A paused leader stops serving blobs, so followers must hold the image
         # before the pause or the new leader has nothing to dispatch.
-        base = current.json("image", "inspect", "base")["version"]["image"]
+        base = current.json("image", "inspect", image)["version"]["image"]
         current.wait(lambda: all(has_image(each, base) for each in controllers), 120)
         current.wait(lambda: current.json("identity", "jwks")["keys"], 60)
         published = current.json("identity", "jwks")
