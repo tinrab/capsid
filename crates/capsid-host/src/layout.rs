@@ -11,8 +11,8 @@ use capsid_core::{
     lock_file::{FileLock, try_lock_file},
 };
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId,
-    ProjectId, VolumeId, WorkloadId, logs::LogStream,
+    AttemptId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId, ProjectId,
+    VolumeId, WorkloadId, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
 
@@ -125,6 +125,8 @@ directory! {
         volumes = "volumes";
         volume_exports = "volume-exports";
         volume_backups = "volume-backups";
+        // What a worker puts aside of a volume while it sends a backup.
+        backup_capture = "backup-capture";
         checkpoints = "checkpoints";
         checkpoint_lock = "checkpoints.lock";
         checkpoint_promises = "checkpoint-promises";
@@ -303,7 +305,15 @@ directory! {
         worker = "worker.json";
     }
 
-    // A transferred copy of a volume's data: a move's export or a backup.
+    // The backups of a project's volumes, which share their pieces.
+    VolumeBackupsDir {
+        // The pieces, named by their digest.
+        objects = "objects";
+        // The backups whose pieces are all here.
+        manifests = "manifests";
+    }
+
+    // A transferred copy of a volume that moves.
     VolumeExportDir {
         manifest = MANIFEST;
         data = VOLUME_DATA;
@@ -417,8 +427,8 @@ impl StateRoot {
         VolumeExportDir(self.volume_exports().join(id.to_string()))
     }
 
-    pub fn volume_backup(&self, id: BackupId) -> VolumeExportDir {
-        VolumeExportDir(self.volume_backups().join(id.to_string()))
+    pub fn volume_backups_of(&self, project: ProjectId) -> VolumeBackupsDir {
+        VolumeBackupsDir(self.volume_backups().join(project.to_string()))
     }
 
     pub fn checkpoint(&self, id: CheckpointId) -> CheckpointDir {

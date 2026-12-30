@@ -12,7 +12,10 @@ use capsid_core::{
     units::{GIB, MIB},
 };
 use capsid_error::{Error, Result};
-use capsid_model::image::{Image, ObjectSpec};
+use capsid_model::{
+    dataset::Missing,
+    image::{Image, ObjectSpec},
+};
 use capsid_protocol::{ContentDigest, HexDigest};
 
 // What arrives leaves this much of the disk to everything else.
@@ -43,6 +46,16 @@ pub struct Incoming<'a> {
     pub bytes: u64,
 
     pub offset: u64,
+}
+
+impl<'a> From<&'a Missing> for Incoming<'a> {
+    fn from(file: &'a Missing) -> Self {
+        Self {
+            digest: &file.digest,
+            bytes: file.bytes,
+            offset: file.offset,
+        }
+    }
 }
 
 impl Pieces {
@@ -156,13 +169,13 @@ impl Pieces {
         Ok(capsid_host::rename_durable(copy, &self.path(digest))?)
     }
 
-    // Removes the files outside `named`, whole or not, that nothing touched for a
-    // while.
-    pub(crate) fn sweep(&self, named: &BTreeSet<ContentDigest>) -> Result<()> {
+    // Removes the files outside `named`, whole or not, that nothing touched for
+    // as long as `grace`.
+    pub fn sweep(&self, named: &BTreeSet<ContentDigest>, grace: Duration) -> Result<()> {
         for path in capsid_host::sorted_entries(&self.directory)? {
             let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
             let kept = digest.is_some_and(|HexDigest(digest)| named.contains(&digest));
-            if !kept && capsid_host::older_than(&path, UNNAMED_GRACE)? {
+            if !kept && capsid_host::older_than(&path, grace)? {
                 fs::remove_file(&path).ignore_not_found()?;
             }
         }

@@ -2,20 +2,19 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, FileTimes},
     future::Future,
-    io::{self, ErrorKind, Write},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process,
     time::SystemTime,
 };
 
-use capsid_artifact::{Incoming, Pieces, read_piece};
+use capsid_artifact::{Incoming, Pieces, Versions, read_piece};
 use capsid_core::{IgnoreNotFound, Scratch, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, allocated_in};
 use capsid_model::{
     ProjectId, RequestId,
-    dataset::{Entry, MAX_MANIFEST_BYTES, Manifest, Missing},
+    dataset::{Entry, Manifest, Missing},
 };
 use capsid_protocol::ContentDigest;
 use tokio::task;
@@ -27,12 +26,14 @@ const REGULAR: u32 = 0o644;
 
 const EXECUTABLE: u32 = 0o755;
 
-pub(crate) fn pieces(root: &StateRoot, project: ProjectId) -> Pieces {
-    Pieces::new(root.datasets_of(project).objects()).with_mode(REGULAR)
+pub(crate) fn versions(root: &StateRoot, project: ProjectId) -> Versions<Manifest> {
+    let directory = root.datasets_of(project);
+    let objects = Pieces::new(directory.objects()).with_mode(REGULAR);
+    Versions::new(objects, directory.manifests())
 }
 
 pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {
-    pieces(root, project).path(digest)
+    versions(root, project).objects().path(digest)
 }
 
 // Where a file is written before its digest is known or checked. Several
@@ -53,27 +54,8 @@ pub(crate) fn executable(root: &StateRoot, project: ProjectId, digest: &ContentD
 }
 
 // The files of the manifest that this host lacks, with how much it has of each.
-// The sizes decide what a version costs, so they have to be those of the files.
 pub fn missing(root: &StateRoot, project: ProjectId, manifest: &Manifest) -> Result<Vec<Missing>> {
-    let pieces = pieces(root, project);
-    let mut missing = Vec::new();
-    for (digest, bytes) in manifest.objects() {
-        match fs::metadata(pieces.path(digest)).ignore_not_found()? {
-            Some(metadata) if metadata.len() == bytes => {}
-            Some(metadata) => {
-                return Err(Error::invalid(format!(
-                    "file {digest} has {} bytes, not {bytes}",
-                    metadata.len()
-                )));
-            }
-            None => missing.push(Missing {
-                digest: digest.clone(),
-                bytes,
-                offset: pieces.held(digest, bytes)?,
-            }),
-        }
-    }
-    Ok(missing)
+    versions(root, project).missing(manifest)
 }
 
 // Adds a piece of a file and returns how much of it this host has now. `most`
@@ -85,12 +67,8 @@ pub fn receive(
     piece: &[u8],
     most: Option<u64>,
 ) -> Result<u64> {
-    let incoming = Incoming {
-        digest: &file.digest,
-        bytes: file.bytes,
-        offset: file.offset,
-    };
-    pieces(root, project).receive(incoming, piece, |added| {
+    let versions = versions(root, project);
+    versions.objects().receive(Incoming::from(file), piece, |added| {
         if let Some(most) = most
             && allocated_in(&root.datasets_of(project).objects())?.saturating_add(added) > most
         {
@@ -103,12 +81,13 @@ pub fn receive(
 }
 
 pub(crate) fn read_manifest(root: &StateRoot, key: &Key) -> Result<Vec<u8>> {
-    fs::read(manifest_path(root, key)).map_err(absent)
+    versions(root, key.project).read_manifest(&key.manifest)
 }
 
 // One file that a version this host holds lists.
 pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
-    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    let versions = versions(root, key.project);
+    let manifest = versions.listing(&key.manifest)?;
     let listed = manifest
         .entries
         .values()
@@ -116,12 +95,12 @@ pub fn open(root: &StateRoot, key: &Key, file: &ContentDigest) -> Result<File> {
     if !listed {
         return Err(Error::not_found(format!("the version has no file {file}")));
     }
-    File::open(object(root, key.project, file)).map_err(absent)
+    versions.open(file)
 }
 
 // Where the file at `path` of the version is, for as long as the version stays.
 pub fn stored_path(root: &StateRoot, key: &Key, path: &str) -> Result<PathBuf> {
-    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    let manifest = versions(root, key.project).listing(&key.manifest)?;
     match manifest.entries.get(path) {
         Some(Entry::File { digest, .. }) => Ok(object(root, key.project, digest)),
         _ => Err(Error::not_found(format!("the version has no file {path}"))),
@@ -138,51 +117,21 @@ pub fn read(
 ) -> Result<Vec<u8>> {
     match file {
         Some(digest) => read_piece(open(root, key, digest)?, offset, limit),
-        None => read_piece(
-            File::open(manifest_path(root, key)).map_err(absent)?,
-            offset,
-            limit,
-        ),
+        None => versions(root, key.project).read(&key.manifest, None, offset, limit),
     }
 }
 
-fn absent(error: io::Error) -> Error {
-    if error.kind() == ErrorKind::NotFound {
-        Error::busy("the dataset has not reached this controller yet")
-    } else {
-        error.into()
-    }
-}
-
-fn manifest_path(root: &StateRoot, key: &Key) -> PathBuf {
-    key.directory(root).manifests().join(key.manifest.hex())
-}
-
-// Whether this host has the version with all its files: the manifest is stored
-// last.
+// Whether this host has the version with all its files.
 pub fn holds(root: &StateRoot, key: &Key) -> bool {
-    manifest_path(root, key).is_file()
+    versions(root, key.project).holds(&key.manifest)
 }
 
 // Stores the manifest once every file it names is here.
 pub fn store_manifest(root: &StateRoot, project: ProjectId, manifest: &Manifest) -> Result<Key> {
-    let lacking = missing(root, project, manifest)?;
-    if let Some(first) = lacking.first() {
-        return Err(Error::conflict(format!(
-            "{} files of the version were not sent yet, such as {}",
-            lacking.len(),
-            first.digest
-        )));
-    }
-
-    let bytes = manifest.encode()?;
-    let key = Key {
+    Ok(Key {
         project,
-        manifest: ContentDigest::of(&bytes),
-    };
-    files::private_directory(&key.directory(root).manifests())?;
-    files::atomic_write(&manifest_path(root, &key), |file| file.write_all(&bytes))?;
-    Ok(key)
+        manifest: versions(root, project).store(manifest)?,
+    })
 }
 
 // Takes copies of scanned files, so that what wrote them can go on changing its
@@ -202,57 +151,23 @@ pub(crate) fn adopt(root: &StateRoot, project: ProjectId, scanned: &Scanned) -> 
             return Err(Error::conflict("a file changed while it was read"));
         }
 
-        pieces(root, project).publish(copy.path(), &file.digest)?;
+        versions(root, project)
+            .objects()
+            .publish(copy.path(), &file.digest)?;
     }
     store_manifest(root, project, &scanned.manifest)
 }
 
 // Copies a version from a holder. `request` reads the manifest without a digest,
 // or a file from an offset.
-pub async fn fetch<F, R>(root: &StateRoot, key: &Key, mut request: F) -> Result<()>
+pub async fn fetch<F, R>(root: &StateRoot, key: &Key, request: F) -> Result<()>
 where
     F: FnMut(Option<ContentDigest>, u64) -> R,
     R: Future<Output = Result<Vec<u8>>>,
 {
-    if holds(root, key) {
-        return Ok(());
-    }
-
-    let mut bytes = Vec::new();
-    while ContentDigest::of(&bytes) != key.manifest {
-        let piece = request(None, len_u64(bytes.len())).await?;
-        if piece.is_empty() || bytes.len() + piece.len() > MAX_MANIFEST_BYTES {
-            return Err(Error::invalid(
-                "a dataset's manifest differs from its digest",
-            ));
-        }
-
-        bytes.extend(piece);
-    }
-
-    let manifest = Manifest::decode(&bytes)?;
-    for mut file in task::block_in_place(|| missing(root, key.project, &manifest))? {
-        loop {
-            let piece = if file.offset < file.bytes {
-                request(Some(file.digest.clone()), file.offset).await?
-            } else {
-                Vec::new()
-            };
-            if piece.is_empty() && file.offset < file.bytes {
-                return Err(Error::invalid(
-                    "a dataset's file is shorter than it should be",
-                ));
-            }
-
-            file.offset = task::block_in_place(|| receive(root, key.project, &file, &piece, None))?;
-            if pieces(root, key.project).holds(&file.digest) {
-                break;
-            }
-        }
-    }
-
-    task::block_in_place(|| store_manifest(root, key.project, &manifest))?;
-    Ok(())
+    versions(root, key.project)
+        .fetch(&key.manifest, request)
+        .await
 }
 
 // Sends a version to a controller. `send` adds a piece to a file and returns how
@@ -295,13 +210,9 @@ where
 
 // Stores the version whose manifest was received as a file.
 pub fn complete(root: &StateRoot, key: &Key) -> Result<Manifest> {
-    let path = if holds(root, key) {
-        manifest_path(root, key)
-    } else {
-        object(root, key.project, &key.manifest)
-    };
-    let manifest = Manifest::decode(&fs::read(path).map_err(absent)?)?;
-    store_manifest(root, key.project, &manifest)?;
+    let versions = versions(root, key.project);
+    let manifest = versions.received(&key.manifest)?;
+    versions.store(&manifest)?;
     Ok(manifest)
 }
 
@@ -321,7 +232,7 @@ pub fn check_out(root: &StateRoot, key: &Key) -> Result<PathBuf> {
         return Ok(tree);
     }
 
-    let manifest = Manifest::decode(&read_manifest(root, key)?)?;
+    let manifest = versions(root, key.project).listing(&key.manifest)?;
     let staging = tree.with_extension("tmp");
     fs::remove_dir_all(&staging).ignore_not_found()?;
     files::private_directory(&key.directory(root).trees())?;

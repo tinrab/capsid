@@ -1,5 +1,9 @@
 use std::cmp::Reverse;
 
+use capsid_core::{
+    Category,
+    units::{MIB, mib},
+};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     BackupId, DesiredState, InstanceId, NAME, NodeId, ProjectId, RequestId, Runtime, Valid,
@@ -9,7 +13,7 @@ use capsid_model::{
     time::UnixMillis,
     volume::{
         Export, Purpose, Source, State, Volume,
-        backup::{self, Backup, MAX_PER_VOLUME, Policy},
+        backup::{self, Backup, Content, MAX_PER_VOLUME, Policy},
     },
 };
 use capsid_protocol::reason;
@@ -32,10 +36,15 @@ use crate::{
     scope::{Requester, Scope, in_scope},
 };
 
-// A backup holds the volume's ciphertext, so it names the volume's key.
 const INSERT_BACKUP: &str = "
-    INSERT INTO volume_backups (id, project, name, volume, state, record, key)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT key FROM volumes WHERE id = ?4))";
+    INSERT INTO volume_backups (id, project, name, volume, state, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+// A backup holds the volume's ciphertext, so it names the volume's key, which
+// the volume may not have before its first mount.
+const SET_BACKUP_KEY: &str = "
+    UPDATE volume_backups SET key = (SELECT key FROM volumes WHERE id = volume)
+    WHERE id = ?1";
 
 const UPDATE_BACKUP: &str =
     "UPDATE volume_backups SET volume = ?2, state = ?3, record = ?4 WHERE id = ?1";
@@ -123,6 +132,18 @@ struct Pruned {
 
 pub(crate) fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
     named::find_id::<Backup>(connection, &id)
+}
+
+// Where a volume that is filled from this backup gets its data.
+pub(crate) fn source_of(backup: &Backup) -> Result<Source> {
+    let content = backup
+        .content
+        .as_ref()
+        .ok_or_else(|| StoreError::corrupt("a ready backup has no content"))?;
+    Ok(Source::Backup {
+        id: backup.id,
+        manifest: content.manifest.clone(),
+    })
 }
 
 fn ensure_ready(backup: &Backup) -> Result<()> {
@@ -227,13 +248,40 @@ fn insert_backup(
         },
     )?;
 
-    quota::admit(
+    // What it takes is only known once it is complete.
+    admit(connection, by, volume.project, 1)?;
+    let backup = put_backup(
         connection,
-        by.home,
-        volume.project,
-        &Usage::from([(Limit::SnapshotMib, volume.spec.size_mib)]),
+        by,
+        volume,
+        occasion,
+        backup::State::Creating,
+        now,
     )?;
+    // The worker learns of the backup through its volume catalogue.
+    volume.backup = Some(backup.id);
+    update_volume(connection, volume, now)?;
+    Ok(backup)
+}
 
+fn admit(
+    connection: &Connection,
+    by: &Requester,
+    project: ProjectId,
+    written_mib: u64,
+) -> Result<()> {
+    let usage = Usage::from([(Limit::SnapshotMib, written_mib)]);
+    quota::admit(connection, by.home, project, &usage)
+}
+
+fn put_backup(
+    connection: &Connection,
+    by: &Requester,
+    volume: &Volume,
+    occasion: Occasion<'_>,
+    state: backup::State,
+    now: UnixMillis,
+) -> Result<Backup> {
     let (request_id, name, scheduled) = match occasion {
         Occasion::Requested(request) => (request.request_id, request.name.clone(), false),
         Occasion::Scheduled => (RequestId::new(), None, true),
@@ -251,7 +299,8 @@ fn insert_backup(
         scheduled,
         requested_at: now,
         taken_at: None,
-        state: backup::State::Creating,
+        content: None,
+        state,
     };
     records::execute(
         connection,
@@ -266,9 +315,6 @@ fn insert_backup(
         ],
     )?;
     events::record(connection, None, &backup, now)?;
-    // The worker learns of the backup through its volume catalogue.
-    volume.backup = Some(backup.id);
-    update_volume(connection, volume, now)?;
     Ok(backup)
 }
 
@@ -383,16 +429,39 @@ impl ControllerStore {
         Ok(backup)
     }
 
-    // The copy of a backup reached the controllers.
-    pub fn finish_backup(&mut self, id: BackupId, now: UnixMillis) -> Result<()> {
+    // All of a backup reached the controllers.
+    pub fn finish_backup(&mut self, id: BackupId, content: Content, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut backup = find(&tx, id)?;
         if backup.state != backup::State::Creating {
             return Ok(());
         }
 
+        if content.bytes == 0
+            || !content.bytes.is_multiple_of(MIB)
+            || content.bytes > mib(backup.spec.size_mib)
+        {
+            return Err(StoreError::invalid(
+                "the backup has another length than its volume",
+            ));
+        }
+
+        let written_mib = content.written_bytes.div_ceil(MIB);
+        match admit(&tx, &Requester::controller(), backup.project, written_mib) {
+            Err(error) if error.category() == Category::QuotaExceeded => {
+                fail_backup(&tx, &mut backup, &reason::of(&error), now)?;
+                release(&tx, &backup, now)?;
+                return tx.commit();
+            }
+            admitted => admitted?,
+        }
+
+        // A volume that grows is as long as its worker has made it so far.
+        backup.spec.size_mib = content.bytes / MIB;
+        backup.content = Some(content);
         backup.state = backup::State::Ready;
         backup.taken_at = Some(now);
+        records::execute(&tx, SET_BACKUP_KEY, [backup.id])?;
         update_backup(&tx, &backup, now)?;
         let volume = release(&tx, &backup, now)?;
         if backup.scheduled
@@ -472,8 +541,16 @@ impl ControllerStore {
                     started.push(backup);
                     changed = true;
                 }
-                // A manual backup in progress or a full list waits for the
-                // next tick.
+                // It is tried again when the next one is due.
+                Err(error) if error.category() == Category::QuotaExceeded => {
+                    let failed = backup::State::Failed {
+                        reason: reason::of(&error),
+                    };
+                    let by = Requester::controller();
+                    put_backup(&tx, &by, &volume, Occasion::Scheduled, failed, now)?;
+                    changed = true;
+                }
+                // A manual backup in progress waits for the next tick.
                 Err(error) if error.is_temporary_refusal() => {}
                 Err(error) => return Err(error),
             }
@@ -503,7 +580,7 @@ impl ControllerStore {
             ));
         }
 
-        let Some(Source::Backup { id }) = volume.source else {
+        let Some(Source::Backup { id, .. }) = volume.source else {
             return Err(StoreError::conflict(
                 "the volume is not filled from a backup",
             ));
@@ -551,10 +628,11 @@ impl ControllerStore {
             }
         }
 
-        let source = Source::Backup { id: backup.id };
+        let source = source_of(&backup)?;
         let mut new = NewVolume::replacing(&old, request.request_id, node, source);
-        new.spec = backup.spec;
-        new.spec.name.clone_from(&old.spec.name);
+        new.spec.uid = backup.spec.uid;
+        new.spec.gid = backup.spec.gid;
+        new.spec.size_mib = old.spec.size_mib.max(backup.spec.size_mib);
         let new = replace(&tx, &mut old, new, Export::Ready, Purpose::Restore, now)?;
         receipts::insert(
             &tx,
@@ -625,12 +703,9 @@ fn ensure_restorable(old: &Volume, backup: &Backup) -> Result<()> {
         ));
     }
 
-    if backup.spec.size_mib != old.spec.size_mib
-        || backup.spec.filesystem != old.spec.filesystem
-        || backup.spec.runtime != old.spec.runtime
-    {
+    if backup.spec.filesystem != old.spec.filesystem || backup.spec.runtime != old.spec.runtime {
         return Err(StoreError::invalid(
-            "the backup's size, filesystem, or runtime differs from the volume's",
+            "the backup's filesystem or runtime differs from the volume's",
         ));
     }
     Ok(())

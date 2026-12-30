@@ -14,7 +14,7 @@ use tar::EntryType;
 
 use crate::{
     Key,
-    files::{pieces, receiving, store_manifest},
+    files::{receiving, store_manifest, versions},
     scan::ANY_EXECUTE,
 };
 
@@ -111,10 +111,11 @@ fn keep_file(
     io::copy(content, &mut writer)?;
     let digest = writer.digest();
     writer.into_inner().sync_all()?;
-    let pieces = pieces(root, project);
+    let versions = versions(root, project);
+    let objects = versions.objects();
     // What is stored already stays, and the scratch copy goes when it drops.
-    if !pieces.holds(&digest) {
-        pieces.publish(staging.path(), &digest)?;
+    if !objects.holds(&digest) {
+        objects.publish(staging.path(), &digest)?;
     }
     Ok(digest)
 }

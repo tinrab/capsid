@@ -7,7 +7,7 @@ use capsid_image::Blobs;
 use capsid_model::image::Image;
 use capsid_protocol::ContentDigest;
 
-use crate::{Pieces, ensure_room, read_piece};
+use crate::{Pieces, ensure_room, pieces::UNNAMED_GRACE, read_piece};
 
 // The blobs of every image of the cluster, which each controller keeps.
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ impl ImageBlobs {
     // Removes the blobs that no image names, and what is left of copies.
     pub fn sweep(&self, named: &BTreeSet<ContentDigest>) -> Result<()> {
         let _lock = capsid_host::lock_file(&self.root.image_blobs_lock())?;
-        self.pieces.sweep(named)
+        self.pieces.sweep(named, UNNAMED_GRACE)
     }
 }
 
@@ -107,7 +107,6 @@ mod tests {
     use capsid_model::testing;
 
     use super::*;
-    use crate::pieces::UNNAMED_GRACE;
 
     #[test]
     fn test_a_sweep_keeps_what_an_image_names_and_what_is_new() -> Result {

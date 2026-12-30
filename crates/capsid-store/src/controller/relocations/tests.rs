@@ -15,7 +15,9 @@ use capsid_model::{
 use crate::{
     Wake,
     controller::relocations::*,
-    testing::{self, candidate, new_instance, small_spec, valid_name, workers::Workers},
+    testing::{
+        self, backup_content, candidate, new_instance, small_spec, valid_name, workers::Workers,
+    },
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
@@ -476,7 +478,7 @@ fn test_a_sandbox_starts_from_a_backup_only_once_it_mounts_what_that_filled() ->
         name: None,
     };
     let backup = c.store.create_backup(volume.id, &backup, NOW)?;
-    c.store.finish_backup(backup.id, NOW)?;
+    c.store.finish_backup(backup.id, backup_content(), NOW)?;
     let loss = RequestId::new();
     c.store.forget_worker(c.from, loss, NOW)?;
     let record = c.store.create_relocation(source.id, Some(loss))?;

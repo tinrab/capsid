@@ -151,6 +151,7 @@ routes! {
         Artifact = leader("/worker/v1/artifact").bulk().replies(MAX_EXECUTION_BODY_BYTES);
         Upload = leader("/worker/v1/upload").bulk().requests(MAX_UPLOAD_BODY_BYTES);
         DatasetUpload = leader("/worker/v1/dataset-upload").bulk().requests(MAX_UPLOAD_BODY_BYTES);
+        BackupUpload = leader("/worker/v1/backup-upload").bulk().requests(MAX_UPLOAD_BODY_BYTES);
 
         // The blobs of buckets a worker copied, and those it asks whether to
         // keep.

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use self::launcher::{SAVE_REQUEST, THAW_REQUEST};
 pub use self::{
-    launcher::{SaveResult, init, launch, save},
+    launcher::{SaveResult, StillRequest, StillResult, init, launch, save},
     trial::try_saving,
 };
 use crate::{
@@ -338,6 +338,14 @@ impl Sandbox {
 
     pub fn save_result(&self) -> PathBuf {
         self.directory.join("save-result.json")
+    }
+
+    pub fn still_request(&self) -> PathBuf {
+        self.directory.join("still-request.json")
+    }
+
+    pub fn still_result(&self) -> PathBuf {
+        self.directory.join("still-result.json")
     }
 
     // The state to restore instead of starting the agent, if there is one.

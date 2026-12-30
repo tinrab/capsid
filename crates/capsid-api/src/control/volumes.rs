@@ -101,7 +101,7 @@ impl Request for Get {
         let references = context.store.volume_references(volume.id)?;
         let restored_from = match volume.source {
             // The backup may be removed once the volume exists.
-            Some(Source::Backup { id }) => match context.store.find_backup(id) {
+            Some(Source::Backup { id, .. }) => match context.store.find_backup(id) {
                 Ok(backup) => Some(backup),
                 Err(error) if error.is_not_found() => None,
                 Err(error) => return Err(error.into()),

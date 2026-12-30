@@ -110,11 +110,12 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
     }
 
     for backup in records::list::<Backup>(connection, LIST_BACKUPS, [])? {
+        let written_mib = backup.written_mib();
         let name = backup.name.unwrap_or_else(|| backup.id.to_string());
         stored.push((
             Owner::new(backup.project, "backup", backup.id, name, &untagged),
             Meter::SnapshotMibSeconds,
-            backup.spec.size_mib,
+            written_mib,
         ));
     }
 

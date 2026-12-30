@@ -213,6 +213,7 @@ async fn respond(
         Route::Image => worker_call::<ImageRequest>(received).await,
         Route::Artifact => Ok(binary(transfers::artifact(received).await?)),
         Route::Upload => json(&transfers::upload(received).await?),
+        Route::BackupUpload => json(&transfers::upload_backup(received).await?),
         Route::DatasetUpload => json(&transfers::upload_dataset(received).await?),
         Route::Blobs => worker_call::<BlobsRequest>(received).await,
         Route::BlobChecks => worker_call::<CheckRequest>(received).await,

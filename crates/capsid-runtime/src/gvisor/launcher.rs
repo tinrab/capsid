@@ -6,7 +6,7 @@ use std::{
     os::unix::{ffi::OsStringExt, fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capsid_core::{IgnoreNotFound, poll_until};
@@ -19,6 +19,7 @@ use rustix::{
     process::{Signal, geteuid, set_parent_process_death_signal},
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     Error, Result,
@@ -42,6 +43,28 @@ const BLOCK_DEVICES: &str = "/sys/block";
 pub(crate) const SAVE_REQUEST: [u8; 1] = *b"S";
 
 pub(crate) const THAW_REQUEST: [u8; 1] = *b"T";
+
+// Asks the launcher, in a file, to let a volume of its sandbox stand still while
+// the worker reads it, until the file goes or for as long as `most_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillRequest {
+    pub id: Uuid,
+
+    // Its place among the sandbox's volumes.
+    pub volume: usize,
+
+    pub most_ms: u64,
+}
+
+// The launcher's answer, which is there for as long as the volume stands still.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillResult {
+    pub id: Uuid,
+
+    pub error: Option<String>,
+}
 
 // What a sandbox keeps in its store.
 const KEPT: [&str; 2] = ["upper", "data"];
@@ -84,11 +107,11 @@ pub fn launch(
                 CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWIPC | CloneFlags::CLONE_NEWUTS,
             )?;
             let child = init.stdin(Stdio::null()).spawn()?;
-            wait(child, &lifeline, &mut mounted, |mounted| {
+            wait(child, &lifeline, sandbox, &mut mounted, |mounted| {
                 save_and_report(sandbox, saver(), mounted)
             })
         });
-    let thawed = mounted.thaw();
+    let thawed = mounted.end_still(sandbox).and_then(|()| mounted.thaw());
     if result.is_ok() && thawed.is_ok() {
         ended();
     }
@@ -104,6 +127,7 @@ pub fn launch(
 fn wait(
     mut child: Child,
     lifeline: &Stdin,
+    sandbox: &Sandbox,
     mounted: &mut Mounted,
     save: impl Fn(&mut Mounted) -> Result<()>,
 ) -> Result<ExitStatus> {
@@ -112,6 +136,7 @@ fn wait(
             return Ok(status);
         }
 
+        mounted.answer_still(sandbox)?;
         match poll(
             &mut [PollFd::new(lifeline, PollFlags::IN)],
             Some(&EXIT_POLL_INTERVAL),
@@ -121,11 +146,15 @@ fn wait(
                 let mut request = [0];
                 read(lifeline, &mut request)?;
                 match request {
-                    SAVE_REQUEST => save(mounted)?,
+                    SAVE_REQUEST => {
+                        mounted.end_still(sandbox)?;
+                        save(mounted)?;
+                    }
                     THAW_REQUEST => mounted.thaw()?,
                     _ => {
                         // A process that writes to a disk that stands still
                         // doesn't end.
+                        mounted.end_still(sandbox)?;
                         mounted.thaw()?;
                         child.kill()?;
                         return Ok(child.wait()?);
@@ -311,6 +340,16 @@ struct Mounted {
 
     // Where the disks are mounted that stand still.
     frozen: Vec<PathBuf>,
+
+    // The last volume that the worker wanted to read.
+    still: Option<Held>,
+}
+
+struct Held {
+    request: StillRequest,
+
+    // `None` once it goes on, although the worker may still want it.
+    until: Option<Instant>,
 }
 
 struct Mount {
@@ -397,6 +436,55 @@ impl Mounted {
         for Mount { target, .. } in &self.disks {
             run(&mut fsfreeze("--freeze", target), "freezing a sandbox disk")?;
             self.frozen.push(target.clone());
+        }
+        Ok(())
+    }
+
+    // Lets the volume that the worker asks for stand still, and those go on that
+    // it is done with.
+    fn answer_still(&mut self, sandbox: &Sandbox) -> Result<()> {
+        let request: Option<StillRequest> =
+            capsid_host::read_json_optional(&sandbox.still_request())?;
+        if let Some(held) = &self.still
+            && request.as_ref() == Some(&held.request)
+        {
+            if held.until.is_some_and(|until| until <= Instant::now()) {
+                self.end_still(sandbox)?;
+            }
+            return Ok(());
+        }
+
+        self.end_still(sandbox)?;
+        self.still = None;
+        let Some(request) = request else {
+            return Ok(());
+        };
+        let frozen = run(
+            &mut fsfreeze("--freeze", &sandbox.volume(request.volume)),
+            "freezing a volume",
+        );
+        let most = Duration::from_millis(request.most_ms);
+        let result = StillResult {
+            id: request.id,
+            error: frozen.as_ref().err().map(reason::of),
+        };
+        self.still = Some(Held {
+            request,
+            until: frozen.is_ok().then(|| Instant::now() + most),
+        });
+        Ok(capsid_host::atomic_json(&sandbox.still_result(), &result)?)
+    }
+
+    fn end_still(&mut self, sandbox: &Sandbox) -> Result<()> {
+        let Some(held) = &mut self.still else {
+            return Ok(());
+        };
+        fs::remove_file(sandbox.still_result()).ignore_not_found()?;
+        if held.until.take().is_some() {
+            run(
+                &mut fsfreeze("--unfreeze", &sandbox.volume(held.request.volume)),
+                "thawing a volume",
+            )?;
         }
         Ok(())
     }

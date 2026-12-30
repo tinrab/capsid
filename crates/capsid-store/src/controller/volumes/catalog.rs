@@ -344,9 +344,12 @@ impl ControllerStore {
             backups::ensure_covered(input.spec.runtime)?;
         }
 
-        if let Some(backup) = input.backup {
-            backups::find_ready(&tx, self.scope, backup)?;
-        }
+        let source = match input.backup {
+            Some(backup) => Some(backups::source_of(&backups::find_ready(
+                &tx, self.scope, backup,
+            )?)?),
+            None => None,
+        };
 
         admit_size(&tx, self.home, project, input.spec.size_mib)?;
         let recorded = input.recorded();
@@ -358,7 +361,7 @@ impl ControllerStore {
                 request,
                 spec: input.spec.into_inner(),
                 worker,
-                source: input.backup.map(|id| Source::Backup { id }),
+                source,
                 backups: input.backups.map(Valid::into_inner),
                 owner: input.owner,
                 spare: false,

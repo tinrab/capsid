@@ -7,12 +7,12 @@ use capsid_dataset::{self as dataset, Key};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    BackupId, CheckpointId, NodeId, RequestId, VolumeId,
+    CheckpointId, NodeId, ProjectId, RequestId, VolumeId,
     access::Principal,
     checkpoint::{Checkpoint, Export, State},
     image::Image,
     time::UnixMillis,
-    volume::{self, Volume, backup::Backup},
+    volume::{self, Volume, backup},
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
@@ -20,8 +20,9 @@ use capsid_transfer::{Part, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 
 use crate::dispatch::{
-    Artifact, BundleChunk, CheckpointChunk, DatasetCheck, DatasetChecked, DatasetChunk, ImageChunk,
-    ImageRequest, Progress, Subject, UploadCheck, VolumeChunk,
+    Artifact, BackupCheck, BackupChecked, BackupChunk, BundleChunk, CheckpointChunk, DatasetCheck,
+    DatasetChecked, DatasetChunk, ImageChunk, ImageRequest, Progress, Subject, UploadCheck,
+    VolumeChunk,
 };
 
 // A piece of a file that a worker may read. The control loop checks the
@@ -51,8 +52,9 @@ pub(crate) enum ArtifactSource {
         offset: u64,
     },
     Backup {
-        id: BackupId,
-        part: Part,
+        project: ProjectId,
+        manifest: ContentDigest,
+        file: Option<ContentDigest>,
         offset: u64,
     },
 }
@@ -71,7 +73,17 @@ impl ArtifactSource {
             } => dataset::read(root, version, file.as_ref(), *offset, CHUNK_BYTES),
             Self::Checkpoint { id, part, offset } => checkpoints::read(root, *id, part, *offset),
             Self::Volume { id, part, offset } => volumes::read(root, *id, part, *offset),
-            Self::Backup { id, part, offset } => volume_backup::read(root, *id, part, *offset),
+            Self::Backup {
+                project,
+                manifest,
+                file,
+                offset,
+            } => volume_backup::stored(root, *project).read(
+                manifest,
+                file.as_ref(),
+                *offset,
+                CHUNK_BYTES,
+            ),
         }
     }
 }
@@ -82,7 +94,6 @@ pub(crate) enum UploadTarget {
     Finished,
     Checkpoint(Box<Checkpoint>),
     Volume(Box<Volume>),
-    Backup(Box<Backup>),
 }
 
 impl UploadTarget {
@@ -98,7 +109,6 @@ impl UploadTarget {
                 checkpoints::receive(root, manifest, step)
             }
             Self::Volume(record) => volumes::receive(root, record, step),
-            Self::Backup(record) => volume_backup::receive(root, record, step),
         }
     }
 }
@@ -111,6 +121,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
         Artifact::Dataset(request) => request.session,
         Artifact::Checkpoint(request) => request.session,
         Artifact::Volume(request) => request.session,
+        Artifact::Backup(request) => request.session,
     };
     let node = session.node;
     worker.execute(session, |store, _| match request {
@@ -119,6 +130,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
         Artifact::Dataset(request) => dataset_chunk(store, node, request),
         Artifact::Checkpoint(request) => checkpoint_chunk(root, store, node, request),
         Artifact::Volume(request) => volume_chunk(store, node, request),
+        Artifact::Backup(request) => backup_chunk(store, node, request),
     })
 }
 
@@ -293,26 +305,39 @@ fn volume_chunk(
                 offset,
             })
         }
-        Some(volume::Source::Backup { .. }) => Ok(ArtifactSource::Backup {
-            id: store.backup_import(request.volume, node)?.id,
-            part,
-            offset,
-        }),
-        Some(volume::Source::Checkpoint { .. }) | None => {
-            Err(Error::conflict("the volume imports no data"))
+        Some(volume::Source::Backup { .. } | volume::Source::Checkpoint { .. }) | None => {
+            Err(Error::conflict("the volume moves from no other"))
         }
     }
 }
 
+// A worker learns the digests of the pieces from the manifest, so knowing one
+// is enough to read it.
+fn backup_chunk(
+    store: &ControllerStore,
+    node: NodeId,
+    request: BackupChunk,
+) -> Result<ArtifactSource> {
+    let backup = store.backup_import(request.volume, node)?;
+    let content = backup
+        .content
+        .ok_or_else(|| Error::corrupt("a ready backup has no content"))?;
+    Ok(ArtifactSource::Backup {
+        project: backup.project,
+        manifest: content.manifest,
+        file: request.file,
+        offset: request.offset,
+    })
+}
+
 // Checks a checkpoint that the worker holding it exports, or the data of a
-// volume or backup it moves, and records it once its files are complete.
+// volume it moves, and records it once its files are complete.
 pub(crate) fn upload(worker: Worker<'_>, request: &UploadCheck) -> Result<UploadTarget> {
     let now = worker.now.wall;
     let (node, progress) = (request.session.node, &request.progress);
     worker.execute(request.session, |store, _| match request.subject {
         Subject::Checkpoint { id } => receive_checkpoint(store, node, id, progress),
         Subject::Volume { id } => receive_volume(store, node, id, progress, now),
-        Subject::Backup { id } => receive_backup(store, node, id, progress, now),
         Subject::Copy { id } => {
             store.finish_checkpoint_copy(id, node)?;
             Ok(UploadTarget::Finished)
@@ -347,9 +372,6 @@ fn receive_checkpoint(
             store.finish_checkpoint_export(record.id)?;
             Ok(UploadTarget::Finished)
         }
-        (Some(Export::Requested), Progress::Failed { reason }) => Err(Error::internal(format!(
-            "the worker could not export the checkpoint: {reason}"
-        ))),
     }
 }
 
@@ -377,41 +399,34 @@ fn receive_volume(
             store.finish_volume_export(record.id, now)?;
             Ok(UploadTarget::Finished)
         }
-        (Some(volume::Export::Requested), Progress::Failed { reason }) => Err(Error::internal(
-            format!("the worker could not export the volume: {reason}"),
-        )),
     }
 }
 
-fn receive_backup(
-    store: &mut ControllerStore,
-    node: NodeId,
-    id: BackupId,
-    progress: &Progress,
-    now: UnixMillis,
-) -> Result<UploadTarget> {
-    let record = store.find_backup(id)?;
-    if record.worker != node {
-        return Err(Error::denied(
-            "the upload belongs to a backup of another worker",
-        ));
-    }
+pub(crate) fn backup(worker: Worker<'_>, request: BackupCheck) -> Result<Option<ProjectId>> {
+    let now = worker.now.wall;
+    let node = request.session.node;
+    let id = request.backup;
+    worker.execute(request.session, |store, _| {
+        let record = store.find_backup(id)?;
+        if record.worker != node {
+            return Err(Error::denied(
+                "the upload belongs to a backup of another worker",
+            ));
+        }
 
-    match (&record.state, progress) {
-        (volume::backup::State::Ready, _) => Ok(UploadTarget::Finished),
-        (volume::backup::State::Failed { .. }, _) => Err(Error::conflict("the backup failed")),
-        (volume::backup::State::Creating, Progress::Receiving) => {
-            Ok(UploadTarget::Backup(Box::new(record)))
+        match record.state {
+            backup::State::Ready => return Ok(None),
+            backup::State::Failed { .. } => return Err(Error::conflict("the backup failed")),
+            backup::State::Creating => {}
         }
-        (volume::backup::State::Creating, Progress::Complete) => {
-            store.finish_backup(id, now)?;
-            Ok(UploadTarget::Finished)
+
+        match request.step {
+            BackupChecked::Receiving => {}
+            BackupChecked::Finished(content) => store.finish_backup(id, content, now)?,
+            BackupChecked::Failed { reason } => store.fail_backup(id, &reason, now)?,
         }
-        (volume::backup::State::Creating, Progress::Failed { reason }) => {
-            store.fail_backup(id, reason, now)?;
-            Ok(UploadTarget::Finished)
-        }
-    }
+        Ok(Some(record.project))
+    })
 }
 
 // `None` once nothing on the worker needs the image any more.

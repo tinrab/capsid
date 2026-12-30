@@ -6,12 +6,14 @@ use std::{
 use capsid_core::sync;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
-use capsid_transfer::Step;
+use capsid_model::dataset::Missing;
+use capsid_volume::backup as volume_backup;
 
 use crate::{
     dispatch::{
-        Artifact, DatasetCheck, DatasetChecked, DatasetStep, DatasetUpload, Progress, Subject,
-        Upload, UploadCheck, UploadTarget,
+        Artifact, BackupCheck, BackupChecked, BackupStep, BackupUpload, DatasetCheck,
+        DatasetChecked, DatasetStep, DatasetUpload, Progress, Subject, Upload, UploadCheck,
+        UploadTarget,
     },
     transport::routes::{Received, submit, worker},
 };
@@ -71,11 +73,6 @@ pub(crate) async fn upload(received: Received<'_>) -> Result<bool> {
         };
         submit(connection, peer.clone(), check)
     };
-    if let Step::Fail { reason } = step {
-        check(Progress::Failed { reason }).await?;
-        return Ok(true);
-    }
-
     let target = check(Progress::Receiving).await?;
     if matches!(target, UploadTarget::Finished) {
         return Ok(true);
@@ -130,6 +127,55 @@ pub(crate) async fn upload_dataset(received: Received<'_>) -> Result<u64> {
                 .await?;
             check(DatasetChecked::Publish(manifest)).await?;
             Ok(0)
+        }
+    }
+}
+
+pub(crate) async fn upload_backup(received: Received<'_>) -> Result<Vec<Missing>> {
+    let connection = received.connection;
+    let (peer, upload) = received.admit().await?;
+    let BackupUpload {
+        session,
+        backup,
+        step,
+    } = upload;
+    let check = |step| {
+        let check = BackupCheck {
+            session,
+            backup,
+            step,
+        };
+        submit(connection, peer.clone(), check)
+    };
+    let Some(project) = check(BackupChecked::Receiving).await? else {
+        return Ok(Vec::new());
+    };
+    let root = Arc::clone(&connection.root);
+    let transfers = &connection.operations;
+    match step {
+        BackupStep::Ask { files } => {
+            transfers
+                .transfer(move || volume_backup::lacking(&root, project, files))
+                .await
+        }
+        BackupStep::Piece { file, data } => {
+            transfers
+                .transfer(move || {
+                    let next = volume_backup::receive(&root, project, file, &data)?;
+                    Ok(next.into_iter().collect())
+                })
+                .await
+        }
+        BackupStep::Finish { manifest } => {
+            let content = transfers
+                .transfer(move || volume_backup::complete(&root, project, &manifest))
+                .await?;
+            check(BackupChecked::Finished(content)).await?;
+            Ok(Vec::new())
+        }
+        BackupStep::Fail { reason } => {
+            check(BackupChecked::Failed { reason }).await?;
+            Ok(Vec::new())
         }
     }
 }

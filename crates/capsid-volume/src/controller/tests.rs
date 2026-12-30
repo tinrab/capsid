@@ -3,43 +3,13 @@ use std::process::{self, Child, Command};
 use capsid_core::{files, testing::Result};
 use capsid_disk::{Disk, DiskClaims};
 use capsid_host::{ProcessOnBoot, StateRoot};
-use capsid_model::{
-    AttemptId, NodeId, ProcessIdentity, ProjectId, RequestId, VolumeId,
-    volume::{Filesystem, Spec, State, Volume},
-};
-use capsid_store::testing::valid_name;
+use capsid_model::{ProcessIdentity, volume::State};
 
 use crate::{
     controller::reserves_resources,
     provision::{self, WorkerStatus},
+    testing::volume,
 };
-
-fn volume() -> Volume {
-    Volume {
-        created_by: None,
-        project: ProjectId::DEFAULT,
-        source: None,
-        moving: None,
-        move_error: None,
-        owner: None,
-        spare: false,
-        backup: None,
-        backups: None,
-        worker: NodeId::new(),
-        id: VolumeId::new(),
-        attempt: AttemptId::new(),
-        request_id: RequestId::new(),
-        spec: Spec {
-            runtime: Default::default(),
-            filesystem: Filesystem::Ext4,
-            name: valid_name("data"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        },
-        state: State::Creating,
-    }
-}
 
 struct ChildGuard(Child);
 

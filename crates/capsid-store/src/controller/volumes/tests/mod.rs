@@ -22,7 +22,7 @@ use capsid_worker_journal::WorkerJournal;
 use crate::{
     ControllerStore,
     controller::volumes::*,
-    testing::{enrolled_journal, keyring, new_instance, spec, valid_name},
+    testing::{backup_content, enrolled_journal, keyring, new_instance, spec, valid_name},
 };
 
 struct Fixture {
@@ -308,7 +308,8 @@ fn test_a_backup_reaches_the_worker_through_its_catalogue_and_replays_by_request
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].backup, Some(created.id));
 
-    f.source.finish_backup(created.id, UnixMillis::from_ms(5))?;
+    f.source
+        .finish_backup(created.id, backup_content(), UnixMillis::from_ms(5))?;
     let taken = f.source.find_backup("first")?;
     assert_eq!(taken.state, backup::State::Ready);
     assert_eq!(taken.taken_at, Some(UnixMillis::from_ms(5)));
@@ -351,7 +352,8 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
             .restore_volume("data", &request, f.session.node, None, UnixMillis::now())
             .is_err()
     );
-    f.source.finish_backup(taken.id, UnixMillis::from_ms(2))?;
+    f.source
+        .finish_backup(taken.id, backup_content(), UnixMillis::from_ms(2))?;
 
     let copy = f.source.create_volume(
         RequestId::new(),
@@ -365,7 +367,13 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
         f.session.node,
         UnixMillis::now(),
     )?;
-    assert_eq!(copy.source, Some(Source::Backup { id: taken.id }));
+    assert_eq!(
+        copy.source,
+        Some(Source::Backup {
+            id: taken.id,
+            manifest: backup_content().manifest
+        })
+    );
     assert_eq!(
         f.source.backup_import(copy.id, f.session.node)?.id,
         taken.id
@@ -443,6 +451,8 @@ fn test_a_volume_key_is_made_once_and_every_copy_of_the_data_names_it() -> Resul
         },
         UnixMillis::from_ms(1),
     )?;
+    f.source
+        .finish_backup(taken.id, backup_content(), UnixMillis::from_ms(2))?;
     let named = named_key(
         &f.source,
         "SELECT key FROM volumes WHERE id = ?1",
@@ -457,7 +467,6 @@ fn test_a_volume_key_is_made_once_and_every_copy_of_the_data_names_it() -> Resul
         )?,
         named
     );
-    f.source.finish_backup(taken.id, UnixMillis::from_ms(2))?;
     let copy = f.source.create_volume(
         RequestId::new(),
         VolumeInput {

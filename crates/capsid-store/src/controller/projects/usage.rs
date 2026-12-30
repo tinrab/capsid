@@ -237,7 +237,7 @@ pub(crate) fn usage_except(
     }
 
     for backup in records::list::<Backup>(connection, LIST_BACKUPS, [glob])? {
-        usage.raise(Limit::SnapshotMib, backup.spec.size_mib);
+        usage.raise(Limit::SnapshotMib, backup.written_mib());
     }
 
     for checkpoint in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS, [glob])? {

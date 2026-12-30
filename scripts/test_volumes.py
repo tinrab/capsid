@@ -98,7 +98,7 @@ def main():
         shell("writer", f"echo {probe} > /data/probe")
         backup = session.json("volume", "backup", "create", "kept", "--name", "kept-1")
         assert backup["state"] == {"kind": "ready"}, backup
-        stored = root / "volume-backups" / backup["id"]
+        stored = root / "volume-backups"
         assert any(stored.iterdir()) and not holds_text(stored, probe)
         report.check("a backup of a volume in use holds ciphertext")
 

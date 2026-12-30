@@ -16,7 +16,7 @@ use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, Validate, VolumeId,
+    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, ProjectId, Validate, VolumeId,
     bucket::HeldBlob,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
@@ -28,7 +28,10 @@ use capsid_model::{
     load::{Calls, PreparedImage, Shortage, Usage},
     private_network::Network,
     time::UnixMillis,
-    volume::remote::{self, Snapshot},
+    volume::{
+        backup::Content,
+        remote::{self, Snapshot},
+    },
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, reason};
@@ -272,6 +275,22 @@ pub(crate) enum Artifact {
     Dataset(DatasetChunk),
     Checkpoint(CheckpointChunk),
     Volume(VolumeChunk),
+    Backup(BackupChunk),
+}
+
+// A piece of the backup that a worker's new volume is filled from: of its
+// manifest, or of a file.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackupChunk {
+    pub session: WorkerSession,
+
+    pub volume: VolumeId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ContentDigest>,
+
+    pub offset: u64,
 }
 
 // A piece of the data of the volume that a worker's new allocation imports.
@@ -323,18 +342,16 @@ pub(crate) struct UploadCheck {
 pub(crate) enum Progress {
     Receiving,
     Complete,
-    Failed { reason: String },
 }
 
 // What a worker uploads: a checkpoint the controllers asked to export, or a
-// volume or backup it moves. Of a copy it made of a checkpoint it only says
+// volume that it moves. Of a copy it made of a checkpoint it only says
 // that it is whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Subject {
     Checkpoint { id: CheckpointId },
     Volume { id: VolumeId },
-    Backup { id: BackupId },
     Copy { id: CheckpointId },
 }
 
@@ -364,6 +381,54 @@ pub(crate) struct DatasetChunk {
     pub file: Option<ContentDigest>,
 
     pub offset: u64,
+}
+
+// A step in sending a backup of a volume. The reply is what the controller still
+// lacks of the files that the step names.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BackupUpload {
+    pub session: WorkerSession,
+
+    pub backup: BackupId,
+
+    pub step: BackupStep,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum BackupStep {
+    Ask {
+        files: Vec<Missing>,
+    },
+    Piece {
+        file: Missing,
+        #[serde(with = "capsid_core::encoding")]
+        data: Vec<u8>,
+    },
+    // Every piece was sent, and the manifest that lists them as another.
+    Finish {
+        manifest: ContentDigest,
+    },
+    Fail {
+        reason: String,
+    },
+}
+
+// Checks that the worker takes the backup, and records how it went. The reply
+// is the project whose files it is stored with, unless it is complete already.
+pub(crate) struct BackupCheck {
+    pub session: WorkerSession,
+
+    pub backup: BackupId,
+
+    pub step: BackupChecked,
+}
+
+pub(crate) enum BackupChecked {
+    Receiving,
+    Finished(Content),
+    Failed { reason: String },
 }
 
 // A step in sending a new version that an instance wrote.
@@ -476,6 +541,7 @@ worker_calls! {
     Upload => bool, Upload;
     // How much of the file the controller has.
     DatasetUpload => u64, DatasetUpload;
+    BackupUpload => Vec<Missing>, BackupUpload;
 }
 
 impl WorkerCall for WorkerPoll {
@@ -523,6 +589,14 @@ impl WorkerCall for DatasetCheck {
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<u64>> {
         chunks::dataset_output(worker, &self)
+    }
+}
+
+impl WorkerCall for BackupCheck {
+    type Reply = Option<ProjectId>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<ProjectId>> {
+        chunks::backup(worker, self)
     }
 }
 

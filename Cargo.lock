@@ -2117,6 +2117,7 @@ dependencies = [
 name = "capsid-volume"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "capsid-artifact",
  "capsid-attempt",
  "capsid-core",
  "capsid-disk",

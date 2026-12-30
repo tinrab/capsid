@@ -3,6 +3,8 @@ mod controller;
 mod conversion;
 mod fill;
 mod provision;
+#[cfg(test)]
+mod testing;
 pub mod transfer;
 
 use std::path::Path;

@@ -4,6 +4,7 @@ pub mod remote;
 use std::fmt;
 
 use capsid_core::{is_default, named_enum, range, units::MIB};
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -245,18 +246,28 @@ impl Owner {
 }
 
 // Where a new volume's data comes from instead of a fresh filesystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     // The allocation this one moves from.
-    Volume { id: VolumeId },
+    Volume {
+        id: VolumeId,
+    },
 
-    Backup { id: BackupId },
+    Backup {
+        id: BackupId,
+
+        // Lists the pieces that fill the volume.
+        manifest: ContentDigest,
+    },
 
     // A fork's copy of a volume its checkpoint holds, which the fork's
     // restore fills and publishes in place of a fresh filesystem.
-    Checkpoint { id: CheckpointId, mount: u16 },
+    Checkpoint {
+        id: CheckpointId,
+        mount: u16,
+    },
 }
 
 // A move of a volume to another worker: the new allocation imports the old

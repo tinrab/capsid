@@ -15,10 +15,9 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::Identity;
 use capsid_model::{
-    BackupId, CheckpointId,
+    BackupId, CheckpointId, ProjectId,
     checkpoint::{self, Export, Manifest},
     image::{Image, ObjectSpec},
-    volume::backup::{self, Backup},
 };
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
@@ -63,9 +62,12 @@ pub(crate) enum Fetch {
         part: Part,
         offset: u64,
     },
+    // A piece of a backup's manifest, or of a file.
     Backup {
-        backup: BackupId,
-        part: Part,
+        project: ProjectId,
+        manifest: ContentDigest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<ContentDigest>,
         offset: u64,
     },
 }
@@ -86,10 +88,13 @@ pub(crate) fn serve(root: &StateRoot, fetch: Fetch) -> Result<Vec<u8>> {
             offset,
         } => checkpoints::read(root, checkpoint, &part, offset),
         Fetch::Backup {
-            backup,
-            part,
+            project,
+            manifest,
+            file,
             offset,
-        } => volume_backup::read(root, backup, &part, offset),
+        } => {
+            volume_backup::stored(root, project).read(&manifest, file.as_ref(), offset, CHUNK_BYTES)
+        }
     }
 }
 
@@ -124,7 +129,7 @@ async fn replicate(
         })
         .await??
     };
-    if missing.is_empty() || peers.is_empty() {
+    if missing.is_empty() {
         return Ok(());
     }
 
@@ -226,17 +231,23 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
         }
     }
 
-    // A backup reaches one controller; the others copy it and drop the files
-    // of removed ones.
+    // A backup reaches one controller, and the others copy it.
     let backups = store.list_backups(None)?;
-    volume_backup::sweep(root, &backups)?;
-    missing.extend(
-        backups
-            .into_iter()
-            .filter(|record| record.state == backup::State::Ready)
-            .filter(|record| !volume_backup::present(root, record.id))
-            .map(|record| Missing::Backup(Box::new(record))),
-    );
+    if sweep {
+        volume_backup::sweep(root, &backups)?;
+    }
+
+    for backup in backups {
+        if let Some(content) = backup.content
+            && !volume_backup::stored(root, backup.project).holds(&content.manifest)
+        {
+            missing.push(Missing::Backup {
+                id: backup.id,
+                project: backup.project,
+                manifest: content.manifest,
+            });
+        }
+    }
     Ok(missing)
 }
 
@@ -246,7 +257,11 @@ enum Missing {
     Dataset(Key),
     Payload(ContentDigest),
     Checkpoint(Box<Manifest>),
-    Backup(Box<Backup>),
+    Backup {
+        id: BackupId,
+        project: ProjectId,
+        manifest: ContentDigest,
+    },
 }
 
 impl fmt::Display for Missing {
@@ -257,7 +272,7 @@ impl fmt::Display for Missing {
             Self::Dataset(version) => write!(formatter, "dataset version {}", version.manifest),
             Self::Payload(payload) => write!(formatter, "content {payload} of a call"),
             Self::Checkpoint(manifest) => write!(formatter, "checkpoint {}", manifest.id),
-            Self::Backup(record) => write!(formatter, "backup {}", record.id),
+            Self::Backup { id, .. } => write!(formatter, "backup {id}"),
         }
     }
 }
@@ -351,15 +366,19 @@ impl Peer<'_> {
                 )
                 .await
             }
-            Missing::Backup(record) => {
-                volume_backup::fetch(self.root, record, |part, offset| {
-                    self.request(Fetch::Backup {
-                        backup: record.id,
-                        part,
-                        offset,
+            Missing::Backup {
+                project, manifest, ..
+            } => {
+                volume_backup::stored(self.root, *project)
+                    .fetch(manifest, |file, offset| {
+                        self.request(Fetch::Backup {
+                            project: *project,
+                            manifest: manifest.clone(),
+                            file,
+                            offset,
+                        })
                     })
-                })
-                .await
+                    .await
             }
         }
     }

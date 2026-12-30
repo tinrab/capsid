@@ -14,7 +14,7 @@ use capsid_model::{
 use crate::{
     ClaimVolumes,
     controller::failure::*,
-    testing::{self, candidate, new_instance, valid_name},
+    testing::{self, backup_content, candidate, new_instance, valid_name},
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
@@ -286,7 +286,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
         },
         UnixMillis::from_ms(1),
     )?;
-    store.finish_backup(backup.id, UnixMillis::from_ms(2))?;
+    store.finish_backup(backup.id, backup_content(), UnixMillis::from_ms(2))?;
     let mut services = Vec::new();
     for (name, mounts) in [
         (
@@ -427,7 +427,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
             },
             UnixMillis::from_ms(1),
         )?;
-        store.finish_backup(backup.id, UnixMillis::from_ms(2))?;
+        store.finish_backup(backup.id, backup_content(), UnixMillis::from_ms(2))?;
         let ClaimVolumes::Ready(mounts) =
             store.replica_volumes(&workload, &revision.spec, replica.ordinal)?
         else {

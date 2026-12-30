@@ -40,10 +40,10 @@ pub(crate) const DELETE_UNUSED_KEYS: &str = "
 // names. A volume without a source, or whose source never had a key, holds
 // zeros until a guest formats it.
 pub(crate) fn inherited(connection: &Connection, volume: &Volume) -> Result<Option<VolumeKeyId>> {
-    let key = match volume.source {
+    let key = match &volume.source {
         None => None,
         Some(Source::Volume { id }) => records::value(connection, VOLUME_KEY_BY_ID, [id])?,
-        Some(Source::Backup { id }) => records::value(connection, BACKUP_KEY_BY_ID, [id])?,
+        Some(Source::Backup { id, .. }) => records::value(connection, BACKUP_KEY_BY_ID, [id])?,
         Some(Source::Checkpoint { id, mount }) => {
             records::value(connection, CHECKPOINT_KEY_BY_MOUNT, params![id, mount])?
         }

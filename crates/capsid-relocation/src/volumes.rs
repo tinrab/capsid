@@ -4,7 +4,7 @@ use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{NodeId, RequestId, relocation::MoveRequest, volume::Volume};
 use capsid_store::ControllerStore;
-use capsid_volume::{backup as volume_backup, transfer as volumes};
+use capsid_volume::transfer as volumes;
 
 // Moves the volumes that drains ask for, deletes the old allocation of each
 // imported volume, and removes the controller's copy of finished moves.
@@ -34,7 +34,6 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     }
 
     context.store.schedule_backups(context.wall)?;
-    volume_backup::sweep(context.root, &context.store.list_backups(None)?)?;
     Ok(())
 }
 

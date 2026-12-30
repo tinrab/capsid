@@ -1,4 +1,8 @@
-use capsid_core::{named_enum, range, units::SECOND_MS};
+use capsid_core::{
+    named_enum, range,
+    units::{MIB, SECOND_MS},
+};
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -43,6 +47,23 @@ impl State {
     }
 }
 
+// What a backup holds. Its pieces are shared with the other backups of its
+// project, and one that has only zeros isn't stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "BackupContent"))]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    // Lists the pieces.
+    pub manifest: ContentDigest,
+
+    // The length of the volume.
+    pub bytes: u64,
+
+    // What of it was ever written to, by pieces.
+    pub written_bytes: u64,
+}
+
 // A copy of a volume's data on the controllers, from which any worker can
 // create a volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +97,20 @@ pub struct Backup {
 
     pub taken_at: Option<UnixMillis>,
 
+    // Once it is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Content>,
+
     pub state: State,
+}
+
+impl Backup {
+    // What it takes of the project's quota.
+    pub fn written_mib(&self) -> u64 {
+        self.content
+            .as_ref()
+            .map_or(0, |content| content.written_bytes.div_ceil(MIB))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
