@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{Category, IgnoreNotFound, millis, units::KIB};
+use capsid_core::{IgnoreNotFound as _, millis, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, Launch, RequestId, Resources, Runtime, Validate as _,
@@ -40,7 +40,7 @@ const FAILED_TTL: Duration = Duration::from_hours(1);
 
 #[derive(Debug, Clone, Copy, Default, clap::Args)]
 pub(crate) struct StepOptions {
-    #[arg(long, help = "Run every step again, on the base image as it is now")]
+    #[arg(long, help = "Run every step again")]
     refresh: bool,
 
     #[arg(
@@ -136,7 +136,7 @@ pub(crate) async fn build_steps(
     let runtime = runtime::choose(client, args.runtime, false).await?;
     let base = latest(client, &args.base, output).await?;
     let chain = Chain {
-        source: args.base,
+        source: base.to_string(),
         previous: base.hex().to_owned(),
         steps: &steps.steps,
         directory: &directory,
@@ -215,11 +215,10 @@ pub(crate) async fn build(client: &Client, chain: Chain<'_>, output: Output) -> 
 
 // What the project, or one above it that shares its steps, has for a step.
 pub(crate) async fn find(client: &Client, key: &ContentDigest) -> Result<Option<StepImage>> {
-    match client.get(&route::image_step(key)).await {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if error.category() == Category::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(client
+        .get(&route::image_step(key))
+        .await
+        .ignore_not_found()?)
 }
 
 // The files `patterns` name below `directory`, sorted, with their digests. A

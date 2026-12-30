@@ -115,7 +115,7 @@ def main():
         shell("stacked", "test ! -e /app/new-symlink")
         report.check("a commit of a committed image stacks another layer")
 
-        session.refused("image", "rm", "snap@1", contains="copy")
+        session.refused("image", "rm", "snap@1", "--yes", contains="copy")
         assert session.json("image", "rollback", "snap")["image"] == committed["image"]
         idle("back", "snap")
         shell("back", "test ! -e /app/second.txt")

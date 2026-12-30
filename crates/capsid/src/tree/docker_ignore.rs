@@ -1,8 +1,12 @@
 use std::path::{Component, Path};
 
-const GIT: &str = ".git";
+use crate::tree::GIT;
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
+
+const PARENT: &str = "..";
+
+const WILDCARDS: [char; 4] = ['*', '?', '[', '\\'];
 
 // What a `.dockerignore` keeps out of a build's context. BuildKit reads the
 // file again in the build, so this only saves sending what it would leave out,
@@ -16,8 +20,8 @@ pub(crate) struct DockerIgnore {
 struct Rule {
     tokens: Vec<Token>,
 
-    // The path up to the first part with a wildcard, below which all that it
-    // matches is.
+    // The parts before the first with a wildcard; whatever the rule matches is
+    // at or below this path.
     fixed: String,
 
     // Brings back what a rule before left out.
@@ -43,6 +47,9 @@ enum Token {
 
     // `**` before the rest of a pattern: any number of whole parts.
     Directories,
+
+    // `**` before a name without a wildcard: the path only has to end in it.
+    Anything,
 
     // `**` at the end.
     Rest,
@@ -135,16 +142,22 @@ impl Rule {
     }
 }
 
-// The pattern without `.`, `..`, doubled slashes, and the slashes around it.
+// The pattern without `.`, `..`, doubled slashes, and the slashes around it. One
+// that leads out of the context keeps its `..`, and matches nothing.
 fn clean(pattern: &str) -> String {
+    let rooted = pattern.starts_with('/');
     let mut parts = Vec::new();
     for part in Path::new(pattern).components() {
         match part {
             Component::Normal(part) => parts.push(part.to_string_lossy()),
-            Component::ParentDir => {
+            Component::ParentDir if parts.last().is_some_and(|last| last != PARENT) => {
                 parts.pop();
             }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            Component::ParentDir if !rooted => parts.push(PARENT.into()),
+            Component::ParentDir
+            | Component::RootDir
+            | Component::CurDir
+            | Component::Prefix(_) => {}
         }
     }
     parts.join("/")
@@ -153,9 +166,16 @@ fn clean(pattern: &str) -> String {
 fn fixed_part(pattern: &str) -> String {
     let parts: Vec<_> = pattern
         .split('/')
-        .take_while(|part| !part.contains(['*', '?', '[', '\\']))
+        .take_while(|part| !part.contains(WILDCARDS))
         .collect();
     parts.join("/")
+}
+
+// Docker matches such a pattern as text, not as parts of a path.
+fn is_suffix(pattern: &str) -> bool {
+    pattern
+        .strip_prefix("**")
+        .is_some_and(|name| !name.starts_with('/') && !name.contains(WILDCARDS))
 }
 
 // None for a pattern that Docker refuses.
@@ -166,10 +186,12 @@ fn tokens(pattern: &str) -> Option<Vec<Token>> {
         tokens.push(match character {
             '*' if rest.next_if_eq(&'*').is_some() => {
                 rest.next_if_eq(&'/');
-                if rest.peek().is_some() {
-                    Token::Directories
-                } else {
+                if rest.peek().is_none() {
                     Token::Rest
+                } else if is_suffix(pattern) {
+                    Token::Anything
+                } else {
+                    Token::Directories
                 }
             }
             '*' => Token::Star,
@@ -238,6 +260,9 @@ fn matches(tokens: &[Token], path: &str) -> bool {
                     .match_indices('/')
                     .any(|(end, _)| matches(tokens, &path[end + 1..]))
         }
+        Token::Anything => path
+            .char_indices()
+            .any(|(start, _)| matches(tokens, &path[start..])),
         Token::Rest => true,
     }
 }
@@ -298,7 +323,12 @@ mod tests {
                 &["logs/b.t", "x*"],
                 &["logs/d.t", "logs/b.x", "xy"],
             ),
-            ("a/**\n**foo", &["a/b", "foo", "x/foo"], &["a", "xfoo"]),
+            (
+                "a/**\n**foo\n**/bar",
+                &["a/b", "foo", "x/foo", "xfoo", "x/bar"],
+                &["a", "xbar", "food"],
+            ),
+            ("../foo\n/../baz", &["baz"], &["foo"]),
             ("[broken\n*\n![broken", &[], &["anything"]),
         ];
         for (text, left_out, sent) in cases {

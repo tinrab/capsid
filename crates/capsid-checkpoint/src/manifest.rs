@@ -85,9 +85,9 @@ capsid_host::versioned!(
 );
 
 // Checks that an attempt with `config` can be what the checkpoint `manifest`
-// describes, with the files in `directory`. They are not hashed: each piece's seal binds the
-// checkpoint, the file, the piece's place, and the file's length, so a
-// damaged file fails as it opens.
+// describes, with the files in `directory`. The files are not hashed: each
+// piece's seal binds the checkpoint, the file, the piece's place, and the file's
+// length, so a damaged file fails as it opens.
 pub fn verify_manifest(
     manifest: &Manifest,
     directory: &Path,

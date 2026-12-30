@@ -92,7 +92,7 @@ use capsid_model::{
 };
 use capsid_protocol::{ContentDigest, copy, identity::IssueRequest};
 use capsid_store::{
-    Scope,
+    Scope, VersionRequest,
     testing::{keyring, new_instance, node, oidc, spec, valid_name},
 };
 use serde_json::json;
@@ -733,6 +733,7 @@ impl World {
         core.store.add_image_version(
             RequestId::new(),
             "local",
+            VersionRequest::Build,
             &image('a', '0'),
             Origin::Import,
             UnixMillis::now(),

@@ -52,7 +52,7 @@ pub(crate) enum Command {
     Lock(instance::InstanceArgs),
 
     #[command(
-        about = "Build the environment's image if the instance's project and those above it lack it, and print its name"
+        about = "Build the environment's image if the instance's project and those above it lack it, and print its digest"
     )]
     Build(BuildArgs),
 

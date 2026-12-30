@@ -172,7 +172,7 @@ def ready_ahead(report, session, workers, counter):
         1,
         description="the disk of the image on the standby",
     )
-    report.check("the standby has the image before it needs it", True)
+    report.check("the standby has the image before it needs it")
 
 
 def vm_state(worker, attempt):

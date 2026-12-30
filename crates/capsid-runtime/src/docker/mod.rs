@@ -24,7 +24,7 @@ use capsid_core::{
     Category, IgnoreNotFound, files,
     units::{MIB, mib},
 };
-use capsid_host::{Entries, StateRoot};
+use capsid_host::{Entries, StateRoot, net};
 use capsid_image::{Archive, Blobs};
 use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
@@ -35,10 +35,9 @@ use capsid_protocol::{
     },
     network::HOST_ADDRESS,
 };
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{self, Runtime};
-use tokio_util::bytes::Bytes;
 
 use crate::{
     DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
@@ -348,23 +347,27 @@ impl Engine {
         })
     }
 
-    // Removes the images that this worker loaded and no longer keeps.
+    // Removes the images that this worker loaded and no longer keeps, and the
+    // marks of those that somebody removed from the engine.
     pub fn collect_images(&self, state: &StateRoot) -> Result<()> {
         for (HexDigest(id), mark) in
             capsid_host::named_entries(&state.docker_images(), Entries::Skip)?
         {
-            if state.image(&id).record().try_exists()? {
-                continue;
-            }
+            let kept = state.image(&id).record().try_exists()?;
+            let gone = self.call(move |client| async move {
+                let reference = id.to_string();
+                if kept {
+                    let found = client.inspect_image(&reference).await;
+                    return Ok(found.map_err(Error::from).ignore_not_found()?.is_none());
+                }
 
-            let removed = self.call(move |client| async move {
                 let removed = client
-                    .remove_image(&id.to_string(), None::<RemoveImageOptions>, None)
+                    .remove_image(&reference, None::<RemoveImageOptions>, None)
                     .await
                     .map(drop);
                 unless_in_use(removed)
             })?;
-            if removed {
+            if gone {
                 fs::remove_file(mark)?;
             }
         }
@@ -606,9 +609,8 @@ fn holder_spec(
 }
 
 async fn load_archive(client: &Client, archive: Archive, reference: &str) -> Result<()> {
-    let chunks = archive.into_chunks().map(|chunk| chunk.map(Bytes::from));
-    let mut progress =
-        client.import_image_stream(ImportImageOptions::default(), stream::iter(chunks), None);
+    let pieces = net::read_pieces(archive);
+    let mut progress = client.import_image_stream(ImportImageOptions::default(), pieces, None);
     while let Some(item) = progress.next().await {
         let info = item?;
         if let Some(error) = info.error_detail.and_then(|detail| detail.message) {

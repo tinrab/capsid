@@ -148,7 +148,8 @@ async fn submit(
 ) -> Result<()> {
     let (mut spec, build): (WorkloadSpec, _) = read_manifest(&file)?;
     if let Some(build) = build {
-        build_manifest(client, &mut spec.template.launch.image, build, output).await?;
+        let launch = &mut spec.template.launch;
+        launch.image = build_manifest(client, &launch.image, build, output).await?;
     }
 
     let request = SubmitRequest {

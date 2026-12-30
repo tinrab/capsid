@@ -46,7 +46,7 @@ pub(crate) enum Outcome {
     Failed { failure: ImageFailure },
 }
 
-// The helper process that reads the bytes of an image, which are a stranger's.
+// The helper process that reads the bytes of an image, which are untrusted.
 pub fn run_check(root: &StateRoot, id: AttemptId, owner: &ProcessIdentity) -> Result<()> {
     if !capsid_host::bind_to_owner(owner)? {
         return Err(Error::internal(

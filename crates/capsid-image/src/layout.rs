@@ -19,7 +19,7 @@ pub(crate) const LAYOUT_FILE: &str = "oci-layout";
 
 pub(crate) const INDEX_FILE: &str = "index.json";
 
-pub const BLOBS_DIR: &str = "blobs/sha256";
+pub(crate) const BLOBS_DIR: &str = "blobs/sha256";
 
 pub fn descriptor(media: MediaType, digest: &ContentDigest, bytes: u64) -> Result<Descriptor> {
     Ok(Descriptor::new(

@@ -1,3 +1,4 @@
+use capsid_core::IgnoreNotFound as _;
 use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId, Selector,
@@ -43,7 +44,7 @@ impl From<Tagged> for Made {
 impl Tools {
     #[tool(
         title = "List images",
-        description = "List the images that the project has, each with its newest version. sandbox_run starts a sandbox from any of them by its name.",
+        description = "List the images that the project has, each with its current version. sandbox_run starts a sandbox from any of them by its name.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -127,7 +128,14 @@ impl Call {
     }
 
     pub(crate) async fn committed(&self, request: RequestId) -> Result<Progress<Made>> {
-        let operation: ImageOperation = self.client.get(&route::image_request(request)).await?;
+        let path = route::image_request(request);
+        let found = self.client.get(&path).await.ignore_not_found()?;
+        // Only the leader that took the request knows it.
+        let operation: ImageOperation = found.ok_or_else(|| {
+            Error::not_found(
+                "the controller that made this image restarted; look for the image with image_list, or call image_commit again",
+            )
+        })?;
         match operation.state {
             request::State::Ready { image } => Ok(Progress::Done(image.into())),
             request::State::Failed { category, reason } => Err(Error::failure(category, reason)),

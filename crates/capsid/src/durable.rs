@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::{Write, stdout},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     str::FromStr,
 };
@@ -15,6 +15,7 @@ use capsid_model::{
         ClassRequest, ClassSpec, Durable, DurableClass, Inspected, Inspection, Removed, Shard,
         parse_target,
     },
+    image::build,
 };
 use clap::Subcommand;
 use hyper::{Method, body::Bytes};
@@ -231,8 +232,9 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             placement,
             request,
         } => {
-            let mut spec = read_class(&file, client, output).await?;
+            let (mut spec, build): (ClassSpec, _) = read_manifest(&file)?;
             spec.placement = placement.over(spec.placement)?;
+            build_image(client, &mut spec, build, output).await?;
             let request = ClassRequest {
                 spec,
                 request_id: request.announce("durable class creation", output),
@@ -245,8 +247,10 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             file,
             request,
         } => {
+            let (mut spec, build): (ClassSpec, _) = read_manifest(&file)?;
+            build_image(client, &mut spec, build, output).await?;
             let request = ClassRequest {
-                spec: read_class(&file, client, output).await?,
+                spec,
                 request_id: request.announce("durable class change", output),
             };
             let path = route::durable_class(&target);
@@ -285,14 +289,16 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
     Ok(())
 }
 
-async fn read_class(file: &Path, client: &Client, output: Output) -> Result<ClassSpec> {
-    let (mut spec, build): (ClassSpec, _) = read_manifest(file)?;
-    if let Some(build) = build
-        && let Some(image) = &mut spec.image
-    {
-        build_manifest(client, image, build, output).await?;
+async fn build_image(
+    client: &Client,
+    spec: &mut ClassSpec,
+    build: Option<build::Spec>,
+    output: Output,
+) -> Result<()> {
+    if let (Some(image), Some(build)) = (&mut spec.image, build) {
+        *image = build_manifest(client, image, build, output).await?;
     }
-    Ok(spec)
+    Ok(())
 }
 
 fn show_class(class: &DurableClass, output: Output) -> Result<()> {

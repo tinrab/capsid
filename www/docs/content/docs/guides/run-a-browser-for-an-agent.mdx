@@ -219,7 +219,7 @@ capsid checkpoint rm signed-in
 for browser in reader reader-a reader-b recorded; do
   capsid stop $browser && capsid rm $browser
 done
-capsid image rm browser
+capsid image rm browser --yes
 rm -r agent.py recordings venv
 ```
 

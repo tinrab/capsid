@@ -277,7 +277,7 @@ def main():
             "pause preserves leased execution and blocks claims and replenishment"
         )
 
-        session.command("image", "prune")
+        session.command("image", "prune", "--yes")
         session.command("pool", "resume", "agents")
         replenished = settled(1, total=1)
         report.check(

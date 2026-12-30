@@ -87,7 +87,7 @@ named_enum! {
 pub struct Spec {
     pub name: Name,
 
-    // A prepared image; a pool never pulls.
+    // An image that the project has; a pool never pulls.
     pub image: String,
 
     #[serde(default = "one::<u16>")]

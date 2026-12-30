@@ -29,6 +29,8 @@ const OUTPUT: &str = "/out";
 // registry and user, in a line for each.
 const LOGINS: &str = "BUILD_LOGINS";
 
+const SSH_FILE: &str = "ssh";
+
 const NAME_DIGITS: usize = 8;
 
 // What starts the sandbox of a build, but for its cache, which is found when it
@@ -86,8 +88,6 @@ impl Sandbox {
 fn secret_file(id: &str) -> String {
     format!("secret.{id}")
 }
-
-const SSH_FILE: &str = "ssh";
 
 fn secrets(request: &BuildRequest) -> Delivery {
     let mut delivery = Delivery::default();

@@ -95,8 +95,8 @@ capsid image tag greeting@1 greeting-stable
 Remove one version, or the name with all of them:
 
 ```sh
-capsid image rm greeting@2
-capsid image rm greeting
+capsid image rm greeting@2 --yes
+capsid image rm greeting --yes
 ```
 
 If something still uses a version, Capsid removes nothing and says what does:
@@ -108,12 +108,12 @@ capsid: image site@1 is still used by instances wl-92b0dbd6-00f5-40c7-95ac-d2279
 You can't remove the current version alone while the name has others.
 Roll back to another one first.
 
-`capsid image prune --unused-for 30d` removes all names of the project that nothing used for 30 days.
+`capsid image prune --unused-for 30d --yes` removes all names of the project that nothing used for 30 days.
 
 ## Clean up
 
 ```sh
-capsid image rm greeting-stable
+capsid image rm greeting-stable --yes
 ```
 
 ## Next

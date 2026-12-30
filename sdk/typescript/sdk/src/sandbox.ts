@@ -28,6 +28,7 @@ import type {
   Operation,
   RemoveRequest,
   RestoreReply,
+  RunIntent,
   RunResponse,
   RunSpec,
   Size,
@@ -126,6 +127,20 @@ async function waitOperation(
   return until(timeout, `operation ${id}`, () => completed(transport, id));
 }
 
+// Whether the leader still gets the image of the run.
+function awaitsImage({ state }: RunIntent): boolean {
+  if (state.kind !== 'pending') {
+    return false;
+  }
+  switch (state.stage) {
+    case 'capacity':
+    case 'quota':
+      return false;
+    default:
+      return true;
+  }
+}
+
 // Whether the instance's worker still gets the files that it starts from.
 function awaitsFiles({ observed }: Instance): boolean {
   if (observed.kind !== 'pending') {
@@ -173,7 +188,7 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
   let reply = await transport.call<RunResponse>('POST', '/runs', {
     body: { request_id: requestId, run },
   });
-  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async () => {
+  const creation = await until(START_TIMEOUT, `the run of ${run.name}`, async (startOver) => {
     if ('instance' in reply) {
       return reply;
     }
@@ -182,6 +197,9 @@ export async function launch(transport: Transport, run: RunSpec): Promise<void> 
     }
     if (reply.state.kind === 'cancelled') {
       throw new Internal(`the run of ${run.name} was cancelled`);
+    }
+    if (awaitsImage(reply)) {
+      startOver();
     }
     reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
     return undefined;

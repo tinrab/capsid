@@ -749,7 +749,7 @@ pub(crate) fn validate_sleep_after(after_ms: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
+fn process_defaults(defaults: &ImageDefaults) -> Result<ProcessSettings> {
     let settings = ProcessSettings {
         user: defaults.user.clone(),
         working_directory: defaults.working_directory.clone(),

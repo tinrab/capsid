@@ -312,7 +312,7 @@ named_enum! {
         // What buckets hold together, equal objects of one project once.
         BucketMib = "bucket_mib",
         Secrets = "secrets",
-        // What the versions of image names hold together, equal layers of one
+        // What the images of names and steps hold together, equal layers of one
         // project once.
         ImageMib = "image_mib",
         Datasets = "datasets",

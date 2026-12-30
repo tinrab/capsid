@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-preparation/badge.svg)](https://docs.rs/capsid-preparation)
 ![License](https://img.shields.io/crates/l/capsid-preparation.svg)
 
-Turns OCI images into bootable Capsid disks: registry pulls, the builder VM, and cache pruning.
+Brings OCI images into a Capsid cluster: registry pulls, imports, their checks, and the builder VM that makes disks of them.

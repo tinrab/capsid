@@ -779,22 +779,28 @@ async fn wait_run(
     let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);
     let mut previous = None;
-    wait::until_changed(
-        client,
-        RUN_TIMEOUT,
-        async || match run_progress(observed.next().await?)? {
-            Progress::Done(creation) => Ok(Some(creation)),
-            Progress::Pending(status) => {
-                if previous.as_ref() != Some(&status) {
-                    output.progress(format_args!("run request {request}: {status}"));
-                    previous = Some(status);
-                }
-                Ok(None)
+    let mut changes = wait::Changes::create(client, RUN_TIMEOUT).await?;
+    loop {
+        let response = observed.next().await?;
+        if response.awaits_image() {
+            changes.start_over();
+        }
+
+        match run_progress(response)? {
+            Progress::Done(creation) => return Ok(creation),
+            Progress::Pending(status) if previous.as_ref() != Some(&status) => {
+                output.progress(format_args!("run request {request}: {status}"));
+                previous = Some(status);
             }
-        },
-        || format!("run request {request} is still pending; retry with the same --request-id"),
-    )
-    .await
+            Progress::Pending(_) => {}
+        }
+
+        if !changes.next().await? {
+            return Err(Error::timed_out(format!(
+                "run request {request} is still pending; retry with the same --request-id"
+            )));
+        }
+    }
 }
 
 // The instance that a run request created.

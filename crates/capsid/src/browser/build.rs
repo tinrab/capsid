@@ -45,6 +45,5 @@ pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Res
         fs::write(context.path().join(name), content).await?;
     }
 
-    let directory = context.path().to_owned();
-    build::build_own(client, args.name, directory, args.options, output).await
+    build::build_own(client, args.name, context.path(), args.options, output).await
 }

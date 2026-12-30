@@ -118,3 +118,23 @@ pub enum RunResponse {
 
     Pending(Box<RunIntent>),
 }
+
+impl RunResponse {
+    // The leader gets the image. That takes as long as it is large, so no limit
+    // on a launch counts it.
+    pub fn awaits_image(&self) -> bool {
+        let Self::Pending(intent) = self else {
+            return false;
+        };
+        matches!(
+            intent.state,
+            State::Pending {
+                stage: RunStage::Queued
+                    | RunStage::Resolving
+                    | RunStage::Transferring
+                    | RunStage::Checking,
+                ..
+            }
+        )
+    }
+}

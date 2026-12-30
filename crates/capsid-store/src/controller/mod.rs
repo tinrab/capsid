@@ -88,6 +88,7 @@ pub use events::EventFilter;
 pub use failure::WorkerPresence;
 pub use functions::{Followed, Interruption, Readable};
 pub use image_builds::BuildOutput;
+pub use images::VersionRequest;
 pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;

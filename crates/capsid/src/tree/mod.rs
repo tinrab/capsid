@@ -31,7 +31,7 @@ use crate::{
     output::Output,
 };
 
-// What a snapshot leaves out besides the ignore files: the repository itself.
+// The repository itself, which Git's rules leave out and Docker's may not.
 const GIT: &str = ".git";
 
 // How many directories a tree over the limits names.
@@ -216,7 +216,7 @@ pub(crate) async fn take(client: &Client, source: &Source, output: Output) -> Re
     Ok(version)
 }
 
-// The tree below `root`, without `.git`, what the ignore files name, and what
+// The tree below `root`, without what the ignore files name and what
 // `selection` leaves out. Symlinks stay links; a link that leads out of the
 // tree, or to something left out, is left out too, with a warning. A file that
 // has not changed since the walk that saved `index_path` keeps the digest it

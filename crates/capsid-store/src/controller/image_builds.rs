@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt::Display};
+use std::collections::BTreeSet;
 
 use capsid_core::{named_enum, units::DAY_MS};
 use capsid_database::{Resource, Result, StoreError, records};
@@ -10,7 +10,7 @@ use capsid_model::{
     time::UnixMillis,
     volume::{Spec, Volume},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ToSql, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -28,10 +28,12 @@ const MAX_ACTIVE_BUILDS: u64 = 256;
 
 const BUILD_BY_ID: &str = "SELECT record FROM image_builds WHERE id = ?1";
 
-const PUT_BUILD: &str = "
+const INSERT_BUILD: &str = "
     INSERT INTO image_builds (id, project, state, record)
-    VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)
-    ON CONFLICT(id) DO UPDATE SET state = excluded.state, record = excluded.record";
+    VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)";
+
+const UPDATE_BUILD: &str = "
+    UPDATE image_builds SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
 const LIST_BUILDS: &str = concat!(
     "SELECT record FROM image_builds WHERE ",
@@ -50,7 +52,10 @@ const COUNT_ACTIVE_BUILDS: &str = concat!(
     ")"
 );
 
-const INSERT_STORAGE: &str = "INSERT INTO build_storage (id, kind, used_at) VALUES (?1, ?2, ?3)";
+const INSERT_VOLUME: &str =
+    "INSERT INTO build_storage (id, kind, used_at) VALUES (?1, 'volume', ?2)";
+
+const INSERT_DATASET: &str = "INSERT INTO build_storage (id, kind, used_at) VALUES (?1, ?2, ?3)";
 
 const USE_STORAGE: &str = "UPDATE build_storage SET used_at = ?2 WHERE id = ?1";
 
@@ -76,21 +81,12 @@ fn get(connection: &Connection, id: RequestId) -> Result<Option<Build>> {
     records::get(connection, BUILD_BY_ID, [id])
 }
 
-fn put(connection: &Connection, build: &Build) -> Result<()> {
-    records::execute(
-        connection,
-        PUT_BUILD,
-        params![build.id(), build.project, records::encode(build)?],
-    )?;
-    Ok(())
-}
-
 impl ControllerStore {
     pub fn find_image_build(&self, id: RequestId) -> Result<Build> {
         let tx = self.connection.snapshot()?;
         match get(&tx, id)? {
             Some(build) if projects::visible(&tx, self.scope, build.project)? => Ok(build),
-            _ => Err(StoreError::missing(Resource::Build, id.to_string())),
+            _ => Err(StoreError::missing(Resource::Build, id)),
         }
     }
 
@@ -130,17 +126,27 @@ impl ControllerStore {
             "build queue",
         )?;
         datasets::pin(&tx, build.project, &mut build.run.launch.datasets)?;
-        put(&tx, build)?;
+        records::execute(
+            &tx,
+            INSERT_BUILD,
+            params![build.id(), build.project, records::encode(build)?],
+        )?;
         tx.commit()
     }
 
-    pub fn put_image_build(&mut self, build: &Build) -> Result<()> {
+    pub fn update_image_build(&mut self, build: &Build) -> Result<()> {
         let tx = self.connection.write()?;
         if get(&tx, build.id())?.as_ref() == Some(build) {
             return Ok(());
         }
 
-        put(&tx, build)?;
+        records::update(
+            &tx,
+            UPDATE_BUILD,
+            params![build.id(), records::encode(build)?],
+            Resource::Build,
+            build.id(),
+        )?;
         tx.commit()
     }
 
@@ -150,7 +156,7 @@ impl ControllerStore {
         let mut build = self.find_image_build(id)?;
         if matches!(build.state, State::Waiting { .. } | State::Running) {
             build.state = State::Cancelled;
-            self.put_image_build(&build)?;
+            self.update_image_build(&build)?;
         }
         Ok(build)
     }
@@ -163,11 +169,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Volume> {
         self.create_volume_with(RequestId::new(), spec, worker, now, |connection, volume| {
-            records::execute(
-                connection,
-                INSERT_STORAGE,
-                params![volume.id, "volume", now],
-            )?;
+            records::execute(connection, INSERT_VOLUME, params![volume.id, now])?;
             Ok(())
         })
     }
@@ -182,7 +184,7 @@ impl ControllerStore {
         self.create_dataset_with(RequestId::new(), name, now, |connection, dataset| {
             records::execute(
                 connection,
-                INSERT_STORAGE,
+                INSERT_DATASET,
                 params![dataset.id, holds.as_str(), now],
             )?;
             Ok(())
@@ -191,9 +193,9 @@ impl ControllerStore {
 
     // Notes that a build uses the volume or the dataset. False for one that
     // wasn't made for builds.
-    pub fn use_build_storage(&mut self, id: impl Display, now: UnixMillis) -> Result<bool> {
+    pub fn use_build_storage(&mut self, id: impl ToSql, now: UnixMillis) -> Result<bool> {
         let tx = self.connection.write()?;
-        let used = records::execute(&tx, USE_STORAGE, params![id.to_string(), now])?;
+        let used = records::execute(&tx, USE_STORAGE, params![id, now])?;
         tx.commit()?;
         Ok(used > 0)
     }

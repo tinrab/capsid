@@ -277,7 +277,7 @@ impl Controller {
         }
 
         let vm_files = match spec.runtime {
-            Runtime::Firecracker => Some(worker.images.vm_files(&spec.image, None)?),
+            Runtime::Firecracker => Some(worker.images.management_files(instance)?),
             Runtime::Gvisor | Runtime::Docker | Runtime::Host => None,
         };
         let job = Job {

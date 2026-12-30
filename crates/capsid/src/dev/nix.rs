@@ -340,7 +340,7 @@ async fn download(
 }
 
 // The layer of the closure over `base`, made by the controller from the store
-// dataset's version and named `image`.
+// dataset's version and kept as a step.
 pub(crate) async fn layer(
     client: &Client,
     base: String,

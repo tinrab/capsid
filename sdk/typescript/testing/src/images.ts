@@ -4,6 +4,8 @@ import { type Json, conflict, notFound } from './failure.ts';
 
 type Files = Map<string, Buffer>;
 
+const DIGEST_PREFIX = 'sha256:';
+
 interface Version {
   number: number;
   image: string;
@@ -30,31 +32,55 @@ export class FakeImages {
     this.project = project;
   }
 
-  // `tools` or `tools@3`; an image that no test made isn't here.
-  private find(image: string): { name: Name; version: Version } {
+  // `tools`, `tools@3`, or a digest; an image that no test made isn't here.
+  private lookUp(image: string): { name: Name; version: Version } | undefined {
+    if (image.startsWith(DIGEST_PREFIX)) {
+      for (const name of this.names.values()) {
+        const version = name.versions.find((found) => found.image === image);
+        if (version !== undefined) {
+          return { name, version };
+        }
+      }
+      return undefined;
+    }
+
     const [, base = image, number] = /^(.+)@(\d+)$/.exec(image) ?? [];
     const name = this.names.get(base);
     const version =
       number === undefined
         ? name?.current
         : name?.versions.find((found) => found.number === Number(number));
-    if (name === undefined || version === undefined) {
+    return name === undefined || version === undefined ? undefined : { name, version };
+  }
+
+  private find(image: string): { name: Name; version: Version } {
+    const found = this.lookUp(image);
+    if (found === undefined) {
       throw notFound(`image ${image}`);
     }
-    return { name, version };
+    return found;
   }
 
   // What a sandbox of the image starts with.
   files(image: string): Files | undefined {
-    return this.names.has(image.replace(/@\d+$/, '')) ? this.find(image).version.files : undefined;
+    return this.lookUp(image)?.version.files;
   }
 
-  // Makes the next version of a name.
-  add(name: string, origin: Json, files: Files): Json {
+  // Makes the next version of a name, of a new image unless `image` is one.
+  add(
+    name: string,
+    origin: Json,
+    files: Files,
+    image = `${DIGEST_PREFIX}${randomUUID().replaceAll('-', '').repeat(2)}`,
+  ): Json {
     const known = this.names.get(name);
+    if (known?.current.image === image) {
+      return this.tagged(name, known.current);
+    }
+
     const version: Version = {
       number: Math.max(0, ...(known?.versions ?? []).map(({ number }) => number)) + 1,
-      image: `sha256:${randomUUID().replaceAll('-', '').repeat(2)}`,
+      image,
       origin,
       createdAt: Date.now(),
       files: new Map(files),
@@ -109,8 +135,8 @@ export class FakeImages {
   }
 
   tag(image: string, name: string): Json {
-    const { files } = this.find(image).version;
-    return this.add(name, { kind: 'tag', image }, files);
+    const { version } = this.find(image);
+    return this.add(name, { kind: 'tag', image }, version.files, version.image);
   }
 
   rollback(image: string): Json {

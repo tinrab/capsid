@@ -426,14 +426,13 @@ impl Worker {
         let restore = self
             .journal
             .checkpoint_restore_source(instance.id, instance.attempt)?;
-        if let Some(failed) = self.images.failure(instance.attempt) {
+        if let Some(reason) = self.missing(instance, restore.as_ref())? {
+            let Some(failed) = self.images.failure(instance.attempt) else {
+                return self.wait(instance, reason);
+            };
             self.journal
                 .observe_execution(instance.id, instance.attempt, failed)?;
             return Ok(());
-        }
-
-        if let Some(reason) = self.missing(instance, restore.as_ref())? {
-            return self.wait(instance, reason);
         }
 
         // A checkpoint that another worker captured counts once it is here or
@@ -515,10 +514,11 @@ impl Worker {
         let spec = &instance.spec;
         let checkpoint = restore.map(|source| source.checkpoint);
         if let Some(missing) = self.images.missing(instance, checkpoint)? {
-            return Ok(Some(match missing {
+            let shortage = self.images.shortage(&spec.image);
+            return Ok(Some(shortage.unwrap_or(match missing {
                 Missing::Blobs => PendingReason::FetchingImage,
                 Missing::Disk => PendingReason::PreparingImage,
-            }));
+            })));
         }
 
         for mount in &spec.bundles {

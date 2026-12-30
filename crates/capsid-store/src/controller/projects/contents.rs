@@ -565,7 +565,6 @@ const SETTINGS: &[Record] = &[
     record!(Oidc, OidcProvider, "oidc_providers", "TRUE"),
     record!(Hook, Hook, "admission_hooks", "TRUE"),
     record!(ApiKey, ApiKey, "api_keys", "TRUE"),
-    record!(Image, Image, "image_names", "TRUE"),
 ];
 
 // Settings that name secrets, which would keep a purge from removing them.

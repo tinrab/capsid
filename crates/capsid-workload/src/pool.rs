@@ -108,10 +108,12 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
         return Ok(());
     }
 
-    let deadline = match member.ready_deadline_at {
-        _ if instance.observed.awaits_files() => None,
-        None => Some(context.wall.after(record.spec.ready_timeout_ms)),
-        set => set,
+    let deadline = if instance.observed.awaits_files() {
+        None
+    } else {
+        member
+            .ready_deadline_at
+            .or_else(|| Some(context.wall.after(record.spec.ready_timeout_ms)))
     };
     if member.ready_deadline_at != deadline {
         member = context.store.pool_readiness_deadline(&member, deadline)?;

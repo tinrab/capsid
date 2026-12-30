@@ -21,19 +21,19 @@ LAYOUT = REPO / "fixtures/oci/hello"
 IDENTITY_LAYOUT = REPO / "fixtures/oci/identity"
 PRIVATE_LAYOUT = REPO / "fixtures/oci/private-network"
 POSTGRES_LAYOUT = REPO / "fixtures/oci/postgres"
-# The long-running fixture application as an OCI archive, which a daemon
-# imports and prepares with its own guest assets.
+# The long-running fixture application as an OCI archive, for a daemon to
+# import.
 APP = REPO / "fixtures/oci/app.oci.tar"
 # The readiness probe of the fixture application, which writes /ready.
 APP_READINESS = ("--readiness-file", "/ready")
-# Prepared images for suites that boot Firecracker without a daemon; their
-# kernel and runtime disk are the guest asset bundle's.
 PYTHON_LAYOUT = REPO / "fixtures/oci/python"
 LEDGER_IMAGE = REPO / "fixtures/oci/ledger.oci.tar"
 CRAWLER_IMAGE = REPO / "fixtures/oci/crawler.oci.tar"
 BROWSER_IMAGE = REPO / "fixtures/oci/browser.oci.tar"
 DATABASE_IMAGE = REPO / "fixtures/oci/database.oci.tar"
 S3_CLIENTS = REPO / "fixtures/s3-clients"
+# What suites boot in Firecracker without a daemon, with the kernel and the
+# runtime disk of the guest asset bundle.
 WORKSPACE_VM = REPO / "fixtures/workspace-vm/guest.json"
 WORKSPACE_IMAGE = REPO / "fixtures/workspace/application.oci.tar"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"

@@ -420,9 +420,7 @@ def main():
         # A durable sandbox activated before the leader dies is the one the
         # next leader reaches, and the next leader stops it when it goes idle.
         # A class has no entrypoint, so its image is committed from a sandbox
-        # whose command is the shell rather than the base image's echo. A
-        # commit extends a source archive in the leader's own cache, which an
-        # import puts there.
+        # whose command is the shell rather than the base image's echo.
         current.import_image(args.layout, "base")
         current.command(
             "run",

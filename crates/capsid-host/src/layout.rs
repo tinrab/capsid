@@ -477,8 +477,7 @@ impl AttemptDir {
     // recovery knows the start may have happened; the supervisor must claim the
     // work before it creates anything.
     pub fn write_launch_intent(&self) -> io::Result<()> {
-        let mut options = File::options();
-        let mut file = match options
+        let mut file = match File::options()
             .write(true)
             .create_new(true)
             .open(self.launch_intent())

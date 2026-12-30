@@ -158,7 +158,7 @@ impl Default for Limits {
 pub struct ClassSpec {
     pub name: Name,
 
-    // A prepared image; a class never pulls.
+    // An image that the project has; a class never pulls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 

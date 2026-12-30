@@ -23,7 +23,7 @@ capsid-runtime.workspace = true
 futures-util.workspace = true
 hyper.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]

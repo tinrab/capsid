@@ -1,6 +1,6 @@
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, time::Duration};
 
-use capsid_core::{IgnoreNotFound, files, len_u64};
+use capsid_core::{IgnoreNotFound, Scratch, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{ProjectId, image::ObjectSpec};
@@ -17,15 +17,6 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 // How long an uploaded archive waits for the request that names it.
 const IMPORT_GRACE: Duration = Duration::from_hours(1);
 
-// A file on its way in, which goes unless it got its name.
-struct Unfinished(PathBuf);
-
-impl Drop for Unfinished {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 // Stores an archive that somebody sends for an import into their project.
 pub async fn receive_import<E>(
     root: &StateRoot,
@@ -41,8 +32,8 @@ where
     files::private_directory(&root.imports())?;
     files::private_directory(&directory)?;
     ensure_room(&directory, archive.bytes)?;
-    let temporary = Unfinished(directory.join(Uuid::new_v4().to_string()));
-    let mut file = File::from_std(capsid_host::create_private(&temporary.0)?);
+    let temporary = Scratch::new(directory.join(Uuid::new_v4().to_string()));
+    let mut file = File::from_std(capsid_host::create_private(temporary.path())?);
     let mut hasher = Hasher::default();
     let mut count = 0u64;
     while let Some(chunk) =
@@ -65,7 +56,8 @@ where
     }
 
     file.sync_all().await?;
-    task::spawn_blocking(move || Ok(capsid_host::rename_durable(&temporary.0, &target)?)).await?
+    task::spawn_blocking(move || Ok(capsid_host::rename_durable(temporary.path(), &target)?))
+        .await?
 }
 
 // Removes the archives that no request took in time.

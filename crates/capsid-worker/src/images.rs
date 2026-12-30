@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_artifact::{ImageCache, Kept};
+use capsid_artifact::{ImageCache, Kept, Needed};
 use capsid_attempt::SupervisorConfig;
 use capsid_checkpoint::restore::find_manifest;
 use capsid_core::{Category, sync};
@@ -13,7 +13,7 @@ use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::{Entries, StateRoot};
 use capsid_model::{
-    AttemptId, CheckpointId, Instance, ObservedState, Runtime, StartupStage,
+    AttemptId, CheckpointId, Instance, ObservedState, PendingReason, Runtime, StartupStage,
     checkpoint::{Artifact, Attached},
     image::{Image, ObjectSpec, RuntimeImage},
     load::PreparedImage,
@@ -73,6 +73,9 @@ pub struct WorkerImages {
     // How the attempts end whose disk couldn't be made.
     failures: Arc<Mutex<BTreeMap<AttemptId, ObservedState>>>,
 
+    // Why the host can't take an image at the moment.
+    shortages: Arc<Mutex<BTreeMap<ContentDigest, PendingReason>>>,
+
     // The images to have before an instance needs them, with why the last try to
     // get one failed.
     awaited: Arc<Mutex<BTreeMap<RuntimeImage, Option<Failure>>>>,
@@ -93,6 +96,7 @@ impl WorkerImages {
             cache: ImageCache::open(root),
             disks: DiskMaker::new(root, drivers),
             failures: Arc::default(),
+            shortages: Arc::default(),
             awaited: Arc::default(),
         }
     }
@@ -142,7 +146,7 @@ impl WorkerImages {
         }
 
         let image = self.cache.find(image)?;
-        if image.is_none_or(|image| !self.cache.missing_blobs(&image).is_empty()) {
+        if image.is_none_or(|image| !self.cache.pieces().missing(&image).is_empty()) {
             return Ok(Some(Missing::Blobs));
         }
         Ok((*runtime == Runtime::Firecracker).then_some(Missing::Disk))
@@ -263,27 +267,78 @@ impl WorkerImages {
         Ok(files)
     }
 
+    // What a VM runs from that opens the files of an ended attempt: this
+    // release's kernel and agent with the disk that the attempt had.
+    pub(crate) fn management_files(&self, instance: &Instance) -> Result<VmFiles> {
+        match self.attached_files(instance.attempt)? {
+            Some(files) => Ok(self.drivers.guest_assets()?.vm_files(files.application)),
+            None => self.vm_files(&instance.spec.image, None),
+        }
+    }
+
+    // The files that the attempt's VM was started from.
+    fn attached_files(&self, attempt: AttemptId) -> Result<Option<VmFiles>> {
+        let supervisor = self.root.attempt(attempt).supervisor();
+        let config: Option<SupervisorConfig> = capsid_host::read_json_optional(&supervisor)?;
+        Ok(config.and_then(|config| config.vm_files))
+    }
+
     // Makes room for what `image` adds here to start an instance.
     pub fn make_room(&self, image: &Image, runtime: Runtime) -> Result<()> {
-        let missing = self.cache.missing_blobs(image);
-        let fetched: u64 = missing.iter().map(|blob| blob.bytes).sum();
-        let made = match runtime {
-            Runtime::Firecracker => DiskMaker::needs(image).disk_bytes,
-            Runtime::Gvisor => image.expanded_bytes(),
-            Runtime::Docker | Runtime::Host => 0,
+        let missing = self.cache.pieces().missing(image);
+        let fetched_bytes: u64 = missing.iter().map(|blob| blob.bytes).sum();
+        let (made_bytes, scratch_bytes) = match runtime {
+            Runtime::Firecracker => {
+                let disk = DiskMaker::disk_bytes(image);
+                (disk, DiskMaker::needs(image).disk_bytes - disk)
+            }
+            Runtime::Gvisor => (image.expanded_bytes(), 0),
+            Runtime::Docker | Runtime::Host => (0, 0),
         };
-        self.cache.make_room(fetched + made, &self.kept()?)
+        let needed = Needed {
+            kept_bytes: fetched_bytes + made_bytes,
+            scratch_bytes,
+        };
+        let made = self.cache.make_room(needed, || self.kept());
+        // With nothing to fetch, `make_disk` comes next and finds out itself.
+        if made.is_err() || !missing.is_empty() {
+            self.note_shortage(image.id(), made.as_ref().err());
+        }
+        made
+    }
+
+    fn note_shortage(&self, image: &ContentDigest, error: Option<&Error>) {
+        let reason = error.and_then(|error| match error.category() {
+            Category::StorageFull => Some(PendingReason::DiskCapacity),
+            _ => error.pending(),
+        });
+        let mut shortages = sync::lock(&self.shortages);
+        match reason {
+            Some(reason) => shortages.insert(image.clone(), reason),
+            None => shortages.remove(image),
+        };
+    }
+
+    // What the host lacks for the image, if the last try to get it ready found
+    // too little.
+    pub(crate) fn shortage(&self, image: &ContentDigest) -> Option<PendingReason> {
+        sync::lock(&self.shortages).get(image).copied()
     }
 
     // Makes the disk of an image whose blobs are here. Unless the host only
     // lacks room for that now, a failure ends the attempts that wait for it.
     pub async fn make_disk(&self, image: &Image) -> Result<()> {
-        let _room = self.budget.reserve(DiskMaker::needs(image))?;
+        let id = image.id();
+        let reserved = self.budget.reserve(DiskMaker::needs(image));
+        self.note_shortage(id, reserved.as_ref().err());
+        let _room = reserved?;
         let made = self.disks.make(image).await;
-        if let Err(error) = &made
-            && error.category() != Category::StorageFull
-        {
-            self.fail(image.id(), error)?;
+        match &made {
+            Err(error) if error.category() == Category::StorageFull => {
+                self.note_shortage(id, Some(error));
+            }
+            Err(error) => self.fail(id, error)?,
+            Ok(()) => {}
         }
         made
     }
@@ -321,7 +376,11 @@ impl WorkerImages {
 
     // Removes the files that nothing here names.
     pub fn sweep(&self) -> Result<()> {
-        self.cache.sweep(&self.kept()?)
+        self.cache.sweep(|| {
+            let kept = self.kept()?;
+            sync::lock(&self.shortages).retain(|image, _| kept.images.contains(image));
+            Ok(kept)
+        })
     }
 
     fn instances(&self) -> Result<Vec<Instance>> {
@@ -361,9 +420,7 @@ impl WorkerImages {
 
             // A restored VM may run from a disk that this release wouldn't
             // make, and its next checkpoint names that one again.
-            let supervisor = self.root.attempt(instance.attempt).supervisor();
-            let config: Option<SupervisorConfig> = capsid_host::read_json_optional(&supervisor)?;
-            keep_files(&mut kept.objects, config.and_then(|config| config.vm_files));
+            keep_files(&mut kept.objects, self.attached_files(instance.attempt)?);
         }
         Ok(kept)
     }

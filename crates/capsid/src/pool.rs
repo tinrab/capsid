@@ -366,7 +366,7 @@ async fn deploy(
     let (mut spec, build): (Spec, _) = read_manifest(&file)?;
     spec.placement = placement.over(spec.placement)?;
     if let Some(build) = build {
-        build_manifest(client, &mut spec.image, build, output).await?;
+        spec.image = build_manifest(client, &spec.image, build, output).await?;
     }
 
     let request = DeployRequest {

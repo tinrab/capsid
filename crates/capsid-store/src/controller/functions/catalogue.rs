@@ -60,8 +60,6 @@ const OLD_REVISION_EXISTS: &str = "
 const PREVIOUS_REVISION_NUMBER: &str =
     "SELECT MAX(number) FROM function_revisions WHERE function = ?1 AND number < ?2";
 
-const LIST_REVISIONS: &str = "SELECT record FROM function_revisions";
-
 // The receipt of a rollback.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,10 +174,6 @@ impl ControllerStore {
         target: impl Into<Target<FunctionId>>,
     ) -> Result<Function> {
         find_callable(&self.connection, self.scope, target)
-    }
-
-    pub fn list_function_revisions(&self) -> Result<Vec<Revision>> {
-        records::list(&self.connection, LIST_REVISIONS, [])
     }
 
     // Creates the function, or gives the one with its name a new revision. Calls

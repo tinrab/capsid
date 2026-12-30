@@ -200,7 +200,10 @@ pub(crate) struct Transfers {
 
     lanes: Vec<Lane>,
 
-    // The new version and the checkpoint tried last.
+    // What was tried last: the instance whose image it was, the new version, and
+    // the checkpoint.
+    provided: Option<InstanceId>,
+
     sent: Option<Output>,
 
     restored: Option<CheckpointId>,
@@ -217,6 +220,7 @@ impl Transfers {
                 .into_iter()
                 .flat_map(|kind| (0..kind.width(options)).map(move |_| Lane::new(kind)))
                 .collect(),
+            provided: None,
             sent: None,
             restored: None,
         }
@@ -248,11 +252,13 @@ impl Transfers {
             .collect();
         let waits = |id: &CheckpointId| !running.contains(&Object::Checkpoint(*id));
         Ok(match kind {
+            // One that this host has no room for is tried again after the others.
             Kind::Image => {
                 let images = &self.handles.images;
                 let fetched =
                     |image: &ContentDigest| running.contains(&Object::Image(image.clone()));
-                if let Some(instance) = missing_image(images, journal, fetched)? {
+                if let Some(instance) = missing_image(images, journal, self.provided, fetched)? {
+                    self.provided = Some(instance.id);
                     let image = RuntimeImage::of(&instance.spec);
                     let object = Object::Image(image.image.clone());
                     let fetch = async move { leader.provide_image(&image).await };
@@ -457,6 +463,7 @@ fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> impl Iterator<Item = &T>
 fn missing_image(
     images: &WorkerImages,
     journal: &WorkerJournal,
+    tried: Option<InstanceId>,
     fetched: impl Fn(&ContentDigest) -> bool,
 ) -> Result<Option<Instance>> {
     let restores: HashMap<_, _> = journal
@@ -464,16 +471,17 @@ fn missing_image(
         .into_iter()
         .map(|(instance, source)| (instance.id, source.checkpoint))
         .collect();
-    for instance in journal.list_execution_instances()? {
+    let instances = journal.list_execution_instances()?;
+    for instance in after(&instances, |instance| Some(instance.id) == tried) {
         if instance.desired == DesiredState::Running
             && matches!(instance.observed, ObservedState::Pending { .. })
             && !fetched(&instance.spec.image)
             && images.failure(instance.attempt).is_none()
             && images
-                .missing(&instance, restores.get(&instance.id).copied())?
+                .missing(instance, restores.get(&instance.id).copied())?
                 .is_some()
         {
-            return Ok(Some(instance));
+            return Ok(Some(instance.clone()));
         }
     }
     Ok(None)
@@ -638,7 +646,7 @@ impl Leader {
         let missing = task::block_in_place(|| -> Result<_> {
             cache.add(&image)?;
             self.images.make_room(&image, *runtime)?;
-            Ok(cache.missing_blobs(&image))
+            Ok(cache.pieces().missing(&image))
         })?;
         for blob in missing {
             if cache.link_blob(&blob.digest)? {

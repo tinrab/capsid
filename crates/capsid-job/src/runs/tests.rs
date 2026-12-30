@@ -3,12 +3,15 @@ use capsid_controller::testing;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, NodeId,
-    image::version::Origin,
+    InstanceSpec, NodeId, RegistryReference,
+    image::{request::Source, version::Origin},
     testing::{image, image_id},
     time::UnixMillis,
 };
-use capsid_store::testing::{candidate, node, valid_name};
+use capsid_store::{
+    VersionRequest,
+    testing::{candidate, node, valid_name},
+};
 
 use super::*;
 
@@ -44,13 +47,19 @@ fn test_run_whose_image_was_pulled_first_goes_only_to_its_worker() -> Result {
     let RunSource::Awaited { request: pull } = waiting.source else {
         return Err("the run doesn't wait for its image".into());
     };
+    let reference: RegistryReference = IMAGE.parse()?;
+    let asked = VersionRequest::Fetch {
+        source: Source::Registry {
+            reference: reference.clone(),
+        },
+    };
     let origin = Origin::Pull {
-        reference: IMAGE.parse()?,
+        reference,
         digest: image_id('a'),
     };
     let stored = image('a', '0');
     core.store
-        .add_image_version(pull, IMAGE, &stored, origin, UnixMillis::now())?;
+        .add_image_version(pull, IMAGE, asked, &stored, origin, UnixMillis::now())?;
     online_worker(&root, &core.store, candidate(node()).report)?;
     poll(&mut core.context()?, true)?;
     let resolved = core.store.get_run_intent(request)?.ok_or("no run")?;

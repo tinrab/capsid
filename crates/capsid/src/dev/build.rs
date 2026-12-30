@@ -28,11 +28,10 @@ pub(crate) async fn build(
     output: Output,
 ) -> Result<String> {
     let (reference, pin) = (&lock.image.reference, &lock.image.manifest);
-    // An image the project sees under the file's name is used as it is when
-    // it is still the one the lock pins; otherwise the base is pulled by the
-    // pinned digest, so a tag that moved since the lock pulls nothing new.
-    let base = match find(client, reference).await? {
-        Some(found) if found.image.id() == pin => reference.clone(),
+    // The project may have the pinned image under the file's name; otherwise
+    // it's pulled by its digest, whatever the tag leads to now.
+    match find(client, reference).await? {
+        Some(found) if found.image.id() == pin => {}
         // No registry has the project's own image.
         Some(found) if pulled_by(&found, reference).is_none() => {
             return Err(Error::precondition_failed(format!(
@@ -41,11 +40,11 @@ pub(crate) async fn build(
             )));
         }
         _ => {
-            let base = pinned(reference, pin);
-            latest(client, &base, output).await?;
-            base
+            latest(client, &pinned(reference, pin), output).await?;
         }
-    };
+    }
+
+    let base = pin.to_string();
 
     let (source, previous) = match (&lock.nix, lock.closure()) {
         (Some(locked), Some(closure)) => {

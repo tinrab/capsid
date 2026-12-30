@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     os::unix::fs::{PermissionsExt, chown},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
@@ -288,12 +288,8 @@ impl Builder<'_> {
         disk.set_len(bytes)?;
         disk.sync_all()?;
         Ok(ObjectSpec {
-            digest: digest(&path)?,
+            digest: ContentDigest::read(File::open(&path)?)?,
             bytes,
         })
     }
-}
-
-fn digest(path: &Path) -> Result<ContentDigest> {
-    Ok(ContentDigest::read(File::open(path)?)?)
 }

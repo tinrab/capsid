@@ -71,7 +71,7 @@ jobs:
       - name: Name the image after the commit
         run: capsid image tag site "site-${GITHUB_SHA::12}"
       - name: Remove old images
-        run: capsid image prune --unused-for 30d
+        run: capsid image prune --unused-for 30d --yes
 ```
 
 - `capsid deploy` builds the image, and waits until the new replicas are ready.
@@ -110,7 +110,7 @@ In gVisor, each image has its own cache, so give both builds one: `--cache site`
 ```sh
 capsid --project shop token revoke github
 capsid --project shop workload rm site
-capsid --project shop image prune
+capsid --project shop image prune --yes
 gh secret delete CAPSID_CREDENTIALS_JSON
 ```
 

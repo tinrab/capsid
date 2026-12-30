@@ -2,7 +2,7 @@ use std::fs;
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Body,
     extract::Path,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -29,7 +29,6 @@ use capsid_model::{
     },
 };
 use capsid_protocol::ContentDigest;
-use futures_util::stream;
 use tokio::task;
 
 use crate::{
@@ -99,8 +98,7 @@ async fn export(state: ApiState, Path(image): Path<String>) -> Result<Response> 
         ),
         (header::CONTENT_LENGTH, HeaderValue::from(archive.length())),
     ];
-    let chunks = archive.into_chunks().map(|chunk| chunk.map(Bytes::from));
-    Ok((headers, Body::from_stream(stream::iter(chunks))).into_response())
+    Ok((headers, Body::from_stream(net::read_pieces(archive))).into_response())
 }
 
 // Sends an image's configuration and layers, then its manifest under the
@@ -108,24 +106,26 @@ async fn export(state: ApiState, Path(image): Path<String>) -> Result<Response> 
 async fn push(state: ApiState, Json(request): Json<PushRequest>) -> Result<Json<PushReceipt>> {
     let PushRequest { image, reference } = request;
     let image = state.call(control::Get { image }).await?.image;
+    let (id, pushed) = (image.id().clone(), image.blobs());
     let blobs = ImageBlobs::of(&state.root);
-    blobs.require(&image)?;
     let files = blobs.files();
+    let (manifest, media_type) = task::spawn_blocking(move || {
+        blobs.require(&image)?;
+        let files = blobs.files();
+        let (_, manifest) = files.manifest(image.id())?;
+        Ok::<_, Error>((fs::read(files.path(image.id()))?, manifest.media_type))
+    })
+    .await??;
     let mut push = open_push(&state, &reference, "image").await?;
-    for blob in image.blobs() {
-        if blob.digest != *image.id() {
+    for blob in pushed {
+        if blob.digest != id {
             push.session
                 .push_blob(&blob.digest, &files.path(&blob.digest), blob.bytes)
                 .await?;
         }
     }
 
-    let (_, manifest) = files.manifest(image.id())?;
-    let bytes = fs::read(files.path(image.id()))?;
-    let manifest = push
-        .session
-        .push_manifest(&bytes, &manifest.media_type)
-        .await?;
+    let manifest = push.session.push_manifest(&manifest, &media_type).await?;
     Ok(Json(PushReceipt {
         reference,
         manifest,

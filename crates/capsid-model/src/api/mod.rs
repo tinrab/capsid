@@ -12,7 +12,7 @@ use crate::{
     job::group, pool, workload,
 };
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 pub const VERSION_HEADER: &str = "x-capsid-api";
 

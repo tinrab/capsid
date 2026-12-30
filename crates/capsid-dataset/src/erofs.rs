@@ -286,9 +286,7 @@ impl Content<'_> {
         let block = self.blocks;
         self.disk.seek(SeekFrom::Start(block * BLOCK_BYTES))?;
         if io::copy(&mut content.take(bytes), &mut self.disk)? < bytes {
-            return Err(Error::internal(
-                "a stored file is shorter than it should be",
-            ));
+            return Err(Error::corrupt("a stored file is shorter than it should be"));
         }
 
         self.blocks += bytes.div_ceil(BLOCK_BYTES);

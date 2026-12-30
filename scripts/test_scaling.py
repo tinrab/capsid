@@ -226,7 +226,7 @@ def main():
 
         registry.selected = registry.other
         before = len(registry.records)
-        session.command("image", "prune")
+        session.command("image", "prune", "--yes")
         session.crash_daemon()
         session.start()
         two = scale(2)

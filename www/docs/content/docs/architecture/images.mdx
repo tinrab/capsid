@@ -37,7 +37,7 @@ flowchart LR
    A tag can point to another image tomorrow, so every later step uses the digest.
 2. It downloads the layers that no image of the project has yet.
 3. A helper process reads each new layer once, compares it with the digests in the manifest and the configuration, and counts its files and bytes.
-   The bytes are a stranger's, so the process has limits on memory and time.
+   The content is untrusted, so the process has limits on memory and time.
 4. The name gets the image as a new version, and the other controllers copy the blobs.
 5. The first worker that starts a sandbox of the image fetches the blobs it lacks, and makes what its runtime needs.
 
@@ -117,13 +117,13 @@ A version records its image, where the image came from, and who made it and when
 
 A version is added in one transaction, after all blobs are stored and checked.
 A name therefore never leads to an image that isn't ready, and of two builds under one name that run at the same time, both get a version.
-A request that comes again under its ID gets the version that it made the first time.
+A client that repeats a request under the same ID gets the version that the request made the first time.
 
 The controllers remove what is left over:
 
-- The versions of a name past the newest 16 go when a new one comes, unless something uses them.
-  Once an hour, the leader also looks for those whose last user is gone.
-- An image without a version, a [step](#how-commit-works), or a record that names it goes an hour after the last one.
+- The versions of a name past the newest 16 are removed when it gets another one, unless something uses them.
+  Once an hour, the leader also removes those whose last user is gone.
+- An image is removed an hour after the last version, [step](#how-commit-works), or record that names it.
   Then each controller removes the blobs that no other image has.
 
 ## In a cluster
@@ -199,9 +199,9 @@ If the Dockerfile didn't build, the record has the end of BuildKit's output, sin
 - gVisor on a worker without root has no volumes.
   There, BuildKit exports its cache at the end of a build into a dataset, `build-cache-IMAGE`, and the next build imports it.
   An export holds the steps of one build, so each image has its own.
-- A volume or a dataset that no build used for 14 days goes.
-- A cache is never worth a failed build.
-  If it's lost or damaged, the build starts with an empty one, and if its worker is offline, the build runs without one.
+- A cache that no build used for 14 days is removed.
+- If the cache is lost or damaged, the build starts with an empty one.
+- If the volume can't be made, or its worker takes no sandboxes at the moment, the build runs without a cache.
 
 The build image is part of the guest assets, and holds BuildKit, runc, BusyBox, and CA certificates.
 The leader imports it from there for the first build.

@@ -11,7 +11,7 @@ mod relay;
 mod socket;
 
 pub use accept::{Accept, Acceptor, ErrorLog, admit, serve_connections, serve_with_permits};
-pub use body::read_body;
+pub use body::{read_body, read_pieces};
 pub use bridge::{DRAIN_TIMEOUT, serve_bridged, splice};
 pub use frame::{read_frame, read_message, write_frame, write_message};
 pub use framed::{Framed, relay_framed, relay_framed_within};

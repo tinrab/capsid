@@ -286,21 +286,6 @@ impl HostBudget {
         Ok(())
     }
 
-    // Sets room aside for a VM that makes the disk of an image, until what this
-    // returns is dropped.
-    pub(crate) fn reserve(&self, needed: Reservations) -> Result<Reserved> {
-        let mut shares = sync::lock(&self.shares);
-        let held = shares
-            .worker
-            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
-        self.ensure_room(&shares, Share::Worker, held, needed, 0)?;
-        shares.making.push(needed);
-        Ok(Reserved {
-            shares: Arc::clone(&self.shares),
-            reservations: needed,
-        })
-    }
-
     // The same for an attempt of the worker, which may need `filled_mib` at once
     // beyond what it reserves, and is granted that.
     pub(crate) fn admit_attempt(
@@ -335,6 +320,21 @@ impl HostBudget {
             Err(_) => {}
         }
         admitted
+    }
+
+    // Sets room aside for a VM that makes the disk of an image, until what this
+    // returns is dropped.
+    pub(crate) fn reserve(&self, needed: Reservations) -> Result<Reserved> {
+        let mut shares = sync::lock(&self.shares);
+        let held = shares
+            .worker
+            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
+        self.ensure_room(&shares, Share::Worker, held, needed, 0)?;
+        shares.making.push(needed);
+        Ok(Reserved {
+            shares: Arc::clone(&self.shares),
+            reservations: needed,
+        })
     }
 
     fn ensure_room(

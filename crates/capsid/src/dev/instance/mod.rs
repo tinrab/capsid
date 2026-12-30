@@ -237,8 +237,9 @@ async fn deploy_services(
     for name in found.file.services.keys() {
         let (mut spec, build) = found.file.service(name)?;
         if let Some(build) = build {
-            let image = &mut spec.template.launch.image;
-            build_manifest(&target.client, image, build.within(&found.root), output).await?;
+            let launch = &mut spec.template.launch;
+            let build = build.within(&found.root);
+            launch.image = build_manifest(&target.client, &launch.image, build, output).await?;
         }
 
         if !found.file.names_runtime(name) {

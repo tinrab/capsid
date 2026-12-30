@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
@@ -77,14 +78,14 @@ impl Worker {
     pub(crate) fn start(root: &StateRoot, task: Task) -> Result<Self> {
         let (sender, reports) = mpsc::sync_channel(MAX_PENDING_REPORTS);
         let cancelled = CancellationToken::new();
-        let job = Job {
+        let running = Running {
             root: root.clone(),
             reports: sender,
             cancelled: cancelled.clone(),
         };
         let thread = thread::Builder::new()
             .name("capsid-image".into())
-            .spawn(move || job.run(task))?;
+            .spawn(move || running.run(task))?;
         Ok(Self {
             thread: Some(thread),
             reports: Some(reports),
@@ -118,7 +119,8 @@ impl Drop for Worker {
     }
 }
 
-struct Job {
+// The side of the thread.
+struct Running {
     root: StateRoot,
 
     reports: SyncSender<Report>,
@@ -126,7 +128,7 @@ struct Job {
     cancelled: CancellationToken,
 }
 
-impl Job {
+impl Running {
     fn run(&self, task: Task) -> Result<Stored> {
         let staging = Staging::create(&self.root, self.cancelled.clone())?;
         let stored = match task {
@@ -187,14 +189,19 @@ impl Job {
             fs::write(path, &document.bytes)?;
         }
 
+        // Each blob once, since two layers may be the same.
+        let distinct: BTreeMap<_, _> = [&resolved.manifest, &resolved.configuration]
+            .map(|document| &document.descriptor)
+            .into_iter()
+            .chain(&resolved.layers)
+            .map(|descriptor| {
+                let blob = blob(descriptor)?;
+                Ok((blob.digest.clone(), blob))
+            })
+            .collect::<Result<_>>()?;
         let (known, answer) = mpsc::sync_channel(1);
         self.report(Report::Resolved {
-            blobs: [&resolved.manifest, &resolved.configuration]
-                .map(|document| &document.descriptor)
-                .into_iter()
-                .chain(&resolved.layers)
-                .map(blob)
-                .collect::<Result<_>>()?,
+            blobs: distinct.into_values().collect(),
             known,
         })?;
         let known = answer

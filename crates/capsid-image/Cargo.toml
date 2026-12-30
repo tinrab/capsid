@@ -1,6 +1,6 @@
 [package]
 name = "capsid-image"
-description = "OCI image selection, validation, and layer unpacking, shared by the Capsid host and its image builder."
+description = "OCI images for Capsid: selecting one from a layout, checking its layers, adding a layer, and unpacking them."
 version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true

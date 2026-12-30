@@ -1483,6 +1483,7 @@ dependencies = [
  "capsid-core",
  "capsid-model",
  "capsid-protocol",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2005,7 +2006,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "uuid",
 ]
 

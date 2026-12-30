@@ -24,13 +24,6 @@ const COUNT_PENDING: &str = concat!(
     ")"
 );
 
-const LIST_LIVE: &str = "
-    SELECT s.record FROM workload_sources s
-    JOIN workload_revisions r ON r.id = s.revision
-    JOIN workloads w ON w.id = r.workload
-    WHERE w.name IS NOT NULL
-    ORDER BY s.rowid";
-
 const LIST_ACQUIRING: &str = "
     SELECT s.record FROM workload_sources s
     JOIN workload_revisions r ON r.id = s.revision
@@ -103,11 +96,6 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
     Ok(())
 }
 
-// The sources of the revisions of every workload that is not removed.
-pub(crate) fn list_live(connection: &Connection) -> Result<Vec<Acquisition>> {
-    records::list(connection, LIST_LIVE, [])
-}
-
 impl ControllerStore {
     pub fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition> {
         find(&self.connection, revision)
@@ -168,13 +156,9 @@ impl ControllerStore {
         tx.commit()
     }
 
-    // The sources whose image still has to be pulled or prepared.
+    // The sources whose image still has to be pulled.
     pub fn list_acquiring_sources(&self) -> Result<Vec<Acquisition>> {
         records::list(&self.connection, LIST_ACQUIRING, [])
-    }
-
-    pub fn list_revision_sources(&self) -> Result<Vec<Acquisition>> {
-        list_live(&self.connection)
     }
 }
 

@@ -14,6 +14,7 @@ No build leaves its sandbox behind. With `--runtime gvisor`, the daemon finds no
 KVM.
 """
 
+import itertools
 import os
 import re
 import shutil
@@ -116,11 +117,10 @@ def main():
                 "build", context, "-t", name, *argv,
                 expected=expected, timeout=900, **options,
             )  # fmt: skip
-            report[f"output_{len(outputs)}"] = built.stdout + built.stderr
-            outputs.append(built.stderr)
+            report[f"output_{next(numbers)}"] = built.stdout + built.stderr
             return built
 
-        outputs = []
+        numbers = itertools.count()
         context = report.root / "context"
         (context / "files").mkdir(parents=True)
         shutil.copyfile(busybox, context / "busybox")
@@ -183,9 +183,9 @@ def main():
             and session.json("image", "inspect", "broken", expected=None) is None,
         )
         ended = next(
-            build["state"]
-            for build in session.json("image", "builds")
-            if build["request"]["name"] == "broken"
+            record["state"]
+            for record in session.json("image", "builds")
+            if record["request"]["name"] == "broken"
         )
         report.check(
             "the record of a failed build keeps the end of the output",
@@ -239,11 +239,10 @@ def main():
         ).stdout.strip()
 
         def state():
-            builds = session.json("image", "builds")
             return next(
-                build["state"]["kind"]
-                for build in builds
-                if build["request"]["request_id"] == started
+                record["state"]["kind"]
+                for record in session.json("image", "builds")
+                if record["request"]["request_id"] == started
             )
 
         session.wait(lambda: state() == "running" and sandboxes(), 120)

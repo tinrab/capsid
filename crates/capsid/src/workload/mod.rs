@@ -21,7 +21,7 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    build::{build_manifest, take_newest},
+    build::{build_manifest, image_to_plan},
     cli::{ConfirmArgs, MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs, parse},
     definition::read_manifest,
     egress::EgressArgs,
@@ -245,7 +245,7 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
 
     if args.plan {
         if build.is_some() {
-            take_newest(client, &mut launch.image, output).await?;
+            launch.image = image_to_plan(client, &launch.image, output).await?;
         }
 
         let plan: DeployPlan = client
@@ -256,7 +256,7 @@ async fn deploy(client: &Client, args: DeployArgs, output: Output) -> Result<Exi
     }
 
     if let Some(build) = build {
-        build_manifest(client, &mut launch.image, build, output).await?;
+        launch.image = build_manifest(client, &launch.image, build, output).await?;
     }
 
     let request = DeployRequest {

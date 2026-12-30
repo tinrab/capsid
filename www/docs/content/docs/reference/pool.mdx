@@ -30,7 +30,7 @@ max_total = 50
 | `on_empty`         | `"start"`            | `start`, `wait`, `fail`                              | What a [claim](#claims) does when no sandbox is ready                                                |
 | `lease_ms`         | 900,000 (15 minutes) | 1 to `max_lease_ms`                                  | How long a claim lasts                                                                               |
 | `max_lease_ms`     | 3,600,000 (1 hour)   | 1 to 86,400,000 (1 day)                              | The longest lease that a claim or a renewal can ask for                                              |
-| `ready_timeout_ms` | 60,000 (1 minute)    | 100 to 300,000 (5 minutes)                           | How long a sandbox may take to get ready, once its worker has its files                              |
+| `ready_timeout_ms` | 60,000 (1 minute)    | 100 to 300,000 (5 minutes)                           | How long a sandbox may take to get ready, except while its worker gets its files                     |
 | `runtime`          | `"firecracker"`      | `firecracker`, `gvisor`, `docker`, `host`            | The [runtime](/docs/reference/manifest#runtime) of the sandboxes                                     |
 | `resources`        | the manifest's       | a table                                              | The [resources](/docs/reference/manifest#resources) of each sandbox, with every field of a manifest  |
 | `egress`           | `"none"`             | as in a [manifest](/docs/reference/manifest#network) | What the sandboxes can reach outside                                                                 |

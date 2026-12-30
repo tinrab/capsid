@@ -22,10 +22,13 @@ use tokio::task;
 
 use crate::{Key, scan::Scanned};
 
+// Programs see these modes in the versions that they mount.
+const REGULAR: u32 = 0o644;
+
 const EXECUTABLE: u32 = 0o755;
 
 pub(crate) fn pieces(root: &StateRoot, project: ProjectId) -> Pieces {
-    Pieces::new(root.datasets_of(project).objects())
+    Pieces::new(root.datasets_of(project).objects()).with_mode(REGULAR)
 }
 
 pub(crate) fn object(root: &StateRoot, project: ProjectId, digest: &ContentDigest) -> PathBuf {

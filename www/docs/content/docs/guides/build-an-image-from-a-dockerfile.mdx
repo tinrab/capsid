@@ -157,7 +157,7 @@ A build is stopped after an hour, or the time in `--timeout`.
 ## Clean up
 
 ```sh
-capsid image rm greeting
+capsid image rm greeting --yes
 capsid volume rm build-cache
 capsid registry logout registry.example.com
 capsid secret rm registry-password

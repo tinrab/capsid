@@ -276,7 +276,7 @@ def main():
             current["autoscale"]["queue"]["observation"]["received_at"] == receipt
             and current["autoscale"]["status"]["progress"]["kind"] == "blocked",
         )
-        session.command("image", "prune")
+        session.command("image", "prune", "--yes")
         second = wait(
             lambda value: (
                 value

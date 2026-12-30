@@ -5,6 +5,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     ImageNameId, ProjectId,
     image::version::{ImageSelector, KEPT_VERSIONS, RemovedImages, Tagged, Version},
+    project::Share,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -83,8 +84,8 @@ fn delete_line(connection: &Connection, line: &Line) -> Result<Vec<Tagged>> {
         .collect())
 }
 
-// Refuses to take a version from a project that runs its image, or from one
-// above such a project. `number` is the only version that goes.
+// Refuses to take a version from a project that runs its image, or from others
+// that it shares the name with. `number` is the only version that goes.
 fn ensure_unused(
     connection: &Connection,
     project: ProjectId,
@@ -101,23 +102,29 @@ fn ensure_unused(
     }
 
     let users = bindings::users(connection, project, Bound::Image(&version.image))?;
-    if users.is_empty() {
-        return Ok(());
+    if !users.is_empty() {
+        return Err(StoreError::conflict(format!(
+            "image {}@{} is still used by {}; remove them first",
+            line.name,
+            version.number,
+            users.join("; ")
+        )));
     }
 
-    Err(StoreError::conflict(format!(
-        "image {}@{} is still used by {}; remove them first",
-        line.name,
-        version.number,
-        users.join("; ")
-    )))
+    if line.share == Share::Cluster && bindings::images(connection)?.contains(&version.image) {
+        return Err(StoreError::conflict(format!(
+            "image {}@{} is still used by projects that it's shared with; stop sharing it first",
+            line.name, version.number
+        )));
+    }
+    Ok(())
 }
 
 impl ControllerStore {
     // Removes a name with all of its versions, or the one version that
     // `selector` names. A name has a current version as long as it exists.
     pub fn remove_image(&mut self, selector: &str) -> Result<RemovedImages> {
-        let (name, number) = selector.parse::<ImageSelector>()?.into_name()?;
+        let (name, number) = selector.parse::<ImageSelector>()?.into_version()?;
         let project = self.project();
         let tx = self.connection.write()?;
         let line = own_line(&tx, project, &name)?;

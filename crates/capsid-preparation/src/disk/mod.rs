@@ -129,6 +129,11 @@ impl DiskMaker {
         }
     }
 
+    // The most that the disk of the image takes.
+    pub fn disk_bytes(image: &Image) -> u64 {
+        Disks::of(image).output
+    }
+
     // Makes the disk of an image whose blobs are here. The VM ends when nobody
     // waits for this any longer.
     pub async fn make(&self, image: &Image) -> Result<()> {
@@ -255,15 +260,13 @@ pub fn sweep_image_work(root: &StateRoot, units: Option<&Units>) -> Result<()> {
 }
 
 fn remove(root: &StateRoot, units: Option<&Units>, id: AttemptId) -> Result<()> {
-    let jail = root.jail(id);
     if let Some(units) = units
-        && (jail.try_exists()? || root.image_work_of(id).vm().try_exists()?)
         && !units.is_inactive(id)?
     {
         units.stop(id)?;
     }
 
-    for directory in [&jail, &*root.image_work_of(id)] {
+    for directory in [&root.jail(id), &*root.image_work_of(id)] {
         capsid_host::remove_tree(directory)?;
     }
     Ok(())

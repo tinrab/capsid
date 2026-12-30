@@ -76,9 +76,9 @@ const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
 
 // What the leader compiled for a worker: the routes it calls and serves, how to
 // reach the workers of their backends, the copies and seats it has vouchers for,
-// its published ports, the images it gets ready, and whom it refuses. Both ends of a connection decide from
-// their own table, so a connection needs no controller, and a change applies as
-// soon as either worker has it.
+// its published ports, the images it gets ready, and whom it refuses. Both ends
+// of a connection decide from their own table, so a connection needs no
+// controller, and a change applies as soon as either worker has it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteTable {

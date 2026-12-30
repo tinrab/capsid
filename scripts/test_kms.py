@@ -144,7 +144,7 @@ def cli(report, session):
 
 def sandboxes(report, session, root, args, ciphertext):
     """Sandboxes bound with each access."""
-    session.import_image(args.python_layout, "python")  # fmt: skip
+    session.import_image(args.python_layout, "python")
     packages = root / "packages"
     packages.mkdir()
     shutil.copytree(REPO / "sdk/python/capsidpy", packages / "capsidpy")

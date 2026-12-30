@@ -20,10 +20,10 @@ use rustix::{
 };
 
 use crate::{
-    BLOBS_DIR, Blobs, Error, MAX_DOCUMENT_BYTES, MAX_SOURCE_BYTES, Result, archive,
+    Blobs, Error, MAX_DOCUMENT_BYTES, MAX_SOURCE_BYTES, Result, archive,
     conversion::to_usize,
     error::Limit,
-    layout::{INDEX_FILE, LAYOUT_FILE, layout_files},
+    layout::{BLOBS_DIR, INDEX_FILE, LAYOUT_FILE, layout_files},
     limits::MAX_TRANSPORT_ENTRIES,
 };
 
@@ -142,21 +142,6 @@ impl Archive {
     // The size of the whole archive.
     pub fn length(&self) -> u64 {
         self.length
-    }
-
-    // The whole archive in pieces, for a stream.
-    pub fn into_chunks(mut self) -> impl Iterator<Item = io::Result<Vec<u8>>> + Send {
-        iter::from_fn(move || {
-            let mut chunk = vec![0; COPY_BUFFER_BYTES];
-            match self.read(&mut chunk) {
-                Ok(0) => None,
-                Ok(count) => {
-                    chunk.truncate(count);
-                    Some(Ok(chunk))
-                }
-                Err(error) => Some(Err(error)),
-            }
-        })
     }
 
     fn add(&mut self, path: &str, bytes: u64, content: Part) -> Result<()> {

@@ -7,9 +7,11 @@ use std::{collections::BTreeSet, num::NonZeroU32};
 use capsid_core::units::{HOUR_MS, MIB};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ImageNameId, NodeId, ProjectId, RegistryReference, RequestId,
+    ImageNameId, InstanceId, NodeId, ProjectId, RegistryReference, RequestId,
+    access::Principal,
     image::{
         Image, Layer, ObjectSpec,
+        request::Source,
         version::{
             ImageHistory, ImageInspection, ImageSelector, NamedImage, Origin, RollbackRequest,
             TagRequest, Tagged, Version, validate_name,
@@ -35,8 +37,8 @@ use crate::{
 const USE_INTERVAL_MS: u64 = HOUR_MS;
 
 // The rows of a table that project ?1 sees: its own, those that a project above
-// it in ?2, a JSON array from the nearest, shares with the projects below, and
-// those that are shared with every project. The lowest rank comes first.
+// it in ?2, a JSON array from the nearest, shares, and those that any other
+// shares with every project. The lowest rank comes first.
 macro_rules! with_seen {
     ($table:literal, $query:literal) => {
         concat!(
@@ -44,7 +46,7 @@ macro_rules! with_seen {
     WITH seen AS (
         SELECT s.*, CASE
             WHEN s.project = ?1 THEN 0
-            WHEN a.key IS NOT NULL AND s.share = 'subtree' THEN a.key + 1
+            WHEN a.key IS NOT NULL THEN a.key + 1
             ELSE 1000 END AS rank
         FROM ",
             $table,
@@ -63,13 +65,17 @@ const LIST_NAMES: &str = "SELECT record, 0 FROM image_names ORDER BY name, proje
 const LIST_SEEN: &str = with_seen!(
     "image_names",
     "
-    SELECT record, MIN(rank) FROM seen GROUP BY name ORDER BY name"
+    SELECT record, rank FROM (
+        SELECT name, record, rank,
+            ROW_NUMBER() OVER (PARTITION BY name ORDER BY rank, id) AS place
+        FROM seen)
+    WHERE place = 1 ORDER BY name"
 );
 
 const SEEN_BY_NAME: &str = with_seen!(
     "image_names",
     "
-    SELECT record, rank FROM seen WHERE name = ?3 ORDER BY rank LIMIT 1"
+    SELECT record, rank FROM seen WHERE name = ?3 ORDER BY rank, id LIMIT 1"
 );
 
 // A pull records what its reference led to, which is an index for an image of
@@ -80,7 +86,7 @@ const SEEN_BY_DIGEST: &str = with_seen!(
     SELECT seen.record, seen.rank, v.record
     FROM seen JOIN image_versions v ON v.line = seen.id
     WHERE v.image = ?3 OR json_extract(v.record, '$.origin.digest') = ?3
-    ORDER BY seen.rank, v.number DESC LIMIT 1"
+    ORDER BY seen.rank, seen.id, v.number DESC LIMIT 1"
 );
 
 const SEEN_IMAGE: &str = with_seen!(
@@ -181,6 +187,19 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    // A name that has no version until `insert_version` gives it the first.
+    fn new(project: ProjectId, name: &str) -> Self {
+        Self {
+            id: ImageNameId::new(),
+            project,
+            name: name.to_owned(),
+            share: Share::default(),
+            current: 0,
+            newest: 0,
+            used_at: None,
+        }
+    }
+
     fn describe(self, foreign: bool, current: Version) -> NamedImage {
         NamedImage {
             id: self.id,
@@ -209,11 +228,41 @@ struct Seen {
     foreign: bool,
 }
 
+// What a request asked to make a version of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum VersionRequest {
+    Fetch {
+        source: Source,
+    },
+
+    Build,
+
+    Commit {
+        instance: InstanceId,
+
+        base_process: bool,
+    },
+
+    Tag {
+        image: String,
+    },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
-    Add { made: Tagged },
+    Add { asked: VersionRequest, made: Tagged },
+
     Rollback { asked: String, made: Tagged },
+}
+
+impl Receipt {
+    fn made(self) -> Tagged {
+        match self {
+            Self::Add { made, .. } | Self::Rollback { made, .. } => made,
+        }
+    }
 }
 
 fn seen(row: &Row<'_>) -> rusqlite::Result<(String, bool)> {
@@ -285,6 +334,20 @@ fn find_version(connection: &Connection, line: &Line, number: u32) -> Result<Ver
     )
 }
 
+fn current_version(connection: &Connection, line: &Line) -> Result<Version> {
+    records::get(
+        connection,
+        VERSION_BY_NUMBER,
+        params![line.id, line.current],
+    )?
+    .ok_or_else(|| {
+        StoreError::corrupt(format!(
+            "image {} lacks its current version {}",
+            line.name, line.current
+        ))
+    })
+}
+
 fn versions(connection: &Connection, line: ImageNameId) -> Result<Vec<Version>> {
     records::list(connection, LIST_VERSIONS, [line])
 }
@@ -310,8 +373,10 @@ fn select(
             _ => Ok(None),
         };
     };
-    let number = number.unwrap_or(seen.line.current);
-    let version = find_version(connection, &seen.line, number)?;
+    let version = match number {
+        Some(number) => find_version(connection, &seen.line, number)?,
+        None => current_version(connection, &seen.line)?,
+    };
     Ok(Some((seen, version)))
 }
 
@@ -357,6 +422,42 @@ fn put_image(connection: &Connection, image: &Image, now: UnixMillis) -> Result<
         )?;
     }
     Ok(())
+}
+
+// Makes the image the newest version of the name and the current one.
+fn insert_version(
+    connection: &Connection,
+    line: &mut Line,
+    image: &Image,
+    origin: Origin,
+    actor: Option<Principal>,
+    now: UnixMillis,
+) -> Result<Version> {
+    line.newest = line
+        .newest
+        .checked_add(1)
+        .ok_or_else(|| StoreError::conflict("the image name has too many versions"))?;
+    line.current = line.newest;
+    put_line(connection, line)?;
+    let version = Version {
+        number: line.current,
+        image: image.id().clone(),
+        bytes: image.stored_bytes(),
+        origin,
+        created_at: now,
+        created_by: actor,
+    };
+    records::execute(
+        connection,
+        INSERT_VERSION,
+        params![
+            line.id,
+            version.number,
+            version.image,
+            records::encode(&version)?
+        ],
+    )?;
+    Ok(version)
 }
 
 // What the project and those below it keep in images.
@@ -414,6 +515,25 @@ pub(crate) fn sizes(connection: &Connection) -> Result<Vec<Stored>> {
     Ok(sizes)
 }
 
+fn replay(
+    connection: &Connection,
+    scope: Scope,
+    request: RequestId,
+    name: &str,
+    asked: &VersionRequest,
+) -> Result<Option<Tagged>> {
+    receipts::replay(
+        connection,
+        scope,
+        RequestKind::Image,
+        request,
+        |old: Receipt| match old {
+            Receipt::Add { asked: old, made } if old == *asked && made.name == name => Some(made),
+            _ => None,
+        },
+    )
+}
+
 fn admit(
     connection: &Connection,
     home: Option<ProjectId>,
@@ -448,7 +568,7 @@ impl ControllerStore {
         rows.into_iter()
             .map(|row| {
                 let Seen { line, foreign } = decode_seen(row)?;
-                let current = find_version(&tx, &line, line.current)?;
+                let current = current_version(&tx, &line)?;
                 Ok(line.describe(foreign, current))
             })
             .collect()
@@ -462,7 +582,7 @@ impl ControllerStore {
         let Some((seen, version)) = select(&tx, self.project(), &selector)? else {
             return steps::inspect(&tx, self.project(), &selector);
         };
-        let current = find_version(&tx, &seen.line, seen.line.current)?;
+        let current = current_version(&tx, &seen.line)?;
         Ok(Some(ImageInspection {
             image: find_record(&tx, &version.image)?,
             name: Some(seen.line.describe(seen.foreign, current)),
@@ -476,11 +596,11 @@ impl ControllerStore {
     }
 
     pub fn image_history(&self, name: &str) -> Result<ImageHistory> {
-        let (name, _) = name.parse::<ImageSelector>()?.into_name()?;
+        let name = name.parse::<ImageSelector>()?.into_name()?;
         let tx = self.connection.snapshot()?;
         let seen = seen_by_name(&tx, self.project(), &name)?
             .ok_or_else(|| StoreError::missing(Resource::Image, &name))?;
-        let current = find_version(&tx, &seen.line, seen.line.current)?;
+        let current = current_version(&tx, &seen.line)?;
         Ok(ImageHistory {
             versions: versions(&tx, seen.line.id)?,
             name: seen.line.describe(seen.foreign, current),
@@ -534,23 +654,21 @@ impl ControllerStore {
         tx.commit()
     }
 
-    // The version that an earlier request under this ID made, of `name` if one
-    // is given.
-    pub fn find_image_receipt(
+    // The version that the request with this ID made.
+    pub fn find_image_receipt(&self, request: RequestId) -> Result<Option<Tagged>> {
+        let receipt: Option<Receipt> =
+            receipts::get(&self.connection, self.scope, RequestKind::Image, request)?;
+        Ok(receipt.map(Receipt::made))
+    }
+
+    // The version of `name` that the same request made before.
+    pub fn replay_image_version(
         &self,
         request: RequestId,
-        name: Option<&str>,
+        name: &str,
+        asked: &VersionRequest,
     ) -> Result<Option<Tagged>> {
-        receipts::replay(
-            &self.connection,
-            self.scope,
-            RequestKind::Image,
-            request,
-            |old: Receipt| match old {
-                Receipt::Add { made } if name.is_none_or(|name| made.name == name) => Some(made),
-                _ => None,
-            },
-        )
+        replay(&self.connection, self.scope, request, name, asked)
     }
 
     // Whether the project may store these blobs, before they are fetched.
@@ -587,74 +705,39 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         name: &str,
+        asked: VersionRequest,
         image: &Image,
         origin: Origin,
         now: UnixMillis,
     ) -> Result<Tagged> {
-        if let Some(made) = self.find_image_receipt(request, Some(name))? {
+        let project = self.project();
+        let scope = Scope::Project(project);
+        let tx = self.connection.write()?;
+        if let Some(made) = replay(&tx, scope, request, name, &asked)? {
             return Ok(made);
         }
 
-        let project = self.project();
-        let tx = self.connection.write()?;
-        let mut line =
-            records::get(&tx, LINE_IN_PROJECT, params![project, name])?.unwrap_or_else(|| Line {
-                id: ImageNameId::new(),
-                project,
-                name: name.to_owned(),
-                share: Share::default(),
-                current: 0,
-                newest: 0,
-                used_at: None,
-            });
-        let current = if line.current == 0 {
-            None
-        } else {
-            Some(find_version(&tx, &line, line.current)?)
-        };
+        let known: Option<Line> = records::get(&tx, LINE_IN_PROJECT, params![project, name])?;
+        let current = known
+            .as_ref()
+            .map(|line| current_version(&tx, line))
+            .transpose()?;
+        let mut line = known.unwrap_or_else(|| Line::new(project, name));
         let version = match current {
             Some(current) if current.image == *image.id() => current,
             _ => {
-                let blobs = image.blobs();
                 put_image(&tx, image, now)?;
                 removal::trim(&tx, &line, 1)?;
-                admit(&tx, self.home, project, &blobs)?;
-                line.newest = line
-                    .newest
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::conflict("the image name has too many versions"))?;
-                line.current = line.newest;
-                let version = Version {
-                    number: line.current,
-                    image: image.id().clone(),
-                    bytes: image.stored_bytes(),
-                    origin,
-                    created_at: now,
-                    created_by: self.actor.clone(),
-                };
-                put_line(&tx, &line)?;
-                records::execute(
-                    &tx,
-                    INSERT_VERSION,
-                    params![
-                        line.id,
-                        version.number,
-                        version.image,
-                        records::encode(&version)?
-                    ],
-                )?;
-                version
+                admit(&tx, self.home, project, &image.blobs())?;
+                insert_version(&tx, &mut line, image, origin, self.actor.clone(), now)?
             }
         };
         let made = line.tagged(&version);
-        receipts::insert(
-            &tx,
-            Scope::Project(project),
-            RequestKind::Image,
-            request,
-            &Receipt::Add { made: made.clone() },
-            now,
-        )?;
+        let receipt = Receipt::Add {
+            asked,
+            made: made.clone(),
+        };
+        receipts::insert(&tx, scope, RequestKind::Image, request, &receipt, now)?;
         tx.commit()?;
         Ok(made)
     }
@@ -662,6 +745,13 @@ impl ControllerStore {
     // Gives an image that the project sees a name of its own.
     pub fn tag_image(&mut self, request: &TagRequest, now: UnixMillis) -> Result<Tagged> {
         validate_name(&request.name)?;
+        let asked = VersionRequest::Tag {
+            image: request.image.clone(),
+        };
+        if let Some(made) = self.replay_image_version(request.request_id, &request.name, &asked)? {
+            return Ok(made);
+        }
+
         let found = self.find_image(&request.image)?;
         let origin = match found.name.as_ref().zip(found.version.as_ref()) {
             Some((name, version)) => Origin::Tag {
@@ -673,11 +763,18 @@ impl ControllerStore {
                 project: None,
             },
         };
-        self.add_image_version(request.request_id, &request.name, &found.image, origin, now)
+        self.add_image_version(
+            request.request_id,
+            &request.name,
+            asked,
+            &found.image,
+            origin,
+            now,
+        )
     }
 
     pub fn rollback_image(&mut self, request: &RollbackRequest, now: UnixMillis) -> Result<Tagged> {
-        let (name, number) = request.image.parse::<ImageSelector>()?.into_name()?;
+        let (name, number) = request.image.parse::<ImageSelector>()?.into_version()?;
         let project = self.project();
         let scope = Scope::Project(project);
         let tx = self.connection.write()?;
@@ -729,13 +826,13 @@ impl ControllerStore {
 
     // Lets others use every version of the name, or takes that back.
     pub fn share_image(&mut self, name: &str, share: Share) -> Result<NamedImage> {
-        let (name, _) = name.parse::<ImageSelector>()?.into_name()?;
+        let name = name.parse::<ImageSelector>()?.into_name()?;
         let project = self.project();
         let tx = self.connection.write()?;
         let mut line = own_line(&tx, project, &name)?;
         line.share = share;
         put_line(&tx, &line)?;
-        let current = find_version(&tx, &line, line.current)?;
+        let current = current_version(&tx, &line)?;
         tx.commit()?;
         Ok(line.describe(false, current))
     }

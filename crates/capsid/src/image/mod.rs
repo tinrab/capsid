@@ -4,7 +4,7 @@ pub(crate) mod steps;
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_core::{Category, millis, units::MIB};
+use capsid_core::{IgnoreNotFound as _, millis, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_model::{
     RegistryReference, RequestId, Selector,
@@ -12,9 +12,9 @@ use capsid_model::{
     image::{
         request::{ImageOperation, ImageRequest, Source, State},
         version::{
-            ImageHistory, ImageInspection, ImageList, NamedImage, PruneRequest, PushReceipt,
-            PushRequest, RemoveRequest, RemovedImages, RollbackRequest, ShareRequest, TagRequest,
-            Tagged, Version,
+            ImageHistory, ImageInspection, ImageList, ImageSelector, NamedImage, PruneRequest,
+            PushReceipt, PushRequest, RemoveRequest, RemovedImages, RollbackRequest, ShareRequest,
+            TagRequest, Tagged, Version,
         },
     },
     project::Share,
@@ -23,7 +23,7 @@ use capsid_protocol::ContentDigest;
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{RequestArgs, TimeoutArgs, parse},
+    cli::{ConfirmArgs, RequestArgs, TimeoutArgs, parse},
     output::{Output, Table, or_dash},
     wait,
 };
@@ -137,7 +137,12 @@ pub(crate) enum ImageCommand {
     #[command(
         about = "Remove a name with all of its versions, or one version, such as app@3, unless something uses it"
     )]
-    Rm { image: String },
+    Rm {
+        image: String,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+    },
 
     #[command(
         about = "Write an image to a new file, as an OCI layout tar that `image import` and `docker load` read"
@@ -193,6 +198,9 @@ pub(crate) enum ImageCommand {
             help = "Spare the names and steps that something used, and the names that got a version, within this time, such as 30d"
         )]
         unused_for: Option<Duration>,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 }
 
@@ -252,7 +260,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let current: Tagged = client.post(route::IMAGE_ROLLBACKS, &request).await?;
             output.line(&current, &current)?;
         }
-        Command::Image(ImageCommand::Rm { image }) => {
+        Command::Image(ImageCommand::Rm { image, confirm }) => {
+            confirm.require(match image.parse()? {
+                ImageSelector::Name { version: None, .. } => "the name with every version",
+                _ => "the version",
+            })?;
             let removed = client
                 .post(route::IMAGE_REMOVALS, &RemoveRequest { image })
                 .await?;
@@ -263,7 +275,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.line(&digest, &digest)?;
         }
         Command::Image(ImageCommand::Push { image, reference }) => {
-            push(client, image, reference, output).await?;
+            let receipt = push(client, image, reference).await?;
+            output.line(&receipt, &receipt)?;
         }
         Command::Image(ImageCommand::Share { name, with }) => {
             let image = share(client, name, with).await?;
@@ -277,7 +290,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             builds::cancel(client, id, output).await?;
         }
         Command::Image(ImageCommand::Usage) => usage(client, output).await?,
-        Command::Image(ImageCommand::Prune { unused_for }) => {
+        Command::Image(ImageCommand::Prune {
+            unused_for,
+            confirm,
+        }) => {
+            confirm.require("every name that nothing uses, and the steps of builds")?;
             let request = PruneRequest {
                 unused_for_ms: unused_for.map_or(0, millis),
             };
@@ -290,11 +307,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 // The image that the project sees under a name, a version, or a digest.
 pub(crate) async fn find(client: &Client, image: &str) -> Result<Option<ImageInspection>> {
-    match client.get(&route::image(image)).await {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if error.category() == Category::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(client.get(&route::image(image)).await.ignore_not_found()?)
 }
 
 async fn commit(
@@ -309,7 +322,7 @@ async fn commit(
     finish(client, request.request_id, ask, timeout, output).await
 }
 
-pub(crate) async fn share(client: &Client, name: String, share: Share) -> Result<NamedImage> {
+async fn share(client: &Client, name: String, share: Share) -> Result<NamedImage> {
     Ok(client
         .post(route::IMAGE_SHARES, &ShareRequest { name, share })
         .await?)
@@ -342,7 +355,7 @@ pub(crate) async fn latest(client: &Client, image: &str, output: Output) -> Resu
     Ok(pulled.image)
 }
 
-pub(crate) async fn pull(
+async fn pull(
     client: &Client,
     reference: RegistryReference,
     request_id: RequestId,
@@ -357,15 +370,15 @@ pub(crate) async fn pull(
 }
 
 pub(crate) struct Import {
-    pub(crate) request_id: RequestId,
+    request_id: RequestId,
 
-    pub(crate) archive: PathBuf,
+    archive: PathBuf,
 
-    pub(crate) name: String,
+    name: String,
 
-    pub(crate) reference: Option<String>,
+    reference: Option<String>,
 
-    pub(crate) timeout: Duration,
+    timeout: Duration,
 }
 
 impl Import {
@@ -421,9 +434,9 @@ async fn finish(
         async || {
             let operation = match first.take() {
                 Some(operation) => operation,
-                None => match client.get(&path).await {
-                    Err(error) if error.category() == Category::NotFound => ask().await?,
-                    found => found?,
+                None => match client.get(&path).await.ignore_not_found()? {
+                    Some(operation) => operation,
+                    None => ask().await?,
                 },
             };
             let stage = stage(&operation.state);
@@ -438,7 +451,7 @@ async fn finish(
                 _ => Ok(None),
             }
         },
-        || format!("image request {id} is still pending; retry with the same --request-id"),
+        || format!("image request {id} is still pending, and goes on without this command"),
     )
     .await
 }
@@ -456,21 +469,10 @@ pub(crate) async fn push(
     client: &Client,
     image: String,
     reference: RegistryReference,
-    output: Output,
-) -> Result<()> {
-    let receipt: PushReceipt = client
+) -> Result<PushReceipt> {
+    Ok(client
         .post(route::IMAGE_PUSHES, &PushRequest { image, reference })
-        .await?;
-    show_receipt(&receipt, output)
-}
-
-// Prints where a push of an image, a bundle, or a script went.
-pub(crate) fn show_receipt(receipt: &PushReceipt, output: Output) -> Result<()> {
-    output.line(
-        receipt,
-        format_args!("{}@{}", receipt.reference, receipt.manifest),
-    )?;
-    Ok(())
+        .await?)
 }
 
 fn show_removed(removed: &RemovedImages, output: Output) -> Result<()> {

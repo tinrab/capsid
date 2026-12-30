@@ -90,9 +90,6 @@ def main():
             images.append(commit(session, source["id"], f"python-{version}")["image"])
         lab.remove(source)
         session.wait(lambda: terminal(root), timeout=40)
-        report.check(
-            "two committed Python images survive source removal before serving"
-        )
         spec = definition(port)
         accepted, initial = deploy(spec)
         revision = initial["workload"]["revision"]
@@ -220,7 +217,7 @@ def main():
             "manual scale pauses automatic decisions",
             queue.inspect()["autoscale"]["mode"]["kind"] == "paused",
         )
-        session.refused("image", "rm", "python-v1", contains="workers")
+        session.refused("image", "rm", "python-v1", "--yes", contains="workers")
         report.check("an image that a service runs isn't removed")
         spec_v2 = definition(port, "python-v2")
         _, updating = deploy(spec_v2)

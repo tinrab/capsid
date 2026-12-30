@@ -109,7 +109,7 @@ pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMod
 pub use secrets::{SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings};
 pub use spec::{
     ChildBudget, DEVTOOLS_RELAY_PORT, InstanceSpec, Launch, PullPolicy, RunSpec, SCREEN_PORT,
-    WAKE_WAIT_MS, process_defaults,
+    WAKE_WAIT_MS,
 };
 pub use valid::{Valid, Validate};
 

@@ -6,6 +6,6 @@ pub mod payload;
 mod pieces;
 
 pub use image_blobs::ImageBlobs;
-pub use image_cache::{ImageCache, Kept, Usage};
+pub use image_cache::{ImageCache, Kept, Needed, Usage};
 pub use import::{receive_import, sweep_imports};
 pub use pieces::{Incoming, Pieces, ensure_room, read_piece};

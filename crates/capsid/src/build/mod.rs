@@ -1,7 +1,13 @@
 mod files;
 mod follow;
 
-use std::{collections::BTreeMap, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use capsid_client::Client;
 use capsid_core::millis;
@@ -14,18 +20,19 @@ use capsid_model::{
             Build, BuildRequest, DEFAULT_MEMORY_MIB, DEFAULT_VCPUS, DEFAULT_WRITABLE_MIB, Spec,
             State,
         },
-        version::{Tagged, validate_name},
+        version::{PushReceipt, Tagged, validate_name},
     },
 };
 use capsid_protocol::secrets::SecretBinding;
 use clap::Args;
+use serde::Serialize;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub(crate) use self::files::Files;
 use crate::{
     cli::{RequestArgs, parse},
     egress::EgressArgs,
-    exit::INTERRUPTED,
+    exit::{self, INTERRUPTED},
     image,
     output::Output,
     runtime,
@@ -104,6 +111,7 @@ pub(crate) struct Options {
     push: Option<RegistryReference>,
 
     #[arg(
+        short = 'd',
         long,
         help = "Print the build's ID and leave it running; `capsid image builds` lists it"
     )]
@@ -157,6 +165,15 @@ pub(crate) struct Options {
     request: RequestArgs,
 }
 
+#[derive(Serialize)]
+struct Built {
+    #[serde(flatten)]
+    image: Tagged,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pushed: Option<PushReceipt>,
+}
+
 pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
     let files = Files::find(&args.directory, args.dockerfile.as_deref(), args.with_git)?;
     build(client, args.name, files, args.recipe, args.options, output).await
@@ -166,22 +183,22 @@ pub(crate) async fn run(args: BuildArgs, client: &Client, output: Output) -> Res
 pub(crate) async fn build_own(
     client: &Client,
     name: String,
-    directory: PathBuf,
+    directory: &Path,
     options: Options,
     output: Output,
 ) -> Result<ExitCode> {
-    let files = Files::find(&directory, None, false)?;
+    let files = Files::find(directory, None, false)?;
     build(client, name, files, RecipeArgs::default(), options, output).await
 }
 
-// Builds `image` as `spec`, the `build` of a manifest, says, and has it name the
-// version that came out.
+// Builds `image` as `spec`, the `build` of a manifest, says, and returns the
+// version that came out. An interrupt ends the command.
 pub(crate) async fn build_manifest(
     client: &Client,
-    image: &mut String,
+    image: &str,
     spec: Spec,
     output: Output,
-) -> Result<()> {
+) -> Result<String> {
     let dockerfile = spec.dockerfile.map(|path| spec.context.join(path));
     let files = Files::find(&spec.context, dockerfile.as_deref(), false)?;
     let request = BuildRequest {
@@ -191,36 +208,40 @@ pub(crate) async fn build_manifest(
         ssh: spec.ssh,
         cache: spec.cache,
         egress: spec.egress,
-        ..BuildRequest::new(image.clone(), runtime::choose(client, None, false).await?)
+        ..BuildRequest::new(
+            image.to_owned(),
+            runtime::choose(client, None, false).await?,
+        )
     };
     let mut interrupts = signal(SignalKind::interrupt())?;
     let built = match start(client, files, request, &mut interrupts, output).await? {
         Some(build) => finish(client, build, &mut interrupts, output).await?,
         None => None,
     };
-    let built = built.ok_or_else(|| Error::conflict("the build was cancelled"))?;
+    let Some(built) = built else {
+        exit::interrupted();
+    };
+    exit::on_interrupt(interrupts);
     output.progress(format_args!("built {built}"));
-    *image = built.to_string();
-    Ok(())
+    Ok(built.to_string())
 }
 
-// Has `image`, which a deploy would build first, name its newest version, if it
-// has one.
-pub(crate) async fn take_newest(client: &Client, image: &mut String, output: Output) -> Result<()> {
+// What a plan has in place of `image`, which a deploy would build first: its
+// current version, if it has one.
+pub(crate) async fn image_to_plan(client: &Client, image: &str, output: Output) -> Result<String> {
     let found = image::find(client, image).await?;
-    match found.and_then(|found| found.name) {
-        Some(name) => {
-            let newest = name.tagged().to_string();
-            output.progress(format_args!(
-                "a deploy builds {image} first; this is the plan for {newest}"
-            ));
-            *image = newest;
-        }
-        None => output.progress(format_args!(
+    let Some(name) = found.and_then(|found| found.name) else {
+        output.progress(format_args!(
             "a deploy builds {image}, which has no version yet"
-        )),
-    }
-    Ok(())
+        ));
+        return Ok(image.to_owned());
+    };
+
+    let current = name.tagged().to_string();
+    output.progress(format_args!(
+        "a deploy builds {image} first; this is the plan for {current}"
+    ));
+    Ok(current)
 }
 
 async fn build(
@@ -268,10 +289,22 @@ async fn build(
     let Some(image) = finish(client, build, &mut interrupts, output).await? else {
         return Ok(ExitCode::from(INTERRUPTED));
     };
-    output.line(&image, &image)?;
-    if let Some(reference) = options.push {
-        image::push(client, image.to_string(), reference, output).await?;
-    }
+    exit::on_interrupt(interrupts);
+    let pushed = match options.push {
+        Some(reference) => {
+            output.progress(format_args!("built {image}; pushing it to {reference}"));
+            Some(image::push(client, image.to_string(), reference).await?)
+        }
+        None => None,
+    };
+    let built = Built { image, pushed };
+    output.show(&built, |out| {
+        writeln!(out, "{}", built.image)?;
+        match &built.pushed {
+            Some(receipt) => writeln!(out, "{receipt}"),
+            None => Ok(()),
+        }
+    })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -291,8 +324,8 @@ async fn start(
     Ok(Some(client.post(route::IMAGE_BUILDS, &request).await?))
 }
 
-// Shows a build's output, on standard error, until it ends. An interrupt ends
-// the build too, and leaves no image.
+// Shows a build's output, on standard error, until it ends. An interrupt cancels
+// the build.
 async fn finish(
     client: &Client,
     build: Build,
@@ -303,7 +336,13 @@ async fn finish(
     let ended = tokio::select! {
         biased;
         _ = interrupts.recv() => {
-            let _: Build = client.post(&route::image_build_cancel(id), &()).await?;
+            let build: Build = client.post(&route::image_build_cancel(id), &()).await?;
+            match build.state {
+                State::Built { image } => {
+                    output.progress(format_args!("built {image} before the interrupt"));
+                }
+                _ => output.progress("the build was cancelled"),
+            }
             return Ok(None);
         }
         ended = follow::to_end(client, build, output) => ended?,

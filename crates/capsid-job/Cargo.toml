@@ -1,6 +1,6 @@
 [package]
 name = "capsid-job"
-description = "Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish."
+description = "Capsid jobs, job groups, function runs, and builds of images: placing them on workers and recording how they finish."
 version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true

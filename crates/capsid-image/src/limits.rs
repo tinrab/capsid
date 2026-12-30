@@ -4,9 +4,9 @@ use capsid_core::units::{GIB, MIB};
 // largest of them to a disk, and the other runtimes unpack it to a directory.
 pub const MAX_SOURCE_BYTES: u64 = 64 * GIB;
 
-pub const MAX_EXPANDED_BYTES: u64 = 64 * GIB;
+pub(crate) const MAX_EXPANDED_BYTES: u64 = 64 * GIB;
 
-pub const MAX_FILES: u64 = 4_000_000;
+pub(crate) const MAX_FILES: u64 = 4_000_000;
 
 pub(crate) const MAX_LAYERS: usize = 128;
 

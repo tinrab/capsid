@@ -157,13 +157,13 @@ When you use a name, Capsid looks in your project first, then in the projects ab
 
 ## Remove images
 
-`capsid image rm app` removes a name with all of its versions, and `capsid image rm app@1` one version.
+`capsid image rm app --yes` removes a name with all of its versions, and `capsid image rm app@1 --yes` one version.
 Capsid refuses while something uses it, and lists what does.
 
-`capsid image prune` removes every name of the project that nothing uses, and the steps of its builds.
+`capsid image prune --yes` removes every name of the project that nothing uses, and the steps of its builds.
 `--unused-for 30d` spares what was used in the last 30 days.
 
-The layers of an image go about an hour after the last version that has them.
+Capsid removes the layers of an image about an hour after the last version that has them.
 A [limit on the project](/docs/concepts/profiles), `image_mib`, bounds what its images take, and counts a layer that several of them share once.
 
 ## Next

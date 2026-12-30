@@ -73,8 +73,7 @@ fn seated(store: &mut ControllerStore, now: UnixMillis) -> Result<NodeId> {
     let RunSource::Resolved { spec } = intent.source else {
         return Err("the run isn't resolved".into());
     };
-    let creation = intent.run;
-    let new = new_instance(request, *spec).on(worker).run(creation);
+    let new = new_instance(request, *spec).on(worker).run(intent.run);
     let instance = store.create_instance(new)?.instance;
     testing::sleepers::observe_running(store, &instance)?;
     store.advance_durables(now, &[testing::candidate(worker)], &[])?;

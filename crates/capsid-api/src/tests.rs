@@ -11,7 +11,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_store::{
-    Scope,
+    Scope, VersionRequest,
     testing::{image, image_id, new_instance, project as new_project, running_instance, spec},
 };
 use serde_json::json;
@@ -115,6 +115,7 @@ fn test_a_token_names_an_image_by_digest_only_when_its_project_sees_a_name_for_i
         store.add_image_version(
             RequestId::new(),
             "app",
+            VersionRequest::Build,
             &image('a', '0'),
             Origin::Import,
             UnixMillis::now(),

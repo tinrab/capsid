@@ -167,7 +167,9 @@ fn missing(root: &StateRoot, store: &ControllerStore, sweep: bool) -> Result<Vec
         sweep_imports(root)?;
     }
 
-    let lacking = images.iter().flat_map(|image| blobs.missing(image));
+    let lacking = images
+        .iter()
+        .flat_map(|image| blobs.pieces().missing(image));
     missing.extend(lacking.map(Missing::ImageBlob));
 
     // The leader's pruning sweeps its own bundles; this sweeps the copies a

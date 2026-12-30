@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-image/badge.svg)](https://docs.rs/capsid-image)
 ![License](https://img.shields.io/crates/l/capsid-image.svg)
 
-OCI image selection, validation, and layer unpacking, shared by the Capsid host and its image builder.
+OCI images for Capsid: selecting one from a layout, checking its layers, adding a layer, and unpacking them.

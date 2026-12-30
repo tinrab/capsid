@@ -23,7 +23,7 @@ capsid dev lock [OPTIONS]
 
 ### capsid dev build
 
-Build the environment's image if the instance's project and those above it lack it, and print its name.
+Build the environment's image if the instance's project and those above it lack it, and print its digest.
 
 ```txt
 capsid dev build [OPTIONS]
@@ -32,7 +32,7 @@ capsid dev build [OPTIONS]
 | Option                      | Meaning                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
-| `--refresh`                 | Run every step again, on the base image as it is now                                                    |
+| `--refresh`                 | Run every step again                                                                                    |
 | `--keep-failed`             | Leave the sandbox of a step that fails running for an hour, and name it in the error                    |
 
 ### capsid dev run

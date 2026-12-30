@@ -140,8 +140,8 @@ pub(crate) fn moving(connection: &Connection, instance: InstanceId) -> Result<Op
     records::get(connection, ACTIVE_RELOCATION_BY_INSTANCE, [instance])
 }
 
-// The same once it takes the instance away: until it ends, nothing else starts, stops, or
-// removes the instance.
+// The same once it takes the instance away: until it ends, nothing else starts,
+// stops, or removes the instance.
 pub(crate) fn under_way(
     connection: &Connection,
     instance: InstanceId,

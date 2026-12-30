@@ -1,22 +1,13 @@
-use std::{
-    collections::BTreeSet,
-    fs::File,
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{collections::BTreeSet, fs::File, path::Path, time::SystemTime};
 
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::Blobs;
-use capsid_model::image::{Image, ObjectSpec};
+use capsid_model::image::Image;
 use capsid_protocol::ContentDigest;
 
 use crate::{Pieces, ensure_room, read_piece};
-
-// A blob is here before the record of its image, and stays this long without
-// one.
-const UNNAMED_GRACE: Duration = Duration::from_hours(1);
 
 // The blobs of every image of the cluster, which each controller keeps.
 #[derive(Debug, Clone)]
@@ -47,15 +38,9 @@ impl ImageBlobs {
         Blobs::new(self.root.image_blobs())
     }
 
-    pub fn missing(&self, image: &Image) -> Vec<ObjectSpec> {
-        let mut blobs = image.blobs();
-        blobs.retain(|blob| !self.pieces.holds(&blob.digest));
-        blobs
-    }
-
     // A new leader may still copy an image from the one before.
     pub fn require(&self, image: &Image) -> Result<()> {
-        if self.missing(image).is_empty() {
+        if self.pieces.missing(image).is_empty() {
             return Ok(());
         }
         Err(Error::busy(
@@ -110,7 +95,7 @@ impl ImageBlobs {
     // Removes the blobs that no image names, and what is left of copies.
     pub fn sweep(&self, named: &BTreeSet<ContentDigest>) -> Result<()> {
         let _lock = capsid_host::lock_file(&self.root.image_blobs_lock())?;
-        self.pieces.sweep(named, UNNAMED_GRACE)
+        self.pieces.sweep(named)
     }
 }
 
@@ -122,6 +107,7 @@ mod tests {
     use capsid_model::testing;
 
     use super::*;
+    use crate::pieces::UNNAMED_GRACE;
 
     #[test]
     fn test_a_sweep_keeps_what_an_image_names_and_what_is_new() -> Result {
@@ -141,7 +127,7 @@ mod tests {
 
         let named = image.blobs().into_iter().map(|blob| blob.digest).collect();
         blobs.sweep(&named)?;
-        assert_eq!(blobs.missing(&image), []);
+        assert_eq!(blobs.pieces().missing(&image), []);
         assert!(!blobs.pieces().holds(&unnamed));
         assert!(blobs.pieces().holds(&new));
         Ok(())

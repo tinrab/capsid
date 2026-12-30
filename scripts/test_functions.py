@@ -839,7 +839,7 @@ def single(report, args):
             "pip packages are installed into a reusable committed image",
             seen["packaged"] == "1.17.0",
         )
-        pruned = session.json("image", "prune", "--unused-for", "1d")
+        pruned = session.json("image", "prune", "--unused-for", "1d", "--yes")
         report.check("the package image is kept", "steps" not in pruned)
     else:
         seen = project.json("main.py")

@@ -4,10 +4,7 @@ mod sandbox;
 use std::{collections::BTreeSet, fs::File};
 
 use capsid_controller::Context;
-use capsid_core::{
-    Category,
-    units::{KIB, MINUTE_MS},
-};
+use capsid_core::{Category, IgnoreNotFound as _, units::KIB};
 use capsid_dataset::Key;
 use capsid_error::{Error, Result};
 use capsid_model::{
@@ -21,16 +18,17 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_preparation::requests::Built;
-use capsid_protocol::{read_bounded, reason};
+use capsid_protocol::{ExitOutcome, read_bounded, reason};
 use capsid_store::{BuildOutput, Requester, Scope};
 
 pub use self::sandbox::Sandbox;
 use self::sandbox::{ARCHIVE, FAILURE, IMAGES};
 use crate::runs;
 
-// How long the image of a sandbox that ended may take to get here from its
-// worker.
-const DELIVERY_TIMEOUT_MS: u64 = 10 * MINUTE_MS;
+const SIGTERM: i32 = 15;
+
+// How a shell that waited for a program ends once a signal stopped both.
+const TERMINATED: i32 = 128 + SIGTERM;
 
 const MAX_FAILURE_BYTES: u64 = 8 * KIB;
 
@@ -132,12 +130,12 @@ fn advance(context: &mut Context<'_>, mut build: Build, caches: &mut Caches) -> 
         },
         state => state?,
     };
-    context.store.put_image_build(&build)?;
+    context.store.update_image_build(&build)?;
     Ok(())
 }
 
-// Mounts the cache once no other build uses it. The record has all that the
-// sandbox starts with before that is asked for.
+// Mounts the cache once no other build uses it. The mounts are recorded before
+// the sandbox is asked for, so that a new leader asks for the same one.
 fn prepare(context: &mut Context<'_>, build: &mut Build, caches: &mut Caches) -> Result<State> {
     let name = build.cache_name()?;
     if !caches.insert((build.project, name.clone())) {
@@ -157,7 +155,15 @@ fn prepare(context: &mut Context<'_>, build: &mut Build, caches: &mut Caches) ->
 fn follow(context: &mut Context<'_>, build: &mut Build) -> Result<State> {
     let request = build.run_request();
     let response = match runs::status(context.store, request) {
-        Err(error) if error.is_not_found() => runs::start(context, request, build.run.clone())?,
+        Err(error) if error.is_not_found() => {
+            match runs::start(context, request, build.run.clone()) {
+                // The build was accepted before the project filled.
+                Err(error) if error.category() == Category::QuotaExceeded => {
+                    return Ok(State::Running);
+                }
+                response => response?,
+            }
+        }
         response => response?,
     };
     match response {
@@ -167,37 +173,45 @@ fn follow(context: &mut Context<'_>, build: &mut Build) -> Result<State> {
             run::State::Cancelled => Ok(State::Cancelled),
         },
         RunResponse::Created(creation) => {
-            build.instance = Some(creation.instance.id);
-            outcome(&creation.instance, context.wall)
+            let instance = creation.instance;
+            build.instance = Some(instance.id);
+            if late(&instance, context.wall) {
+                stop(context, build)?;
+            }
+            outcome(&instance, context.wall)
         }
     }
 }
 
+fn late(instance: &Instance, now: UnixMillis) -> bool {
+    instance.lifetime_ends_at.is_some_and(|end| end <= now)
+}
+
 // Where a build is by what became of its sandbox, which is removed once it
-// ends.
+// ends. One on a worker that is away doesn't tell that its time was over.
 fn outcome(instance: &Instance, now: UnixMillis) -> Result<State> {
     let observed = match &instance.completion {
         Some(completion) => &completion.attempt.observed,
         None => &instance.observed,
     };
     match observed {
+        ObservedState::Stopped {
+            outcome: Some(outcome),
+        } if outcome.succeeded() => Ok(State::Storing { since: now }),
+        _ if late(instance, now) => Err(Error::timed_out("the build took longer than it may")),
         ObservedState::Pending { .. }
         | ObservedState::Running { .. }
         | ObservedState::Unknown { .. } => Ok(State::Running),
         ObservedState::Stopped {
-            outcome: Some(outcome),
-        } if outcome.succeeded() => Ok(State::Storing { since: now }),
-        _ if instance.lifetime_ends_at.is_some_and(|end| end <= now) => {
-            Err(Error::timed_out("the build took longer than it may"))
+            outcome: None | Some(ExitOutcome::Code(TERMINATED) | ExitOutcome::Signal(SIGTERM)),
         }
-        ObservedState::Stopped {
-            outcome: Some(outcome),
-        } => Err(Error::internal(format!("BuildKit ended with {outcome}"))),
-        ObservedState::Stopped { outcome: None }
         | ObservedState::Deleting
         | ObservedState::Removed => Err(Error::conflict(
             "the build's sandbox was stopped before the build was done",
         )),
+        ObservedState::Stopped {
+            outcome: Some(outcome),
+        } => Err(Error::internal(format!("BuildKit ended with {outcome}"))),
         ObservedState::Failed {
             category, reason, ..
         } => Err(Error::failure(
@@ -220,7 +234,8 @@ fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<
         manifest: version.manifest,
     });
     let Some(key) = key.filter(|key| capsid_dataset::holds(context.root, key)) else {
-        if since.after(DELIVERY_TIMEOUT_MS) > context.wall {
+        // A large image can take as long to get here as it took to build.
+        if since.after(build.request.timeout_ms()) > context.wall {
             return Ok(State::Storing { since });
         }
         return Err(Error::timed_out(
@@ -255,9 +270,9 @@ fn store(context: &mut Context<'_>, build: &Build, since: UnixMillis) -> Result<
 }
 
 fn read_failure(context: &Context<'_>, key: &Key) -> Result<Option<String>> {
-    let path = match capsid_dataset::stored_path(context.root, key, FAILURE) {
-        Err(error) if error.is_not_found() => return Ok(None),
-        path => path?,
+    let Some(path) = capsid_dataset::stored_path(context.root, key, FAILURE).ignore_not_found()?
+    else {
+        return Ok(None);
     };
     let output = read_bounded(File::open(path)?, MAX_FAILURE_BYTES)?;
     Ok(Some(String::from_utf8_lossy(&output).into_owned()))

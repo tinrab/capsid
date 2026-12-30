@@ -82,8 +82,9 @@ class Image:
         It's built when an app or a sandbox that uses it starts, and becomes the
         next version of the project's image `name` if it differs from the
         current one. BuildKit's output goes to this process's standard error.
-        `dockerfile` is the Dockerfile's path if it isn't in `context`, and `target` the stage
-        to build. `args` are its build arguments, and `secrets` maps the IDs that
+        `dockerfile` is the path of the Dockerfile, from the working directory,
+        if it isn't `Dockerfile` in `context`, and `target` the stage to build.
+        `args` are its build arguments, and `secrets` maps the IDs that
         `RUN --mount=type=secret` names to secrets of the project. Builds with
         the same `cache` share their steps.
         """

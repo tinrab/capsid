@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io::ErrorKind,
     path::Path,
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use capsid_core::{
@@ -32,15 +32,21 @@ const MAX_LIMIT_BYTES: u64 = MIB * GIB;
 // What the images leave free of the filesystem.
 const HEADROOM_BYTES: u64 = GIB;
 
-// A file is here before what names it, and stays this long without a name.
-const UNNAMED_GRACE: Duration = Duration::from_hours(1);
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
     schema_version: u32,
 
     limit_bytes: u64,
+}
+
+// An image whose blobs are here or about to arrive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Added {
+    schema_version: u32,
+
+    image: Image,
 }
 
 // The disk that a builder made of an image.
@@ -56,6 +62,7 @@ struct Disk {
 
 capsid_host::versioned!(
     Options => versions::ARTIFACT_CACHE,
+    Added => versions::ARTIFACT_CACHE,
     Disk => versions::ARTIFACT_CACHE
 );
 
@@ -66,6 +73,16 @@ pub struct Usage {
     pub used_bytes: u64,
 
     pub images: usize,
+}
+
+// What a new image takes of the host.
+#[derive(Debug, Clone, Copy)]
+pub struct Needed {
+    // What stays here, for which the images have a limit.
+    pub kept_bytes: u64,
+
+    // What it takes to make that.
+    pub scratch_bytes: u64,
 }
 
 // What a worker must keep, however full it is.
@@ -86,6 +103,9 @@ struct CachedImage {
     image: Image,
 
     disk: Option<ObjectSpec>,
+
+    // What its directory for gVisor takes, if there is one.
+    unpacked_bytes: u64,
 
     used: SystemTime,
 }
@@ -150,23 +170,22 @@ impl ImageCache {
     }
 
     pub fn find(&self, id: &ContentDigest) -> Result<Option<Image>> {
-        Ok(capsid_host::read_json_optional(
-            &self.root.image(id).record(),
-        )?)
+        let added = capsid_host::read_record_optional::<Added>(&self.root.image(id).record())?;
+        Ok(added.map(|added| added.image))
     }
 
     // Notes an image whose blobs are about to arrive.
     pub fn add(&self, image: &Image) -> Result<()> {
+        let _lock = self.lock()?;
         let directory = self.root.image(image.id());
         files::private_directory(&directory)?;
-        Ok(capsid_host::atomic_json(&directory.record(), image)?)
-    }
-
-    pub fn missing_blobs(&self, image: &Image) -> Vec<ObjectSpec> {
-        let pieces = self.pieces();
-        let mut blobs = image.blobs();
-        blobs.retain(|blob| !pieces.holds(&blob.digest));
-        blobs
+        Ok(capsid_host::atomic_json(
+            &directory.record(),
+            &Added {
+                schema_version: versions::ARTIFACT_CACHE,
+                image: image.clone(),
+            },
+        )?)
     }
 
     // Takes a blob that the controller on this host has, as the same file.
@@ -255,7 +274,9 @@ impl ImageCache {
             // An image without its record was only half removed.
             if let Some(image) = self.find(&id)? {
                 let disk = self.root.image(&id).disk();
+                let unpacked = self.root.gvisor_images().join(id.hex()).try_exists()?;
                 images.push(CachedImage {
+                    unpacked_bytes: if unpacked { image.expanded_bytes() } else { 0 },
                     image,
                     disk: capsid_host::read_record_optional::<Disk>(&disk)?.map(|disk| disk.disk),
                     used: path.metadata()?.modified()?,
@@ -267,38 +288,39 @@ impl ImageCache {
 
     pub fn usage(&self) -> Result<Usage> {
         let options: Options = capsid_host::read_record(&self.root.image_options())?;
-        let mut used_bytes = capsid_host::allocated_in(&self.root.artifacts())?;
         let images = self.list()?;
-        for cached in &images {
-            let unpacked = self.root.gvisor_images().join(cached.id().hex());
-            if unpacked.try_exists()? {
-                used_bytes += cached.image.expanded_bytes();
-            }
-        }
+        let unpacked: u64 = images.iter().map(|image| image.unpacked_bytes).sum();
         Ok(Usage {
             limit_bytes: options.limit_bytes,
-            used_bytes,
+            used_bytes: capsid_host::allocated_in(&self.root.artifacts())? + unpacked,
             images: images.len(),
         })
     }
 
-    // How much is too much, once `needed` more bytes are here.
-    fn excess(&self, needed: u64) -> Result<u64> {
+    // How much is too much once there is what's `needed`. The disk gets
+    // `leaving_bytes` back in a while.
+    fn excess(&self, needed: Needed, leaving_bytes: u64) -> Result<u64> {
+        let Needed {
+            kept_bytes,
+            scratch_bytes,
+        } = needed;
         let usage = self.usage()?;
-        let available = capsid_host::available_disk_bytes(&self.root.artifacts())?;
-        let over_limit = (usage.used_bytes + needed).saturating_sub(usage.limit_bytes);
-        Ok(over_limit.max((needed + HEADROOM_BYTES).saturating_sub(available)))
+        let available = capsid_host::available_disk_bytes(&self.root.artifacts())? + leaving_bytes;
+        let over_limit = (usage.used_bytes + kept_bytes).saturating_sub(usage.limit_bytes);
+        let over_disk = (kept_bytes + scratch_bytes + HEADROOM_BYTES).saturating_sub(available);
+        Ok(over_limit.max(over_disk))
     }
 
-    // Makes room for `needed` bytes: first the layers go that nothing reads
-    // again, then the images that nothing uses, each time those unused for the
-    // longest first.
-    pub fn make_room(&self, needed: u64, kept: &Kept) -> Result<()> {
+    // Makes room: first the layers are removed that nothing reads again, then
+    // the images that nothing uses, each time those unused for the longest
+    // first. `kept` is asked once nothing else can change the cache.
+    pub fn make_room(&self, needed: Needed, kept: impl FnOnce() -> Result<Kept>) -> Result<()> {
         let _lock = self.lock()?;
-        if self.excess(needed)? == 0 {
+        if self.excess(needed, 0)? == 0 {
             return Ok(());
         }
 
+        let kept = kept()?;
         let mut images = self.list()?;
         images.sort_by_key(|image| Reverse(image.used));
         let mut named = kept.objects.clone();
@@ -314,7 +336,7 @@ impl ImageCache {
                 fs::remove_file(self.root.artifact(&blob)).ignore_not_found()?;
             }
 
-            if self.excess(needed)? == 0 {
+            if self.excess(needed, 0)? == 0 {
                 return Ok(());
             }
         }
@@ -324,9 +346,10 @@ impl ImageCache {
             .partition(|image| kept.images.contains(image.id()));
         named.clone_from(&kept.objects);
         named.extend(used.iter().flat_map(CachedImage::disk));
+        let mut leaving_bytes = 0;
         while let Some(image) = unused.pop() {
-            // The record goes first, so that a disk is never named without its
-            // image.
+            // The record is removed first, so that a disk is never named without
+            // its image. The worker then removes the directory for gVisor.
             capsid_host::remove_tree(&self.root.image(image.id()))?;
             let shared: BTreeSet<_> = unused.iter().flat_map(CachedImage::disk).collect();
             for disk in image.disk() {
@@ -335,12 +358,13 @@ impl ImageCache {
                 }
             }
 
-            if self.excess(needed)? == 0 {
+            leaving_bytes += image.unpacked_bytes;
+            if self.excess(needed, leaving_bytes)? == 0 {
                 return Ok(());
             }
         }
 
-        let missing = self.excess(needed)?;
+        let missing = self.excess(needed, leaving_bytes)?;
         Err(Error::storage_full(format!(
             "this worker's images need {} MiB more than it has for them",
             missing.div_ceil(MIB)
@@ -348,14 +372,14 @@ impl ImageCache {
     }
 
     // Removes the files that no image and nothing in `kept` names.
-    pub fn sweep(&self, kept: &Kept) -> Result<()> {
+    pub fn sweep(&self, kept: impl FnOnce() -> Result<Kept>) -> Result<()> {
         let _lock = self.lock()?;
-        let mut named = kept.objects.clone();
+        let mut named = kept()?.objects;
         for image in self.list()? {
             named.extend(image.disk());
             named.extend(image.blobs());
         }
-        self.pieces().sweep(&named, UNNAMED_GRACE)
+        self.pieces().sweep(&named)
     }
 }
 
@@ -393,15 +417,21 @@ mod tests {
         }
 
         let [running, starting, unused] = images;
-        let kept = Kept {
-            images: [&running, &starting].map(|image| image.id().clone()).into(),
-            reading: [starting.id().clone()].into(),
-            objects: [disks[2].clone()].into(),
+        let needed = Needed {
+            kept_bytes: 1,
+            scratch_bytes: 0,
         };
-        assert!(cache.make_room(1, &kept).is_err(), "the rest is in use");
+        let made = cache.make_room(needed, || {
+            Ok(Kept {
+                images: [&running, &starting].map(|image| image.id().clone()).into(),
+                reading: [starting.id().clone()].into(),
+                objects: [disks[2].clone()].into(),
+            })
+        });
+        assert!(made.is_err(), "the rest is in use");
         assert!(cache.disk(running.id(), &builder)?.is_some());
-        assert_eq!(cache.missing_blobs(&starting), []);
-        assert_ne!(cache.missing_blobs(&running), []);
+        assert_eq!(cache.pieces().missing(&starting), []);
+        assert_ne!(cache.pieces().missing(&running), []);
         assert!(cache.find(unused.id())?.is_none());
         assert!(root.artifact(&disks[2]).try_exists()?);
         Ok(())

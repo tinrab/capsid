@@ -12,7 +12,8 @@ use crate::testing::{self, image, image_id, new_instance};
 
 fn add(store: &mut ControllerStore, name: &str, image: &Image) -> Result<Tagged> {
     let now = UnixMillis::now();
-    Ok(store.add_image_version(RequestId::new(), name, image, Origin::Import, now)?)
+    let asked = VersionRequest::Build;
+    Ok(store.add_image_version(RequestId::new(), name, asked, image, Origin::Import, now)?)
 }
 
 fn blobs(store: &ControllerStore) -> Result<BTreeSet<ContentDigest>> {
@@ -35,13 +36,10 @@ fn names(images: &[NamedImage]) -> Vec<(&str, u32, bool)> {
 fn test_a_name_moves_through_its_versions_and_back() -> Result {
     let mut store = testing::store()?;
     let now = UnixMillis::now();
-    let request = RequestId::new();
-    let first = store.add_image_version(request, "app", &image('1', '0'), Origin::Import, now)?;
+    let first = add(&mut store, "app", &image('1', '0'))?;
     let second = add(&mut store, "app", &image('2', '0'))?;
     assert_eq!((first.number, second.number), (1, 2));
-    // A retry finds what it made, and the same image makes nothing.
-    let again = store.add_image_version(request, "app", &image('1', '0'), Origin::Import, now)?;
-    assert_eq!(again, first);
+    // The same image makes nothing.
     assert_eq!(add(&mut store, "app", &image('2', '0'))?, second);
 
     let rollback = RollbackRequest {
@@ -55,6 +53,29 @@ fn test_a_name_moves_through_its_versions_and_back() -> Result {
     // The next version goes on counting.
     assert_eq!(add(&mut store, "app", &image('3', '0'))?.number, 3);
     assert_eq!(store.image_history("app")?.versions.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn test_a_repeated_tag_finds_its_version_and_no_other_request_does() -> Result {
+    let mut store = testing::store()?;
+    let now = UnixMillis::now();
+    for digit in ['1', '2'] {
+        add(&mut store, "app", &image(digit, '0'))?;
+    }
+    let mut tag = TagRequest {
+        request_id: RequestId::new(),
+        image: "app@1".to_owned(),
+        name: "stable".to_owned(),
+    };
+    let made = store.tag_image(&tag, now)?;
+    assert_eq!(made.image, image_id('1'));
+    store.remove_image("app@1")?;
+    assert_eq!(store.tag_image(&tag, now)?, made);
+
+    tag.image = "app@2".to_owned();
+    let refused = store.tag_image(&tag, now).err().ok_or("tagged")?;
+    assert_eq!(refused.category(), Category::Conflict);
     Ok(())
 }
 
@@ -85,6 +106,18 @@ fn test_a_project_sees_its_own_names_and_what_is_shared_with_it() -> Result {
     assert!(store.list_images()?.is_empty());
     assert!(store.get_image("base")?.is_none());
     assert!(store.get_image(&image_id('1').to_string())?.is_none());
+
+    // Everyone may use what is shared with the cluster, which keeps it.
+    store.set_scope(Scope::Project(team));
+    store.share_image("base", Share::Cluster)?;
+    store.set_scope(Scope::Project(other));
+    assert_eq!(names(&store.list_images()?), [("base", 1, true)]);
+    let mut spec = testing::spec("web");
+    spec.image = image_id('1');
+    store.create_instance(new_instance(RequestId::new(), spec))?;
+    store.set_scope(Scope::Project(team));
+    let refused = store.remove_image("base").err().ok_or("removed")?;
+    assert_eq!(refused.category(), Category::Conflict);
     Ok(())
 }
 

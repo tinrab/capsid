@@ -221,7 +221,7 @@ def main():
         )
         # The queued jobs have not resolved the image yet, but the active ones
         # keep its name.
-        session.command("image", "prune")
+        session.command("image", "prune", "--yes")
         released = set()
 
         def batch_finished():

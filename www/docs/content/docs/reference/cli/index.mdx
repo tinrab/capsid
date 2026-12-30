@@ -486,7 +486,7 @@ Not every command has these options, but they mean the same on each that does.
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | [`capsid dev`](/docs/reference/cli/development#capsid-dev)                   | Run a repository's code from its capsid.toml: environments, snapshots, runs, and instances                         |
 | [`capsid dev lock`](/docs/reference/cli/development#capsid-dev-lock)         | Pin the base image and the closure of the packages in capsid.lock; runs Nix in a sandbox to name the store paths   |
-| [`capsid dev build`](/docs/reference/cli/development#capsid-dev-build)       | Build the environment's image if the instance's project and those above it lack it, and print its name             |
+| [`capsid dev build`](/docs/reference/cli/development#capsid-dev-build)       | Build the environment's image if the instance's project and those above it lack it, and print its digest           |
 | [`capsid dev run`](/docs/reference/cli/development#capsid-dev-run)           | Run a command on a snapshot of the working tree, once or once per input                                            |
 | [`capsid dev up`](/docs/reference/cli/development#capsid-dev-up)             | Start an instance of the environment: a child project with the file's services and a box with /work                |
 | [`capsid dev fork`](/docs/reference/cli/development#capsid-dev-fork)         | Copy a running instance into projects below it, each starting where it is                                          |

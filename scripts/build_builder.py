@@ -91,6 +91,11 @@ set -eu
 socket=unix:///run/buildkit/buildkitd.sock
 mkdir -p /run/buildkit/docker
 
+stop() {
+  kill "$daemon" 2>/dev/null || true
+  wait "$daemon" || true
+}
+
 start() {
   buildkitd --addr "$socket" --root "$1" \\
     --oci-worker-snapshotter=overlayfs >/tmp/buildkitd.log 2>&1 &
@@ -99,28 +104,32 @@ start() {
   until buildctl --addr "$socket" debug workers >/dev/null 2>&1; do
     tries=$((tries + 1))
     if [ "$tries" -gt 300 ] || ! kill -0 "$daemon" 2>/dev/null; then
-      kill "$daemon" 2>/dev/null || true
-      wait "$daemon" || true
+      stop
       return 1
     fi
     sleep 0.1
   done
 }
 
-if [ -d /cache ]; then
-  if ! start /cache/buildkit; then
-    echo "BuildKit can't use its cache, which starts over" >&2
-    rm -rf /cache/buildkit
-    start /cache/buildkit || { cat /tmp/buildkitd.log >&2; exit 1; }
-  fi
+start_cached() {
+  start /cache/buildkit || return 1
   # BuildKit updates its copy of the last context, whatever image that was for, and
   # takes a file for unchanged if its size and time are. All files of a dataset or a
   # bundle have the same time, so every build has to start without a copy.
-  buildctl --addr "$socket" prune --filter type==source.local >/dev/null
+  buildctl --addr "$socket" prune --filter type==source.local >/dev/null || return 1
   # BuildKit makes room itself only a while after a build.
   size=$(df -Pm /cache | { read -r _; read -r _ size _; echo "$size"; })
   buildctl --addr "$socket" prune \\
-    --keep-storage $((size * 3 / 4)) --free-storage $((size / 5)) >/dev/null
+    --keep-storage $((size * 3 / 4)) --free-storage $((size / 5)) >/dev/null || return 1
+}
+
+if [ -d /cache ]; then
+  if ! start_cached; then
+    echo "BuildKit can't use its cache, which starts over" >&2
+    stop
+    rm -rf /cache/buildkit
+    start_cached || { cat /tmp/buildkitd.log >&2; exit 1; }
+  fi
 else
   start /var/lib/containers/buildkit || { cat /tmp/buildkitd.log >&2; exit 1; }
 fi
@@ -152,8 +161,7 @@ status=0
 wait "$build" || status=$?
 trap '' TERM
 wait "$tee"
-kill "$daemon"
-wait "$daemon" || true
+stop
 [ -z "$stopped" ] || exit "$status"
 
 if [ "$status" != 0 ]; then

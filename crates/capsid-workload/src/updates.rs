@@ -117,10 +117,14 @@ impl Update<'_> {
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
         let deadline = context.wall.after(self.rollout.settings.ready_timeout_ms);
-        self.starting(context, Some(deadline))
+        self.enter_starting(context, Some(deadline))
     }
 
-    fn starting(&self, context: &mut Context<'_>, deadline_at: Option<UnixMillis>) -> Result<()> {
+    fn enter_starting(
+        &self,
+        context: &mut Context<'_>,
+        deadline_at: Option<UnixMillis>,
+    ) -> Result<()> {
         let phase = UpdatePhase::Starting {
             deadline_at,
             ready_since: None,
@@ -292,7 +296,7 @@ fn watch(
     let candidate = candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
     match (deadline_at, candidate.observed.awaits_files()) {
         (None, true) => return Ok(()),
-        (Some(_), true) => return update.starting(context, None),
+        (Some(_), true) => return update.enter_starting(context, None),
         (None, false) => return update.start(context),
         (Some(_), false) => {}
     }

@@ -26,7 +26,7 @@ use capsid_placement::reservation::Reservations;
 use capsid_protocol::{ContentDigest, image::FailureCategory};
 use capsid_registry::{RegistryClient, RegistryOptions};
 use capsid_runtime::GuestAssets;
-use capsid_store::{ControllerStore, Requester, Scope};
+use capsid_store::{ControllerStore, Requester, Scope, VersionRequest};
 
 pub use self::worker::Stored;
 use self::worker::{Pull, Report, Task, Worker};
@@ -39,7 +39,7 @@ const MAX_RUNNING: usize = 2;
 
 const MAX_QUEUED: u64 = 128;
 
-// What the helper that checks an image may take.
+// What the check of an image takes, whose helper has a higher limit.
 const RUNNING_MEMORY_MIB: u64 = 256;
 
 // How long an answer to a request is kept in memory. The version that a request
@@ -87,6 +87,21 @@ enum Input {
     Built(Built),
 
     Commit(Commit),
+}
+
+impl Input {
+    fn asked(&self) -> VersionRequest {
+        match self {
+            Self::Source(source) => VersionRequest::Fetch {
+                source: source.clone(),
+            },
+            Self::Built(_) => VersionRequest::Build,
+            Self::Commit(commit) => VersionRequest::Commit {
+                instance: commit.instance,
+                base_process: commit.base_process,
+            },
+        }
+    }
 }
 
 // The changes of a sandbox, on top of its image.
@@ -272,7 +287,7 @@ impl ImageRequests {
             return Ok(Some(job.operation.clone()));
         }
 
-        let made = store.find_image_receipt(request_id, Some(name))?;
+        let made = store.replay_image_version(request_id, name, &input.asked())?;
         Ok(made.map(|image| ImageOperation {
             request_id,
             project,
@@ -321,7 +336,7 @@ impl ImageRequests {
             return Ok(job.operation.clone());
         }
 
-        let image = store.find_image_receipt(id, None)?.ok_or_else(|| {
+        let image = store.find_image_receipt(id)?.ok_or_else(|| {
             Error::not_found("the image request isn't known here; send it again under its ID")
         })?;
         Ok(ImageOperation {
@@ -555,6 +570,7 @@ impl Job {
         let added = store.add_image_version(
             self.operation.request_id,
             &self.operation.name,
+            self.input.asked(),
             &stored.image,
             stored.origin.clone(),
             now,

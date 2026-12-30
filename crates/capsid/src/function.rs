@@ -185,7 +185,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let (mut spec, build): (Spec, _) = read_manifest(&file)?;
             spec.launch.placement = placement.over(spec.launch.placement)?;
             if let Some(build) = build {
-                build_manifest(client, &mut spec.launch.image, build, output).await?;
+                spec.launch.image =
+                    build_manifest(client, &spec.launch.image, build, output).await?;
             }
 
             let request = DeployRequest {

@@ -34,8 +34,18 @@ pub enum ImageSelector {
 }
 
 impl ImageSelector {
-    // The name alone, for a command that takes the whole line.
-    pub fn into_name(self) -> Result<(String, Option<NonZeroU32>)> {
+    // The name, for a command that takes all of its versions.
+    pub fn into_name(self) -> Result<String> {
+        match self.into_version()? {
+            (name, None) => Ok(name),
+            (name, Some(version)) => Err(Error::invalid(format!(
+                "name the image {name} without a version, since every version is meant instead of {version}"
+            ))),
+        }
+    }
+
+    // The name, with the version if one is meant.
+    pub fn into_version(self) -> Result<(String, Option<NonZeroU32>)> {
         match self {
             Self::Name { name, version } => Ok((name, version)),
             Self::Id(_) => Err(Error::invalid(
@@ -238,7 +248,7 @@ impl NamedImage {
 pub struct ImageList {
     pub images: Vec<NamedImage>,
 
-    // The pulls and imports that aren't done.
+    // The requests for images that aren't done.
     pub requests: Vec<ImageOperation>,
 }
 
@@ -256,7 +266,7 @@ pub struct ImageHistory {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImageInspection {
-    // Nothing for an image that was asked for by its ID.
+    // Nothing for an image that the project has only as a step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<NamedImage>,
 
@@ -284,6 +294,12 @@ pub struct PushReceipt {
     pub reference: RegistryReference,
 
     pub manifest: ContentDigest,
+}
+
+impl fmt::Display for PushReceipt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}@{}", self.reference, self.manifest)
+    }
 }
 
 // Shares an image name of the selected project with the projects below it or
