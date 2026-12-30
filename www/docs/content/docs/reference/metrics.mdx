@@ -140,13 +140,13 @@ Workers measure their GPUs every 10 seconds, and a GPU that doesn't report its p
 
 ## Label values
 
-| Metric                              | Label    | Values                                                                     |
-| ----------------------------------- | -------- | -------------------------------------------------------------------------- |
-| `capsid_instances`                  | `state`  | `pending`, `running`, `stopped`, `failed`, `unknown`, `deleting`           |
-| `capsid_function_calls`             | `state`  | `queued`, `running`                                                        |
-| `capsid_function_sandboxes`         | `state`  | `starting`, `idle`, `busy`, `retiring`                                     |
-| `capsid_function_calls_ended_total` | `result` | `returned`, `raised`, `timed_out`, `failed`, `cancelled`                   |
-| `capsid_route_requests_total`       | `status` | An HTTP status, such as `200`                                              |
-| `capsid_gpus`                       | `state`  | `free`, `held`, `unhealthy`, `withdrawn`, `unknown`                        |
-| `capsid_gpu_waiting`                | `kinds`  | The kinds of GPU that the instances ask for, or `any`                      |
-| `capsid_api_requests_total`         | `route`  | The pattern of the API path. Requests that match no pattern aren't counted |
+| Metric                              | Label    | Values                                                                          |
+| ----------------------------------- | -------- | ------------------------------------------------------------------------------- |
+| `capsid_instances`                  | `state`  | `pending`, `running`, `stopped`, `failed`, `interrupted`, `unknown`, `deleting` |
+| `capsid_function_calls`             | `state`  | `queued`, `running`                                                             |
+| `capsid_function_sandboxes`         | `state`  | `starting`, `idle`, `busy`, `retiring`                                          |
+| `capsid_function_calls_ended_total` | `result` | `returned`, `raised`, `timed_out`, `failed`, `cancelled`                        |
+| `capsid_route_requests_total`       | `status` | An HTTP status, such as `200`                                                   |
+| `capsid_gpus`                       | `state`  | `free`, `held`, `unhealthy`, `withdrawn`, `unknown`                             |
+| `capsid_gpu_waiting`                | `kinds`  | The kinds of GPU that the instances ask for, or `any`                           |
+| `capsid_api_requests_total`         | `route`  | The pattern of the API path. Requests that match no pattern aren't counted      |

@@ -25,7 +25,13 @@ pub(crate) fn begin(
     prepare: Action,
     gate: &Gate,
 ) -> Result<Status> {
-    let status = guest(config, &Channel::of(root, &config.launch()), &prepare, gate)?;
+    let status = guest(
+        config,
+        &Channel::of(root, &config.launch()),
+        &prepare,
+        BARRIER_TIMEOUT,
+        gate,
+    )?;
     if status.phase != Phase::Quiesced
         || status.checkpoint != checkpoint
         || status.source_attempt != config.attempt
@@ -47,7 +53,7 @@ pub(crate) fn end(
 ) -> Result<()> {
     let channel = Channel::of(root, &config.launch());
     let ended = capsid_core::poll_until(BARRIER_TIMEOUT, CUT_INTERVAL, || {
-        match guest(config, &channel, action, gate) {
+        match guest(config, &channel, action, BARRIER_TIMEOUT, gate) {
             Err(Error::Io(error)) if was_cut(&error) => Ok(None),
             answered => answered.map(Some),
         }
@@ -66,18 +72,24 @@ pub(crate) fn guest(
     config: &SupervisorConfig,
     channel: &Channel,
     action: &Action,
+    timeout: Duration,
     gate: &Gate,
 ) -> Result<Status> {
     loop {
         let followed = gate.wait();
-        match ask(config, channel, action.clone()) {
+        match ask(config, channel, action.clone(), timeout) {
             Err(_) if followed && gate.lapsed() => {}
             answered => return answered,
         }
     }
 }
 
-fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
+fn ask(
+    config: &SupervisorConfig,
+    channel: &Channel,
+    action: Action,
+    timeout: Duration,
+) -> Result<Status> {
     match channel.request_timeout(
         config.attempt,
         label::CHECKPOINT_BARRIER,
@@ -85,7 +97,7 @@ fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<S
             version: capsid_protocol::VERSION,
             action,
         },
-        BARRIER_TIMEOUT,
+        timeout,
     )? {
         GuestResult::Checkpoint { status }
             if status.version == capsid_protocol::VERSION && status.attempt == config.attempt =>

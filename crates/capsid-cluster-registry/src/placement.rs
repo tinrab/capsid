@@ -146,7 +146,13 @@ pub fn restore_candidates(
                 && (candidate.node == checkpoint.holder
                     || Some(candidate.node) == copying
                     || candidate.report.capacity.checkpoint_free_bytes >= manifest.size_bytes())
-                && candidate.report.restore.contains(&manifest.compatibility)
+                && candidate.report.restore.iter().any(|own| {
+                    if candidate.node == checkpoint.holder {
+                        manifest.compatibility.outlasts_update_to(own)
+                    } else {
+                        manifest.compatibility == *own
+                    }
+                })
         })
         .collect())
 }

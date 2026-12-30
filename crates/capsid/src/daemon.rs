@@ -157,6 +157,12 @@ pub(crate) struct RuntimeArgs {
         help = "How long sandboxes may take to fall asleep when this host goes down, before it stops them; 5m by default, and 0s stops them at once. A daemon that runs as a user gives them at most 45s"
     )]
     shutdown_timeout: Option<Duration>,
+
+    #[arg(
+        long,
+        help = "Wake Firecracker VMs only under the kernel release that they fell asleep under; any other start is a fresh one. By default a newer kernel on the same host will do"
+    )]
+    strict_kernel: bool,
 }
 
 fn shutdown_timeout(value: &str) -> Result<Duration> {
@@ -215,6 +221,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
             accept_gpu_driver: args.accept_gpu_driver,
             gpu_headroom: args.gpu_headroom,
             shutdown_timeout: args.shutdown_timeout.unwrap_or(DEFAULT_SHUTDOWN_TIMEOUT),
+            strict_kernel: args.strict_kernel,
             storage: StorageOptions {
                 checkpoint_bytes: args.checkpoint_storage,
                 headroom_bytes: args.disk_headroom,

@@ -37,6 +37,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         runtime: RuntimeConfig::Firecracker(Firecracker {
             firecracker: "/does/not/exist/firecracker".into(),
             jailer: None,
+            strict_kernel: false,
         }),
         vm_files: None,
     };

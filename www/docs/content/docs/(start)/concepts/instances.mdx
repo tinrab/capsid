@@ -67,6 +67,9 @@ A restart policy changes that:
 - `on_failure` starts it again when it has failed.
 - `unless_stopped` always starts it again, until you stop it.
 
+Both also start it again after its host lost power.
+A [reboot](/docs/architecture/failures#a-host-restarts) stops nothing that can sleep: Capsid saves your sandboxes first, and wakes them afterwards.
+
 Each start is an **attempt**, and `capsid attempts NAME` lists them.
 The files stay from one attempt to the next.
 

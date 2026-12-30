@@ -64,6 +64,8 @@ pub struct RuntimeOptions {
     pub accept_gpu_driver: Option<Version>,
 
     pub shutdown_timeout: Duration,
+
+    pub strict_kernel: bool,
 }
 
 pub(crate) struct Runtime {
@@ -142,14 +144,18 @@ impl RuntimeOptions {
         } else {
             None
         };
-        Ok(Drivers::discover(
+        let mut drivers = Drivers::discover(
             capsid_task::executable()?,
             mode,
             assets,
             gvisor,
             docker,
             host,
-        )?)
+        )?;
+        if let Some(firecracker) = &mut drivers.firecracker {
+            firecracker.strict_kernel = self.strict_kernel;
+        }
+        Ok(drivers)
     }
 }
 

@@ -105,12 +105,12 @@ Because of `--rm`, the daemon also removes the instance and its writable disk.
 
 ## If a part fails
 
-| What fails                    | What happens to the run                                                                                                                |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| The CLI's connection          | The run continues, and `capsid logs` shows its output while the instance exists.                                                       |
-| The daemon                    | A VM that runs keeps running, and a request that was recorded continues when the daemon starts again.                                  |
-| The supervisor or Firecracker | The attempt ends as `unknown`, because nobody saw the program's exit status.                                                           |
-| The host                      | The same: the attempt is `unknown`, and the [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides what follows. |
+| What fails                    | What happens to the run                                                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| The CLI's connection          | The run continues, and `capsid logs` shows its output while the instance exists.                                                 |
+| The daemon                    | A VM that runs keeps running, and a request that was recorded continues when the daemon starts again.                            |
+| The supervisor or Firecracker | The attempt ends as `unknown`, because nobody saw the program's exit status.                                                     |
+| The host                      | The attempt is `interrupted`, and the [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides what follows. |
 
 ## What's different on a cluster
 

@@ -141,6 +141,7 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
 - Connections to other machines that were open when it fell asleep end.
   In a VM, the program gets an error from them, and in gVisor the end of the stream.
 - If the saved memory can't be restored, the sandbox boots afresh with the files it had, and `sleep_error` says why.
+  After a [reboot](/docs/architecture/failures#what-starts-again) of its host, its restart policy decides whether it does.
 
 ### Published ports
 
@@ -220,13 +221,14 @@ A second worker keeps the newest one, with the same requirements as above.
 
 ### Reasons
 
-| `sleep.reason` | Why it sleeps                                                                                               |
-| -------------- | ----------------------------------------------------------------------------------------------------------- |
-| `idle`         | Nobody used it for `sleep_after_ms`                                                                         |
-| `requested`    | `capsid sleep` asked for it                                                                                 |
-| `moving`       | It moves to another worker                                                                                  |
-| `pressure`     | It was idle, and others needed its [memory](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory) |
-| `displaced`    | It was busy, and others needed its memory. It wakes automatically once there is room                        |
+| `sleep.reason` | Why it sleeps                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `idle`         | Nobody used it for `sleep_after_ms`                                                                                                     |
+| `requested`    | `capsid sleep` asked for it                                                                                                             |
+| `moving`       | It moves to another worker                                                                                                              |
+| `pressure`     | It was idle, and others needed its [memory](/docs/architecture/scheduling#when-a-worker-runs-out-of-memory)                             |
+| `displaced`    | It was busy, and others needed its memory. It wakes automatically once there is room                                                    |
+| `reboot`       | Its host [went down](/docs/architecture/failures#a-host-restarts). It wakes automatically after the boot, unless it has `--sleep-after` |
 
 `capsid events` has an entry with the reason when a sandbox begins to fall asleep.
 `capsid moves` lists a sandbox that continued on its second worker, with `save` and its age under `RESTORED FROM`.

@@ -10,6 +10,7 @@ fn firecracker() -> Firecracker {
     Firecracker {
         firecracker: PathBuf::from("/opt/firecracker"),
         jailer: Some(PathBuf::from("/opt/jailer")),
+        strict_kernel: false,
     }
 }
 

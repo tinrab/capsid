@@ -234,7 +234,7 @@ A checkpoint therefore records facts about its host, and restores only on a work
 | Fact                                                                                | VM  | gVisor sandbox |
 | ----------------------------------------------------------------------------------- | --- | -------------- |
 | The CPU model and its features                                                      | Yes | Yes            |
-| The version of the host's kernel                                                    | Yes | No             |
+| The version of the host's kernel, except on the host itself                         | Yes | No             |
 | The exact Firecracker binary                                                        | Yes | No             |
 | The exact files of the gVisor release                                               | No  | Yes            |
 | The guest agent, which comes with Capsid                                            | No  | Yes            |
@@ -243,7 +243,12 @@ A checkpoint therefore records facts about its host, and restores only on a work
 In a cluster of different machines, few workers may match.
 If a move finds no worker, its error says how many workers differ, and in what.
 
-After an upgrade of the kernel or of Firecracker, a host can't restore its older checkpoints of VMs.
+The host that made a checkpoint of a VM also restores it under a newer kernel, so sandboxes can sleep through an update.
+Firecracker promises a restore only under the same kernel, so this can fail.
+A VM that doesn't answer within 30 seconds counts as one whose memory is lost.
+With the daemon's option `--strict-kernel`, a host restores only what it saved under the kernel that it runs.
+
+After an upgrade of Firecracker, a host can't restore its older checkpoints of VMs.
 After an upgrade of gVisor, or of Capsid to a release with another guest agent, it can't restore those of gVisor sandboxes.
 A sandbox that slept through such an upgrade [boots from its files](/docs/reference/sleep-and-standby).
 

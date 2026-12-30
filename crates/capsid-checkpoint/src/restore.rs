@@ -45,6 +45,10 @@ use crate::{
 
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+// How long a restored guest may take for an answer before it counts as one that
+// didn't come back.
+const BIND_TIMEOUT: Duration = Duration::from_secs(30);
+
 // What the host mixes into a restored guest's random pool.
 const BIND_ENTROPY_BYTES: usize = 64;
 
@@ -321,7 +325,7 @@ pub(crate) fn rebind(
                 fork: restore.fork,
                 entropy: random_bytes(BIND_ENTROPY_BYTES)?,
             };
-            let answer = barrier::guest(config, &channel, &bind, gate);
+            let answer = barrier::guest(config, &channel, &bind, BIND_TIMEOUT, gate);
             let bound = answer.as_ref().is_ok_and(|status| {
                 status.phase == Phase::Bound
                     && status.checkpoint == checkpoint

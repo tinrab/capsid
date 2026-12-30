@@ -93,9 +93,16 @@ pub fn verify_manifest(
     directory: &Path,
     config: &SupervisorConfig,
 ) -> Result<()> {
-    if manifest.version != versions::CHECKPOINT
-        || manifest.compatibility != compatibility(&config.runtime)?
-    {
+    let own = compatibility(&config.runtime)?;
+    let strict =
+        matches!(&config.runtime, RuntimeConfig::Firecracker(settings) if settings.strict_kernel);
+    let compatible = if strict {
+        manifest.compatibility == own
+    } else {
+        // The leader chooses workers with the same kernel for copies.
+        manifest.compatibility.outlasts_update_to(&own)
+    };
+    if manifest.version != versions::CHECKPOINT || !compatible {
         return Err(Error::invalid(
             "checkpoint format, host, or runtime is incompatible",
         ));

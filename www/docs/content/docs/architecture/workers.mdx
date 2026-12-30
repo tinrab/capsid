@@ -112,16 +112,19 @@ Without a supervisor, nothing enforces that VM's lifetime or its network rules.
 
 ## When Capsid doesn't know
 
-If the host loses power in the middle of a job, there's no exit status to read.
+If a supervisor is killed in the middle of a job, there's no exit status to read.
 The job may have finished or not, so Capsid reports the attempt as `unknown`.
+If the host lost power, the program certainly ended with it, and the attempt is `interrupted`.
 
 The instance's restart policy decides what happens next:
 
-| Policy           | After a failure | After a clean exit | After an unknown end |
-| ---------------- | --------------- | ------------------ | -------------------- |
-| `never`          | stays down      | stays down         | stays down           |
-| `on_failure`     | restarts        | stays down         | stays down           |
-| `unless_stopped` | restarts        | restarts           | restarts             |
+| Policy           | After a failure, or `interrupted` | After a clean exit | After an unknown end |
+| ---------------- | --------------------------------- | ------------------ | -------------------- |
+| `never`          | stays down                        | stays down         | stays down           |
+| `on_failure`     | restarts                          | stays down         | stays down           |
+| `unless_stopped` | restarts                          | restarts           | restarts             |
+
+Replicas of services start again after `interrupted`, whatever their policy is.
 
 `on_failure` doesn't restart after an unknown end, because the program might have finished, and running it twice could do harm.
 Choose `unless_stopped` for programs that are safe to run again.

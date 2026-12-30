@@ -57,10 +57,48 @@ In a cluster, use a [proxy](/docs/architecture/cluster-network#proxies-and-relay
 
 ## A host restarts
 
-All its VMs are gone.
+### Somebody reboots it
+
+You don't have to prepare a host for a reboot.
+When the daemon or worker starts, it asks systemd to run a command before the next shutdown.
+Systemd runs that command first, while the daemon, the network, and all sandboxes are still up, and waits for it:
+
+1. The command leaves a file in the state directory, and the worker's next report to the leader says that the host goes down.
+2. The leader marks the worker as `leaving`, and starts nothing there any more.
+   Edges and durables move to other workers, as in a [drain](/docs/guides/drain-or-replace-a-host).
+3. The leader puts to sleep what may have something in memory that only its user can make again: sandboxes that you started yourself, and replicas with `sleep_after_ms` or `standby = "always"`.
+   It starts with the highest priority, then takes the smallest first, three at a time.
+4. Everything else stops as it does with `capsid stop`: its `pre_stop` hook runs, its program gets its signal, and it has its grace period to end.
+   So does a sandbox that can't sleep.
+5. When nothing runs any more, or the time that `--shutdown-timeout` sets is over, the shutdown continues.
+   What isn't asleep by then is stopped.
+
+If no leader answers within 15 seconds, the host stops everything without it.
+
+The leader waits for the worker for 10 minutes beyond its shutdown.
+Until then, it doesn't count the worker as lost, but replicas without a volume may start elsewhere at once, because the old ones have certainly ended.
+
+After the boot, the sandboxes that were awake wake again automatically.
+One with `--sleep-after` stays asleep until somebody uses it.
+
+### It loses power
+
+The memory of everything that ran is gone.
 When the daemon or worker starts, it sees that the host has booted since, so it knows that none of the old attempts still runs.
-It cleans up and applies the restart policies.
 A sandbox with `--standby always` resumes from its last save, on this worker if it's back before another one takes over.
+Sandboxes that were asleep stay asleep.
+
+### What starts again
+
+An attempt that ended with its host is `interrupted`, after a reboot and after a power cut alike.
+The same goes for a sandbox whose sleep was cut off, or whose memory can't be restored after the boot.
+
+| What was interrupted                            | What happens                                            |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| A replica of a service                          | It starts again, whatever its `restart` says            |
+| A sandbox with `on_failure` or `unless_stopped` | It starts again                                         |
+| A sandbox without a restart policy              | It stays stopped, since it may be a program to run once |
+| A job                                           | It runs again if it has `retry` and attempts left       |
 
 ## A worker disappears
 

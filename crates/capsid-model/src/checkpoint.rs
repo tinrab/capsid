@@ -67,6 +67,26 @@ pub struct Compatibility {
 }
 
 impl Compatibility {
+    // Whether a sandbox saved here goes on after the host was updated to what
+    // `other` says. The VMM promises that only for the same kernel, but a newer
+    // one has worked, and nothing else brings the memory back.
+    pub fn outlasts_update_to(&self, other: &Self) -> bool {
+        let (
+            Programs::Firecracker { host_kernel, vmm },
+            Programs::Firecracker {
+                host_kernel: newer_kernel,
+                vmm: other_vmm,
+            },
+        ) = (&self.programs, &other.programs)
+        else {
+            return self == other;
+        };
+        self.architecture == other.architecture
+            && self.cpu_digest == other.cpu_digest
+            && vmm == other_vmm
+            && release_numbers(host_kernel) <= release_numbers(newer_kernel)
+    }
+
     // What a worker with `other` has that keeps it from restoring a checkpoint
     // of one with `self`.
     pub fn obstacle(&self, other: &Self) -> Option<&'static str> {
@@ -96,6 +116,15 @@ impl Compatibility {
             _ => Some("another runtime"),
         }
     }
+}
+
+// The numbers in a kernel's release, such as 6, 8, 0, and 45 of
+// `6.8.0-45-generic`.
+fn release_numbers(release: &str) -> Vec<u64> {
+    release
+        .split(|letter: char| !letter.is_ascii_digit())
+        .filter_map(|number| number.parse().ok())
+        .collect()
 }
 
 // What has to be the same where a checkpoint is restored as where it was
