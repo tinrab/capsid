@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from pathlib import Path
 
 import scratch
@@ -52,6 +53,16 @@ The sources of these programs are in `capsid-{version}-sources.tar.gz`, beside t
 def archive_name(top):
     """The file that holds the directory `top`, such as `capsid-VERSION`."""
     return f"{top}-{ARCHITECTURE}-linux.tar.gz"
+
+
+def workspace_version():
+    manifest = tomllib.loads((REPO / "crates/capsid/Cargo.toml").read_text())
+    return manifest["package"]["version"]
+
+
+def built_release(version):
+    """The archive for servers, where a build of `version` leaves it."""
+    return REPO / "dist" / version / archive_name(f"capsid-{version}")
 
 
 def output(*command):

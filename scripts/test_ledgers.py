@@ -381,7 +381,7 @@ def cluster(args):
             and sequencer not in moved["replicas"],
         )
 
-        cluster.start(nodes.index(sequencer), **zones[nodes.index(sequencer)])
+        cluster.start(nodes.index(sequencer))
         back = session.wait(
             lambda: settled(lambda record: sequencer in record["replicas"]),
             timeout=120,
@@ -404,7 +404,7 @@ def cluster(args):
             again["generation"] > back["generation"],
         )
 
-        cluster.start(nodes.index(second), **zones[nodes.index(second)])
+        cluster.start(nodes.index(second))
         session.wait(
             lambda: settled(lambda record: second in record["replicas"]),
             timeout=120,
