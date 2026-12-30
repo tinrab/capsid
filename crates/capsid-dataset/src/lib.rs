@@ -1,6 +1,8 @@
 mod archive;
 mod cache;
+mod conversion;
 mod disk;
+mod erofs;
 mod files;
 mod outputs;
 mod scan;

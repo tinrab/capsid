@@ -75,11 +75,11 @@ fn test_a_version_is_laid_out_once_with_its_links_and_modes() -> Result {
         fs::read_to_string(tree.join("model.safetensors"))?,
         "weights of a model"
     );
-    // Both names are links to one stored file.
+    // The same content under two names is two files.
     let weights = fs::metadata(tree.join("blobs/weights"))?;
-    assert_eq!(weights.ino(), fs::metadata(tree.join("blobs/copy"))?.ino());
-    assert_eq!(weights.mode() & 0o777, 0o444);
-    assert_eq!(fs::metadata(tree.join("run.sh"))?.mode() & 0o777, 0o555);
+    assert_ne!(weights.ino(), fs::metadata(tree.join("blobs/copy"))?.ino());
+    assert_eq!(weights.mode() & 0o777, 0o644);
+    assert_eq!(fs::metadata(tree.join("run.sh"))?.mode() & 0o777, 0o755);
     // What was scanned can change without changing the version.
     fs::write(directory.path().join("model/blobs/weights"), "changed")?;
     assert_eq!(
@@ -285,7 +285,7 @@ fn test_a_tree_from_a_guest_becomes_a_version() -> Result {
     assert_eq!(fs::read_to_string(tree.join("latest.png"))?, "pixels");
     assert_eq!(
         fs::metadata(tree.join("renders/run.sh"))?.mode() & 0o777,
-        0o555
+        0o755
     );
     Ok(())
 }

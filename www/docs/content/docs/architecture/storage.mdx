@@ -125,10 +125,12 @@ If the two can't connect, or the holder is offline, it's fetched from an export 
 
 A version of a [dataset](/docs/concepts/datasets) is a set of files stored under their SHA-256.
 For gVisor and Docker, a worker lays it out as a directory of hard links and mounts that.
+Content that the version has under two names is copied for the second, so that they are two files in the sandbox too.
 
-A VM can't mount a directory of the host, so the worker also makes one read-only ext4 disk of the version.
+A VM can't mount a directory of the host, so the worker also makes one read-only disk of the version.
 Every VM on that worker that reads the version uses the same disk.
-The host never mounts it: `mkfs.ext4` fills it from an archive.
+Capsid writes the disk itself, as an [EROFS](https://docs.kernel.org/filesystems/erofs.html) filesystem without compression, and the host never mounts it.
+The same version makes the same disk on every worker, so a VM that was restored on another one finds what it had read.
 All files in it belong to root, whoever the worker runs as.
 
 When the worker needs space, it deletes the version and its disk together.

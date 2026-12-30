@@ -317,7 +317,7 @@ pub fn volume_disk(index: usize) -> String {
 }
 
 fn dataset_disk(index: usize) -> String {
-    format!("dataset-{index}.ext4")
+    format!("dataset-{index}.erofs")
 }
 
 pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {

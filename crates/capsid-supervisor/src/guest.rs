@@ -10,7 +10,9 @@ use capsid_host::StateRoot;
 use capsid_model::{AttemptId, VolumeId, dataset};
 use capsid_protocol::{
     GuestAction, GuestResult, GuestState,
-    volume::{Bind, Encryption, Layout, Lower, Mount, Overlay, hidden_lower, hidden_output},
+    volume::{
+        Bind, Dataset, Encryption, Layout, Lower, Mount, Overlay, hidden_lower, hidden_output,
+    },
 };
 use capsid_runtime::{Channel, RuntimeConfig, label};
 
@@ -86,7 +88,7 @@ fn vm_layout(config: &SupervisorConfig, state: &StateRoot) -> Result<Layout> {
     let mut layout = Layout::default();
     let mut device = 0;
     for mount in &config.spec.mounts {
-        layout.mounts.push(Mount {
+        layout.volumes.push(Mount {
             device: to_u8(device, "guest drive index")?,
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -109,11 +111,9 @@ fn vm_layout(config: &SupervisorConfig, state: &StateRoot) -> Result<Layout> {
                 target: mount.target.clone(),
             });
         } else {
-            layout.mounts.push(Mount {
+            layout.datasets.push(Dataset {
                 device: drive,
                 target: mount.target.clone(),
-                read_only: true,
-                encryption: None,
             });
         }
     }

@@ -19,7 +19,7 @@ use capsid_core::{
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{
     boot::Platform,
-    volume::{Encryption, Layout, Lower, Mount, Overlay},
+    volume::{Dataset, Encryption, Layout, Lower, Mount, Overlay},
 };
 use rustix::{
     fs::{Mode, OFlags, fchmod, open, syncfs},
@@ -103,8 +103,12 @@ impl Mounts {
     // The volumes and read datasets, then the overlays of writable datasets,
     // then the binds into them, then the outputs.
     fn add_all(&mut self, root: &OwnedFd, layout: &Layout) -> Result<()> {
-        for binding in &layout.mounts {
+        for binding in &layout.volumes {
             self.add_volume(root, binding)?;
+        }
+
+        for dataset in &layout.datasets {
+            self.add_dataset(root, dataset)?;
         }
 
         for (index, overlay) in layout.overlays.iter().enumerate() {
@@ -145,13 +149,19 @@ impl Mounts {
         Ok(())
     }
 
+    fn add_dataset(&mut self, root: &OwnedFd, dataset: &Dataset) -> Result<()> {
+        let target = directory(root, &dataset.target)?;
+        mount_version(dataset.device, &fd_path(&target))?;
+        self.targets.push(visible(&dataset.target));
+        Ok(())
+    }
+
     fn add_overlay(&mut self, root: &OwnedFd, index: usize, overlay: &Overlay) -> Result<()> {
         let lower = match &overlay.lower {
             Lower::Drive(device) => {
                 let lower = Path::new(LOWER_ROOT).join(device.to_string());
                 fs::create_dir_all(&lower)?;
-                let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
-                mount(drive(*device)?.as_str(), &lower, "ext4", flags, None)?;
+                mount_version(*device, &lower)?;
                 self.targets.push(lower.clone());
                 lower
             }
@@ -199,6 +209,18 @@ impl Mounts {
             let _ = crypt::unmap(&name);
         }
     }
+}
+
+// The disk of a dataset version, which the host wrote as EROFS.
+fn mount_version(device: u8, target: &Path) -> Result<()> {
+    let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
+    Ok(mount(
+        drive(device)?.as_str(),
+        target,
+        "erofs",
+        flags,
+        None,
+    )?)
 }
 
 // Maps the volume's drive through dm-crypt and returns the device that holds
@@ -308,11 +330,11 @@ impl Mounted {
     fn writable_root(&self, device: u8) -> Result<&fs::File> {
         let index = self
             .layout
-            .mounts
+            .volumes
             .iter()
             .position(|binding| binding.device == device)
             .ok_or_else(|| Error::not_found("no volume is mounted from that device"))?;
-        if self.layout.mounts[index].read_only {
+        if self.layout.volumes[index].read_only {
             return Err(Error::invalid("a read-only volume cannot be frozen"));
         }
         self.roots

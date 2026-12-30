@@ -17,7 +17,8 @@ use capsid_protocol::{ContentDigest, HexDigest};
 // What arrives leaves this much of the disk to everything else.
 const MIN_FREE_BYTES: u64 = GIB;
 
-const READ_ONLY: u32 = 0o444;
+// A sandbox may read it as any user.
+const MODE: u32 = 0o644;
 
 const PARTIAL: &str = "partial";
 
@@ -129,10 +130,10 @@ impl Pieces {
         Ok(file.bytes)
     }
 
-    // Moves a complete copy of a file into place, read-only, where nothing
-    // changes it again.
+    // Moves a complete copy of a file into place, where nothing changes it
+    // again.
     pub fn publish(&self, copy: &Path, digest: &ContentDigest) -> Result<()> {
-        fs::set_permissions(copy, fs::Permissions::from_mode(READ_ONLY))?;
+        fs::set_permissions(copy, fs::Permissions::from_mode(MODE))?;
         Ok(capsid_host::rename_durable(copy, &self.path(digest))?)
     }
 

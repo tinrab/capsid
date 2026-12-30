@@ -144,6 +144,16 @@ fn distinct<'a>(targets: impl IntoIterator<Item = &'a str>, most: usize) -> Resu
     Ok(())
 }
 
+// The drive of a dataset version, which the application only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Dataset {
+    pub device: u8,
+
+    pub target: String,
+}
+
 // A writable view of a dataset version: the version below, and what the
 // application changes above it, kept on the private disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +195,10 @@ pub struct Bind {
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mounts: Vec<Mount>,
+    pub volumes: Vec<Mount>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<Dataset>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlays: Vec<Overlay>,
@@ -199,21 +212,26 @@ pub struct Layout {
 
 impl Layout {
     pub fn is_empty(&self) -> bool {
-        self.mounts.is_empty()
+        self.volumes.is_empty()
+            && self.datasets.is_empty()
             && self.overlays.is_empty()
             && self.binds.is_empty()
             && self.outputs.is_empty()
     }
 
+    // Where the application finds what is mounted from drives and overlays.
+    pub fn mounted(&self) -> impl Iterator<Item = &str> {
+        self.volumes
+            .iter()
+            .map(|mount| mount.target.as_str())
+            .chain(self.datasets.iter().map(|dataset| dataset.target.as_str()))
+            .chain(self.overlays.iter().map(|overlay| overlay.target.as_str()))
+    }
+
     // Drives and overlays apart from each other; binds and outputs apart from
     // those and each other, except inside an overlay.
     pub fn validate(&self) -> Result<()> {
-        let mounted: Vec<&str> = self
-            .mounts
-            .iter()
-            .map(|mount| mount.target.as_str())
-            .chain(self.overlays.iter().map(|overlay| overlay.target.as_str()))
-            .collect();
+        let mounted: Vec<&str> = self.mounted().collect();
         distinct(mounted.iter().copied(), MAX_DEVICES + MAX_MOUNTS)?;
         let inside = |target: &str| {
             self.overlays
@@ -239,18 +257,19 @@ impl Layout {
         }
 
         let mut devices = BTreeSet::new();
-        let drives =
-            self.mounts
-                .iter()
-                .map(|mount| mount.device)
-                .chain(
-                    self.overlays
-                        .iter()
-                        .filter_map(|overlay| match overlay.lower {
-                            Lower::Drive(device) => Some(device),
-                            Lower::Bound(_) => None,
-                        }),
-                );
+        let lower = self
+            .overlays
+            .iter()
+            .filter_map(|overlay| match overlay.lower {
+                Lower::Drive(device) => Some(device),
+                Lower::Bound(_) => None,
+            });
+        let drives = self
+            .volumes
+            .iter()
+            .map(|mount| mount.device)
+            .chain(self.datasets.iter().map(|dataset| dataset.device))
+            .chain(lower);
         for device in drives {
             if usize::from(device) >= MAX_DEVICES || !devices.insert(device) {
                 return Err(Error::invalid("invalid or duplicate attached block device"));

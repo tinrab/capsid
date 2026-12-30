@@ -205,7 +205,7 @@ def storage_guest(report, manifest, disk):
         {
             "kind": "mount_volumes",
             "layout": {
-                "mounts": [{"device": 0, "target": "/storage", "read_only": False}]
+                "volumes": [{"device": 0, "target": "/storage", "read_only": False}]
             },
         }
     )
