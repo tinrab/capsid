@@ -218,6 +218,11 @@ test-warm-sandbox-pools *args:
 test-pool-cluster *args:
     {{ python }} scripts/test_pool_cluster.py "$@"
 
+# Reach only the allowed hosts, with secrets that requests get outside the sandbox.
+[positional-arguments]
+test-egress-policies *args:
+    {{ python }} scripts/test_egress_policies.py "$@"
+
 # Claim warm sandboxes with and without `--no-egress` in a disposable network namespace.
 [positional-arguments]
 test-claim-egress *args:

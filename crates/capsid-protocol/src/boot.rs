@@ -25,7 +25,7 @@ pub const CONTAINER_UPPER: &str = "/.capsid/upper";
 // secret files of 64 KiB.
 pub const RUN_DIRECTORY: &str = "/run/capsid";
 
-pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
+pub const RUN_OPTIONS: &str = "mode=0755,size=8m";
 
 // Where a sandbox that runs containers of its own keeps them: a file system
 // that is no overlay, since theirs are, on its private disk.

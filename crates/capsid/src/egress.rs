@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{self, Write},
     path::PathBuf,
@@ -92,6 +93,13 @@ impl EgressArgs {
 
     pub(crate) fn has_network(&self) -> bool {
         self.is_given() && !matches!(self.egress, Some(Network::None | Network::Closed))
+    }
+
+    pub(crate) fn secret_hosts(&self) -> BTreeSet<&str> {
+        self.secret_hosts
+            .iter()
+            .map(|at| at.host.as_str())
+            .collect()
     }
 
     pub(crate) fn without_secrets(self) -> Self {

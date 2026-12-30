@@ -167,7 +167,7 @@ async fn sleep(
 }
 
 async fn wake(state: ApiState, Path(target): Path<String>) -> Result<Json<Instance>> {
-    state.awake(&target).await.map(Json)
+    state.wake(target).await.map(Json)
 }
 
 async fn list_attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {

@@ -160,6 +160,9 @@ pub(crate) struct Monitor<'a, 'b> {
     // When the guest's state or its output last did.
     changed: Instant,
 
+    // The guest trusts the authority of the gateway, if its network has one.
+    trusted: bool,
+
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
 
@@ -214,6 +217,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             activity_checked: Instant::now(),
             state_asked: Instant::now(),
             changed: Instant::now(),
+            trusted: false,
             handover_told: false,
             faulted: None,
             gate,
@@ -350,6 +354,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
         self.check_activity(limit)?;
         self.drop_cache(limit)?;
         self.tell_handover(limit)?;
+        if matches!(self.observed(), ObservedState::Running { .. }) {
+            self.establish_trust(limit)?;
+        }
 
         if !started && Instant::now() >= self.deadlines.startup && self.deadlines.terminal.is_none()
         {
@@ -447,6 +454,28 @@ impl<'a, 'b> Monitor<'a, 'b> {
             let _ = self.request(limit, label::DROP_CACHE, GuestAction::DropCache);
         }
         Ok(())
+    }
+
+    // Has the guest trust the authority that signs for the gateway, whose
+    // certificate comes with the network's first lease. A restored guest that
+    // trusts it already changes nothing.
+    fn establish_trust(&mut self, limit: Option<Instant>) -> Result<bool> {
+        if self.trusted || self.network.is_none() {
+            return Ok(true);
+        }
+
+        let path = self.attempt.directory.gateway_certificate();
+        let Some(certificate) = fs::read_to_string(path).ignore_not_found()? else {
+            return Ok(true);
+        };
+        match self.request(limit, label::TRUST, GuestAction::Trust { certificate }) {
+            Ok(GuestResult::Accepted) => self.trusted = true,
+            Ok(_) => {}
+            Err(error) => {
+                self.launch_blocked = Some((StartupStage::Credentials, reason::of(&error)));
+            }
+        }
+        Ok(self.trusted)
     }
 
     // Tells the guest once of a stop that waits for its answer; a guest that
@@ -1018,6 +1047,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
                     reason: "guest does not support required workspace startup mounts".into(),
                 });
             }
+        }
+
+        if !self.establish_trust(limit)? {
+            return Ok(ControlFlow::Continue(()));
         }
 
         let config = self.attempt.config;

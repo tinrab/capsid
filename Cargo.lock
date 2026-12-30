@@ -762,6 +762,7 @@ dependencies = [
  "socket2",
  "tar",
  "tempfile",
+ "webpki-root-certs",
  "zeroize",
 ]
 

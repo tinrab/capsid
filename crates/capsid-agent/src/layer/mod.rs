@@ -22,7 +22,10 @@ use rustix::{
 };
 use tar::{EntryType, Header};
 
-use crate::conversion::to_usize;
+use crate::{
+    conversion::to_usize,
+    trust::{Committed, Record, is_copy, is_written},
+};
 
 const BLOCK: usize = 512;
 
@@ -71,9 +74,16 @@ fn kept(name: &[u8]) -> bool {
 // devices 0:0) become `.wh.` files, opaque directories get a `.wh..wh..opq`
 // entry, and hard links inside `upper` stay links. Entries are in byte
 // order and carry no access or change times, so the same tree gives the
-// same bytes. Returns the number of entries.
-pub(crate) fn write(upper: &Path, out: impl Write, limit: u64) -> Result<usize> {
+// same bytes. What `trust` says the agent added for the gateway stays out.
+// Returns the number of entries.
+pub(crate) fn write(
+    upper: &Path,
+    trust: Option<&Record>,
+    out: impl Write,
+    limit: u64,
+) -> Result<usize> {
     let mut layer = Layer {
+        trust,
         out,
         limit,
         written: 0,
@@ -96,7 +106,9 @@ fn opaque(directory: &Path) -> Result<bool> {
     Ok(false)
 }
 
-struct Layer<W> {
+struct Layer<'a, W> {
+    trust: Option<&'a Record>,
+
     out: W,
 
     limit: u64,
@@ -136,7 +148,7 @@ impl<'a> Entry<'a> {
     }
 }
 
-impl<W: Write> Layer<W> {
+impl<W: Write> Layer<'_, W> {
     fn directory(&mut self, directory: &Path, prefix: &[u8], depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(Error::invalid("the sandbox's files are nested too deeply"));
@@ -158,7 +170,8 @@ impl<W: Write> Layer<W> {
     }
 
     fn node(&mut self, path: &Path, prefix: &[u8], relative: Vec<u8>, depth: usize) -> Result<()> {
-        if SKIPPED.contains(&relative.as_slice()) {
+        if SKIPPED.contains(&relative.as_slice()) || (self.trust.is_some() && is_written(&relative))
+        {
             return Ok(());
         }
 
@@ -188,12 +201,24 @@ impl<W: Write> Layer<W> {
 
         if file_type.is_symlink() {
             let target = fs::read_link(path)?;
+            if self.trust.is_some() && is_copy(&target) {
+                return Ok(());
+            }
+
             let mut entry = Entry::new(EntryType::Symlink, &relative, Some(&metadata));
             entry.link = Some(target.as_os_str().as_bytes());
             return self.entry(entry, None);
         }
 
         if file_type.is_file() {
+            let committed = match self.trust {
+                Some(trust) => trust.committed(&relative, path, metadata.len())?,
+                None => Committed::Everything,
+            };
+            if matches!(committed, Committed::Nothing) {
+                return Ok(());
+            }
+
             let key = (metadata.dev(), metadata.ino());
             if metadata.nlink() > 1 {
                 if let Some(first) = self.links.get(&key).cloned() {
@@ -206,9 +231,14 @@ impl<W: Write> Layer<W> {
             }
 
             let mut entry = Entry::new(EntryType::Regular, &relative, Some(&metadata));
-            entry.size = metadata.len();
             entry.attributes = attributes(path)?;
-            return self.entry(entry, Some(File::open(path)?));
+            if let Committed::Without(content) = &committed {
+                entry.size = len_u64(content.len());
+                return self.entry(entry, Some(&mut content.as_slice()));
+            }
+
+            entry.size = metadata.len();
+            return self.entry(entry, Some(&mut File::open(path)?));
         }
 
         let kind = if file_type.is_char_device() {
@@ -224,7 +254,7 @@ impl<W: Write> Layer<W> {
         self.entry(Entry::new(kind, &relative, Some(&metadata)), None)
     }
 
-    fn entry(&mut self, entry: Entry<'_>, data: Option<File>) -> Result<()> {
+    fn entry(&mut self, entry: Entry<'_>, data: Option<&mut dyn Read>) -> Result<()> {
         let mut header = Header::new_ustar();
         header.set_entry_type(entry.kind);
         header.set_size(entry.size);
@@ -289,8 +319,8 @@ impl<W: Write> Layer<W> {
         }
 
         self.emit(header.as_bytes())?;
-        if let Some(mut file) = data {
-            let copied = io::copy(&mut (&mut file).take(entry.size), &mut Counted(self))?;
+        if let Some(data) = data {
+            let copied = io::copy(&mut data.take(entry.size), &mut Counted(self))?;
             if copied != entry.size {
                 return Err(Error::conflict(
                     "a file changed size while it was committed",
@@ -343,9 +373,9 @@ impl<W: Write> Layer<W> {
 }
 
 // Counts file data through `emit`, so the size limit covers it too.
-struct Counted<'a, W: Write>(&'a mut Layer<W>);
+struct Counted<'a, 'b, W: Write>(&'a mut Layer<'b, W>);
 
-impl<W: Write> Write for Counted<'_, W> {
+impl<W: Write> Write for Counted<'_, '_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0
             .emit(bytes)

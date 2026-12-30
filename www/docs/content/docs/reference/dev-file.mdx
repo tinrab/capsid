@@ -46,18 +46,19 @@ To write your first one, follow [Set up a development environment](/docs/guides/
 
 These fields apply to every run and to the box of an instance.
 
-| Field               | Default         | Range                                     | Meaning                                                                   |
-| ------------------- | --------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| `name`              | required        | a name                                    | Names the environment, and its datasets `dev-src-NAME` and `dev-out-NAME` |
-| `image`             | required        |                                           | A registry reference, or the name of an image that the project can use    |
-| `packages`          | none            | up to 256                                 | Packages of nixpkgs for `x86_64-linux`, by attribute path                 |
-| `variables`         | none            | up to 128                                 | Environment variables                                                     |
-| `secrets`           | none            | variable to secret name                   | Variables whose values are secrets                                        |
-| `working_directory` | `"/work"`       | an absolute path below `/`                | Where the tree is mounted, and where commands start                       |
-| `runtime`           | see the rules   | `firecracker`, `gvisor`, `docker`, `host` | The [runtime](/docs/concepts/instances)                                   |
-| `vcpus`             | 2               | 1 to 255, or 1 to 32 in Firecracker       | Virtual CPUs                                                              |
-| `memory_mib`        | 4,096 (4 GiB)   | 128 to 16,777,216 (16 TiB)                | Memory                                                                    |
-| `writable_mib`      | 16,384 (16 GiB) | 32 to 16,777,216 (16 TiB)                 | The writable disk of a run, and the size of the box's volume at `/work`   |
+| Field               | Default         | Range                                     | Meaning                                                                              |
+| ------------------- | --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
+| `name`              | required        | a name                                    | Names the environment, and its datasets `dev-src-NAME` and `dev-out-NAME`            |
+| `image`             | required        |                                           | A registry reference, or the name of an image that the project can use               |
+| `packages`          | none            | up to 256                                 | Packages of nixpkgs for `x86_64-linux`, by attribute path                            |
+| `variables`         | none            | up to 128                                 | Environment variables                                                                |
+| `secrets`           | none            | variable to secret name                   | Variables whose values are secrets                                                   |
+| `secrets_at`        | none            | list of `[ENV=]SECRET@HOST[:PORT][:FORM]` | Hosts at which requests get a [secret that stays outside](/docs/guides/pass-secrets) |
+| `working_directory` | `"/work"`       | an absolute path below `/`                | Where the tree is mounted, and where commands start                                  |
+| `runtime`           | see the rules   | `firecracker`, `gvisor`, `docker`, `host` | The [runtime](/docs/concepts/instances)                                              |
+| `vcpus`             | 2               | 1 to 255, or 1 to 32 in Firecracker       | Virtual CPUs                                                                         |
+| `memory_mib`        | 4,096 (4 GiB)   | 128 to 16,777,216 (16 TiB)                | Memory                                                                               |
+| `writable_mib`      | 16,384 (16 GiB) | 32 to 16,777,216 (16 TiB)                 | The writable disk of a run, and the size of the box's volume at `/work`              |
 
 **Rules**
 
@@ -66,7 +67,7 @@ These fields apply to every run and to the box of an instance.
   Without one in `variables`, it ends in `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
   The image's own `PATH` isn't used, so set `PATH` in `variables` if the image has programs elsewhere.
 - The name of a variable has letters, digits, and `_`, and can't start with a digit.
-- A name in `secrets` resolves to a secret of the instance's project, or else to one that the nearest project above [shares](/docs/guides/pass-secrets#share-with-projects-below).
+- A name in `secrets` or `secrets_at` resolves to a secret of the instance's project, or else to one that the nearest project above [shares](/docs/guides/pass-secrets#share-with-projects-below).
   Steps don't get these variables.
 - Without `runtime`, a run or a box uses `firecracker`.
   With `--gpu`, or if no online worker has KVM, it uses `gvisor`.

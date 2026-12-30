@@ -23,6 +23,7 @@ mod renewal;
 mod sessions;
 mod storage;
 mod tree;
+mod trust;
 mod volumes;
 mod wakefulness;
 mod workspaces;

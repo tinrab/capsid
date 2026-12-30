@@ -8,7 +8,7 @@ use capsid_client::Client;
 use capsid_core::{ErrorReport as _, millis, named_enum};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, Egress, Instance, Launch, Name, RequestId, Runtime, Selector,
+    DesiredState, Instance, Launch, Name, RequestId, Runtime, Selector,
     access::Whoami,
     api::{ALL_PROJECTS, route},
     cluster::Labels,
@@ -324,7 +324,6 @@ impl Boxed<'_> {
             self.gpu.clone(),
         );
         shell::idle(&mut launch);
-        launch.egress = Egress::Public;
         launch.exposed_ports.clone_from(&found.file.dev.forward);
         launch.datasets = vec![Mount {
             dataset: found.sources()?.as_str().parse()?,

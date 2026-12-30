@@ -12,7 +12,7 @@ mod settings;
 mod shell;
 mod wait;
 
-use std::{process::ExitCode, sync::Arc, time::Duration};
+use std::{process::ExitCode, result, sync::Arc, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::ErrorReport as _;
@@ -23,11 +23,13 @@ use capsid_model::{
 };
 use http::request::Parts;
 use rmcp::{
-    ServerHandler, ServiceExt as _,
+    RoleServer, ServerHandler, ServiceExt as _,
     handler::server::router::tool::ToolRouter,
     model::{
-        CallToolResult, ContentBlock, Extensions, Implementation, ServerCapabilities, ServerConfig,
+        CallToolResult, ContentBlock, ErrorData, Extensions, Implementation,
+        InitializeRequestParams, InitializeResult, ServerCapabilities, ServerConfig,
     },
+    service::RequestContext,
     tool_handler,
     transport::stdio,
 };
@@ -164,6 +166,20 @@ impl ServerHandler for Tools {
             .with_server_info(Implementation::new("capsid", VERSION))
             .with_instructions(INSTRUCTIONS)
     }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> result::Result<InitializeResult, ErrorData> {
+        let mut answer = self.negotiate_initialize(&request)?;
+        context.peer.set_peer_info(request);
+        // What is wrong with the settings, each call says.
+        if let Ok(served) = self.served(&context.extensions) {
+            answer.instructions = Some(instructions(&served.settings));
+        }
+        Ok(answer)
+    }
 }
 
 impl Tools {
@@ -213,15 +229,19 @@ impl Tools {
         .unwrap_or_else(|error| failure(&Error::internal("the tool stopped").with_source(error)))
     }
 
+    fn served(&self, extensions: &Extensions) -> Result<Served> {
+        match &self.served {
+            Some(served) => Ok(served.clone()),
+            None => asked(extensions),
+        }
+    }
+
     fn call(&self, extensions: &Extensions) -> Result<Call> {
         let Served {
             client,
             settings,
             cli,
-        } = match &self.served {
-            Some(served) => served.clone(),
-            None => asked(extensions)?,
-        };
+        } = self.served(extensions)?;
         Ok(Call {
             client,
             settings,
@@ -230,6 +250,20 @@ impl Tools {
             started: Instant::now(),
         })
     }
+}
+
+// The hosts with a login come first, since a client may cut what is long.
+fn instructions(settings: &Settings) -> String {
+    let hosts = settings.egress.secret_hosts();
+    if hosts.is_empty() {
+        return INSTRUCTIONS.to_owned();
+    }
+
+    let hosts = hosts.into_iter().collect::<Vec<_>>().join(", ");
+    format!(
+        "Requests from a sandbox to {hosts} already get a login, which Capsid adds outside the \
+         sandbox. Leave the credentials there as they are, and ask for none.\n\n{INSTRUCTIONS}"
+    )
 }
 
 // The client and the settings that a request over HTTP brought.
@@ -265,8 +299,8 @@ impl Call {
         }
         Err(Error::denied(format!(
             "{what} needs a network, and this server gives sandboxes none; the person who set it \
-             up can allow it with `capsid mcp --egress public`, or with `?egress=public` at the \
-             end of the server's URL"
+             up can allow it with `capsid mcp --egress public` or `--allow-host HOST`, or with \
+             `?egress=public` or `?allow-host=HOST` at the end of the server's URL"
         )))
     }
 }

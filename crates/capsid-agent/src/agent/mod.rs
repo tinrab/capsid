@@ -41,6 +41,7 @@ use crate::{
     },
     sessions,
     storage::Storage,
+    trust::Trust,
     volumes,
     wakefulness::Wakefulness,
     workspaces,
@@ -206,6 +207,8 @@ pub(crate) struct Agent {
 
     claim: Option<Claim>,
 
+    trust: Option<Trust>,
+
     attempt: AttemptId,
 
     main: MainProcess,
@@ -265,6 +268,7 @@ impl Agent {
             secrets: None,
             issued: None,
             claim: None,
+            trust: None,
             attempt: boot.attempt,
             main: MainProcess::Ready,
             sidecars: Sidecars::default(),
@@ -544,6 +548,7 @@ impl Agent {
                     secrets,
                 },
             ),
+            GuestAction::Trust { certificate } => self.trust(&certificate),
             GuestAction::Arm { settings } => self.arm(id, *settings),
             GuestAction::Exec {
                 argv,

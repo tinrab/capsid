@@ -248,7 +248,7 @@ def orphan(lab):
 
     assert kill(status["supervisor"])
     session.wait(lambda: outcome() == "unknown")
-    session.wait(lambda: not alive(lease["dns"]))
+    session.wait(lambda: not alive(lease["helper"]))
     if not jailed():
         session.wait(lambda: not alive(lease["uplink_helper"]))
     session.wait(lambda: not alive(status["runtime"]["process"]))

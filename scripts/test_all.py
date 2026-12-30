@@ -127,6 +127,7 @@ HOST = [
         "test_private_network_capabilities.py",
         [],
     ),
+    ("egress-policies", "network", "test_egress_policies.py", []),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("browser", "network", "test_browser.py", []),
     ("blender", "network", "test_blender.py", []),
