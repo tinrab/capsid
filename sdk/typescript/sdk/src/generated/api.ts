@@ -450,6 +450,12 @@ export type CommandStatus = {
   timed_out: boolean;
 };
 
+export type CommitRequest = {
+  base_process?: boolean;
+  name: string;
+  request_id: RequestId;
+};
+
 export type Compatibility = {
   architecture: string;
   cpu_digest: string;
@@ -1203,6 +1209,115 @@ export type IdentityDelivery = {
   tokens?: TokenFile[];
 };
 
+export type Image = {
+  configuration: ObjectSpec;
+  defaults: ImageDefaults;
+  layers: ImageLayer[];
+  manifest: ObjectSpec;
+};
+
+export type ImageDefaults = {
+  command: string[];
+  entrypoint: string[];
+  environment: Record<string, string>;
+  stop_signal: string;
+  user: string;
+  working_directory: string;
+};
+
+export type ImageHistory = {
+  name: NamedImage;
+  versions: ImageVersion[];
+};
+
+export type ImageInspection = {
+  image: Image;
+  name?: NamedImage | null;
+  version?: ImageVersion | null;
+};
+
+export type ImageLayer = {
+  blob: ObjectSpec;
+  diff_id: string;
+  expanded_bytes: number;
+  files: number;
+};
+
+export type ImageList = {
+  images: NamedImage[];
+  requests: ImageOperation[];
+};
+
+export type ImageNameId = string;
+
+export type ImageOperation = {
+  name: string;
+  project: ProjectId;
+  request_id: RequestId;
+  state: ImageRequestState;
+};
+
+export type ImageOrigin = {
+  digest: string;
+  kind: "pull";
+  reference: string;
+} | {
+  kind: "import";
+} | {
+  context?: string | null;
+  kind: "build";
+} | {
+  instance: InstanceId;
+  kind: "commit";
+  name: string;
+} | {
+  image: string;
+  kind: "tag";
+  project?: ProjectId | null;
+};
+
+export type ImageRemoveRequest = {
+  image: string;
+};
+
+export type ImageRequestState = {
+  kind: "queued";
+  reason?: PendingReason | null;
+} | {
+  kind: "resolving";
+} | {
+  kind: "transferring";
+} | {
+  kind: "checking";
+} | {
+  image: Tagged;
+  kind: "ready";
+} | {
+  category: Category;
+  kind: "failed";
+  reason: string;
+};
+
+export type ImageRollbackRequest = {
+  image: string;
+  request_id: RequestId;
+};
+
+export type ImageTagRequest = {
+  image: string;
+  name: string;
+  request_id: RequestId;
+};
+
+export type ImageVersion = {
+  bytes: number;
+  created_at: number;
+  created_by?: Principal | null;
+  image: string;
+  number: number;
+  origin: ImageOrigin;
+};
+
 export type InitStep = {
   argv: string[];
   environment?: Record<string, string>;
@@ -1531,6 +1646,16 @@ export type MountStatus = {
 
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
 
+export type NamedImage = {
+  current: ImageVersion;
+  foreign?: boolean;
+  id: ImageNameId;
+  name: string;
+  project: ProjectId;
+  share: Share;
+  used_at?: number | null;
+};
+
 export type NetworkId = string;
 
 export type NewCall = {
@@ -1548,6 +1673,11 @@ export type Object = {
 };
 
 export type ObjectKind = "cluster" | "project" | "instance" | "workload" | "job_group" | "pool" | "function" | "durable" | "script" | "hook" | "kind" | "object" | "volume" | "backup" | "checkpoint" | "image" | "bundle" | "network" | "route" | "api_key" | "ledger" | "bucket" | "dataset" | "workspace" | "secret" | "kms" | "ca" | "egress" | "fault" | "token" | "oidc" | "session" | "access" | "role" | "activity" | "usage" | "metrics" | "profile" | "restriction";
+
+export type ObjectSpec = {
+  bytes: number;
+  digest: string;
+};
 
 export type ObjectTarget = {
   kind: ObjectKind;
@@ -2031,6 +2161,11 @@ export type RemoveRequest = {
   request_id: RequestId;
 };
 
+export type RemovedImages = {
+  steps?: number;
+  versions: Tagged[];
+};
+
 export type Replica = {
   blocked?: Blocked | null;
   failure?: FailureRetirement | null;
@@ -2472,6 +2607,8 @@ export type Settings = {
   timezone?: string | null;
 };
 
+export type Share = "private" | "subtree" | "cluster";
+
 export type Sidecar = {
   argv: string[];
   environment?: Record<string, string>;
@@ -2620,6 +2757,12 @@ export type Suspension = {
   stopped: InstanceId[];
   suspended_at: number;
   until?: number | null;
+};
+
+export type Tagged = {
+  image: string;
+  name: string;
+  number: number;
 };
 
 export type Tail = {

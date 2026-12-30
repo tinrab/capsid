@@ -2131,6 +2131,25 @@
       ],
       "type": "object"
     },
+    "CommitRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "base_process": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id",
+        "name"
+      ],
+      "type": "object"
+    },
     "Compatibility": {
       "additionalProperties": false,
       "properties": {
@@ -5907,6 +5926,504 @@
       },
       "type": "object"
     },
+    "Image": {
+      "additionalProperties": false,
+      "properties": {
+        "configuration": {
+          "$ref": "#/$defs/ObjectSpec"
+        },
+        "defaults": {
+          "$ref": "#/$defs/ImageDefaults"
+        },
+        "layers": {
+          "items": {
+            "$ref": "#/$defs/ImageLayer"
+          },
+          "type": "array"
+        },
+        "manifest": {
+          "$ref": "#/$defs/ObjectSpec"
+        }
+      },
+      "required": [
+        "manifest",
+        "configuration",
+        "layers",
+        "defaults"
+      ],
+      "type": "object"
+    },
+    "ImageDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "entrypoint": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "environment": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "stop_signal": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "working_directory": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entrypoint",
+        "command",
+        "environment",
+        "working_directory",
+        "user",
+        "stop_signal"
+      ],
+      "type": "object"
+    },
+    "ImageHistory": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/NamedImage"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/ImageVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "ImageInspection": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/Image"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NamedImage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "image"
+      ],
+      "type": "object"
+    },
+    "ImageLayer": {
+      "additionalProperties": false,
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/ObjectSpec"
+        },
+        "diff_id": {
+          "type": "string"
+        },
+        "expanded_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blob",
+        "diff_id",
+        "expanded_bytes",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ImageList": {
+      "additionalProperties": false,
+      "properties": {
+        "images": {
+          "items": {
+            "$ref": "#/$defs/NamedImage"
+          },
+          "type": "array"
+        },
+        "requests": {
+          "items": {
+            "$ref": "#/$defs/ImageOperation"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "images",
+        "requests"
+      ],
+      "type": "object"
+    },
+    "ImageNameId": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "ImageOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "state": {
+          "$ref": "#/$defs/ImageRequestState"
+        }
+      },
+      "required": [
+        "request_id",
+        "project",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ImageOrigin": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "pull",
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reference",
+            "digest"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "import",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "context": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "build",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instance": {
+              "$ref": "#/$defs/InstanceId"
+            },
+            "kind": {
+              "const": "commit",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instance",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "tag",
+              "type": "string"
+            },
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "image"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ImageRemoveRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "image"
+      ],
+      "type": "object"
+    },
+    "ImageRequestState": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "queued",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PendingReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "resolving",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "transferring",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "checking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "$ref": "#/$defs/Tagged"
+            },
+            "kind": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "image"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/Category"
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "category",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ImageRollbackRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id",
+        "image"
+      ],
+      "type": "object"
+    },
+    "ImageTagRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "request_id",
+        "image",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ImageVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Principal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/ImageOrigin"
+        }
+      },
+      "required": [
+        "number",
+        "image",
+        "bytes",
+        "origin",
+        "created_at"
+      ],
+      "type": "object"
+    },
     "InitStep": {
       "additionalProperties": false,
       "properties": {
@@ -7508,6 +8025,45 @@
       ],
       "type": "string"
     },
+    "NamedImage": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "$ref": "#/$defs/ImageVersion"
+        },
+        "foreign": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ImageNameId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "share": {
+          "$ref": "#/$defs/Share"
+        },
+        "used_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "name",
+        "share",
+        "current"
+      ],
+      "type": "object"
+    },
     "NetworkId": {
       "format": "uuid",
       "type": "string"
@@ -7600,6 +8156,24 @@
         "restriction"
       ],
       "type": "string"
+    },
+    "ObjectSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "digest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "digest",
+        "bytes"
+      ],
+      "type": "object"
     },
     "ObjectTarget": {
       "additionalProperties": false,
@@ -9973,6 +10547,26 @@
       ],
       "type": "object"
     },
+    "RemovedImages": {
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/Tagged"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "versions"
+      ],
+      "type": "object"
+    },
     "Replica": {
       "additionalProperties": false,
       "properties": {
@@ -12079,6 +12673,14 @@
       },
       "type": "object"
     },
+    "Share": {
+      "enum": [
+        "private",
+        "subtree",
+        "cluster"
+      ],
+      "type": "string"
+    },
     "Sidecar": {
       "additionalProperties": false,
       "properties": {
@@ -12778,6 +13380,28 @@
       "required": [
         "suspended_at",
         "stopped"
+      ],
+      "type": "object"
+    },
+    "Tagged": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "number": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "number",
+        "image"
       ],
       "type": "object"
     },

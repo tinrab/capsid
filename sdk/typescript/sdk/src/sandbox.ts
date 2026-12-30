@@ -21,6 +21,7 @@ import type {
   FsOperation,
   FsReply,
   GuestResult,
+  ImageOperation,
   Instance,
   LinkKind,
   Link as LinkRecord,
@@ -32,6 +33,7 @@ import type {
   Size,
 } from './generated/api.ts';
 import { EXEC_PROTOCOL, MAX_FILE_PIECE_BYTES } from './generated/constants.ts';
+import { tagged } from './images.ts';
 import { segment } from './route.ts';
 import { usualRuntime } from './runtime.ts';
 import { Session } from './session.ts';
@@ -49,6 +51,9 @@ const CHECKPOINT_TIMEOUT = 300;
 
 // A fork on another worker waits while the checkpoint travels there.
 const FORK_TIMEOUT = 600;
+
+// The daemon has 30 minutes to read a sandbox's changes.
+const COMMIT_TIMEOUT = 2400;
 
 // How many forks that found no room ask for it, and how often: the daemon
 // forgets a fork's place in line once it isn't asked for anymore.
@@ -224,6 +229,12 @@ export interface CaptureOptions {
   name?: string;
   keepRunning?: boolean;
   pageCache?: PageCache;
+}
+
+export interface CommitOptions {
+  // Keeps the base image's command, working directory, and user instead of the
+  // sandbox's.
+  baseProcess?: boolean;
 }
 
 export interface ExecOptions {
@@ -863,6 +874,33 @@ export class Sandbox {
       return pending.includes(state.kind) ? undefined : true;
     });
     return checkpoint;
+  }
+
+  // Saves the sandbox's files as the next version of the image `name`, and
+  // returns that version, such as `tools@3`. The sandbox runs on.
+  async commit(name: string, options: CommitOptions = {}): Promise<string> {
+    const body = { request_id: randomUUID(), name, base_process: options.baseProcess ?? false };
+    const ask = () => this.transport.call<ImageOperation>('POST', this.route('/commit'), { body });
+    let operation = await ask();
+    return until(COMMIT_TIMEOUT, `the commit of ${this.name}`, async () => {
+      const { state } = operation;
+      if (state.kind === 'ready') {
+        return tagged(state.image);
+      }
+      if (state.kind === 'failed') {
+        throw failure(state.category, state.reason);
+      }
+      try {
+        operation = await this.transport.call('GET', `/image-requests/${body.request_id}`);
+      } catch (error) {
+        // Another controller leads, which doesn't know the request.
+        if (!(error instanceof NotFound)) {
+          throw error;
+        }
+        operation = await ask();
+      }
+      return undefined;
+    });
   }
 
   // New sandboxes with what this one has now, which goes on running. All of

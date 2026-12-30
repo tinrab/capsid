@@ -10,7 +10,9 @@ use capsid_model::{
     event,
     files::{FsReply, FsRequest},
     fork::{Fork, ForkRequest},
-    function, guest_api, kind, ledger, project, run, usage,
+    function, guest_api,
+    image::{request::ImageOperation, version},
+    kind, ledger, project, run, usage,
 };
 use capsid_protocol::{
     GuestResult, MAX_FRAME_BYTES, entries, fs as files, guest, identity, session,
@@ -205,6 +207,15 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<ForkRequest>(generator);
     root::<Fork>(generator);
     root::<checkpoint::RestoreReply>(generator);
+    root::<api::CommitRequest>(generator);
+    root::<ImageOperation>(generator);
+    root::<version::ImageList>(generator);
+    root::<version::ImageInspection>(generator);
+    root::<version::ImageHistory>(generator);
+    root::<version::TagRequest>(generator);
+    root::<version::RollbackRequest>(generator);
+    root::<version::RemoveRequest>(generator);
+    root::<version::RemovedImages>(generator);
     root::<event::Page>(generator);
     root::<function::DeployRequest>(generator);
     root::<function::Function>(generator);
