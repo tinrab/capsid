@@ -8,7 +8,11 @@ import { NotFound } from '../errors.ts';
 import { BUCKET_METADATA_PREFIX } from '../generated/constants.ts';
 import { segment } from '../route.ts';
 import type { Transport } from '../transport.ts';
+import type { Ledger } from './ledger.ts';
 import { type Retried, requestHeaders } from './request.ts';
+
+// The most keys that one request removes.
+const MAX_REMOVE = 1_000;
 
 export interface BucketObject {
   key: string;
@@ -24,6 +28,19 @@ export interface Listing {
   objects: BucketObject[];
   prefixes: string[];
   next: string | null;
+}
+
+// An object that `removeMany` left, and why.
+export interface Kept {
+  key: string;
+  failure: string;
+  reason: string;
+}
+
+export interface Removal {
+  removed: number;
+  waiting: number;
+  kept: Kept[];
 }
 
 interface ObjectRecord {
@@ -154,6 +171,34 @@ export class Bucket {
       }
       throw error;
     }
+  }
+
+  // Removes the objects under `keys`. With `after`, a shard and the index of the
+  // entry that dropped them, each stays until the shard is trimmed past that
+  // entry and no snapshot names it.
+  async removeMany(
+    keys: string[],
+    options: { after?: { ledger: Ledger; index: number } } = {},
+  ): Promise<Removal> {
+    const { after } = options;
+    const dropped = after && {
+      ledger: after.ledger.name,
+      shard: after.ledger.number,
+      index: after.index,
+    };
+    const removal: Removal = { removed: 0, waiting: 0, kept: [] };
+    for (let start = 0; start < keys.length; start += MAX_REMOVE) {
+      const batch = keys.slice(start, start + MAX_REMOVE);
+      const deletion = await this.transport.call<{
+        deleted: number;
+        waiting: number;
+        refused?: Kept[];
+      }>('POST', this.route('/delete'), { body: { keys: batch, after: dropped } });
+      removal.removed += deletion.deleted;
+      removal.waiting += deletion.waiting;
+      removal.kept.push(...(deletion.refused ?? []));
+    }
+    return removal;
   }
 
   // One page of the objects under `prefix`, in key order; `next` is the

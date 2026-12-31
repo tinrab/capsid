@@ -4,6 +4,7 @@ mod calls;
 mod children;
 mod disturbance;
 mod durables;
+mod grants;
 mod kinds;
 mod ledgers;
 mod many_shards;
@@ -48,7 +49,7 @@ use crate::{
     blobs::Holders,
     durables::Owners,
     faults::CallFaults,
-    gateway::{disturbance::Cut, s3::Multiparts},
+    gateway::{disturbance::Cut, grants::Grants, s3::Multiparts},
     labels::NodeLabels,
     leader::Leader,
     ledgers::MAX_ENTRY_BYTES,
@@ -133,6 +134,9 @@ pub struct Gateway {
     // The workers that hold the bytes of buckets' objects.
     holders: Arc<dyn Holders>,
 
+    // What guests may read again without the leader.
+    grants: Grants,
+
     // The S3 multipart uploads in progress, whose parts are on their holders.
     multiparts: Multiparts,
 }
@@ -162,6 +166,7 @@ impl Gateway {
             owners,
             ledgers,
             holders,
+            grants: Grants::default(),
             multiparts: Multiparts::default(),
         }
     }

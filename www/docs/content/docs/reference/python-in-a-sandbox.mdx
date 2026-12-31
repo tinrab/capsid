@@ -466,6 +466,7 @@ for found in reports.list("2026/"):
 | `head(key)`                                                                                         | Returns the description without the bytes                                                                             |
 | `copy(source, key, source_bucket=None, if_absent=False)`                                            | Writes the object `source` under `key`, and returns the description. `source_bucket` is another bucket of the sandbox |
 | `remove(key, if_match=None)`                                                                        | Removes the object, and returns its description, or `None` if there was none                                          |
+| `remove_many(keys, after=None)`                                                                     | Removes many objects, and returns how many were `removed`, how many are `waiting`, and which were `kept`              |
 | `list(prefix="", delimiter=None)`                                                                   | Yields the description of every object under the prefix. With a `delimiter`, it leaves out the objects below it       |
 | `page(prefix="", delimiter=None, after=None, limit=None)`                                           | Returns one page with `objects`, the `prefixes` up to a `delimiter`, and `next`, which you pass as `after`            |
 
@@ -475,6 +476,9 @@ If the condition fails, the method raises `PreconditionFailed`.
 
 If the answer of a `put` was lost, repeat it with the same `request_id`.
 The second one succeeds even if its condition fails by now, because the object is the first one's.
+
+`remove_many(keys, after=(ledger, index))` [waits](/docs/reference/guest-api-buckets#deleting-many) until nobody can need the objects, where `ledger` is a `Ledger` and `index` the entry that dropped them.
+Each of the `kept` has its `key`, a `failure`, and a `reason`.
 
 ## KMS keys
 

@@ -178,7 +178,9 @@ async fn get_object(
         let (state, on) = (state.clone(), on.clone());
         Box::pin(async move { state.call(on).await })
     });
-    let body = transfer.body(holders, object.digest, part.start, part.end);
+    let body = transfer
+        .open(holders, object.digest, part.start, part.end)
+        .await?;
     Ok((status, headers, body).into_response())
 }
 

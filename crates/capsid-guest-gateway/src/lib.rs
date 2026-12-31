@@ -19,7 +19,7 @@ pub use operation::{
     BlobAdmission, BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT,
     FunctionOperation, GuestCall, GuestOperation, KindOperation, ScriptOperation,
 };
-pub use reply::{Admitted, GuestReply, Reach};
+pub use reply::{Admitted, GuestReply, Reach, ReadableObject};
 pub use streams::Streams;
 
 #[cfg(test)]

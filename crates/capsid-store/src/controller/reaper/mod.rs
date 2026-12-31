@@ -7,6 +7,7 @@ use crate::{
     controller::{
         ControllerStore, access,
         bindings::{self, Bound},
+        buckets::deletions,
         ledgers,
         volumes::keys as volume_keys,
     },
@@ -379,6 +380,7 @@ impl ControllerStore {
         reaped += delete(&tx, &EGRESS, &expired_egress(&tx, horizon)?)?;
         reaped += len_u64(records::execute(&tx, volume_keys::DELETE_UNUSED_KEYS, [])?);
         ledgers::sweep_overdue(&tx, now)?;
+        deletions::sweep(&tx)?;
 
         receipts::prune(&tx, now)?;
         access::prune(&tx, now)?;

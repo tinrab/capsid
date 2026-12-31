@@ -43,7 +43,10 @@ import json, capsidpy
 reports = capsidpy.Bucket("reports")
 written = reports.put("sandbox/note.txt", b"from a sandbox", content_type="text/plain",
                       metadata={"writer": "sdk"})
-print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets()}))
+reports.put("sandbox/old.txt", b"old")
+removal = reports.remove_many(["sandbox/old.txt", "sandbox/never.txt"])
+print(json.dumps({"etag": written.etag, "buckets": capsidpy.buckets(),
+                  "removed": removal.removed}))
 """
 
 READER = """
@@ -304,6 +307,7 @@ def sandboxes(report, session, root, args):
     report.check(
         "a sandbox writes through the SDK and another reads through a read binding",
         written["buckets"] == ["reports"]
+        and written["removed"] == 1
         and read == {"data": "from a sandbox", "refused": "permission_denied"}
         and head["metadata"] == {"writer": "sdk"},
     )

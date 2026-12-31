@@ -1,7 +1,7 @@
 // For programs inside a Capsid sandbox.
 
 export type { CustomObject } from '../generated/api.ts';
-export { Bucket, type BucketObject, type Listing } from './bucket.ts';
+export { Bucket, type BucketObject, type Kept, type Listing, type Removal } from './bucket.ts';
 export { Child, type ChildDefinition } from './child.ts';
 export { Guest, guest, type GuestEventsOptions, type Service } from './guest.ts';
 export {

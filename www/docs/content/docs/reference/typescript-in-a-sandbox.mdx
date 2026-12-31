@@ -27,7 +27,7 @@ Durations are in seconds, except in names that end in `_ms`.
 | `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                           |
 | `Replica`, `ReplicaShard`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                          | [Replicas](#replicas)                         |
 | `State`, `MakeState`                                                                                                                         | [The state of a shard](#the-state-of-a-shard) |
-| `Bucket`, `BucketObject`, `Listing`                                                                                                          | [Buckets](#buckets)                           |
+| `Bucket`, `BucketObject`, `Listing`, `Removal`, `Kept`                                                                                       | [Buckets](#buckets)                           |
 | `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                       |
 
 The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/reference/typescript-sdk#errors).
@@ -421,6 +421,7 @@ for await (const found of reports.list({ prefix: '2026/' })) {
 | `head(key)`                                                               | Returns the `BucketObject` without the bytes                                                                            |
 | `copy(source, key, { sourceBucket, ifAbsent })`                           | Writes the object `source` under `key`, and returns its `BucketObject`. `sourceBucket` is another bucket of the sandbox |
 | `remove(key, { ifMatch })`                                                | Removes the object, and returns its `BucketObject`, or `null` if there was none                                         |
+| `removeMany(keys, { after })`                                             | Removes many objects, and returns how many were `removed`, how many are `waiting`, and which were `kept`                |
 | `list({ prefix, delimiter })`                                             | Yields the `BucketObject` of every object under the prefix. With a `delimiter`, it leaves out the objects below it      |
 | `page({ prefix, delimiter, after, limit })`                               | Returns a `Listing`: one page of `objects`, the `prefixes` up to a `delimiter`, and `next`, which you pass as `after`   |
 
@@ -429,6 +430,9 @@ A `BucketObject` has `key`, `etag`, `size`, `content_type`, `written_at`, and `m
 
 `ifMatch` is the ETag that the object must have, and `ifAbsent: true` writes only if the key has no object.
 If the condition fails, the method throws `PreconditionFailed`.
+
+`removeMany(keys, { after: { ledger, index } })` [waits](/docs/reference/guest-api-buckets#deleting-many) until nobody can need the objects, where `ledger` is a `Ledger` and `index` the entry that dropped them.
+Each of the `kept` has its `key`, a `failure`, and a `reason`.
 
 If the answer of a `put` was lost, repeat it with the same `requestId`.
 The second one succeeds even if its condition fails by now, because the object is the first one's.

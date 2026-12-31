@@ -141,6 +141,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/buckets/{bucket}/head", get(buckets::head_object))
         .route("/buckets/{bucket}/copy", post(buckets::copy_object))
+        .route("/buckets/{bucket}/delete", post(buckets::delete_objects))
         .route("/buckets/{bucket}/list", get(buckets::list_objects))
         .route("/kms/{name}", post(kms_operation))
         .route("/ca/{name}/issue", post(ca_issue))

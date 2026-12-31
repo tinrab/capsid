@@ -65,7 +65,8 @@ All parts are on the same holders, and the first holder joins them into one blob
 ## How a get is read
 
 The reader asks the leader for the object's row, which names the blob and its holders.
-It asks the holders that have the blob, starting with the ones that the leader heard from last.
+A sandbox's worker keeps that answer for 10 minutes, and uses it for gets that name the same ETag, so a database can read its files while the leader is out of reach.
+The reader asks the holders that have the blob, starting with the ones that the leader heard from last.
 If one fails, it asks the next.
 
 ### Who may ask a holder
@@ -112,7 +113,22 @@ What's left of the damaged one then stays on the worker for 30 days, at the path
 
 A host without a cluster doesn't do this, since it has nothing to repair a copy from.
 
+## Buckets with many objects
+
+A project keeps up to a million objects in its buckets, and the time that a put, a delete, or a page of a listing takes doesn't depend on how many there are.
+
+- Each bucket's row counts its objects and their bytes, so nothing counts rows.
+- A listing starts at its prefix, and with a delimiter it skips what it has already summed up as one common prefix.
+
+Objects with the same content in one project are paid for once, by the bucket with the lowest ID that has one of them.
+
 ## How space is freed
+
+A database can [delete an object for an entry of its ledger](/docs/reference/guest-api-buckets#deleting-many).
+The leader writes down the shard and the index, and looks once a minute for objects that nothing holds up any more: the shard is past the entry, the one it was split from is gone, and no snapshot names the object.
+
+What the snapshots of a shard name is stored as differences.
+For each object, the leader keeps the first snapshot that named it and the first that didn't, so a snapshot of 10,000 files of which 3 are new writes 3 rows.
 
 When no object names a blob, the leader forgets its holders.
 

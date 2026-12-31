@@ -1,10 +1,12 @@
 // The bucket objects that ledgers' snapshots name, which can't be overwritten
 // or deleted while a shard keeps such a snapshot.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    LedgerId, ShardId,
+    BucketId, LedgerId, ShardId,
     bucket::{self, Bucket},
     ledger::{Ledger, Shard, SnapshotObject, SnapshotRef},
     time::UnixMillis,
@@ -21,46 +23,58 @@ use crate::{
 // time its bytes may take to reach the sequencer after they were kept.
 const UPLOAD_GRACE_MS: u64 = 15 * MINUTE_MS;
 
-const PUT_LEDGER_OBJECT: &str = "
-    INSERT INTO ledger_objects (shard, snapshot, bucket, object_key, etag, kept_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-    ON CONFLICT(shard, snapshot, bucket, object_key) DO UPDATE SET
-        etag = excluded.etag, kept_at = excluded.kept_at";
+const NEWEST_KEPT: &str = "SELECT snapshot FROM ledger_kept WHERE shard = ?1";
+
+const PUT_KEPT: &str = "
+    INSERT INTO ledger_kept (shard, snapshot, kept_at) VALUES (?1, ?2, ?3)
+    ON CONFLICT(shard) DO UPDATE SET snapshot = excluded.snapshot, kept_at = excluded.kept_at";
+
+const LIST_KEPT_OBJECTS: &str =
+    "SELECT bucket, object_key, until FROM ledger_objects WHERE shard = ?1";
+
+const INSERT_LEDGER_OBJECT: &str = "
+    INSERT INTO ledger_objects (shard, bucket, object_key, since, until)
+    VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const SET_UNTIL: &str = "
+    UPDATE ledger_objects SET until = ?4
+    WHERE shard = ?1 AND bucket = ?2 AND object_key = ?3";
 
 const OBJECT_KEEPER: &str = "
-    SELECT json_extract(s.record, '$.name') || '/' || s.number, o.snapshot
+    SELECT json_extract(s.record, '$.name') || '/' || s.number
     FROM ledger_objects o
     JOIN ledger_shards s ON s.id = o.shard
     WHERE o.bucket = ?1 AND o.object_key = ?2
-    ORDER BY o.snapshot
     LIMIT 1";
 
 const BUCKET_KEEPER: &str = "
-    SELECT json_extract(s.record, '$.name') || '/' || s.number, o.snapshot, o.object_key
+    SELECT json_extract(s.record, '$.name') || '/' || s.number, o.object_key
     FROM ledger_objects o
     JOIN ledger_shards s ON s.id = o.shard
     WHERE o.bucket = ?1
     ORDER BY o.object_key
     LIMIT 1";
 
-const DELETE_OLDER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE shard = ?1 AND snapshot < ?2";
+// What a snapshot without objects leaves behind, unless a later one names some.
+const END_OBJECTS: &str = "
+    UPDATE ledger_objects SET until = ?2
+    WHERE shard = ?1 AND until IS NULL AND since < ?2
+        AND NOT EXISTS (SELECT 1 FROM ledger_kept WHERE shard = ?1 AND snapshot > ?2)";
 
-// Those kept before `?1` for snapshots that no shard says it has. A shard that
-// comes back from a backup says so at the end.
+const DELETE_OLDER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE shard = ?1 AND until <= ?2";
+
+// What only snapshots name that were announced before `?1` and that no shard says
+// it has. A shard that comes back from a backup says so at the end.
 const DELETE_OVERDUE_OBJECTS: &str = "
     DELETE FROM ledger_objects
-    WHERE kept_at <= ?1
-        AND NOT EXISTS (
-            SELECT 1 FROM ledger_shards s
-            WHERE s.id = ledger_objects.shard
-                AND (
-                    json_extract(s.record, '$.restoring') = 1
-                    OR EXISTS (
-                        SELECT 1 FROM json_each(s.record, '$.snapshots') kept
-                        WHERE json_extract(kept.value, '$.index') = ledger_objects.snapshot
-                    )
-                )
-        )";
+    WHERE until IS NULL AND EXISTS (
+        SELECT 1 FROM ledger_kept k
+        LEFT JOIN ledger_shards s ON s.id = k.shard
+        WHERE k.shard = ledger_objects.shard AND k.kept_at <= ?1
+            AND COALESCE(json_extract(s.record, '$.restoring'), 0) = 0
+            AND ledger_objects.since > (
+                SELECT COALESCE(MAX(json_extract(kept.value, '$.index')), 0)
+                FROM json_each(s.record, '$.snapshots') kept))";
 
 const DELETE_SHARD_OBJECTS: &str = "DELETE FROM ledger_objects WHERE shard = ?1";
 
@@ -68,42 +82,47 @@ const DELETE_LEDGER_OBJECTS: &str = "
     DELETE FROM ledger_objects
     WHERE shard IN (SELECT id FROM ledger_shards WHERE ledger = ?1)";
 
+const DELETE_SHARD_KEPT: &str = "DELETE FROM ledger_kept WHERE shard = ?1";
+
+const DELETE_LEDGER_KEPT: &str = "
+    DELETE FROM ledger_kept
+    WHERE shard IN (SELECT id FROM ledger_shards WHERE ledger = ?1)";
+
+fn kept(bucket: &Bucket, key: &str, shard: &str) -> StoreError {
+    StoreError::conflict(format!(
+        "object {key} of bucket {} is kept by a snapshot of ledger shard {shard}",
+        bucket.name
+    ))
+}
+
 // Refuses to overwrite or delete `key` of `bucket` while a snapshot keeps it.
 pub(crate) fn check_unkept(connection: &Connection, bucket: &Bucket, key: &str) -> Result<()> {
-    let keeper: Option<(String, u64)> =
-        records::row(connection, OBJECT_KEEPER, params![bucket.id, key], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-    match keeper {
-        Some((shard, snapshot)) => Err(StoreError::conflict(format!(
-            "object {key} of bucket {} is kept by the snapshot of ledger shard {shard} at index {snapshot}",
-            bucket.name
-        ))),
-        None => Ok(()),
-    }
+    let keeper: Option<String> =
+        records::value(connection, OBJECT_KEEPER, params![bucket.id, key])?;
+    keeper.map_or(Ok(()), |shard| Err(kept(bucket, key, &shard)))
 }
 
 // Refuses to remove a bucket while a snapshot keeps one of its objects.
 pub(crate) fn check_bucket_unkept(connection: &Connection, bucket: &Bucket) -> Result<()> {
-    let keeper: Option<(String, u64, String)> =
+    let keeper: Option<(String, String)> =
         records::row(connection, BUCKET_KEEPER, [bucket.id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?))
         })?;
-    match keeper {
-        Some((shard, snapshot, key)) => Err(StoreError::conflict(format!(
-            "object {key} of bucket {} is kept by the snapshot of ledger shard {shard} at index {snapshot}",
-            bucket.name
-        ))),
-        None => Ok(()),
-    }
+    keeper.map_or(Ok(()), |(shard, key)| Err(kept(bucket, &key, &shard)))
 }
 
-// Lets go of the objects of snapshots older than those that a shard keeps.
+// Lets go of the objects of snapshots older than those that a shard keeps. Only a
+// snapshot that names objects announces itself through `keep`.
 pub(crate) fn trim(
     connection: &Connection,
     shard: ShardId,
     snapshots: &[SnapshotRef],
 ) -> Result<()> {
+    let without = snapshots.iter().rev().take_while(|known| !known.objects);
+    if let Some(first) = without.last() {
+        records::execute(connection, END_OBJECTS, params![shard, first.index])?;
+    }
+
     if let Some(oldest) = snapshots.first() {
         records::execute(
             connection,
@@ -128,22 +147,23 @@ pub(crate) fn sweep_overdue(connection: &Connection, now: UnixMillis) -> Result<
 // Lets go of everything that a shard's snapshots named.
 pub(crate) fn release(connection: &Connection, shard: ShardId) -> Result<()> {
     records::execute(connection, DELETE_SHARD_OBJECTS, [shard])?;
+    records::execute(connection, DELETE_SHARD_KEPT, [shard])?;
     Ok(())
 }
 
 pub(crate) fn forget(connection: &Connection, ledger: LedgerId) -> Result<()> {
     records::execute(connection, DELETE_LEDGER_OBJECTS, [ledger])?;
+    records::execute(connection, DELETE_LEDGER_KEPT, [ledger])?;
     Ok(())
 }
 
-// Keeps `objects`, each at its ETag, for the snapshot of `shard` at `index`.
-fn keep(
+// The objects that a snapshot of `shard` names, each at its ETag.
+fn named_objects(
     connection: &Connection,
     shard: &Shard,
-    index: u64,
     objects: &[SnapshotObject],
-    now: UnixMillis,
-) -> Result<()> {
+) -> Result<BTreeSet<(BucketId, String)>> {
+    let mut named = BTreeSet::new();
     for object in objects {
         let found: Bucket = named::find_named(
             connection,
@@ -163,11 +183,54 @@ fn keep(
             )));
         }
 
-        records::execute(
-            connection,
-            PUT_LEDGER_OBJECT,
-            params![shard.id, index, found.id, object.key, current.etag(), now],
-        )?;
+        named.insert((found.id, object.key.clone()));
+    }
+    Ok(named)
+}
+
+// Keeps what the snapshot of `shard` at `index` names, by writing how that
+// differs from the newest one before. A snapshot behind the newest, such as one of
+// a holder that lost its claim, only adds: what the newest names stays kept.
+fn keep(
+    connection: &Connection,
+    shard: ShardId,
+    index: u64,
+    named: BTreeSet<(BucketId, String)>,
+    now: UnixMillis,
+) -> Result<()> {
+    let newest: Option<u64> = records::value(connection, NEWEST_KEPT, [shard])?;
+    let ahead = newest.is_none_or(|newest| index > newest);
+    let mut kept: BTreeMap<(BucketId, String), Option<u64>> =
+        records::rows(connection, LIST_KEPT_OBJECTS, [shard], |row| {
+            Ok(((row.get(0)?, row.get(1)?), row.get(2)?))
+        })?
+        .into_iter()
+        .collect();
+    let until = (!ahead).then_some(index + 1);
+    for (bucket, key) in named {
+        match kept.remove(&(bucket, key.clone())) {
+            None => {
+                records::execute(
+                    connection,
+                    INSERT_LEDGER_OBJECT,
+                    params![shard, bucket, key, index, until],
+                )?;
+            }
+            Some(Some(before)) if until.is_none_or(|until| until > before) => {
+                records::execute(connection, SET_UNTIL, params![shard, bucket, key, until])?;
+            }
+            Some(_) => {}
+        }
+    }
+
+    if ahead {
+        for ((bucket, key), until) in kept {
+            if until.is_none() {
+                records::execute(connection, SET_UNTIL, params![shard, bucket, key, index])?;
+            }
+        }
+
+        records::execute(connection, PUT_KEPT, params![shard, index, now])?;
     }
     Ok(())
 }
@@ -187,7 +250,8 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let ledger: Ledger = named::find_named(&tx, self.scope, ledger)?;
         let shard = find_numbered(&tx, &ledger, number)?;
-        keep(&tx, &shard, index, objects, now)?;
+        let named = named_objects(&tx, &shard, objects)?;
+        keep(&tx, shard.id, index, named, now)?;
         tx.commit()
     }
 }

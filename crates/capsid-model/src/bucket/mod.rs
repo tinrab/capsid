@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
 use capsid_core::{
-    OCTET_STREAM, named_enum, range,
+    Category, OCTET_STREAM, named_enum, range,
     units::{MIB, SECOND_MS},
 };
 use capsid_protocol::{ContentDigest, name::NameRule};
@@ -30,6 +30,9 @@ const MAX_METADATA_BYTES: usize = 2_048;
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 pub const MAX_LIST: u32 = 1_000;
+
+// The most objects that one request deletes.
+pub const MAX_DELETE: usize = 1_000;
 
 // Unfinished uploads of one project on the leader, parts included.
 pub const MAX_UPLOADS: usize = 64;
@@ -490,6 +493,56 @@ pub struct Listing {
     // Where the next page starts, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+}
+
+// The entry of a ledger's shard that dropped a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Dropped {
+    pub ledger: Name,
+
+    #[serde(default)]
+    pub shard: u32,
+
+    pub index: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeleteRequest {
+    pub keys: Vec<String>,
+
+    // The objects go once nobody can be before this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Dropped>,
+}
+
+// An object that wasn't deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Refused {
+    pub key: String,
+
+    pub failure: Category,
+
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Deletion {
+    pub deleted: u64,
+
+    // Those that go later, for the entry in `after`.
+    #[serde(default)]
+    pub waiting: u64,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Refused>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,13 +14,17 @@ workers that keep its bytes hold them.
 
 import shutil
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
 
 from capsidpy.constants import BUCKET_METADATA_PREFIX
 from capsidpy.errors import NotFound
 from capsidpy.guest import Client, _client, _request_id, _segment
+from capsidpy.ledger import Ledger
+
+# The most keys that one request removes.
+_MAX_REMOVE = 1_000
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,22 @@ class Listing:
     objects: list[Object]
     prefixes: list[str]
     next: str | None
+
+
+@dataclass(frozen=True)
+class Kept:
+    """An object that `remove_many` left, and why."""
+
+    key: str
+    failure: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Removal:
+    removed: int
+    waiting: int
+    kept: list[Kept]
 
 
 class Bucket:
@@ -160,6 +180,31 @@ class Bucket:
             if "key" in error.details:
                 return None
             raise
+
+    def remove_many(
+        self, keys: Iterable[str], *, after: tuple[Ledger, int] | None = None
+    ) -> Removal:
+        """Remove the objects under `keys`. With `after`, a shard and the index of
+        the entry that dropped them, each stays until the shard is trimmed past
+        that entry and no snapshot names it."""
+        body: dict[str, Any] = {}
+        if after is not None:
+            ledger, index = after
+            body["after"] = {
+                "ledger": ledger.name,
+                "shard": ledger.number,
+                "index": index,
+            }
+        keys = list(keys)
+        removed = waiting = 0
+        kept = []
+        for start in range(0, len(keys), _MAX_REMOVE):
+            batch = keys[start : start + _MAX_REMOVE]
+            deletion = self._call("POST", "delete", body=body | {"keys": batch})
+            removed += deletion["deleted"]
+            waiting += deletion["waiting"]
+            kept += [Kept(**refused) for refused in deletion.get("refused") or []]
+        return Removal(removed, waiting, kept)
 
     def page(
         self,

@@ -860,6 +860,11 @@ CREATE TABLE IF NOT EXISTS buckets (
     project TEXT NOT NULL,
     name TEXT NOT NULL,
     record TEXT NOT NULL,
+    -- What its objects are and hold, and what it pays for: equal bytes in one
+    -- project are stored once.
+    objects INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    stored INTEGER NOT NULL DEFAULT 0,
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS bucket_objects (
@@ -871,7 +876,15 @@ CREATE TABLE IF NOT EXISTS bucket_objects (
     record TEXT NOT NULL,
     PRIMARY KEY(bucket, object_key)
 );
-CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest);
+CREATE INDEX IF NOT EXISTS bucket_objects_project ON bucket_objects(project, digest, bucket);
+-- The objects that go once a shard is trimmed past the entry that dropped them.
+CREATE TABLE IF NOT EXISTS bucket_deletions (
+    bucket TEXT NOT NULL,
+    object_key TEXT NOT NULL,
+    shard TEXT NOT NULL,
+    entry INTEGER NOT NULL,
+    PRIMARY KEY(bucket, object_key, shard)
+);
 -- The workers that hold each blob of a project's buckets, or that the leader
 -- asked to copy one (`held` 0).
 CREATE TABLE IF NOT EXISTS blob_holders (
@@ -889,16 +902,25 @@ CREATE TABLE IF NOT EXISTS blob_workers (
     node TEXT PRIMARY KEY,
     takes INTEGER NOT NULL
 );
+-- The objects that a shard's snapshots name: each from the snapshot `since` to
+-- the last one before `until`, or to the newest one.
 CREATE TABLE IF NOT EXISTS ledger_objects (
     shard TEXT NOT NULL,
-    snapshot INTEGER NOT NULL,
     bucket TEXT NOT NULL,
     object_key TEXT NOT NULL,
-    etag TEXT NOT NULL,
-    kept_at INTEGER NOT NULL,
-    PRIMARY KEY(shard, snapshot, bucket, object_key)
+    since INTEGER NOT NULL,
+    until INTEGER,
+    PRIMARY KEY(shard, bucket, object_key)
 );
 CREATE INDEX IF NOT EXISTS ledger_objects_object ON ledger_objects(bucket, object_key);
+CREATE INDEX IF NOT EXISTS ledger_objects_until ON ledger_objects(shard, until)
+    WHERE until IS NOT NULL;
+-- The newest snapshot of each shard whose objects are in `ledger_objects`.
+CREATE TABLE IF NOT EXISTS ledger_kept (
+    shard TEXT PRIMARY KEY,
+    snapshot INTEGER NOT NULL,
+    kept_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ledgers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

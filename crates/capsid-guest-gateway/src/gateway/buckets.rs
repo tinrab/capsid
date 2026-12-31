@@ -10,15 +10,15 @@ use axum::{
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::{
     Category, len_u64,
-    units::{KIB, bytes_usize},
+    units::{KIB, MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
     Name, NodeId, RequestId, UploadId,
     bucket::{
-        self, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Write,
+        self, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, DeleteRequest, Deletion,
+        KeyQuery, ListQuery, Listing, METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
@@ -26,10 +26,11 @@ use futures_util::StreamExt;
 use serde::Serialize;
 
 use crate::{
-    Admitted, BlobAdmission, BucketOperation, GuestOperation, GuestReply,
+    Admitted, BlobAdmission, BucketOperation, GuestOperation, GuestReply, ReadableObject,
     blobs::{self, BlobReply, BlobStep, Transfer},
     gateway::{
         Context, ask,
+        grants::Asked,
         request::{Parameters, Reply, json_body, parameters},
     },
     objects::{self, Answer},
@@ -37,6 +38,9 @@ use crate::{
 
 // A copy names its source and target in JSON.
 const MAX_COPY_BYTES: usize = bytes_usize(16 * KIB);
+
+// 1,000 keys of 1 KiB, escaped.
+const MAX_DELETE_BYTES: usize = bytes_usize(4 * MIB);
 
 // What an object is, apart from its bytes.
 #[derive(Clone)]
@@ -137,9 +141,19 @@ pub(crate) async fn begin(
     admission: BlobAdmission,
 ) -> Result<(Admitted, Transfer)> {
     let admitted = admit(context, bucket, admission.clone()).await?;
+    let transfer = transfer(context, bucket, admission, &admitted);
+    Ok((admitted, transfer))
+}
+
+fn transfer(
+    context: &Arc<Context>,
+    bucket: &Name,
+    admission: BlobAdmission,
+    admitted: &Admitted,
+) -> Transfer {
     let holders = Arc::clone(&context.gateway.holders);
     let (context, bucket) = (Arc::clone(context), bucket.clone());
-    let transfer = Transfer::new(
+    Transfer::new(
         holders,
         admitted.project,
         admitted.voucher.clone(),
@@ -148,8 +162,7 @@ pub(crate) async fn begin(
             let admission = admission.clone();
             Box::pin(async move { Ok(admit(&context, &bucket, admission).await?.voucher) })
         },
-    );
-    Ok((admitted, transfer))
+    )
 }
 
 pub(crate) fn first(holders: &[NodeId]) -> Result<NodeId> {
@@ -332,23 +345,48 @@ pub(crate) async fn read(
     headers: &HeaderMap,
     prefix: &str,
 ) -> Result<Response> {
-    let object = head(context, &bucket, key).await?;
     let conditions = objects::conditions(headers, None)?;
-    let Answer {
-        status,
-        headers,
-        part,
-    } = objects::answer(&object, headers, &conditions, prefix)?;
-    let Some(part) = part else {
-        return Ok((status, headers).into_response());
+    let grants = &context.gateway.grants;
+    let asked = Asked {
+        attempt: context.attempt.instance.attempt,
+        script: context.script.get().cloned(),
+        bucket,
+        key: key.to_owned(),
     };
+    let send = async |readable: ReadableObject| {
+        let ReadableObject { object, admitted } = readable;
+        let Answer {
+            status,
+            headers,
+            part,
+        } = objects::answer(&object, headers, &conditions, prefix)?;
+        let Some(part) = part else {
+            return Ok((status, headers).into_response());
+        };
 
-    let admission = BlobAdmission::Read {
-        digest: object.digest.clone(),
+        let admission = BlobAdmission::Read {
+            digest: object.digest.clone(),
+        };
+        let body = transfer(context, &asked.bucket, admission, &admitted)
+            .open(admitted.holders, object.digest, part.start, part.end)
+            .await?;
+        Ok((status, headers, body).into_response())
     };
-    let (admitted, transfer) = begin(context, &bucket, admission).await?;
-    let body = transfer.body(admitted.holders, object.digest, part.start, part.end);
-    Ok((status, headers, body).into_response())
+    if let Some(known) = grants.get(&asked, &conditions) {
+        if let Ok(response) = send(known).await {
+            return Ok(response);
+        }
+
+        // Other workers may hold the bytes by now, or none.
+        grants.forget(&asked);
+    }
+
+    let operation = BucketOperation::Read {
+        key: key.to_owned(),
+    };
+    let readable: ReadableObject = operate(context, &asked.bucket, operation).await?;
+    grants.keep(asked.clone(), readable.clone());
+    send(readable).await
 }
 
 pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Reply<Vec<Bucket>> {
@@ -424,6 +462,20 @@ pub(crate) async fn delete_object(
         },
         |object| Json(object).into_response(),
     ))
+}
+
+pub(crate) async fn delete_objects(
+    State(context): State<Arc<Context>>,
+    Path(bucket): Path<String>,
+    body: Body,
+) -> Reply<Deletion> {
+    let request: DeleteRequest = json_body(body, MAX_DELETE_BYTES, "invalid deletion").await?;
+    let keys = request.keys.into_iter();
+    let operation = BucketOperation::DeleteMany {
+        objects: keys.map(|key| (key, Conditions::default())).collect(),
+        after: request.after,
+    };
+    Ok(Json(operate(&context, &name(&bucket)?, operation).await?))
 }
 
 pub(crate) async fn head_object(

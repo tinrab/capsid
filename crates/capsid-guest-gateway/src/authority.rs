@@ -33,7 +33,7 @@ use tokio::time::{self, Instant};
 
 use crate::{
     Admitted, BlobAdmission, BucketOperation, CaOperation, FunctionOperation, GuestCall,
-    GuestOperation, GuestReply, KindOperation, Reach, ScriptOperation,
+    GuestOperation, GuestReply, KindOperation, Reach, ReadableObject, ScriptOperation,
     blobs::{self, BlobAccess},
     children,
 };
@@ -607,11 +607,27 @@ fn bucket_operation(
         BucketOperation::Head { key } => {
             GuestReply::Object(Box::new(store.find_object(bucket.id, key)?))
         }
+        BucketOperation::Read { key } => {
+            let object = store.find_object(bucket.id, key)?;
+            let admission = BlobAdmission::Read {
+                digest: object.digest.clone(),
+            };
+            let admitted = admit_blob(store, caller, &bucket, &admission, now)?;
+            GuestReply::ReadableObject(Box::new(ReadableObject { object, admitted }))
+        }
         BucketOperation::Delete { key, conditions } => GuestReply::Deleted(
             store
                 .delete_object(bucket.id, key, conditions)?
                 .map(Box::new),
         ),
+        BucketOperation::DeleteMany { objects, after } => {
+            if let Some(dropped) = after {
+                let ledger = store.find_ledger(dropped.ledger.as_str())?;
+                caller.appends_to(ledger.id)?;
+            }
+
+            GuestReply::Deletion(store.delete_objects(bucket.id, objects, after.as_ref())?)
+        }
         BucketOperation::List { query } => {
             let query = Valid::create(query.clone())?;
             GuestReply::Listing(store.list_objects(bucket.id, &query)?)

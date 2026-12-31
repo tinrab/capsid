@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::Duration};
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
     NodeId, RequestId, UploadId, VolumeId,
-    bucket::{Access, Conditions, CopyObject, ListQuery, Write},
+    bucket::{Access, Conditions, CopyObject, Dropped, ListQuery, Write},
     ca::SignRequest,
     event,
     function::{
@@ -216,11 +216,22 @@ pub enum BucketOperation {
         key: String,
     },
 
+    // An object, with the way to its bytes.
+    Read {
+        key: String,
+    },
+
     Delete {
         key: String,
 
         #[serde(default)]
         conditions: Conditions,
+    },
+
+    DeleteMany {
+        objects: Vec<(String, Conditions)>,
+
+        after: Option<Dropped>,
     },
 
     List {
@@ -257,13 +268,15 @@ pub enum BlobAdmission {
 impl BucketOperation {
     pub(crate) fn access(&self) -> Access {
         match self {
-            Self::Admit(BlobAdmission::Read { .. }) | Self::Head { .. } | Self::List { .. } => {
-                Access::Read
-            }
+            Self::Admit(BlobAdmission::Read { .. })
+            | Self::Head { .. }
+            | Self::Read { .. }
+            | Self::List { .. } => Access::Read,
             Self::Admit(BlobAdmission::Upload { .. } | BlobAdmission::Write { .. })
             | Self::Put { .. }
             | Self::Copy { .. }
-            | Self::Delete { .. } => Access::Write,
+            | Self::Delete { .. }
+            | Self::DeleteMany { .. } => Access::Write,
         }
     }
 }
