@@ -9,7 +9,7 @@ use crate::{
     api::Api,
     clients::Database,
     error::Result,
-    report::{Hit, Taken},
+    report::{Hit, Splitting, Taken},
     steps::{Action, Kind, Step, Target},
     subject::Subject,
 };
@@ -48,8 +48,8 @@ struct Running {
 
     refused: Option<String>,
 
-    // The instance that lost the claim.
-    deposed: Option<InstanceId>,
+    // The shard that lost its holder, and which one that was.
+    deposed: Option<(u32, InstanceId)>,
 }
 
 impl Nemesis<'_> {
@@ -68,7 +68,38 @@ impl Nemesis<'_> {
     }
 
     async fn take(&self, number: u32, step: &Step) -> Result<Taken> {
-        let running = self.start(step).await;
+        // A split is in the middle of a fault, or shortly before one that is
+        // over at once.
+        let split_ms = step.split_ms.unwrap_or_default();
+        let (lead_ms, wait_ms) = if step.action.momentary() {
+            (split_ms, 0)
+        } else {
+            (0, split_ms)
+        };
+        let splitting = async {
+            if step.split_ms.is_none() {
+                return Ok(None);
+            }
+
+            time::sleep(Duration::from_millis(wait_ms)).await;
+            let refused = self.database.split(number).await?;
+            match &refused {
+                Some(reason) => (self.say)(&format!("step {number}: no split: {reason}")),
+                None => (self.say)(&format!("step {number}: a shard was split")),
+            }
+            Ok(Some(Splitting { refused }))
+        };
+        let injecting = async {
+            time::sleep(Duration::from_millis(lead_ms)).await;
+            self.inject(number, step).await
+        };
+        let (split, mut taken) = tokio::try_join!(splitting, injecting)?;
+        taken.split = split;
+        Ok(taken)
+    }
+
+    async fn inject(&self, number: u32, step: &Step) -> Result<Taken> {
+        let running = self.start(number, step).await;
         let kind = step.action.kind();
         let target = step
             .action
@@ -102,9 +133,9 @@ impl Nemesis<'_> {
         };
         let ended = recorder.step(history::Function::Stop, &line)?;
         let claim_moved = match (running.deposed, &self.subject.ledger) {
-            (Some(deposed), Some(ledger)) => self
+            (Some((shard, deposed)), Some(ledger)) => self
                 .api
-                .holder(ledger)
+                .holder(ledger, shard)
                 .await?
                 .is_some_and(|holder| holder != deposed),
             _ => false,
@@ -120,28 +151,32 @@ impl Nemesis<'_> {
             recovered_ms: None,
             effects: None,
             claim_moved,
+            split: None,
         })
     }
 
     // A step that Capsid refuses is one that hit nothing, and the check goes
     // on.
-    async fn start(&self, step: &Step) -> Running {
+    async fn start(&self, number: u32, step: &Step) -> Running {
         let mut running = Running {
             hit: None,
             fault: None,
             refused: None,
             deposed: None,
         };
-        if let Err(error) = self.try_start(step, &mut running).await {
+        if let Err(error) = self.try_start(number, step, &mut running).await {
             running.refused = Some(error.report().to_string());
         }
         running
     }
 
-    async fn try_start(&self, step: &Step, running: &mut Running) -> Result<()> {
-        let holder = match &self.subject.ledger {
-            Some(ledger) => self.api.holder(ledger).await?,
-            None => None,
+    async fn try_start(&self, number: u32, step: &Step, running: &mut Running) -> Result<()> {
+        let (shard, holder) = match &self.subject.ledger {
+            Some(ledger) => {
+                let shard = self.api.shard(ledger, number).await?;
+                (shard, self.api.holder(ledger, shard).await?)
+            }
+            None => (0, None),
         };
         let replicas = self.api.replicas(&self.subject.workload).await?;
         let found = match step.action.target() {
@@ -154,7 +189,7 @@ impl Nemesis<'_> {
             None => Some(0),
         };
         let Some(ordinal) = found else {
-            running.refused = Some("nobody holds the ledger's claim".to_owned());
+            running.refused = Some(format!("nobody holds the claim of shard {shard}"));
             return Ok(());
         };
         let instance = replicas
@@ -168,10 +203,11 @@ impl Nemesis<'_> {
             });
         }
 
-        running.fault = Some(self.api.inject(step.fault(self.subject, ordinal)?).await?);
+        let fault = step.fault(self.subject, ordinal, shard)?;
+        running.fault = Some(self.api.inject(fault).await?);
         if let (Action::TakeClaim, Some(ledger)) = (&step.action, &self.subject.ledger) {
-            self.api.take_claim(ledger).await?;
-            running.deposed = instance;
+            self.api.take_claim(ledger, shard).await?;
+            running.deposed = instance.map(|instance| (shard, instance));
         }
         Ok(())
     }

@@ -32,12 +32,13 @@ Each replica answers these at its port:
 | `DELETE /kv/KEY`                      | Removes the key                                                                  |
 | `POST /kv/KEY`                        | Adds the body to the key's list, which a `GET` answers with one element per line |
 | `GET /kv?from=A&to=B&limit=N`         | Answers up to `N` keys from `A` on and before `B`, in order                      |
+| `POST /kv-test/split?key=KEY`         | Splits the shard that has the key, and answers once the new shards take writes   |
 
 The first two are required.
 A database that doesn't offer one of the others answers it with 404, 405, or 501.
 For the conditions, `GET` and `PUT` answer the key's version in `ETag`.
 
-A range is JSON, where `next` is the first key that the limit left out:
+A range is JSON, where `next` is the first key that this answer left out:
 
 ```json
 { "items": [{ "key": "a", "value": "1" }], "next": "b" }
@@ -60,24 +61,26 @@ A run starts with 5 quiet seconds.
 Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica, until `--for` is over.
 After each step, the check waits until every replica answers a read and one takes a write.
 
-| `kind`          | What happens                                                                                   |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `kill`          | The replica's sandbox ends, and starts again by its policy                                     |
-| `pause`         | The VM stands still                                                                            |
-| `clock`         | The VM's clock is wrong by `offset_ms`                                                         |
-| `partition`     | The replica and the others can't reach each other                                              |
-| `delay`         | What they send each other is late by `ms`                                                      |
-| `api_partition` | The replica can't reach Capsid, but still answers its clients                                  |
-| `api_delay`     | The replica's calls to Capsid are late by `ms`                                                 |
-| `lost_answers`  | One in `one_in` of the replica's writes to Capsid is done and gets a 504                       |
-| `take_claim`    | The holder of the ledger's claim can't reach Capsid, and loses the claim without hearing of it |
-| `ledger_move`   | Another worker numbers the ledger's entries                                                    |
+| `kind`          | What happens                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| `kill`          | The replica's sandbox ends, and starts again by its policy                                  |
+| `pause`         | The VM stands still                                                                         |
+| `clock`         | The VM's clock is wrong by `offset_ms`                                                      |
+| `partition`     | The replica and the others can't reach each other                                           |
+| `delay`         | What they send each other is late by `ms`                                                   |
+| `api_partition` | The replica can't reach Capsid, but still answers its clients                               |
+| `api_delay`     | The replica's calls to Capsid are late by `ms`                                              |
+| `lost_answers`  | One in `one_in` of the replica's writes to Capsid is done and gets a 504                    |
+| `take_claim`    | The holder of a shard's claim can't reach Capsid, and loses the claim without hearing of it |
+| `ledger_move`   | Another worker numbers the shard's entries                                                  |
 
 - The steps follow from the seed: each seed picks half of the kinds that are possible, and always `take_claim` for a database on a ledger.
 - `pause` and `clock` need Firecracker, `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
   In the simulator, `clock` isn't possible.
-- With a ledger, most steps hit the replica that holds its claim.
-  `--ledger` names it; without it, `run` takes the only ledger that the replicas append to.
+- With a ledger, most steps hit the replica that holds a claim.
+  If the ledger has several shards, each step takes another one of those that get entries.
+  `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
+- If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill` or a `ledger_move`.
 
 The seed also decides the operations of each client, but not how they interleave, so two runs with one seed aren't the same.
 
@@ -85,11 +88,13 @@ With `--steps FILE` you choose the steps yourself, one JSON object on each line:
 
 ```json
 {"quiet_ms": 3000, "kind": "partition", "target": "holder", "duration_ms": 5000}
-{"quiet_ms": 1500, "kind": "kill", "target": "0"}
+{"quiet_ms": 1500, "kind": "kill", "target": "0", "split_ms": 200}
 ```
 
 `quiet_ms` is the time without a fault before the step, and `target` is `holder` or the number of a replica.
 `kill` and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
+With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill` or a `ledger_move`.
+A replica whose shards Capsid [assigns](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses them after 10 seconds, so give `take_claim` at least 13.
 A file has at most 200 steps.
 
 A trim of a ledger keeps the entries of the last minute.
@@ -110,7 +115,8 @@ It requires all of these, and otherwise the verdict is `inconclusive`:
 - at least 100 reads and 100 writes that succeeded;
 - for each replica, a read that returned what was written at another one;
 - a fault that hit the holder of the claim, and a claim that passed to another replica while its holder was alive;
-- without a ledger, a fault that hit each replica.
+- without a ledger, a fault that hit each replica;
+- a split, if the database offers them.
 
 With `--steps`, the rules about the faults don't apply.
 

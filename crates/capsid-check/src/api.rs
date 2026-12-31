@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use capsid_client::Client;
-use capsid_core::Category;
+use capsid_core::{Category, random::Rng};
 use capsid_model::{
     FaultId, IdempotentRequest, Instance, InstanceId, Name,
     api::route,
@@ -12,7 +12,7 @@ use capsid_model::{
 use capsid_protocol::RequestId;
 use tokio::time;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 // The leader may be busy, or move, while faults hit what it runs.
 const TRIES: u32 = 5;
@@ -66,9 +66,26 @@ impl Api<'_> {
         self.patiently(async |client| client.get(&path).await).await
     }
 
-    // The instance that holds the ledger's claim.
-    pub(crate) async fn holder(&self, ledger: &Name) -> Result<Option<InstanceId>> {
-        let path = route::ledger_tail(ledger);
+    // One of the shards that take entries, which `number` chooses.
+    pub(crate) async fn shard(&self, ledger: &Name, number: u32) -> Result<u32> {
+        let mut current: Vec<_> = self
+            .shards(ledger)
+            .await?
+            .into_iter()
+            .filter(|status| status.shard.is_current())
+            .map(|status| status.shard.number)
+            .collect();
+        if current.is_empty() {
+            return Err(Error::busy("no shard of the ledger takes entries"));
+        }
+
+        current.sort_unstable();
+        Ok(current[Rng::new(number.into()).index(current.len())])
+    }
+
+    // The instance that holds the shard's claim.
+    pub(crate) async fn holder(&self, ledger: &Name, shard: u32) -> Result<Option<InstanceId>> {
+        let path = format!("{}?shard={shard}", route::ledger_tail(ledger));
         let tail: Tail = self
             .patiently(async |client| client.get(&path).await)
             .await?;
@@ -78,10 +95,15 @@ impl Api<'_> {
         }))
     }
 
-    // Leaves the ledger without a holder, whoever had its claim.
-    pub(crate) async fn take_claim(&self, ledger: &Name) -> Result<()> {
-        let claimed: Claimed = self.write(&route::ledger_claim(ledger)).await?;
-        let release = format!("{}?epoch={}", route::ledger_release(ledger), claimed.epoch);
+    // Leaves the shard without a holder, whoever had its claim.
+    pub(crate) async fn take_claim(&self, ledger: &Name, shard: u32) -> Result<()> {
+        let claim = format!("{}?shard={shard}", route::ledger_claim(ledger));
+        let claimed = self.write(&claim).await?;
+        let release = format!(
+            "{}?shard={shard}&epoch={}",
+            route::ledger_release(ledger),
+            claimed.epoch
+        );
         let _: Claimed = self.write(&release).await?;
         Ok(())
     }

@@ -10,7 +10,7 @@ use futures_util::future::try_join_all;
 use tokio::time;
 
 use crate::{
-    contract::{Asked, Outcome},
+    contract::{Asked, Outcome, Split, split},
     error::{Error, Result},
     http::Address,
     keys::{Keys, Seen},
@@ -24,6 +24,9 @@ const MAX_IDLE_MS: u64 = 100;
 const READERS: usize = 8;
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// How long the database may refuse to split a shard, such as while one moves.
+const SPLIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Replica {
     // Its number, as the history names it.
@@ -76,6 +79,28 @@ impl<'d> Database<'d> {
 
     pub(crate) fn broken(&self) -> Option<String> {
         lock(&self.broken).clone()
+    }
+
+    // Has it split the shard of a key in use, which `turn` chooses with the
+    // replica that is told, and answers why it didn't.
+    pub(crate) async fn split(&self, turn: u32) -> Result<Option<String>> {
+        let mut random = Rng::new(turn.into());
+        let end = Instant::now() + SPLIT_TIMEOUT;
+        loop {
+            let key = lock(&self.keys).used(&mut random);
+            let replica = &self.replicas[random.index(self.replicas.len())];
+            let reason = match split(&replica.address, &key).await? {
+                Split::Done => return Ok(None),
+                Split::Unsupported => return Ok(Some("it doesn't split shards".to_owned())),
+                Split::Unknown(reason) => return Ok(Some(reason)),
+                Split::Refused(reason) => reason,
+            };
+            if Instant::now() >= end {
+                return Ok(Some(reason));
+            }
+
+            time::sleep(RETRY_INTERVAL).await;
+        }
     }
 
     // Whether every replica answered a read, and one of them a write, that

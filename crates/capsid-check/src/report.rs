@@ -8,10 +8,7 @@ use capsid_history::{self as history, Answer, Call, History, Outcome};
 use capsid_model::FaultId;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    contract::Extra,
-    steps::{Kind, Step},
-};
+use crate::{contract::Extra, steps::Step};
 
 // Fewer reads or writes that succeeded than this say little.
 const ENOUGH: usize = 100;
@@ -74,8 +71,17 @@ pub struct Coverage {
 pub struct Hit {
     pub replica: u16,
 
-    // It held the ledger's claim.
+    // It held the claim of the shard that the step was about.
     pub holder: bool,
+}
+
+// What came of a split that a step asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Splitting {
+    // Why no shard was split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 // A step, and what came of it.
@@ -111,6 +117,9 @@ pub struct Taken {
     // Another replica held the claim while the holder was cut off.
     #[serde(default, skip_serializing_if = "is_default")]
     pub claim_moved: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<Splitting>,
 }
 
 // What a run knows when it is over.
@@ -215,6 +224,15 @@ impl Finished<'_> {
 
         if self.chosen {
             return gaps;
+        }
+
+        if !self.untested.contains(&Extra::Split) {
+            let done = |step: &Taken| {
+                step.split
+                    .as_ref()
+                    .is_some_and(|split| split.refused.is_none())
+            };
+            need(self.steps.iter().any(done), "no shard was split");
         }
 
         let effective: Vec<_> = self.steps.iter().filter(|step| step.effective()).collect();
@@ -384,12 +402,20 @@ impl Display for Taken {
             }
         }
 
+        match &self.split {
+            Some(Splitting { refused: None }) => write!(formatter, ", with a split")?,
+            Some(Splitting {
+                refused: Some(reason),
+            }) => write!(formatter, ", without the split: {reason}")?,
+            None => {}
+        }
+
         if let Some(reason) = &self.refused {
             return write!(formatter, ": nothing happened, {reason}");
         }
 
         let lasted = self.ended_ms.saturating_sub(self.started_ms);
-        if !matches!(self.asked.action.kind(), Kind::Kill | Kind::LedgerMove) {
+        if !self.asked.action.momentary() {
             write!(formatter, ", for {} s", seconds(lasted))?;
         }
 

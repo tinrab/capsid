@@ -218,6 +218,10 @@ impl Keys {
         None
     }
 
+    pub(crate) fn used(&self, random: &mut Rng) -> String {
+        self.used[random.index(self.used.len())].name.clone()
+    }
+
     pub(crate) fn known(&self) -> impl Iterator<Item = (&String, &bool)> {
         self.known.iter()
     }

@@ -18,6 +18,9 @@ use crate::{
 // How long a client waits for an answer. After it nobody knows.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
+// A split can wait for shards that were just made.
+const SPLIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 const MAX_REASON_BYTES: usize = 200;
 
 named_enum! {
@@ -28,6 +31,7 @@ named_enum! {
         Delete = "delete",
         Add = "add",
         Range = "range",
+        Split = "split",
     }
 }
 
@@ -59,6 +63,20 @@ pub(crate) struct Outcome {
     pub(crate) broken: bool,
 }
 
+// How the database answered when it was told to split a shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Split {
+    Done,
+
+    // It can't now, or this shard not at all.
+    Refused(String),
+
+    Unknown(String),
+
+    // It doesn't know the request.
+    Unsupported,
+}
+
 // no-slop-allow: require-deny-unknown-fields -- the database that is tested writes it
 #[derive(Deserialize)]
 struct Items {
@@ -73,6 +91,44 @@ struct Entry {
     key: String,
 
     value: String,
+}
+
+// Has the database split the shard that `key` is in, where it likes.
+pub(crate) async fn split(address: &Address, key: &str) -> Result<Split> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/kv-test/split?key={key}"))
+        .body(Full::default())
+        .map_err(|error| Error::internal("the request can't be made").with_source(error))?;
+    Ok(match send(address, request, SPLIT_TIMEOUT).await {
+        Ok(answered) => match answered.status {
+            status if status.is_success() => Split::Done,
+            StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::NOT_IMPLEMENTED => Split::Unsupported,
+            status if refused(status) => Split::Refused(answered.reason()),
+            _ => Split::Unknown(answered.reason()),
+        },
+        Err(Unanswered::Unsent(error)) => Split::Refused(error.report().to_string()),
+        Err(Unanswered::Unknown(error)) => Split::Unknown(error.report().to_string()),
+    })
+}
+
+// A refusal and a 503 say that nothing was done. After every other failure,
+// nobody knows.
+fn refused(status: StatusCode) -> bool {
+    status.is_client_error() || status == StatusCode::SERVICE_UNAVAILABLE
+}
+
+impl Answered {
+    fn reason(&self) -> String {
+        let text = String::from_utf8_lossy(&self.body);
+        format!(
+            "HTTP {}: {}",
+            self.status.as_u16(),
+            truncate(text.trim(), MAX_REASON_BYTES)
+        )
+    }
 }
 
 impl Asked {
@@ -141,8 +197,6 @@ impl Asked {
         }
     }
 
-    // A refusal and a 503 say that nothing was done. After every other
-    // failure, nobody knows.
     fn outcome(&self, answered: &Answered) -> Outcome {
         let version = answered
             .headers
@@ -172,18 +226,16 @@ impl Asked {
                 }
             }
         } else {
-            let refused = status.is_client_error() || status == StatusCode::SERVICE_UNAVAILABLE;
-            let text = String::from_utf8_lossy(&answered.body);
             return Outcome {
-                stage: if refused { Stage::Fail } else { self.unknown() },
+                stage: if refused(status) {
+                    Stage::Fail
+                } else {
+                    self.unknown()
+                },
                 answer: None,
                 version,
                 status: Some(status),
-                error: Some(format!(
-                    "HTTP {}: {}",
-                    status.as_u16(),
-                    truncate(text.trim(), MAX_REASON_BYTES)
-                )),
+                error: Some(answered.reason()),
                 broken: false,
             };
         };

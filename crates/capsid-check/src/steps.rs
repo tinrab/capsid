@@ -25,8 +25,11 @@ const RECOVERY_MS: u64 = 2 * SECOND_MS;
 // How often a step hits the holder, in percent.
 const AIM: u64 = 70;
 
-// Whom a step hits: one replica by its number, or the one that holds the
-// ledger's claim when the step starts.
+// The longest between a split and a kill after it.
+const SPLIT_LEAD_MS: u64 = 1_000;
+
+// Whom a step hits: one replica by its number, or the one that holds the claim
+// of a shard when the step starts, which can be another shard for each step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Holder,
@@ -73,6 +76,11 @@ pub struct Step {
     // Nothing for one that is over at once.
     #[serde(default, skip_serializing_if = "is_default")]
     pub duration_ms: u64,
+
+    // The database is to split a shard so long after the step began, or before
+    // one that is over at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +115,7 @@ pub enum Action {
     // doesn't know when another replica takes over.
     TakeClaim,
 
-    // Another worker takes the ledger's writes.
+    // Another worker takes a shard's writes.
     LedgerMove,
 }
 
@@ -143,6 +151,11 @@ impl Action {
         }
     }
 
+    // Whether it is over at once.
+    pub(crate) fn momentary(&self) -> bool {
+        matches!(self, Self::Kill { .. } | Self::LedgerMove)
+    }
+
     // Nothing for a move, which hits the ledger and no replica.
     pub(crate) fn target(&self) -> Option<Target> {
         match self {
@@ -161,8 +174,8 @@ impl Action {
 }
 
 impl Step {
-    // The fault that hits the replica `ordinal`.
-    pub(crate) fn fault(&self, subject: &Subject, ordinal: u16) -> Result<fault::Spec> {
+    // The fault that hits the replica `ordinal`, or `shard`.
+    pub(crate) fn fault(&self, subject: &Subject, ordinal: u16, shard: u32) -> Result<fault::Spec> {
         let replica = |ordinal| fault::Target::Replica {
             workload: subject.workload.clone(),
             ordinal,
@@ -206,15 +219,16 @@ impl Step {
                     .ledger
                     .clone()
                     .ok_or_else(|| Error::invalid("a ledger moves only if the check names it"))?,
-                shard: 0,
+                shard,
             },
         };
         Ok(fault::Spec {
             kind,
-            duration_ms: match self.action {
-                // They are over at once, however long they may take.
-                Action::Kill { .. } | Action::LedgerMove => SECOND_MS,
-                _ => self.duration_ms,
+            duration_ms: if self.action.momentary() {
+                // However long it may take.
+                SECOND_MS
+            } else {
+                self.duration_ms
             },
         })
     }
@@ -239,18 +253,20 @@ impl Step {
             Some(Target::Replica(ordinal)) => ordinal,
             Some(Target::Holder) | None => 0,
         };
-        Ok(self.fault(subject, ordinal)?.validate()?)
+        Ok(self.fault(subject, ordinal, 0)?.validate()?)
     }
 
     fn total_ms(&self) -> u64 {
-        self.quiet_ms + self.duration_ms + RECOVERY_MS
+        let lead = self.split_ms.filter(|_| self.action.momentary());
+        self.quiet_ms + self.duration_ms + lead.unwrap_or_default() + RECOVERY_MS
     }
 }
 
 // The steps of a seed, for about `duration_ms`: half of the kinds that are
 // possible, so that each seed tries another mix, and with a ledger always one
-// that takes the claim from a holder which is alive.
-pub(crate) fn seeded(seed: u64, subject: &Subject, duration_ms: u64) -> Vec<Step> {
+// that takes the claim from a holder which is alive. With `splits`, every second
+// step splits a shard too.
+pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u64) -> Vec<Step> {
     let mut random = Rng::new(seed);
     let mut possible: Vec<_> = Kind::ALL
         .iter()
@@ -279,6 +295,7 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, duration_ms: u64) -> Vec<Step
     let mut quiet_ms = FIRST_QUIET_MS;
     let mut left = duration_ms.saturating_sub(LAST_QUIET_MS);
     let mut first = kinds.first().copied();
+    let mut split = false;
     iter::from_fn(|| {
         let kind = first
             .take()
@@ -289,7 +306,17 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, duration_ms: u64) -> Vec<Step
         } else {
             Target::Replica(small(turn % u64::from(subject.replicas)))
         };
-        let step = random_step(kind, target, quiet_ms, &mut random);
+        let mut step = random_step(kind, target, quiet_ms, &mut random);
+        if split {
+            let longest = if step.action.momentary() {
+                SPLIT_LEAD_MS
+            } else {
+                step.duration_ms / 2
+            };
+            step.split_ms = Some(between(&mut random, 0, longest));
+        }
+
+        split = splits && !split;
         quiet_ms = between(&mut random, 2_000, 5_000);
         left = left.checked_sub(step.total_ms())?;
         Some(step)
@@ -302,8 +329,9 @@ fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> S
     let duration_ms = match kind {
         Kind::Kill | Kind::LedgerMove => 0,
         Kind::Pause => between(random, 1_000, 8_000),
-        // The others take over before the holder hears of it.
-        Kind::TakeClaim => between(random, 5_000, 8_000),
+        // The others take over before the holder hears of it. Capsid gives its
+        // shards to them after 10 seconds.
+        Kind::TakeClaim => between(random, 13_000, 16_000),
         _ => between(random, 3_000, 8_000),
     };
     let action = match kind {
@@ -341,6 +369,7 @@ fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> S
         quiet_ms,
         action,
         duration_ms,
+        split_ms: None,
     }
 }
 

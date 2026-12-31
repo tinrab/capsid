@@ -19,6 +19,6 @@ mod subject;
 pub use contract::Extra;
 pub use error::{Error, Result};
 pub use plan::{MAX_CLIENTS, MAX_SEEDS, Plan};
-pub use report::{Coverage, Hit, Report, Taken, Verdict};
+pub use report::{Coverage, Hit, Report, Splitting, Taken, Verdict};
 pub use run::check;
 pub use steps::{Action, Kind, Step, Target};

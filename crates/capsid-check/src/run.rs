@@ -13,7 +13,7 @@ use tokio::time;
 use crate::{
     api::Api,
     clients::{Database, Replica},
-    contract::{Asked, Extra, Outcome},
+    contract::{Asked, Extra, Outcome, Split, split},
     error::{Error, Result},
     http::Address,
     keys::{Keys, prefix},
@@ -92,7 +92,12 @@ impl Run<'_> {
     async fn report(&self, seed: u64) -> Result<Report> {
         let steps = match &self.plan.steps {
             Some(steps) => steps.clone(),
-            None => seeded(seed, self.subject, self.plan.duration_ms),
+            None => seeded(
+                seed,
+                self.subject,
+                self.extras.contains(&Extra::Split),
+                self.plan.duration_ms,
+            ),
         };
         let mut file = File::create(self.directory.join(format!("steps-{seed}.jsonl")))?;
         for step in &steps {
@@ -248,6 +253,10 @@ async fn offered(replicas: &[Replica]) -> Result<Vec<Extra>> {
         if outcome.stage == Stage::Ok {
             offered.push(extra);
         }
+    }
+
+    if split(address, &format!("{prefix}-1")).await? != Split::Unsupported {
+        offered.push(Extra::Split);
     }
     Ok(offered)
 }
