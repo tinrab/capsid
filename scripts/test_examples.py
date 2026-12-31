@@ -405,12 +405,7 @@ def databases(report, state, args):
     session.start()
     session.import_image(DATABASE_IMAGE, "database-examples")
     session.command("ledger", "create", "sql")
-    session.command(
-        "network",
-        "create",
-        "store",
-        *("--service", "sql:8080", "--holder", "sql=sql"),
-    )
+    session.command("network", "create", "store", "--service", "sql:8080")
 
     def deploy(manifest):
         path = write_manifest(report.root, manifest)
@@ -447,26 +442,25 @@ def databases(report, state, args):
     )
     session.wait(lambda: holder(sql), timeout=120, description="a sql holder")
 
-    def execute(instance, *statements):
-        """A write, sent again while no replica holds the ledger, the holder
-        name hasn't followed the holder yet, or nobody knows how it went."""
-        body = {"statements": statements, "request": str(uuid.uuid4())}
+    def ask(instance, path, body):
+        """The answer to a request, sent again while the replica has no copy or
+        no replica holds the ledger, or nobody knows how it went."""
 
         def sent():
-            answer = call(instance, "POST", "/exec", body)
+            answer = call(instance, "POST", path, body)
             return None if answer[0] in (503, 504) else answer
 
-        status, text = session.wait(
-            sent, 60, 1, description="a holder that takes writes"
-        )
+        status, text = session.wait(sent, 60, 1, description=f"an answer to {path}")
         assert status == 200, (status, text)
-        return json.loads(text)["index"]
+        return json.loads(text)
+
+    def execute(instance, *statements):
+        body = {"statements": statements, "request": str(uuid.uuid4())}
+        return ask(instance, "/exec", body)["index"]
 
     def rows(instance, index):
         query = {"sql": "SELECT k, v FROM t ORDER BY k", "index": index}
-        status, text = call(instance, "POST", "/query", query)
-        assert status == 200, (status, text)
-        return [tuple(row) for row in json.loads(text)["rows"]]
+        return [tuple(row) for row in ask(instance, "/query", query)["rows"]]
 
     index = execute(sql[1], ["CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)", []])
     for ordinal, instance in sql.items():
@@ -517,17 +511,12 @@ def databases(report, state, args):
     fork_at, before_fork = index, rows(sql[0], index)
     session.command("ledger", "fork", "sql", "sql-copy", "--at", str(fork_at))
     execute(sql[0], ["INSERT INTO t VALUES ('later', 'not in the copy')", []])
-    session.command(
-        "network",
-        "create",
-        "preview",
-        *("--service", "sql:8080", "--holder", "sql=sql-copy"),
-    )
+    session.command("network", "create", "preview", "--service", "sql:8080")
     manifest = example(
         "databases/sql.toml",
         name="sql-copy",
         replicas=1,
-        ledgers=[{"name": "sql-copy", "access": "append"}],
+        ledgers=[{"name": "sql-copy", "access": "append", "assign": True}],
         environment={"SQL_LEDGER": "sql-copy"},
     )
     manifest["private_network"]["network"] = "preview"

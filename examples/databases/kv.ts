@@ -15,8 +15,8 @@
 // that passes it back waits for that write alone.
 //
 // A write that answers 503 didn't go in, and one that answers 504 may have. A
-// client that sends either again with the same `x-kv-request` stores its value
-// once: a shard keeps the newest of these IDs beside its keys.
+// client that sends either again with the same `idempotency-key` stores its value
+// once: a shard keeps the newest of these keys beside its data.
 //
 // A shard with more than `KV_SPLIT_BYTES` is split in the middle. Its two
 // halves start with what each has of its keys and request IDs.
@@ -49,7 +49,7 @@ const SPLIT_BYTES = Number(process.env.KV_SPLIT_BYTES ?? String(32 * 1024 * 1024
 const SPLIT_CHECK_MS = 1000;
 // Marks a request that another replica forwarded, which isn't forwarded again.
 const FORWARDED = 'x-kv-forwarded';
-const REQUEST = 'x-kv-request';
+const REQUEST = 'idempotency-key';
 // What the holder reads of a request beside its URL and body.
 const PASSED = ['if-match', 'if-none-match', REQUEST];
 const REQUESTS = 10_000;

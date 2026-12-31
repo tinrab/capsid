@@ -1,8 +1,8 @@
 """Versions of `examples/databases/kv.ts` with one mistake each.
 
-Every mistake is one that databases have had. It replaces text that occurs a
-known number of times in the store or in the SDK's replica, so a change to
-either that the mistake doesn't fit anymore stops the suite.
+Every mistake is one that databases have had. It replaces text that occurs once
+in the store or in the SDK's replica, so a change to either that the mistake
+doesn't fit anymore stops the suite.
 """
 
 import dataclasses
@@ -21,104 +21,174 @@ SDK = REPO / "sdk/typescript/sdk"
 
 @dataclasses.dataclass(frozen=True)
 class Bug:
-    """One mistake, and the only text that differs."""
+    """One mistake: the texts of a file that differ, each with what it becomes."""
 
     name: str
     file: str
-    right: str
-    wrong: str
-    times: int = 1
+    edits: dict[str, str]
 
 
 BUGS = [
     Bug(
         "the-holder-reads-its-memory",
         STORE,
-        "await (index === null ?",
-        "if (!replica.holding || index !== null) await (index === null ?",
+        {
+            "await shard.barrier({ timeout: READ_TIMEOUT });": (
+                "if (!shard.holding) await shard.barrier({ timeout: READ_TIMEOUT });"
+            )
+        },
     ),
     Bug(
         "every-replica-reads-its-memory",
         STORE,
-        "await (index === null ? replica.barrier() : replica.waitFor(Number(index)));",
-        "",
+        {"await shard.barrier({ timeout: READ_TIMEOUT });": ""},
     ),
     Bug(
         "answers-before-the-append",
         STORE,
-        "({ index } = await writer.append(JSON.stringify(change)));",
-        "index = memory.index + 1;\n"
-        "      void writer.append(JSON.stringify(change)).catch(() => {});",
+        {
+            "const { index } = await writer.append(JSON.stringify(change));": (
+                "const index = shard.state.index + 1;\n"
+                "      void writer.append(JSON.stringify(change)).catch(() => {});"
+            )
+        },
     ),
     Bug(
         "a-retry-is-a-new-request",
         LEDGER,
-        "return await this.transport.call(method, this.route(suffix), request);",
-        "Object.assign(request.headers, requestHeaders({}));\n"
-        "return await this.transport.call(method, this.route(suffix), request);",
+        {
+            "return await this.transport.call(method, this.route(suffix), request);": (
+                "Object.assign(request.headers, requestHeaders({}));\n"
+                "return await this.transport.call(method, this.route(suffix), request);"
+            )
+        },
     ),
     Bug(
         "says-nothing-was-done",
         STORE,
-        "({ index } = await writer.append(JSON.stringify(change)));",
-        "const late = new Promise<never>((_, reject) => {\n"
-        "        setTimeout(() => reject(new Busy('the ledger is slow')), 300);\n"
-        "      });\n"
-        "      ({ index } = await Promise.race([writer.append(JSON.stringify(change)), late]));",
+        {
+            "const { index } = await writer.append(JSON.stringify(change));": (
+                "const late = new Promise<never>((_, reject) => {\n"
+                "        void setTimeout(300).then(() => reject(new Busy('the ledger is slow')));\n"
+                "      });\n"
+                "      const { index } = await Promise.race([\n"
+                "        writer.append(JSON.stringify(change)),\n"
+                "        late,\n"
+                "      ]);"
+            )
+        },
     ),
     Bug(
         "applies-the-end-of-a-snapshot-again",
         STORE,
-        "this.index = snapshot.index;",
-        "this.index = Math.max(snapshot.index - 20, 0);",
+        {
+            "this.index = snapshot.index;": (
+                "this.index = Math.max(snapshot.index - 20, 0);"
+            )
+        },
     ),
     Bug(
         "a-snapshot-claims-more-than-it-has",
         REPLICA,
-        "[await this.state.applied(), await this.state.snapshot()]",
-        "[(await this.state.applied()) + 1, await this.state.snapshot()]",
+        {
+            "[await this.state.applied(), await this.state.snapshot()]": (
+                "[(await this.state.applied()) + 1, await this.state.snapshot()]"
+            )
+        },
     ),
     Bug(
         "decides-during-another-append",
         STORE,
-        "function store(change: Change, headers: http.IncomingHttpHeaders): Promise<Answer> {\n"
-        "  return replica.writing(async (writer) => {\n"
-        "    let index = change.request && memory.requests.get(change.request);\n"
-        "    if (!index) {\n"
-        "      const version = etag(memory.items.get(change.key)?.version);\n",
-        "function store(change: Change, headers: http.IncomingHttpHeaders): Promise<Answer> {\n"
-        "  const version = etag(memory.items.get(change.key)?.version);\n"
-        "  return replica.writing(async (writer) => {\n"
-        "    let index = change.request && memory.requests.get(change.request);\n"
-        "    if (!index) {\n",
+        {
+            "return routed(request, key, (shard, sent) =>\n    shard.writing(": (
+                "return routed(request, key,"
+                " (shard, sent, early = etag(shard.state.items.get(key)?.version)) =>\n"
+                "    shard.writing("
+            ),
+            "const before = etag(items.get(key)?.version);": "const before = early;",
+        },
     ),
     Bug(
         "decides-before-it-applied-everything",
         REPLICA,
-        "            for (;;) {\n                const page = await this.ledger.read({",
-        "            const { next } = await this.ledger.tail();\n"
-        "            return await work(new ReplicaWriter(this, next));\n"
-        "            for (;;) {\n"
-        "                const page = await this.ledger.read({",
+        {
+            "        for (;;) {\n"
+            "            const start = (await this.state.applied()) + 1;\n"
+            "            const page = await this.ledger.read({ from: start });": (
+                "        for (;;) {\n"
+                "            break;\n"
+                "            const start = (await this.state.applied()) + 1;\n"
+                "            const page = await this.ledger.read({ from: start });"
+            ),
+            "new ReplicaWriter(this, (await this.state.applied()) + 1)": (
+                "new ReplicaWriter(this, (await this.ledger.tail()).next)"
+            ),
+        },
     ),
     Bug(
         "ignores-the-snapshot-behind-a-trim",
         REPLICA,
-        "await this.state.restore(await this.ledger.snapshot(page.trimmed.index));",
-        "this.state.index = page.trimmed.index;",
-        times=2,
+        {
+            "await this.state.restore(await this.ledger.snapshot(page.trimmed.index));": (
+                "this.state.index = page.trimmed.index;"
+            )
+        },
     ),
     Bug(
         "forwards-a-write-again",
         STORE,
-        "return await forward(request, sent);",
-        "for (;;) {\n"
-        "      try {\n"
-        "        return await forward(request, sent);\n"
-        "      } catch {\n"
-        "        await new Promise((resolve) => setTimeout(resolve, 200));\n"
-        "      }\n"
-        "    }",
+        {
+            "return forward(request, sent, holder.data);": (
+                "for (;;) {\n"
+                "    const answer = await forward(request, sent, holder.data);\n"
+                "    if (answer.status !== 504) return answer;\n"
+                "    await setTimeout(200);\n"
+                "  }"
+            )
+        },
+    ),
+    Bug(
+        "reads-a-shard-that-ended",
+        STORE,
+        {
+            "if (shard.ended !== undefined) {\n    throw new Busy('the shard was split');\n  }": "",
+            "let found = listed.find(({ writable }) => writable)?.shard;": (
+                "let found = (listed.find(({ shard }) => replica.shard(shard)?.ready)\n"
+                "    ?? listed.find(({ writable }) => writable))?.shard;"
+            ),
+            "const ended = replica.shard(found)?.ended;": "const ended = undefined;",
+        },
+    ),
+    Bug(
+        "copies-a-shard-before-its-end",
+        REPLICA,
+        {
+            "await shard.end(numbers);": (
+                "this.listed = new Map([...this.listed, ...created.map((each) => [each.shard, each])]);\n"
+                "            await Promise.all(numbers.map((number) => this.open(number)));\n"
+                "            await shard.end(numbers);"
+            ),
+            "await source.finish();": "if (!source.holding) await source.finish();",
+        },
+    ),
+    Bug(
+        "both-halves-have-the-key-at-the-border",
+        STORE,
+        {"{ from, to: middle },": "{ from, to: `${middle}\\0` },"},
+    ),
+    Bug(
+        "a-range-stops-at-the-border-of-a-shard",
+        STORE,
+        {"(beyond ? range.to : null)": "null"},
+    ),
+    Bug(
+        "leaves-the-idempotency-keys-behind",
+        STORE,
+        {
+            "this.fill([...parent.items], [...parent.requests]);": (
+                "this.fill([...parent.items], []);"
+            )
+        },
     ),
 ]
 
@@ -133,10 +203,9 @@ def write(directory: Path, bug: Bug | None = None) -> Path:
     if bug is not None:
         path = program if bug.file == STORE else sdk / "dist/guest" / bug.file
         text = path.read_text()
-        found = text.count(bug.right)
-        if found != bug.times:
-            raise ValueError(
-                f"{bug.name}: {bug.file} has its text {found} times, not {bug.times}"
-            )
-        path.write_text(text.replace(bug.right, bug.wrong))
+        for right, wrong in bug.edits.items():
+            if text.count(right) != 1:
+                raise ValueError(f"{bug.name}: {bug.file} doesn't have {right} once")
+            text = text.replace(right, wrong)
+        path.write_text(text)
     return program

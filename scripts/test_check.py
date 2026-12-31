@@ -2,9 +2,9 @@
 """Test the kv store of `examples/databases` with `capsid check sim`, which needs no VM.
 
 The store keeps its promises under the faults of two seeds, while its replicas
-are killed after a trim, and while its holder is cut off and killed again and
-again. Then each version in `planted_bugs.py`, which has one mistake, has to give
-a violation.
+are killed after a trim, while its holder is cut off and killed again and again,
+and while its shards are split. Then each version in `planted_bugs.py`, which
+has one mistake, has to give a violation.
 """
 
 import concurrent.futures
@@ -30,14 +30,13 @@ SNAPSHOT_EVERY = "50"
 
 def steps(*actions):
     """Steps that follow each other closely."""
-    lines = [{"quiet_ms": 1500, **action} for action in actions]
-    # A trim keeps the entries of the last minute.
-    lines[0]["quiet_ms"] = 65_000 if lines[0]["kind"] == "kill" else 1500
-    return lines
+    return [{"quiet_ms": 1500, **action} for action in actions]
 
 
-# Every replica starts again from a snapshot, four times.
+# Every replica starts again from a snapshot, four times. A trim keeps the
+# entries of the last minute, so the first one waits for that long.
 KILLS = steps(*({"kind": "kill", "target": str(n % 3)} for n in range(12)))
+KILLS[0]["quiet_ms"] = 65_000
 
 # The holder doesn't answer whoever forwarded a write, and then ends.
 CUTS = steps(
@@ -48,8 +47,33 @@ CUTS = steps(
     * 10
 )
 
+# A shard is split while one replica hears late of everything.
+SPLITS = steps(
+    *(
+        {
+            "kind": "api_delay",
+            "target": target,
+            "ms": 700,
+            "duration_ms": 3000,
+            "split_ms": 1000,
+        }
+        for target in ("0", "1", "2", "holder") * 3
+    )
+)
+
+# The holder doesn't hear that its writes were done.
+LOST = steps(
+    *({"kind": "lost_answers", "target": "holder", "one_in": 3, "duration_ms": 3000},)
+    * 8
+)
+
 # What finds a mistake; the faults of a few seeds find the others.
 FOUND_BY = {
+    "a-retry-is-a-new-request": LOST,
+    "says-nothing-was-done": LOST,
+    "reads-a-shard-that-ended": SPLITS,
+    "copies-a-shard-before-its-end": SPLITS,
+    "leaves-the-idempotency-keys-behind": SPLITS,
     "applies-the-end-of-a-snapshot-again": KILLS,
     "a-snapshot-claims-more-than-it-has": KILLS,
     "ignores-the-snapshot-behind-a-trim": KILLS,
@@ -68,7 +92,7 @@ def main():
             something, and answers the last verdict."""
             program = planted_bugs.write(report.root / name, bug)
             output = report.directory / name
-            faults = ["--for", "60s"]
+            faults = ["--for", "90s"]
             if chosen:
                 path = report.root / name / "steps.jsonl"
                 path.write_text("".join(f"{json.dumps(step)}\n" for step in chosen))
@@ -95,6 +119,7 @@ def main():
             "the-store-with-seeds": (None, None, 2),
             "the-store-with-kills": (None, KILLS, 1),
             "the-store-with-cuts": (None, CUTS, 1),
+            "the-store-with-splits": (None, SPLITS, 1),
         }
         for bug in planted_bugs.BUGS:
             versions[bug.name] = (bug, FOUND_BY.get(bug.name), 5)
