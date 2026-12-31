@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_core::{random::Rng, sync::lock};
-use capsid_history::{Call, Stage};
+use capsid_history::{Answer, Call, Stage};
 use futures_util::future::try_join_all;
 use tokio::time;
 
@@ -25,6 +25,8 @@ const MAX_IDLE_MS: u64 = 100;
 const READERS: usize = 8;
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+const LAST_ANSWERS_TIMEOUT: Duration = Duration::from_mins(1);
 
 // How often a client sends a write again of which nobody knows whether it was
 // done.
@@ -222,6 +224,40 @@ impl<'d> Database<'d> {
             _ => {}
         }
         Ok(outcome)
+    }
+
+    // What the database has of every key, once nobody writes any more.
+    pub(crate) async fn last_answers(&self) -> Result<Vec<(Asked, Option<Answer>)>> {
+        let known: Vec<_> = lock(&self.keys)
+            .known()
+            .map(|(key, list)| Asked::read(key.clone(), *list))
+            .collect();
+        let end = Instant::now() + LAST_ANSWERS_TIMEOUT;
+        let mut answers = Vec::new();
+        let mut replicas = self.replicas.iter().cycle();
+        for asked in known {
+            loop {
+                let replica = replicas
+                    .next()
+                    .ok_or_else(|| Error::invalid("a check has a replica to ask"))?;
+                let outcome = asked.ask(&replica.address).await;
+                if outcome.stage == Stage::Ok {
+                    answers.push((asked, outcome.answer));
+                    break;
+                }
+
+                if Instant::now() >= end {
+                    return Err(Error::timed_out(format!(
+                        "replica {} didn't say what it has to compare: {}",
+                        replica.name,
+                        outcome.error.unwrap_or_default()
+                    )));
+                }
+
+                time::sleep(RETRY_INTERVAL).await;
+            }
+        }
+        Ok(answers)
     }
 
     // Reads every key from every replica, and returns what one of them didn't

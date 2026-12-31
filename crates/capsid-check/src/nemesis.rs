@@ -195,8 +195,8 @@ impl Nemesis<'_> {
                 .find(|(_, instance)| Some(instance.id) == holder)
                 .map(|(ordinal, _)| *ordinal),
             Some(Target::Replica(ordinal)) => Some(ordinal),
-            // What a move hits is the ledger, wherever it is.
-            None => Some(0),
+            // Neither hits a replica.
+            Some(Target::Follower) | None => Some(0),
         };
         let Some(ordinal) = found else {
             running.refused = Some(format!("nobody holds the claim of shard {shard}"));
@@ -206,7 +206,10 @@ impl Nemesis<'_> {
             .iter()
             .find(|(number, _)| *number == ordinal)
             .map(|(_, instance)| instance.id);
-        if step.action.target().is_some() {
+        if matches!(
+            step.action.target(),
+            Some(Target::Holder | Target::Replica(_))
+        ) {
             running.hit = Some(Hit {
                 replica: ordinal,
                 holder: instance.is_some() && instance == holder,

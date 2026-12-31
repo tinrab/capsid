@@ -15,6 +15,7 @@ use crate::{
     clients::{Database, Replica},
     contract::{Asked, Extra, Outcome, Split, split},
     error::{Error, Result},
+    follower::Follower,
     http::Address,
     keys::{Keys, prefix},
     nemesis::Nemesis,
@@ -45,17 +46,28 @@ pub async fn check(
 ) -> Result<Vec<Report>> {
     plan.check()?;
     let (subject, replicas) = Subject::find(plan, client).await?;
+    let api = &Api(client);
+    let follower = match &plan.follower {
+        Some(service) => Some(Follower::find(api, service).await?),
+        None => None,
+    };
     if let Some(steps) = &plan.steps {
         steps.iter().try_for_each(|step| step.check(&subject))?;
     }
 
-    answering(&replicas).await?;
+    answering(
+        replicas
+            .iter()
+            .chain(follower.as_ref().map(Follower::replica)),
+    )
+    .await?;
     let run = Run {
         plan,
-        api: &Api(client),
+        api,
         subject: &subject,
         extras: offered(&replicas).await?,
         replicas: &replicas,
+        follower,
         directory,
         say,
     };
@@ -80,6 +92,8 @@ struct Run<'c> {
     subject: &'c Subject,
 
     replicas: &'c [Replica],
+
+    follower: Option<Follower>,
 
     extras: Vec<Extra>,
 
@@ -132,6 +146,13 @@ impl Run<'_> {
             stuck = database.read_all(LAST_READS_TIMEOUT).await?;
         }
 
+        let followed = match &self.follower {
+            Some(follower) if stuck.is_none() => {
+                (self.say)("comparing the follower with the database");
+                Some(follower.compare(&database).await?)
+            }
+            _ => None,
+        };
         nemesis.count_effects(&mut taken).await?;
         database.recorder.finish()?;
         let history = History::read(BufReader::new(File::open(&path)?))?;
@@ -155,13 +176,14 @@ impl Run<'_> {
                 .collect(),
             broken: database.broken(),
             stuck,
+            followed,
         };
         Ok(finished.report())
     }
 }
 
 // Asks for a key that nobody wrote until every replica says so.
-async fn answering(replicas: &[Replica]) -> Result<()> {
+async fn answering(replicas: impl Iterator<Item = &Replica>) -> Result<()> {
     let end = Instant::now() + START_TIMEOUT;
     let asked = Asked::read(format!("{}-0", prefix()), false);
     for replica in replicas {
@@ -173,7 +195,7 @@ async fn answering(replicas: &[Replica]) -> Result<()> {
 
             if Instant::now() >= end {
                 return Err(Error::timed_out(format!(
-                    "replica {} doesn't answer `GET /kv/KEY` of a key that is absent with 404: {}",
+                    "{} doesn't answer `GET /kv/KEY` of a key that is absent with 404: {}",
                     replica.name,
                     outcome.error.unwrap_or_default()
                 )));

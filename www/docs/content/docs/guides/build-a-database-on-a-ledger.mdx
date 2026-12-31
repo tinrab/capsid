@@ -87,7 +87,7 @@ On the network, the replicas of each service reach each other.
 
 ## Build the image
 
-The image has Python, Node.js, both SDKs, and the two programs.
+The image has Python, Node.js, both SDKs, the two programs, and a [search index](/docs/guides/add-search-to-a-database) for `kv`.
 `capsid build` makes it in a sandbox:
 
 ```sh
@@ -273,6 +273,7 @@ Then delete the `capsid-source` directory.
 ## Next
 
 - [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): more keys than one ledger can take
+- [Add search to a database](/docs/guides/add-search-to-a-database): a service that follows `kv`
 - [Branch a database on a ledger](/docs/guides/branch-a-database): a copy of `sql` that you can change
 - [Test a database under faults](/docs/guides/test-a-database-under-faults): check that `kv` loses nothing
 - [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#replicas): every method of `Replica`

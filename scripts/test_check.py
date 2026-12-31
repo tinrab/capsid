@@ -3,8 +3,9 @@
 
 The store keeps its promises under the faults of two seeds, while its replicas
 are killed after a trim, while its holder is cut off and killed again and again,
-and while its shards are split. Then each version in `planted_bugs.py`, which
-has one mistake, has to give a violation.
+and while its shards are split. The search index of the same directory follows
+the store, and has all of it after each run. Then each version in
+`planted_bugs.py`, which has one mistake, has to give a violation.
 """
 
 import concurrent.futures
@@ -12,12 +13,15 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 
 import planted_bugs
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from host_prerequisites import tools
 from repository import REPO
+
+from capsidpy.testing import Simulator
 
 # How many checks run at once; each keeps more than one CPU busy.
 JOBS = max(1, (os.cpu_count() or 1) // 3)
@@ -67,6 +71,22 @@ LOST = steps(
     * 8
 )
 
+# The search index ends while it reads.
+INDEX_KILLS = steps(*({"kind": "kill", "target": "follower"},) * 10)
+
+# The search index hears of a split and of the writes around it at once.
+INDEX_CUTS = steps(
+    *(
+        {
+            "kind": "api_partition",
+            "target": "follower",
+            "duration_ms": 4000,
+            "split_ms": 2000,
+        },
+    )
+    * 6
+)
+
 # What finds a mistake; the faults of a few seeds find the others.
 FOUND_BY = {
     "a-retry-is-a-new-request": LOST,
@@ -78,7 +98,20 @@ FOUND_BY = {
     "a-snapshot-claims-more-than-it-has": KILLS,
     "ignores-the-snapshot-behind-a-trim": KILLS,
     "forwards-a-write-again": CUTS,
+    "the-position-before-the-entries": INDEX_KILLS,
+    "reads-the-halves-before-the-whole": INDEX_CUTS,
 }
+
+# The search index beside the store, as a process of this machine.
+INDEX = """
+name = "search"
+kind = "service"
+image = "sim"
+restart = "on_failure"
+egress = "none"
+argv = {argv}
+ledgers = [{{ name = "kv", access = "read", reader = "search" }}]
+"""
 
 
 def main():
@@ -87,24 +120,26 @@ def main():
         build = ["pnpm", "--filter", "@capsidjs/sdk", "build"]
         subprocess.run(build, cwd=REPO, check=True, capture_output=True, timeout=120)
 
-        def check(name, bug, chosen, seeds):
-            """Checks one version of the store with some seeds until one finds
-            something, and answers the last verdict."""
-            program = planted_bugs.write(report.root / name, bug)
+        def store(name, bug):
+            """The command of one version of the store."""
+            return [
+                *("env", f"KV_SNAPSHOT_EVERY={SNAPSHOT_EVERY}"),
+                *("node", "--experimental-strip-types"),
+                planted_bugs.write(report.root / name, bug),
+            ]
+
+        def check(name, chosen, seeds, *command, program=()):
+            """Runs a check with some seeds until one finds something, and
+            answers the last verdict."""
             output = report.directory / name
             faults = ["--for", "90s"]
             if chosen:
                 path = report.root / name / "steps.jsonl"
                 path.write_text("".join(f"{json.dumps(step)}\n" for step in chosen))
                 faults = ["--steps", path]
+            options = ["--out", output, "--seed", "1", "--seeds", str(seeds)]
             ran = subprocess.run(
-                [
-                    *(args.capsid, "--json", "check", "sim", "--out", output),
-                    *("--name", "kv", "--port", "8080", "--ledger", "kv"),
-                    *("--seed", "1", "--seeds", str(seeds), *faults),
-                    *("--", "node", "--experimental-strip-types", program),
-                ],
-                env={**os.environ, "KV_SNAPSHOT_EVERY": SNAPSHOT_EVERY},
+                [args.capsid, "--json", *command, *options, *faults, *program],
                 capture_output=True,
                 text=True,
                 timeout=TIMEOUT,
@@ -115,23 +150,58 @@ def main():
             (output / "report.json").write_text(ran.stdout)
             return json.loads(ran.stdout)["reports"][-1]["verdict"]
 
+        def check_store(name, bug, chosen, seeds):
+            simulated = ("--name", "kv", "--port", "8080", "--ledger", "kv")
+            program = ["--", *store(name, bug)]
+            return check(
+                name, chosen, seeds, "check", "sim", *simulated, program=program
+            )
+
+        def check_index(name, bug, chosen, seeds):
+            """Checks one version of the search index beside the store."""
+            index = planted_bugs.write_search(report.root / name, bug)
+            file = report.root / name / "index/index.sqlite"
+            argv = ["env", f"SEARCH_FILE={file}", sys.executable, str(index)]
+            manifest = report.root / name / "search.toml"
+            manifest.write_text(INDEX.format(argv=json.dumps(argv)))
+            with Simulator(
+                ["kv"],
+                replicas=3,
+                name="kv",
+                binary=args.capsid,
+                program=store(name, None),
+                port=8080,
+            ) as sim:
+                sim.cli.json("deploy", manifest)
+                return check(
+                    *(name, chosen, seeds, "--socket", sim.cli.socket),
+                    *("check", "run", "kv:8080", "--follower", "search:8080"),
+                )
+
         versions = {
-            "the-store-with-seeds": (None, None, 2),
-            "the-store-with-kills": (None, KILLS, 1),
-            "the-store-with-cuts": (None, CUTS, 1),
-            "the-store-with-splits": (None, SPLITS, 1),
+            "the-store-with-seeds": (check_store, None, None, 2),
+            "the-store-with-kills": (check_store, None, KILLS, 1),
+            "the-store-with-cuts": (check_store, None, CUTS, 1),
+            "the-store-with-splits": (check_store, None, SPLITS, 1),
+            "the-index-with-seeds": (check_index, None, None, 1),
+            "the-index-with-kills": (check_index, None, INDEX_KILLS, 1),
+            "the-index-with-cuts": (check_index, None, INDEX_CUTS, 1),
         }
-        for bug in planted_bugs.BUGS:
-            versions[bug.name] = (bug, FOUND_BY.get(bug.name), 5)
+        for run, bugs in (
+            (check_store, planted_bugs.BUGS),
+            (check_index, planted_bugs.SEARCH_BUGS),
+        ):
+            for bug in bugs:
+                versions[bug.name] = (run, bug, FOUND_BY.get(bug.name), 5)
         with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
             checks = {
-                name: pool.submit(check, name, *version)
-                for name, version in versions.items()
+                name: pool.submit(run, name, *version)
+                for name, (run, *version) in versions.items()
             }
             verdicts = {name: check.result() for name, check in checks.items()}
 
         report["verdicts"] = verdicts
-        for name, (bug, *_) in versions.items():
+        for name, (_, bug, *_) in versions.items():
             expected = "violation" if bug else "pass"
             report.check(f"{name}: {expected}", verdicts[name] == expected)
             if verdicts[name] == expected:

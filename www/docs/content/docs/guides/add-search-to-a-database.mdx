@@ -1,0 +1,212 @@
+---
+title: Add search to a database
+description: Run a full-text index beside the example key-value store, kept up to date from its ledger, and check that it never misses a write.
+---
+
+In this guide, you deploy a search service that follows the `kv` store.
+A write to the store shows up in the search a few milliseconds later, and the store doesn't know that the service exists.
+
+An application that writes to a database and then to a search index gets two different copies sooner or later, because it can crash between the two.
+The service here reads the same [ledger](/docs/concepts/ledgers) that the store writes to, so it sees every write once and in order, also those that happened while it was stopped.
+A cache, a feed of changes, or a table of totals works the same way.
+
+## Before you start
+
+Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+You need its `kv` service, its image `database-examples`, which also has the search service, and its directory `capsid-source`.
+The new sandbox takes 1 vCPU and 256 MiB of memory.
+
+## Deploy the index
+
+```sh
+capsid deploy examples/databases/search.toml
+```
+
+This is the manifest:
+
+```toml title="examples/databases/search.toml"
+name = "search"
+kind = "service"
+image = "database-examples"
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/search.py"]
+ledgers = [{ name = "kv", access = "read", reader = "search" }]
+```
+
+It ends with the size of the sandbox and a readiness check.
+`access = "read"` means that the service can't write to the store's ledger.
+`reader` gives it a name there, and has the ledger keep what it hasn't read yet.
+
+## Search
+
+Keep the instance of each service in a variable, and write three keys to the store:
+
+```sh
+KV=$(capsid --json workload inspect kv | jq -r '.replicas[0].instance.id')
+SEARCH=$(capsid --json workload inspect search | jq -r '.replicas[0].instance.id')
+
+put() { capsid exec $KV -- curl -s -X PUT -d "$2" http://localhost:8080/kv/$1; echo; }
+put tea "green tea from a small farm"
+put coffee "dark coffee, no sugar"
+put mug "a mug for tea or coffee"
+```
+
+Then search for a word in the values:
+
+```sh
+capsid exec $SEARCH -- curl -s 'http://localhost:8080/search?q=tea'
+```
+
+```txt
+[{"key": "tea", "text": "green [tea] from a small farm"}, {"key": "mug", "text": "a mug for [tea] or coffee"}]
+```
+
+Delete a key from the store, and search again:
+
+```sh
+capsid exec $KV -- curl -s -X DELETE http://localhost:8080/kv/tea; echo
+capsid exec $SEARCH -- curl -s 'http://localhost:8080/search?q=tea'
+```
+
+```txt
+0.5
+[{"key": "mug", "text": "a mug for [tea] or coffee"}]
+```
+
+## Stop the index for a while
+
+Stop the service, write to the store, and see how far behind the reader is:
+
+```sh
+capsid scale search --replicas 0
+put milk "milk for tea"
+put bread "bread with butter"
+sleep 3
+capsid ledger inspect kv
+```
+
+```txt
+…
+readers:
+  -
+    behind: 2
+    name: search
+    workload: search
+…
+```
+
+The store works as before.
+Its ledger keeps the two entries, even if the store writes a snapshot and trims the ledger in the meantime.
+
+Start the service again:
+
+```sh
+capsid scale search --replicas 1
+sleep 3
+capsid ledger inspect kv
+```
+
+`behind` is 0 again, and `milk` is in the results.
+
+A service that never comes back can't fill the disks.
+Each shard keeps up to 256 MiB for its readers, or the size that you give with [`capsid ledger set --hold`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-set).
+Beyond that, the ledger trims what the reader hasn't read, and the service starts from the latest snapshot.
+
+## How the program follows the store
+
+`search.py` keeps the values in SQLite, with a full-text index, and its position in each shard of the ledger in the same file.
+The [`Reader`](/docs/reference/python-in-a-sandbox#readers) of the Python SDK reads the shards and calls the program with what it got:
+
+```python title="search.py"
+def apply(self, shard, entries, index):
+    with self.moving(shard, index):
+        for entry in entries:
+            change = entry.json()
+            values = {name: change[name] for name in ("key", "value")}
+            self.db.execute(CHANGES[change["op"]], values)
+```
+
+`moving` is a transaction that ends by storing `index` as the position:
+
+- If the position were stored first, a crash after it would lose the entries.
+- If it were stored later, a crash before it would have the index apply the entries twice.
+  For a `put` that's harmless, but not for an `add`, which appends to a value.
+
+Because both are in one transaction, neither can happen, and a sandbox that starts again reads from the position in its file.
+
+A new sandbox has no file.
+Its reader then starts at the oldest entry of the ledger, or, if the store has trimmed that, at a snapshot:
+
+```python title="search.py"
+def restore(self, shard, snapshot):
+    keys = json.loads(shard.note) if shard.note else {"from": "", "to": None}
+    items = json.loads(snapshot.data)["items"]
+    with self.moving(shard, snapshot.index):
+        self.db.execute(
+            "DELETE FROM docs WHERE key >= :from AND (:to IS NULL OR key < :to)", keys
+        )
+        self.db.executemany(
+            CHANGES["put"],
+            ({"key": key, "value": item["value"]} for key, item in items),
+        )
+```
+
+The `DELETE` is easy to forget.
+A snapshot has only the keys that exist, so a key that was removed while the service was behind would stay in the results forever.
+
+The store can also [split a shard](/docs/guides/build-a-database-that-splits-its-data).
+The reader reads the old shard to its end before it starts with the new ones, since a new shard can have a later value of the same key.
+The index has nothing to do for a split.
+Both new shards have keys that it already has.
+
+## Check the index
+
+`capsid check` breaks the store and the index while clients write, and then compares each key of the two:
+
+```sh
+capsid check run kv:8080 --follower search:8080
+```
+
+```txt
+seed 5
+step 1: take_claim of holder, replica 0
+step 2: lost_answers of 0, replica 0
+step 2: a shard was split
+step 3: kill of follower
+…
+comparing the follower with the database
+pass: no violation in 3889 operations with 4 faults
+seed 5, 54 s, 8 clients, 30 keys, 3265 ok, 624 refused, 0 unknown
+the follower had all 30 keys 0.3 s after the last write
+…
+```
+
+The index has a minute to catch up.
+If a key differs after that, the check fails and shows both values.
+For the comparison, the service answers `GET /kv/KEY` with the value as the index has it, which takes three lines in `search.py`.
+
+Try it with a mistake: store the position before the entries in `moving`, build the image again, deploy, and run the check.
+[Test a database under faults](/docs/guides/test-a-database-under-faults) shows how, for a mistake in the store.
+
+## What a follower can't do
+
+A search can miss a write that the client made a moment ago.
+A client that must see its own write asks the store, or waits until the service has reached the write's version.
+The follower also can't refuse a write, so a rule such as a unique value belongs into the store.
+
+## Clean up
+
+```sh
+capsid workload rm search
+```
+
+The reader ends with the service, and the ledger keeps nothing for it anymore.
+The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+
+## Next
+
+- [Follow a ledger](/docs/concepts/ledgers#follow-a-ledger): what a named reader is, and what the ledger keeps for it
+- `Reader` [in Python](/docs/reference/python-in-a-sandbox#readers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#readers)
+- [Named readers](/docs/reference/guest-api-ledgers#named-readers) over HTTP, for other languages
+- [A service that follows the database](/docs/reference/check#a-service-that-follows-the-database): what the check asks of it

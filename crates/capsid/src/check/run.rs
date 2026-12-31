@@ -6,7 +6,11 @@ use capsid_model::{Name, private_network::ServicePort};
 use clap::Args;
 
 use crate::{
-    check::{failed, options::CheckArgs, report::Files},
+    check::{
+        failed,
+        options::{CheckArgs, service},
+        report::Files,
+    },
     output::Output,
 };
 
@@ -24,15 +28,22 @@ pub(crate) struct RunArgs {
     )]
     ledger: Option<Name>,
 
+    #[arg(
+        long,
+        value_name = "SERVICE:PORT",
+        help = "A service that follows the database, such as an index, which has to answer `GET /kv/KEY` as the database does within a minute after each run"
+    )]
+    follower: Option<ServicePort>,
+
     #[command(flatten)]
     check: CheckArgs,
 }
 
 pub(crate) async fn run(args: RunArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let workload = args.service.service.as_str().parse()?;
+    let follower = args.follower.as_ref().map(service).transpose()?;
     let plan = args
         .check
-        .plan(workload, args.service.port, args.ledger, Vec::new())?;
+        .plan(service(&args.service)?, args.ledger, follower, Vec::new())?;
     let files = Files::create(args.check.out())?;
     let say = |line: &str| output.progress(line);
     let reports = capsid_check::check(&plan, client, &files.path, &say)

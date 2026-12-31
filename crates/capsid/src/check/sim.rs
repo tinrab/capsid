@@ -4,7 +4,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_check::Kind;
+use capsid_check::{Kind, Service};
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::Name;
@@ -75,9 +75,11 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
     };
     // A process has the clock of its machine.
     let without = vec![Kind::Clock];
-    let plan = args
-        .check
-        .plan(args.name, args.port, args.ledger, without)?;
+    let database = Service {
+        workload: args.name,
+        port: args.port,
+    };
+    let plan = args.check.plan(database, args.ledger, None, without)?;
     let client = Client::new(options.api());
     let (ready, hears) = oneshot::channel();
     let stop = CancellationToken::new();

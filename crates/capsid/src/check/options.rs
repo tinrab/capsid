@@ -2,15 +2,14 @@
 
 use std::{
     fs,
-    num::NonZeroU16,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use capsid_check::{Kind, MAX_CLIENTS, MAX_SEEDS, Plan, Step};
+use capsid_check::{Kind, MAX_CLIENTS, MAX_SEEDS, Plan, Service, Step};
 use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};
-use capsid_model::{Name, publication::random_turn};
+use capsid_model::{Name, private_network::ServicePort, publication::random_turn};
 use clap::Args;
 
 use crate::{check::failed, cli::parse};
@@ -67,22 +66,28 @@ pub(crate) struct CheckArgs {
     out: Option<PathBuf>,
 }
 
+pub(crate) fn service(at: &ServicePort) -> Result<Service> {
+    Ok(Service {
+        workload: at.service.as_str().parse()?,
+        port: at.port,
+    })
+}
+
 impl CheckArgs {
-    // A check of the database that `workload` serves at `port`.
     pub(crate) fn plan(
         &self,
-        workload: Name,
-        port: NonZeroU16,
+        database: Service,
         ledger: Option<Name>,
+        follower: Option<Service>,
         without: Vec<Kind>,
     ) -> Result<Plan> {
         let first = self
             .seed
             .unwrap_or_else(|| len_u64(random_turn()) % MAX_CHOSEN_SEED);
         let plan = Plan {
-            workload,
-            port,
+            database,
             ledger,
+            follower,
             clients: self.clients,
             duration_ms: millis(self.duration),
             seeds: (0..u64::from(self.seeds))

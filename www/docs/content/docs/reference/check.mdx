@@ -87,6 +87,7 @@ After each step, the check waits until every replica answers a read and one take
 - With a ledger, most steps hit the replica that holds a claim.
   If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
+- With a [follower](#a-service-that-follows-the-database), every third step hits that service, with a `kill` or an `api_partition`.
 - If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill` or a `ledger_move`.
 
 The seed also decides the operations of each client, but not how they interleave, so two runs with one seed aren't the same.
@@ -98,7 +99,7 @@ With `--steps FILE` you choose the steps yourself, one JSON object on each line:
 {"quiet_ms": 1500, "kind": "kill", "target": "0", "split_ms": 200}
 ```
 
-`quiet_ms` is the time without a fault before the step, and `target` is `holder` or the number of a replica.
+`quiet_ms` is the time without a fault before the step, and `target` is `holder`, `follower`, or the number of a replica.
 `kill` and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
 With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill` or a `ledger_move`.
 A replica whose shards Capsid [assigns](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses them after 10 seconds, so give `take_claim` at least 13.
@@ -107,14 +108,28 @@ A file has at most 200 steps.
 A trim of a ledger keeps the entries of the last minute.
 So a replica that starts again has to load a snapshot only in a run that is longer than a minute.
 
+## A service that follows the database
+
+A database often has a second service beside it that follows its [ledger](/docs/concepts/ledgers#follow-a-ledger), such as a search index.
+`--follower` checks that it misses nothing:
+
+```sh
+capsid check run kv:8080 --follower search:8080
+```
+
+The follower answers `GET /kv/KEY` as the database does, from its own copy.
+It may be behind while clients write.
+After the last write, it has a minute until it has to answer every key as the database does, and otherwise the verdict is `violation`.
+Its first replica is compared.
+
 ## Verdicts
 
-| Verdict        | Exit code | Meaning                                                           |
-| -------------- | --------- | ----------------------------------------------------------------- |
-| `pass`         | 0         | Nothing contradicts anything in this run                          |
-| `violation`    | 20        | Some answers can't come from a correct database                   |
-| `stuck`        | 21        | The database didn't serve again within a minute after a fault     |
-| `inconclusive` | 22        | Too little happened to tell, and the report says what was missing |
+| Verdict        | Exit code | Meaning                                                                          |
+| -------------- | --------- | -------------------------------------------------------------------------------- |
+| `pass`         | 0         | Nothing contradicts anything in this run                                         |
+| `violation`    | 20        | Some answers can't come from a correct database, or the follower differs from it |
+| `stuck`        | 21        | The database didn't serve again within a minute after a fault                    |
+| `inconclusive` | 22        | Too little happened to tell, and the report says what was missing                |
 
 A `pass` says that this run found nothing, not that the database is correct.
 It requires all of these, and otherwise the verdict is `inconclusive`:

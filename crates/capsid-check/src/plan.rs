@@ -14,17 +14,25 @@ pub const MAX_SEEDS: u16 = 1_000;
 
 const MAX_DURATION_MS: u64 = HOUR_MS;
 
-// What to test, and for how long.
-pub struct Plan {
-    // The workload whose replicas are the database.
+// A workload, and where it answers its clients.
+pub struct Service {
     pub workload: Name,
 
-    // Where each of them answers its clients.
     pub port: NonZeroU16,
+}
+
+// What to test, and for how long.
+pub struct Plan {
+    // Each of its replicas serves the whole database.
+    pub database: Service,
 
     // The ledger that the database keeps its data in; without a name, the only
     // one that the replicas append to.
     pub ledger: Option<Name>,
+
+    // A service that follows the database, such as an index, and is compared with
+    // it after each run.
+    pub follower: Option<Service>,
 
     pub clients: u16,
 

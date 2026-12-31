@@ -79,6 +79,26 @@ What the programs print goes to standard error, with the name of the replica bef
 When a program ends, its attempt ends, and it starts again after a failure.
 A replica that has to stop gets SIGTERM after its handover.
 
+## More services
+
+A [manifest](/docs/reference/manifest) starts another service in the same cluster, such as a search index that reads the ledger of a database.
+Its image is `sim`, and its `argv` is again a program of your machine:
+
+```toml title="search.toml"
+name = "search"
+kind = "service"
+image = "sim"
+egress = "none"
+argv = ["python3", "search.py"]
+ledgers = [{ name = "kv", access = "read", reader = "search" }]
+```
+
+```sh
+capsid --socket /tmp/orders-sim/api.sock deploy search.toml
+```
+
+`argv` can start with `env NAME=VALUE` for what differs between your machine and the image.
+
 ## Attempts and stops
 
 A replica starts, stops, and starts again as in a cluster, and each attempt has a socket of its own.

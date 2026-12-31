@@ -4,8 +4,9 @@
 A controller and three workers run the store's three replicas and its ledger.
 Clients use the store at every replica while each kind of fault hits it, while
 its shards are split, while the ledger's sequencer can't reach one of its
-replicas, and during an update. Every fault takes effect and ends, and some
-order of the clients' operations explains every answer. The store with a
+replicas, and during an update. Every fault takes effect and ends, some
+order of the clients' operations explains every answer, and the search index
+that follows the store has all of it after each check. The store with a
 mistake, which reads its memory without asking the ledger, has to give a
 violation. When a worker is lost, the other replicas take over what its replica
 held.
@@ -33,6 +34,8 @@ STEPS = [
     {"kind": "lost_answers", "target": "holder", "one_in": 2, **LASTING},
     {"kind": "take_claim", "quiet_ms": 3000, "duration_ms": 14_000},
     {"kind": "ledger_move", "quiet_ms": 3000},
+    {"kind": "kill", "target": "follower", "quiet_ms": 3000},
+    {"kind": "api_partition", "target": "follower", "split_ms": 2000, **LASTING},
 ]
 
 # Time for an update, and one step, which a check needs.
@@ -85,7 +88,8 @@ def main():
         def check(name, *options, expected=0):
             """Tests the store, and answers what the last run found."""
             checked = session.json(
-                *("check", "run", "kv:8080", "--out", output / name, *options),
+                *("check", "run", "kv:8080", "--follower", "search:8080"),
+                *("--out", output / name, *options),
                 expected=expected,
                 timeout=900,
             )
@@ -106,12 +110,13 @@ def main():
             return record if ready else None
 
         deploy(manifest)
+        session.command("deploy", REPO / "examples/databases/search.toml", timeout=300)
         session.wait(settled, timeout=120, description="three replicas of the ledger")
         checked = with_steps("every-kind", STEPS)
         taken = checked["steps"]
         report["steps"] = taken
         report.check(
-            "the store keeps its promises under every kind of fault",
+            "the store and its index keep their promises under every kind of fault",
             checked["verdict"] == "pass",
         )
         report.check(
@@ -210,6 +215,7 @@ def main():
             "a store that reads its memory is found out",
             checked["verdict"] == "violation",
         )
+        session.command("workload", "rm", "search")
         session.command("workload", "rm", "kv")
         report.succeed()
 

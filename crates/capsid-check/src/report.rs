@@ -8,7 +8,10 @@ use capsid_history::{self as history, Answer, Call, History, Outcome};
 use capsid_model::FaultId;
 use serde::{Deserialize, Serialize};
 
-use crate::{contract::Extra, steps::Step};
+use crate::{
+    contract::Extra,
+    steps::{Step, Target},
+};
 
 // Fewer reads or writes that succeeded than this say little.
 const ENOUGH: usize = 100;
@@ -49,6 +52,9 @@ pub struct Report {
 
     // What the database doesn't offer, so nothing about it was tested.
     pub untested: Vec<Extra>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followed: Option<Followed>,
 }
 
 // What clients got from one replica.
@@ -63,6 +69,20 @@ pub struct Coverage {
 
     // Reads that returned what was written at another replica.
     pub others: usize,
+}
+
+// What a service that follows the database had of it at the end.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Followed {
+    pub keys: usize,
+
+    // How long it took after the last write to have all of them, or how long the
+    // check waited.
+    pub after_ms: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub differs: Option<String>,
 }
 
 // The replica that a step hit.
@@ -147,6 +167,8 @@ pub(crate) struct Finished<'h> {
     pub(crate) broken: Option<String>,
 
     pub(crate) stuck: Option<String>,
+
+    pub(crate) followed: Option<Followed>,
 }
 
 impl Taken {
@@ -162,8 +184,14 @@ impl Finished<'_> {
         let replicas = self.coverage();
         let stuck = self.stuck.clone();
         let mut reasons: Vec<_> = stuck.iter().cloned().collect();
+        let differs = self
+            .followed
+            .as_ref()
+            .and_then(|followed| followed.differs.clone());
+        let followed_wrong = differs.is_some();
+        reasons.extend(differs);
         reasons.extend(self.gaps(&history, &replicas));
-        let verdict = if history.verdict == history::Verdict::Violation {
+        let verdict = if followed_wrong || history.verdict == history::Verdict::Violation {
             Verdict::Violation
         } else if stuck.is_some() {
             Verdict::Stuck
@@ -182,6 +210,7 @@ impl Finished<'_> {
             replicas,
             steps: self.steps,
             untested: self.untested,
+            followed: self.followed,
         }
     }
 
@@ -323,6 +352,10 @@ impl Finished<'_> {
     }
 }
 
+fn seconds(ms: u64) -> String {
+    format!("{}.{}", ms / SECOND_MS, ms % SECOND_MS / 100)
+}
+
 impl Display for Hit {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         write!(formatter, "replica {}", self.replica)
@@ -339,6 +372,7 @@ impl Display for Report {
         } = self.history.operations;
         let faults = self.steps.iter().filter(|step| step.effective()).count();
         let found = match self.history.violations.len() {
+            0 if self.verdict == Verdict::Violation => "a follower that is wrong".to_owned(),
             0 => "no violation".to_owned(),
             1 => "a violation".to_owned(),
             kinds => format!("violations of {kinds} kinds"),
@@ -357,6 +391,19 @@ impl Display for Report {
             self.clients,
             self.history.keys,
         )?;
+        if let Some(Followed {
+            keys,
+            after_ms,
+            differs: None,
+        }) = &self.followed
+        {
+            writeln!(
+                formatter,
+                "the follower had all {keys} keys {} s after the last write",
+                seconds(*after_ms)
+            )?;
+        }
+
         for reason in &self.reasons {
             writeln!(formatter, "- {reason}")?;
         }
@@ -387,7 +434,6 @@ impl Display for Report {
 
 impl Display for Taken {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        let seconds = |ms: u64| format!("{}.{}", ms / SECOND_MS, ms % SECOND_MS / 100);
         write!(
             formatter,
             "step {} at {} s: {}",
@@ -395,6 +441,10 @@ impl Display for Taken {
             seconds(self.started_ms),
             self.asked.action.kind()
         )?;
+        if self.asked.action.target() == Some(Target::Follower) {
+            write!(formatter, " of the follower")?;
+        }
+
         if let Some(hit) = self.hit {
             write!(formatter, " of {hit}")?;
             if hit.holder {

@@ -6,6 +6,7 @@ mod api;
 mod clients;
 mod contract;
 mod error;
+mod follower;
 mod http;
 mod keys;
 mod nemesis;
@@ -18,7 +19,7 @@ mod subject;
 
 pub use contract::Extra;
 pub use error::{Error, Result};
-pub use plan::{MAX_CLIENTS, MAX_SEEDS, Plan};
-pub use report::{Coverage, Hit, Report, Splitting, Taken, Verdict};
+pub use plan::{MAX_CLIENTS, MAX_SEEDS, Plan, Service};
+pub use report::{Coverage, Followed, Hit, Report, Splitting, Taken, Verdict};
 pub use run::check;
 pub use steps::{Action, Kind, Step, Target};

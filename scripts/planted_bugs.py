@@ -1,8 +1,9 @@
-"""Versions of `examples/databases/kv.ts` with one mistake each.
+"""Versions of the databases in `examples/databases` with one mistake each.
 
 Every mistake is one that databases have had. It replaces text that occurs once
-in the store or in the SDK's replica, so a change to either that the mistake
-doesn't fit anymore stops the suite.
+in the example or in what it uses of its SDK, so a change to either that the
+mistake doesn't fit anymore stops the suite. `BUGS` are of the store in `kv.ts`,
+and `SEARCH_BUGS` of the index in `search.py`, which follows it.
 """
 
 import dataclasses
@@ -15,8 +16,12 @@ STORE = "kv.ts"
 LEDGER = "ledger.js"
 REPLICA = "replica.js"
 
-EXAMPLE = REPO / "examples/databases" / STORE
-SDK = REPO / "sdk/typescript/sdk"
+SEARCH = "search.py"
+READER = "reader.py"
+
+EXAMPLES = REPO / "examples/databases"
+TYPESCRIPT_SDK = REPO / "sdk/typescript/sdk"
+PYTHON_SDK = REPO / "sdk/python/capsidpy"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -193,15 +198,57 @@ BUGS = [
 ]
 
 
+SEARCH_BUGS = [
+    Bug(
+        "the-position-before-the-entries",
+        SEARCH,
+        {
+            "import threading\n": "import threading\nimport time\n",
+            "                yield\n": (
+                "                self.db.execute(\n"
+                "                    'INSERT OR REPLACE INTO positions VALUES (?, ?)',\n"
+                "                    (shard.shard, index),\n"
+                "                )\n"
+                "                self.db.execute('COMMIT')\n"
+                "                time.sleep(0.05)\n"
+                "                self.db.execute('BEGIN IMMEDIATE')\n"
+                "                yield\n"
+            ),
+        },
+    ),
+    Bug(
+        "reads-the-halves-before-the-whole",
+        READER,
+        {
+            "for shard in self._listed.values():": (
+                "for shard in sorted(self._listed.values(), key=lambda it: -it.shard):"
+            ),
+            "if not self._done(source, positions):\n                    continue": "",
+        },
+    ),
+]
+
+
 def write(directory: Path, bug: Bug | None = None) -> Path:
-    """Writes the store with the SDK beside it, and with `bug`; returns the program."""
+    """Writes the store with its SDK beside it, and returns the program."""
     sdk = directory / "node_modules/@capsidjs/sdk"
-    shutil.copytree(SDK / "dist", sdk / "dist")
-    shutil.copy(SDK / "package.json", sdk)
-    program = directory / STORE
-    shutil.copy(EXAMPLE, program)
+    shutil.copytree(TYPESCRIPT_SDK / "dist", sdk / "dist")
+    shutil.copy(TYPESCRIPT_SDK / "package.json", sdk)
+    return _plant(directory / STORE, sdk / "dist/guest", bug)
+
+
+def write_search(directory: Path, bug: Bug | None = None) -> Path:
+    """Writes the search index with its SDK beside it, and returns the program."""
+    sdk = directory / "capsidpy"
+    shutil.copytree(PYTHON_SDK, sdk, ignore=shutil.ignore_patterns("__pycache__"))
+    return _plant(directory / SEARCH, sdk, bug)
+
+
+def _plant(program: Path, sdk: Path, bug: Bug | None) -> Path:
+    """Copies the example, and makes the mistake in it or in its SDK."""
+    shutil.copy(EXAMPLES / program.name, program)
     if bug is not None:
-        path = program if bug.file == STORE else sdk / "dist/guest" / bug.file
+        path = program if bug.file == program.name else sdk / bug.file
         text = path.read_text()
         for right, wrong in bug.edits.items():
             if text.count(right) != 1:

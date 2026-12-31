@@ -42,12 +42,16 @@ export interface SimulatorOptions {
   handover?: number;
   // The `capsid` binary to start, `CAPSID` or `capsid` on the path by default.
   binary?: string;
+  // What each replica runs, as a process of this machine, and where it listens.
+  program?: string[];
+  port?: number;
 }
 
 // What `capsid sim --json` prints once everything answers.
 interface Ready {
   api: string;
   replicas: string[];
+  ports?: string[];
 }
 
 // A cluster with one service. It ends with `close`, and with this process.
@@ -58,6 +62,9 @@ export class Simulator {
 
   private readonly name: string;
 
+  // Where the port of each replica's program is on this machine, as `127.0.0.1:1234`.
+  readonly ports: string[];
+
   // The operator, who reaches the cluster like any other.
   readonly client: Client;
 
@@ -65,16 +72,20 @@ export class Simulator {
     this.process = process;
     this.replicas = ready.replicas;
     this.name = name;
+    this.ports = ready.ports ?? [];
     this.client = client;
   }
 
   static async start(options: SimulatorOptions = {}): Promise<Simulator> {
     const { ledgers = [], replicas = 1, name = 'app', workers = 3, handover = 10 } = options;
+    const { program = [], port } = options;
     const binary = options.binary ?? process.env.CAPSID ?? 'capsid';
     const argv = ['--json', 'sim', '--watch-stdin'];
     argv.push('--name', name, '--replicas', String(replicas), '--workers', String(workers));
     argv.push('--handover-ms', String(Math.round(handover * 1000)));
     argv.push(...ledgers.flatMap((ledger) => ['--ledger', ledger]));
+    argv.push(...(port === undefined ? [] : ['--port', String(port)]));
+    argv.push(...(program.length === 0 ? [] : ['--', ...program]));
     // An interrupt is for the test, which still ends the cluster.
     const child = spawn(binary, argv, { stdio: 'pipe', detached: true });
     const errors = text(child.stderr);

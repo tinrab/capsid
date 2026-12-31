@@ -6,7 +6,7 @@ use crate::{
     clients::Replica,
     error::{Error, Result},
     http::Address,
-    plan::Plan,
+    plan::{Plan, Service},
     steps::Kind,
 };
 
@@ -16,6 +16,8 @@ pub(crate) struct Subject {
 
     // How many replicas it has, whose numbers count from 0.
     pub(crate) replicas: u16,
+
+    pub(crate) follower: Option<Name>,
 
     pub(crate) ledger: Option<Name>,
 
@@ -32,8 +34,8 @@ impl Subject {
     // Finds the database and its replicas, in the order of their numbers.
     pub(crate) async fn find(plan: &Plan, client: &Client) -> Result<(Self, Vec<Replica>)> {
         let api = Api(client);
-        let workload = plan.workload.clone();
-        let mut replicas = api.replicas(&workload).await?;
+        let Service { workload, port } = &plan.database;
+        let mut replicas = api.replicas(workload).await?;
         replicas.sort_by_key(|(ordinal, _)| *ordinal);
         let Some((_, first)) = replicas.first() else {
             return Err(Error::invalid(format!("{workload} has no replica to test")));
@@ -48,9 +50,13 @@ impl Subject {
             None => false,
         };
         let subject = Self {
-            workload,
+            workload: workload.clone(),
             replicas: u16::try_from(replicas.len())
                 .map_err(|error| Error::invalid("too many replicas").with_source(error))?,
+            follower: plan
+                .follower
+                .as_ref()
+                .map(|follower| follower.workload.clone()),
             ledger,
             virtual_machines: replicas
                 .iter()
@@ -65,7 +71,7 @@ impl Subject {
                 address: Address {
                     client: client.clone(),
                     instance: instance.id,
-                    port: plan.port,
+                    port: *port,
                 },
             })
             .collect();

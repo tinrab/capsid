@@ -142,12 +142,15 @@ await sim.close();
 | `workers`                    | 3                     | How many workers the cluster has                                                                          |
 | `handover`                   | 10                    | The seconds that a replica which has to stop gets for its [handover](/docs/reference/manifest#disruption) |
 | `binary`                     | `CAPSID`, or the path | The `capsid` to run                                                                                       |
+| `program`                    | none                  | A command that each replica runs as a [process of your machine](/docs/reference/simulator#programs)       |
+| `port`                       | none                  | The port that the program listens at                                                                      |
 
 | Name             | Meaning                                                                                           |
 | ---------------- | ------------------------------------------------------------------------------------------------- |
 | `guest(replica)` | Returns the `Guest` of the replica's sandbox as it runs now. Replicas count from 0, the default   |
 | `kill(replica)`  | Ends the replica's sandbox as a crash does, and returns once Capsid has started it again          |
 | `client`         | The [`Client`](/docs/reference/typescript-sdk#connection) of the operator, for faults and scaling |
+| `ports`          | Where the port of each replica is on your machine, as `127.0.0.1:41873`                           |
 | `close()`        | Ends the cluster. `await using` calls it at the end of a block                                    |
 
 ## Your own fake

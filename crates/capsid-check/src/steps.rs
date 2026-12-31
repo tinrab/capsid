@@ -13,6 +13,8 @@ pub(crate) const MAX_STEPS: usize = 200;
 
 const HOLDER: &str = "holder";
 
+const FOLLOWER: &str = "follower";
+
 // The first fault hits a database that worked for a while.
 const FIRST_QUIET_MS: u64 = 5 * SECOND_MS;
 
@@ -22,19 +24,28 @@ const LAST_QUIET_MS: u64 = 10 * SECOND_MS;
 // About how long the database takes to answer again after a step.
 const RECOVERY_MS: u64 = 2 * SECOND_MS;
 
+// One of so many steps hits the follower, with these in turn. It has no
+// connection to the replicas.
+const FOLLOWER_TURN: u32 = 3;
+
+const FOLLOWER_KINDS: [Kind; 2] = [Kind::Kill, Kind::ApiPartition];
+
 // How often a step hits the holder, in percent.
 const AIM: u64 = 70;
 
 // The longest between a split and a kill after it.
 const SPLIT_LEAD_MS: u64 = 1_000;
 
-// Whom a step hits: one replica by its number, or the one that holds the claim
-// of a shard when the step starts, which can be another shard for each step.
+// Whom a step hits: one replica by its number, the one that holds the claim of a
+// shard when the step starts, which can be another shard for each step, or the
+// service that follows the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Holder,
 
     Replica(u16),
+
+    Follower,
 }
 
 capsid_core::text_serde!(Target);
@@ -43,13 +54,14 @@ impl FromStr for Target {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        if value == HOLDER {
-            return Ok(Self::Holder);
+        match value {
+            HOLDER => Ok(Self::Holder),
+            FOLLOWER => Ok(Self::Follower),
+            _ => value.parse().map(Self::Replica).map_err(|error| {
+                Error::invalid("a step's target is `holder`, `follower`, or a replica's number")
+                    .with_source(error)
+            }),
         }
-
-        value.parse().map(Self::Replica).map_err(|error| {
-            Error::invalid("a step's target is `holder` or a replica's number").with_source(error)
-        })
     }
 }
 
@@ -58,6 +70,7 @@ impl fmt::Display for Target {
         match self {
             Self::Holder => formatter.write_str(HOLDER),
             Self::Replica(ordinal) => ordinal.fmt(formatter),
+            Self::Follower => formatter.write_str(FOLLOWER),
         }
     }
 }
@@ -174,19 +187,27 @@ impl Action {
 }
 
 impl Step {
-    // The fault that hits the replica `ordinal`, or `shard`.
+    // The fault that hits the replica `ordinal`, the follower, or `shard`.
     pub(crate) fn fault(&self, subject: &Subject, ordinal: u16, shard: u32) -> Result<fault::Spec> {
         let replica = |ordinal| fault::Target::Replica {
             workload: subject.workload.clone(),
             ordinal,
         };
-        let instance = replica(ordinal);
+        let follower = subject
+            .follower
+            .as_ref()
+            .filter(|_| self.action.target() == Some(Target::Follower))
+            .map(|follower| fault::Target::Replica {
+                workload: follower.clone(),
+                ordinal: 0,
+            });
         let others = || {
             (0..subject.replicas)
-                .filter(|other| *other != ordinal)
+                .filter(|other| follower.is_some() || *other != ordinal)
                 .map(replica)
                 .collect()
         };
+        let instance = follower.clone().unwrap_or_else(|| replica(ordinal));
         let api = || vec![fault::Target::Api];
         let kind = match self.action {
             Action::Kill { .. } => fault::Kind::Kill { instance },
@@ -245,13 +266,18 @@ impl Step {
                     "{kind} hits the holder of a ledger, which the check doesn't name"
                 )));
             }
+            Some(Target::Follower) if subject.follower.is_none() => {
+                return Err(Error::invalid(format!(
+                    "{kind} hits the follower, which the check doesn't name"
+                )));
+            }
             Some(Target::Replica(ordinal)) if ordinal >= subject.replicas => {
                 return Err(Error::invalid(format!(
                     "there is no replica {ordinal}; they count from 0"
                 )));
             }
             Some(Target::Replica(ordinal)) => ordinal,
-            Some(Target::Holder) | None => 0,
+            Some(Target::Holder | Target::Follower) | None => 0,
         };
         Ok(self.fault(subject, ordinal, 0)?.validate()?)
     }
@@ -265,7 +291,8 @@ impl Step {
 // The steps of a seed, for about `duration_ms`: half of the kinds that are
 // possible, so that each seed tries another mix, and with a ledger always one
 // that takes the claim from a holder which is alive. With `splits`, every second
-// step splits a shard too.
+// step splits a shard too, and of three steps one hits the follower, if there is
+// one.
 pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u64) -> Vec<Step> {
     let mut random = Rng::new(seed);
     let mut possible: Vec<_> = Kind::ALL
@@ -295,8 +322,11 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
     let mut quiet_ms = FIRST_QUIET_MS;
     let mut left = duration_ms.saturating_sub(LAST_QUIET_MS);
     let mut first = kinds.first().copied();
+    let mut follows = FOLLOWER_KINDS.iter().cycle().peekable();
     let mut split = false;
+    let mut number = 0;
     iter::from_fn(|| {
+        number += 1;
         let kind = first
             .take()
             .unwrap_or_else(|| kinds[random.index(kinds.len())]);
@@ -306,6 +336,9 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
         } else {
             Target::Replica(small(turn % u64::from(subject.replicas)))
         };
+        let (kind, target) = follows
+            .next_if(|_| subject.follower.is_some() && number % FOLLOWER_TURN == 0)
+            .map_or((kind, target), |kind| (*kind, Target::Follower));
         let mut step = random_step(kind, target, quiet_ms, &mut random);
         if split {
             let longest = if step.action.momentary() {

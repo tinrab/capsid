@@ -24,7 +24,7 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from capsidpy.errors import TimedOut
@@ -39,7 +39,8 @@ RETRY_INTERVAL = 0.02
 class Simulator:
     """A cluster with one service, `name`, whose replicas append to `ledgers`.
 
-    A replica that is to stop has `handover` seconds to answer `stopping`. The
+    With `program`, each replica runs it as a process of this machine, which
+    listens at `port`; `ports` has the address of each here. A replica that is to stop has `handover` seconds to answer `stopping`. The
     cluster ends with `close()`, and with this process.
     """
 
@@ -51,6 +52,8 @@ class Simulator:
         workers: int = 3,
         handover: float = 10.0,
         binary: str | None = None,
+        program: Sequence[str | os.PathLike[str]] = (),
+        port: int | None = None,
     ) -> None:
         self.name = name
         command = [Cli(binary).binary, "--json", "sim", "--watch-stdin"]
@@ -59,6 +62,10 @@ class Simulator:
         command += ["--handover-ms", str(round(handover * 1000))]
         for ledger in ledgers:
             command += ["--ledger", ledger]
+        if port is not None:
+            command += ["--port", str(port)]
+        if program:
+            command += ["--", *map(os.fspath, program)]
         self._errors = tempfile.TemporaryFile()  # noqa: SIM115, `close` ends it
         self._process = subprocess.Popen(
             command,
@@ -73,9 +80,10 @@ class Simulator:
             status = self._process.wait()
             self._errors.seek(0)
             raise cli_failure(self._errors.read().decode(errors="replace"), status)
-        sockets = json.loads(ready)
-        self._replicas: list[str] = sockets["replicas"]
-        self.cli = Cli(binary, socket=sockets["api"])
+        answers = json.loads(ready)
+        self._replicas: list[str] = answers["replicas"]
+        self.ports: list[str] = answers.get("ports", [])
+        self.cli = Cli(binary, socket=answers["api"])
 
     def guest(self, replica: int = 0) -> Client:
         """The guest API of the replica's sandbox as it runs now. After the
