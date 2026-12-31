@@ -453,6 +453,7 @@ capsid checkpoint fork [OPTIONS] --name <NAMES> <TARGET>
 | `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                                                        |
 | `--anywhere`              |          |           | Any online worker that can run the forks; by default they start beside their source                                                                   |
 | `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's                                |
+| `--append-ledger NAME`    |          |           | A ledger that the source binds and the forks may append to as well; by default they only read its ledgers                                             |
 | `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                                                  |
 | `--timeout TIMEOUT`       | none     |           | How long to wait, such as 10m                                                                                                                         |
 | `--gradually`             | none     |           | Start the forks that have room, and the others as sandboxes stop or sleep; those that run stay, also when another fails or the command is interrupted |
@@ -542,6 +543,7 @@ capsid fork [OPTIONS] --name <NAMES> <TARGET>
 | `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                         |
 | `--anywhere`              |          |           | Any online worker that can run the forks; by default they start beside their source                                    |
 | `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's |
+| `--append-ledger NAME`    |          |           | A ledger that the source binds and the forks may append to as well; by default they only read its ledgers              |
 | `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                   |
 | `--timeout TIMEOUT`       | none     |           | How long to wait, such as 10m                                                                                          |
 

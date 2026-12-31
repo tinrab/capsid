@@ -147,8 +147,8 @@ impl Sequencer<'_> {
         Error::unexpected_reply(format_args!("the sequencer of ledger {}", self.ledger.name))
     }
 
-    async fn tail(&self, linearizable: bool) -> Result<Tail> {
-        match self.call(Call::Tail { linearizable }, Vec::new()).await? {
+    async fn tail(&self) -> Result<Tail> {
+        match self.call(Call::Tail, Vec::new()).await? {
             (Answer::Tail(tail), _) => Ok(tail),
             _ => Err(self.unexpected()),
         }
@@ -161,10 +161,10 @@ impl Sequencer<'_> {
         }
     }
 
-    async fn read(&self, from: u64) -> Result<(PageHeader, Vec<Vec<u8>>)> {
+    async fn read(&self, from: u64, limit: usize) -> Result<(PageHeader, Vec<Vec<u8>>)> {
         let read = Call::Read {
             from,
-            limit: MAX_PAGE_ENTRIES,
+            limit,
             wait_ms: 0,
         };
         match self.call(read, Vec::new()).await? {
@@ -207,7 +207,7 @@ impl Reading<'_> {
 
     // Nothing if the ledger was trimmed past what is read.
     async fn copy(&self) -> Result<Option<Copied>> {
-        let end = self.sequencer.tail(true).await?.next;
+        let end = self.sequencer.tail().await?.next;
         let snapshot = self.sequencer.snapshots().await?.pop();
         let mut copied = Copied {
             copy: LedgerCopy {
@@ -228,7 +228,10 @@ impl Reading<'_> {
             copied.files.push(file);
         }
 
-        self.keep_parts(&mut copied, end);
+        if !self.keep_parts(&mut copied, end).await? {
+            return Ok(None);
+        }
+
         while copied.copy.next() < end {
             let Some((part, file)) = self.send_part(copied.copy.next(), end).await? else {
                 return Ok(None);
@@ -245,15 +248,17 @@ impl Reading<'_> {
             .filter(|file| file.bytes == snapshot.size_bytes)
     }
 
-    // Takes the parts of the backup before that can't grow.
-    fn keep_parts(&self, copied: &mut Copied, end: u64) {
+    // Takes the parts of the backup before that can't grow and whose entries the
+    // ledger still has. Answers whether it still had those it was asked for.
+    async fn keep_parts(&self, copied: &mut Copied, end: u64) -> Result<bool> {
         let first = copied.copy.first();
         let known = &self.sending.known.catalog.ledgers;
         let Some(before) = known.get(&self.ledger.id) else {
-            return;
+            return Ok(true);
         };
+        let snapshot = copied.files.len();
         for part in &before.parts {
-            if part.last < first {
+            if part.last.index < first {
                 continue;
             }
 
@@ -261,13 +266,28 @@ impl Reading<'_> {
                 .sending
                 .there(space(self.ledger), &part.file)
                 .filter(|file| file.bytes >= PART_BYTES);
-            let fits = part.first <= copied.copy.next() && part.last < end;
+            let fits = part.first <= copied.copy.next() && part.last.index < end;
             let Some(file) = file.filter(|_| fits) else {
                 break;
             };
             copied.copy.parts.push(part.clone());
             copied.files.push(file);
         }
+
+        while let Some(part) = copied.copy.parts.last() {
+            let (page, _) = self.sequencer.read(part.last.index, 1).await?;
+            if page.trimmed.is_some() {
+                return Ok(false);
+            }
+
+            if page.entries.first() == Some(&part.last) {
+                break;
+            }
+
+            copied.copy.parts.pop();
+            copied.files.truncate(snapshot + copied.copy.parts.len());
+        }
+        Ok(true)
     }
 
     async fn send_snapshot(&self, snapshot: &SnapshotRef) -> Result<File> {
@@ -301,9 +321,10 @@ impl Reading<'_> {
         let mut pages = Vec::new();
         let mut bytes = 0;
         let mut next = first;
+        let mut last = None;
         while next < end && bytes < PART_BYTES {
-            let (page, bodies) = self.sequencer.read(next).await?;
-            if page.snapshot.is_some() {
+            let (page, bodies) = self.sequencer.read(next, MAX_PAGE_ENTRIES).await?;
+            if page.trimmed.is_some() {
                 return Ok(None);
             }
 
@@ -321,8 +342,10 @@ impl Reading<'_> {
             let encoded = entries::encode_message(&page.entries, &bodies)?;
             bytes += len_u64(encoded.len());
             pages.push(encoded);
+            last = page.entries.last().cloned();
         }
 
+        let last = last.ok_or_else(|| self.sequencer.unexpected())?;
         let content = entries::encode(&pages)?;
         let sending = self.sending;
         let file = sending
@@ -331,7 +354,7 @@ impl Reading<'_> {
             .await?;
         let part = Part {
             first,
-            last: next - 1,
+            last,
             file: file.digest.clone(),
         };
         Ok(Some((part, file)))
@@ -392,7 +415,7 @@ struct Writing<'a> {
 impl Writing<'_> {
     // Goes on from where an earlier try ended.
     async fn run(&self) -> Result<()> {
-        let mut next = self.sequencer.tail(false).await?.next;
+        let mut next = self.sequencer.tail().await?.next;
         // The release below is in.
         if next > self.copy.next() {
             return Ok(());
@@ -406,14 +429,14 @@ impl Writing<'_> {
         }
 
         for part in &self.copy.parts {
-            if part.last >= next {
+            if part.last.index >= next {
                 next = self.write_part(part, next).await?;
             }
         }
 
         // A writer that outlived the workers may have written what the backup
         // doesn't have, so it has to claim the ledger again and see where it ends.
-        if self.sequencer.tail(false).await?.holder.is_some() {
+        if self.sequencer.tail().await?.holder.is_some() {
             let finish = Call::FinishImport {
                 request_id: RequestId::new(),
             };
@@ -479,7 +502,7 @@ impl Writing<'_> {
             };
             let import = Call::ImportEntries { entries };
             match self.sequencer.call(import, bodies).await? {
-                (Answer::Appended(appended), _) if appended.end == last => next = last + 1,
+                (Answer::Imported { next: after }, _) if after == last + 1 => next = after,
                 _ => return Err(self.sequencer.unexpected()),
             }
         }

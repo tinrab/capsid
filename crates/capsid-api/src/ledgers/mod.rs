@@ -15,14 +15,13 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::ledgers::{
     AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, ReadQuery,
-    TailQuery, TrimQuery, snapshot_index, snapshot_objects,
+    TrimQuery, Unwritten, snapshot_index, snapshot_objects,
 };
-use capsid_host::net::request_id;
 use capsid_model::{
     IdempotentRequest, LedgerId,
     access::ObjectKind,
     api::route,
-    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, State, Writer},
+    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, SetRequest, State, Writer},
 };
 
 use crate::{
@@ -117,16 +116,27 @@ async fn remove(
     state.reply(control::Remove { target, request }).await
 }
 
+async fn set(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(change): Json<SetRequest>,
+) -> Result<Json<Ledger>> {
+    state.reply(control::Set { target, change }).await
+}
+
+async fn reopen(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
+    state.reply(control::Reopen { target }).await
+}
+
 async fn append(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<AppendQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&state, target).await?;
-    let request = request_id(&headers)?;
-    Ok(ledger.append(request, query, &headers, body).await)
+    ledger.append(query, &headers, body).await
 }
 
 async fn read(
@@ -134,15 +144,11 @@ async fn read(
     Path(target): Path<String>,
     Query(query): Query<ReadQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&state, target).await?.read(query).await)
+    ledger(&state, target).await?.read(query).await
 }
 
-async fn tail(
-    state: ApiState,
-    Path(target): Path<String>,
-    Query(query): Query<TailQuery>,
-) -> Result<Response> {
-    Ok(ledger(&state, target).await?.tail(query).await)
+async fn tail(state: ApiState, Path(target): Path<String>) -> Result<Response> {
+    ledger(&state, target).await?.tail().await
 }
 
 async fn claim(
@@ -150,9 +156,8 @@ async fn claim(
     Path(target): Path<String>,
     Query(query): Query<ClaimQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
-    let ledger = ledger(&state, target).await?;
-    Ok(ledger.claim(request_id(&headers)?, query).await)
+) -> Result<Response, Unwritten> {
+    ledger(&state, target).await?.claim(query, &headers).await
 }
 
 async fn release(
@@ -160,19 +165,16 @@ async fn release(
     Path(target): Path<String>,
     Query(query): Query<EpochQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
-    let ledger = ledger(&state, target).await?;
-    Ok(ledger.release(request_id(&headers)?, query).await)
+) -> Result<Response, Unwritten> {
+    ledger(&state, target).await?.release(query, &headers).await
 }
 
 async fn trim(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<TrimQuery>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    let ledger = ledger(&state, target).await?;
-    Ok(ledger.trim(request_id(&headers)?, query).await)
+) -> Result<Response, Unwritten> {
+    ledger(&state, target).await?.trim(query).await
 }
 
 async fn put_snapshot(
@@ -181,7 +183,7 @@ async fn put_snapshot(
     Query(query): Query<EpochQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&state, target).await?;
     let (body, objects) = snapshot_objects(&headers, body).await?;
     let kept = objects.is_some();
@@ -195,9 +197,9 @@ async fn put_snapshot(
             .await?;
     }
 
-    Ok(ledger
-        .put_snapshot(request_id(&headers)?, index, query, kept, body)
-        .await)
+    ledger
+        .put_snapshot(index, query, kept, &headers, body)
+        .await
 }
 
 async fn fork(
@@ -210,7 +212,7 @@ async fn fork(
 }
 
 async fn snapshots(state: ApiState, Path(target): Path<String>) -> Result<Response> {
-    Ok(ledger(&state, target).await?.snapshots().await)
+    ledger(&state, target).await?.snapshots().await
 }
 
 async fn get_snapshot(
@@ -218,7 +220,7 @@ async fn get_snapshot(
     Path((target, index)): Path<(String, String)>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&state, target).await?.get_snapshot(index).await)
+    ledger(&state, target).await?.get_snapshot(index).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -233,6 +235,12 @@ pub(crate) fn routes() -> Routes {
             route::LEDGER_REMOVE,
             record(ObjectKind::Ledger),
             post(remove),
+        )
+        .route(route::LEDGER_SET, record(ObjectKind::Ledger), post(set))
+        .route(
+            route::LEDGER_REOPEN,
+            record(ObjectKind::Ledger),
+            post(reopen),
         )
         .route(
             route::LEDGER_ENTRIES,

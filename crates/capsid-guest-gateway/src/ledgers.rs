@@ -1,7 +1,8 @@
 // Ledger calls over HTTP, as the guest API and the operator API both take
 // them: the request's parts become a `Call` to the ledger's sequencer, and
-// its answer becomes the response. Entries travel as frames
-// (`capsid_protocol::entries`); snapshots stream in parts.
+// its answer becomes the response. The body of an append is its entry, a page
+// of a read is frames (`capsid_protocol::entries`), and snapshots stream in
+// parts. A failed write always says whether it may have been done.
 
 use std::{
     future::{self, Future},
@@ -17,24 +18,24 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_core::{
-    Category, ErrorReport as _, OCTET_STREAM, len_u64,
+    ErrorReport as _, OCTET_STREAM, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
-use capsid_host::net::read_body;
+use capsid_host::net::{read_body, request_id};
 use capsid_model::{
-    LedgerId, RequestId,
+    LedgerId,
     ledger::{
-        Answer, Call, MAX_BATCH_ENTRIES, MAX_BATCH_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS,
-        SNAPSHOT_OBJECTS_TYPE, SNAPSHOT_PART_BYTES, SnapshotObject, SnapshotRef, Writer,
+        Answer, Call, MAX_ENTRY_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS, SNAPSHOT_OBJECTS_TYPE,
+        SNAPSHOT_PART_BYTES, SnapshotObject, WriteFailure, Writer,
     },
 };
 use capsid_protocol::{
-    entries::{self, CONTENT_TYPE as ENTRIES},
+    entries,
     guest::{SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
 };
 use futures_util::{StreamExt as _, stream};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<(Answer, Vec<Vec<u8>>)>> + Send + 'a>>;
 
@@ -43,9 +44,7 @@ pub trait LedgerCalls: Send + Sync + 'static {
     fn call(&self, ledger: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_>;
 }
 
-// The most an append's body holds: the entries and their frames' lengths.
-pub(crate) const MAX_APPEND_BODY: usize =
-    bytes_usize(MAX_BATCH_KIB as u64 * KIB) + MAX_BATCH_ENTRIES * 4;
+pub(crate) const MAX_ENTRY_BYTES: usize = bytes_usize(MAX_ENTRY_KIB as u64 * KIB);
 
 // The most a snapshot of objects holds: its JSON list.
 const MAX_OBJECTS_BODY: usize = bytes_usize(4 * MIB);
@@ -92,16 +91,6 @@ pub struct ReadQuery {
     pub limit: Option<usize>,
 
     pub wait_ms: Option<u64>,
-
-    #[serde(default)]
-    pub follow: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TailQuery {
-    #[serde(default)]
-    pub linearizable: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -124,17 +113,36 @@ pub struct TrimQuery {
     pub epoch: Option<u64>,
 }
 
-// A write the sequencer refused for the ledger's state, with where it
-// stands.
-#[derive(Serialize)]
-struct Refused {
-    failure: Category,
+// A write's response when it failed, on the way to the sequencer or there.
+pub struct Unwritten(Box<WriteFailure>);
 
-    reason: String,
+impl From<WriteFailure> for Unwritten {
+    fn from(failure: WriteFailure) -> Self {
+        Self(Box::new(failure))
+    }
+}
 
-    next: u64,
+impl From<Error> for Unwritten {
+    fn from(error: Error) -> Self {
+        WriteFailure::new(error.category(), error.report().to_string()).into()
+    }
+}
 
-    epoch: u64,
+impl From<capsid_host::Error> for Unwritten {
+    fn from(error: capsid_host::Error) -> Self {
+        Error::from(error).into()
+    }
+}
+
+impl IntoResponse for Unwritten {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.0.failure.status());
+        (
+            status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            Json(self.0),
+        )
+            .into_response()
+    }
 }
 
 // One ledger, as a caller writing as `writer` reaches it.
@@ -152,159 +160,89 @@ impl Ledger {
         self.calls.call(self.ledger, call, bodies).await
     }
 
-    // A refused write's response: a conflict names the ledger's next index
-    // and epoch.
-    async fn refused(&self, error: Error) -> Response {
-        if error.category() != Category::Conflict {
-            return error.into_response();
-        }
-
-        match self
-            .ask(
-                Call::Tail {
-                    linearizable: false,
-                },
-                Vec::new(),
-            )
-            .await
-        {
-            Ok((Answer::Tail(tail), _)) => (
-                StatusCode::CONFLICT,
-                Json(Refused {
-                    failure: Category::Conflict,
-                    reason: error.report().to_string(),
-                    next: tail.next,
-                    epoch: tail.epoch,
-                }),
-            )
-                .into_response(),
-            _ => error.into_response(),
-        }
-    }
-
-    async fn write(&self, call: Call, bodies: Vec<Vec<u8>>) -> Response {
-        match self.ask(call, bodies).await {
-            Ok((answer, _)) => json(&answer),
-            Err(error) => self.refused(error).await,
+    async fn write(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<Answer, Unwritten> {
+        match self.ask(call, bodies).await? {
+            (Answer::Failed(failure), _) => Err(failure.into()),
+            (answer, _) => Ok(answer),
         }
     }
 
     pub async fn append(
         &self,
-        request_id: RequestId,
         query: AppendQuery,
         headers: &HeaderMap,
         body: Body,
-    ) -> Response {
-        let batch = match read_batch(headers, body).await {
-            Ok(batch) => batch,
-            Err(error) => return error.into_response(),
-        };
+    ) -> Result<Response, Unwritten> {
         let call = Call::Append {
             writer: self.writer,
-            request_id,
+            request_id: request_id(headers)?,
             epoch: query.epoch,
             expect_next: query.expect_next,
         };
-        self.write(call, batch).await
+        let entry = read_body(body, MAX_ENTRY_BYTES, "an entry")
+            .await
+            .map_err(|error| Error::invalid("the entry can't be read").with_source(error))?;
+        Ok(json(&self.write(call, vec![entry.into()]).await?))
     }
 
-    pub async fn claim(&self, request_id: RequestId, query: ClaimQuery) -> Response {
+    pub async fn claim(
+        &self,
+        query: ClaimQuery,
+        headers: &HeaderMap,
+    ) -> Result<Response, Unwritten> {
         let call = Call::Claim {
             writer: self.writer,
-            request_id,
+            request_id: request_id(headers)?,
             expect_next: query.expect_next,
         };
-        self.write(call, Vec::new()).await
+        Ok(json(&self.write(call, Vec::new()).await?))
     }
 
-    pub async fn release(&self, request_id: RequestId, query: EpochQuery) -> Response {
-        let Some(epoch) = query.epoch else {
-            return Error::invalid("a release names the epoch it holds").into_response();
-        };
+    pub async fn release(
+        &self,
+        query: EpochQuery,
+        headers: &HeaderMap,
+    ) -> Result<Response, Unwritten> {
         let call = Call::Release {
             writer: self.writer,
-            request_id,
-            epoch,
+            request_id: request_id(headers)?,
+            epoch: query
+                .epoch
+                .ok_or_else(|| Error::invalid("a release names the epoch it holds"))?,
         };
-        self.write(call, Vec::new()).await
+        Ok(json(&self.write(call, Vec::new()).await?))
     }
 
-    pub async fn trim(&self, request_id: RequestId, query: TrimQuery) -> Response {
+    pub async fn trim(&self, query: TrimQuery) -> Result<Response, Unwritten> {
         let call = Call::Trim {
             writer: self.writer,
-            request_id,
             epoch: query.epoch,
             through: query.through,
         };
-        self.write(call, Vec::new()).await
+        Ok(json(&self.write(call, Vec::new()).await?))
     }
 
-    pub async fn tail(&self, query: TailQuery) -> Response {
-        let call = Call::Tail {
-            linearizable: query.linearizable,
-        };
-        match self.ask(call, Vec::new()).await {
-            Ok((answer, _)) => json(&answer),
-            Err(error) => error.into_response(),
-        }
+    pub async fn tail(&self) -> Result<Response> {
+        let (answer, _) = self.ask(Call::Tail, Vec::new()).await?;
+        Ok(json(&answer))
     }
 
-    // A page of entries, or with `follow` one page after another until the
-    // caller closes.
-    pub async fn read(&self, query: ReadQuery) -> Response {
-        let from = query.from.unwrap_or(1);
-        let limit = query.limit.unwrap_or(MAX_PAGE_ENTRIES);
-        if !query.follow {
-            let wait_ms = query.wait_ms.unwrap_or(0).min(MAX_WAIT_MS);
-            return match self.page(from, limit, wait_ms, false).await {
-                Ok(encoded) => frames(encoded.0),
-                Err(error) => error.into_response(),
-            };
-        }
-
-        let ledger = self.clone();
-        let pages = stream::unfold(Some(from), move |next| {
-            let ledger = ledger.clone();
-            async move {
-                let from = next?;
-                match ledger.page(from, limit, MAX_WAIT_MS, true).await {
-                    Ok((encoded, next)) => Some((Ok(encoded), Some(next))),
-                    Err(error) => Some((Err(error), None)),
-                }
-            }
-        })
-        .filter(|page| future::ready(!matches!(page, Ok(encoded) if encoded.is_empty())));
-        let mut response = Response::new(Body::from_stream(pages));
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static(ENTRIES));
-        response
-    }
-
-    // One page as frames, and where the next starts; nothing when a follow
-    // found no new entries.
-    async fn page(
-        &self,
-        from: u64,
-        limit: usize,
-        wait_ms: u64,
-        follow: bool,
-    ) -> Result<(Vec<u8>, u64)> {
+    pub async fn read(&self, query: ReadQuery) -> Result<Response> {
         let call = Call::Read {
-            from,
-            limit,
-            wait_ms,
+            from: query.from.unwrap_or(1),
+            limit: query.limit.unwrap_or(MAX_PAGE_ENTRIES),
+            wait_ms: query.wait_ms.unwrap_or(0).min(MAX_WAIT_MS),
         };
-        let (answer, bodies) = self.ask(call, Vec::new()).await?;
-        let Answer::Page(header) = answer else {
+        let (Answer::Page(header), bodies) = self.ask(call, Vec::new()).await? else {
             return Err(Error::unexpected_reply(SEQUENCER));
         };
-        let next = header.next;
-        if follow && header.entries.is_empty() && header.snapshot.is_none() {
-            return Ok((Vec::new(), next));
-        }
-        Ok((entries::encode_message(&header, &bodies)?, next))
+        let page = entries::encode_message(&header, &bodies)?;
+        let mut response = Response::new(Body::from(page));
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static(entries::CONTENT_TYPE),
+        );
+        Ok(response)
     }
 
     // Takes a snapshot's bytes from `body` in parts, and answers once a
@@ -312,29 +250,13 @@ impl Ledger {
     // objects, which the caller kept.
     pub async fn put_snapshot(
         &self,
-        request_id: RequestId,
         index: u64,
         query: EpochQuery,
         objects: bool,
+        headers: &HeaderMap,
         body: Body,
-    ) -> Response {
-        match self
-            .upload(request_id, index, query.epoch, objects, body)
-            .await
-        {
-            Ok(snapshot) => Json(snapshot).into_response(),
-            Err(error) => self.refused(error).await,
-        }
-    }
-
-    async fn upload(
-        &self,
-        request_id: RequestId,
-        index: u64,
-        epoch: Option<u64>,
-        objects: bool,
-        body: Body,
-    ) -> Result<SnapshotRef> {
+    ) -> Result<Response, Unwritten> {
+        let request_id = request_id(headers)?;
         let mut stream = body.into_data_stream();
         let mut part: Vec<u8> = Vec::new();
         let mut offset = 0;
@@ -342,7 +264,7 @@ impl Ledger {
         loop {
             while !ended && part.len() < PART_BYTES {
                 match stream.next().await {
-                    Some(chunk) => part.extend_from_slice(&chunk?),
+                    Some(chunk) => part.extend_from_slice(&chunk.map_err(Error::from)?),
                     None => ended = true,
                 }
             }
@@ -357,45 +279,42 @@ impl Ledger {
             let call = Call::PutSnapshot {
                 writer: self.writer,
                 request_id,
-                epoch,
+                epoch: query.epoch,
                 index,
                 offset,
                 last,
                 objects,
             };
-            let (answer, _) = self.ask(call, vec![mem::replace(&mut part, rest)]).await?;
-            match answer {
-                Answer::Snapshot(snapshot) => return Ok(snapshot),
+            match self
+                .write(call, vec![mem::replace(&mut part, rest)])
+                .await?
+            {
+                Answer::Snapshot(snapshot) => return Ok(Json(snapshot).into_response()),
                 Answer::Part { offset: taken } if !last && taken == offset + size => {
                     offset = taken;
                 }
-                _ => return Err(Error::unexpected_reply(SEQUENCER)),
+                _ => return Err(Error::unexpected_reply(SEQUENCER).into()),
             }
         }
     }
 
     // The snapshots the ledger keeps, oldest first.
-    pub async fn snapshots(&self) -> Response {
-        match self.ask(Call::Snapshots, Vec::new()).await {
-            Ok((answer, _)) => json(&answer),
-            Err(error) => error.into_response(),
-        }
+    pub async fn snapshots(&self) -> Result<Response> {
+        let (answer, _) = self.ask(Call::Snapshots, Vec::new()).await?;
+        Ok(json(&answer))
     }
 
     // The bytes of the snapshot at `index`, or the latest, as they stream
     // from the sequencer in parts.
-    pub async fn get_snapshot(&self, index: Option<u64>) -> Response {
+    pub async fn get_snapshot(&self, index: Option<u64>) -> Result<Response> {
         let first = self
             .ask(Call::GetSnapshot { index, offset: 0 }, Vec::new())
-            .await;
+            .await?;
         let (snapshot, data) = match first {
-            Ok((Answer::SnapshotPart { snapshot, .. }, mut bodies)) if bodies.len() == 1 => {
+            (Answer::SnapshotPart { snapshot, .. }, mut bodies) if bodies.len() == 1 => {
                 (snapshot, bodies.remove(0))
             }
-            Ok(_) => {
-                return Error::unexpected_reply(SEQUENCER).into_response();
-            }
-            Err(error) => return error.into_response(),
+            _ => return Err(Error::unexpected_reply(SEQUENCER)),
         };
         let (size, at) = (snapshot.size_bytes, snapshot.index);
         let ledger = self.clone();
@@ -435,7 +354,7 @@ impl Ledger {
         if let Ok(value) = HeaderValue::from_str(&snapshot.digest.to_string()) {
             headers.insert(SNAPSHOT_DIGEST_HEADER, value);
         }
-        response
+        Ok(response)
     }
 }
 
@@ -447,42 +366,12 @@ fn json(answer: &Answer) -> Response {
         Answer::Trimmed(trimmed) => Json(trimmed).into_response(),
         Answer::Snapshot(snapshot) => Json(snapshot).into_response(),
         Answer::Snapshots { snapshots } => Json(snapshots).into_response(),
-        Answer::Page(_) | Answer::Part { .. } | Answer::SnapshotPart { .. } => {
-            Error::unexpected_reply(SEQUENCER).into_response()
-        }
+        Answer::Failed(_)
+        | Answer::Imported { .. }
+        | Answer::Page(_)
+        | Answer::Part { .. }
+        | Answer::SnapshotPart { .. } => Error::unexpected_reply(SEQUENCER).into_response(),
     }
-}
-
-fn frames(encoded: Vec<u8>) -> Response {
-    let mut response = Response::new(Body::from(encoded));
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(ENTRIES));
-    response
-}
-
-// The entries of an append, read from its body.
-async fn read_batch(headers: &HeaderMap, body: Body) -> Result<Vec<Vec<u8>>> {
-    let body = read_body(body, MAX_APPEND_BODY, "an append").await?;
-    batch(headers, &body)
-}
-
-// The entries of an append: frames, or with any other content type the
-// whole body as one entry.
-pub(crate) fn batch(headers: &HeaderMap, body: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let framed = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with(ENTRIES));
-    if !framed {
-        return Ok(vec![body.to_vec()]);
-    }
-
-    let batch = entries::decode(body, MAX_BATCH_ENTRIES, u64::from(MAX_BATCH_KIB) * KIB)?;
-    if batch.is_empty() {
-        return Err(Error::invalid("an append holds at least one entry"));
-    }
-    Ok(batch)
 }
 
 // A snapshot's index in a path: a number, or `latest`.

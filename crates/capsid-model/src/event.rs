@@ -312,6 +312,11 @@ pub enum Detail {
         generation: u64,
     },
 
+    // A worker's copy of a ledger is damaged, and gets replaced by another's.
+    ReplicaDamaged {
+        worker: NodeId,
+    },
+
     // Too few of the workers that keep a ledger or a shard are left to tell
     // whether they have its newest writes.
     ReplicasForgotten {
@@ -447,6 +452,9 @@ impl fmt::Display for Detail {
                     write!(formatter, "from={from} ")?;
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
+            }
+            Self::ReplicaDamaged { worker } => {
+                write!(formatter, "the copy of worker {worker} is damaged")
             }
             Self::ReplicasForgotten { left } => write!(
                 formatter,

@@ -252,9 +252,11 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<ledger::Appended>(generator);
     root::<ledger::Claimed>(generator);
     root::<ledger::PageHeader>(generator);
+    root::<ledger::SetRequest>(generator);
     root::<ledger::SnapshotObject>(generator);
     root::<ledger::Tail>(generator);
     root::<ledger::Trimmed>(generator);
+    root::<ledger::WriteFailure>(generator);
     root::<guest_api::Identity>(generator);
     root::<guest_api::Child>(generator);
     root::<guest_api::ChildLogs>(generator);

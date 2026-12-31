@@ -1,6 +1,9 @@
+mod clock;
 mod entry;
 mod keys;
 mod ledgers;
+#[cfg(test)]
+mod mutation;
 mod sequencing;
 
 #[cfg(feature = "testing")]

@@ -71,8 +71,7 @@ pub struct ForgetPreview {
 
     pub volumes: Vec<LostVolume>,
 
-    // The ledgers whose last replica is there.
-    pub ledgers: Vec<Name>,
+    pub ledgers: Vec<LostLedger>,
 
     pub shards: Vec<LostShards>,
 
@@ -91,14 +90,30 @@ pub struct LostVolume {
     pub backed_up_at: Option<UnixMillis>,
 }
 
-// The shards of a durable class whose last replica is there.
+// A ledger that wouldn't have a majority of its replicas without the worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LostLedger {
+    pub name: Name,
+
+    // How many replicas the others have. They may lack the newest entries, and
+    // with none of them the ledger is lost.
+    pub left: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LostShards {
     pub class: Name,
 
-    pub shards: usize,
+    // How many have their last replica there.
+    pub lost: usize,
+
+    // How many wouldn't have a majority of their replicas without it, and may
+    // lose their newest commits.
+    pub weakened: usize,
 }
 
 // A worker the operator declared gone for good. Its executions count as

@@ -185,9 +185,34 @@ capsid ledger rm [OPTIONS] <TARGET>
 | `--yes`                   | Confirm what can't be undone                                         |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
 
+### capsid ledger set
+
+Change what a ledger may store, or how many snapshots it keeps.
+
+```txt
+capsid ledger set [OPTIONS] <TARGET>
+```
+
+| Option                            | Meaning                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| `--max-size MAX_SIZE`             | What the ledger may store, snapshots included, such as 1GiB                        |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them |
+
+### capsid ledger reopen
+
+Continue a stopped ledger without the acknowledged entries that are missing, which needs `--yes`.
+
+```txt
+capsid ledger reopen [OPTIONS] <TARGET>
+```
+
+| Option  | Meaning                      |
+| ------- | ---------------------------- |
+| `--yes` | Confirm what can't be undone |
+
 ### capsid ledger append
 
-Append the data, or standard input, as one entry; with `--lines`, each line as an entry of one batch.
+Append the data, or standard input, as one entry; with `--lines`, each line as an entry, one after another.
 
 ```txt
 capsid ledger append [OPTIONS] <TARGET> [DATA]
@@ -196,9 +221,13 @@ capsid ledger append [OPTIONS] <TARGET> [DATA]
 | Option                      | Meaning                                                              |
 | --------------------------- | -------------------------------------------------------------------- |
 | `--lines`                   | Append each line as an entry of its own                              |
-| `--expect-next EXPECT_NEXT` | Append only if the first entry gets this index                       |
+| `--expect-next EXPECT_NEXT` | Append only if the entry gets this index                             |
 | `--epoch EPOCH`             | The epoch of your claim, if you hold one                             |
 | `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--lines` can't be used with `--expect-next` or `--request-id`.
 
 ### capsid ledger read
 
@@ -221,10 +250,6 @@ Show where the ledger ends and who holds its claim.
 ```txt
 capsid ledger tail [OPTIONS] <TARGET>
 ```
-
-| Option           | Meaning                                                                   |
-| ---------------- | ------------------------------------------------------------------------- |
-| `--linearizable` | Ask a majority of the replicas first, so no acknowledged entry is missing |
 
 ### capsid ledger claim
 
@@ -260,11 +285,10 @@ Drop the entries through an index that a snapshot holds.
 capsid ledger trim [OPTIONS] --through <THROUGH> <TARGET>
 ```
 
-| Option                    | Default  | Meaning                                                              |
-| ------------------------- | -------- | -------------------------------------------------------------------- |
-| `--through THROUGH`       | required | The last index to drop                                               |
-| `--epoch EPOCH`           | none     | The epoch of your claim, if you hold one                             |
-| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+| Option              | Default  | Meaning                                  |
+| ------------------- | -------- | ---------------------------------------- |
+| `--through THROUGH` | required | The last index to drop                   |
+| `--epoch EPOCH`     | none     | The epoch of your claim, if you hold one |
 
 ### capsid ledger fork
 

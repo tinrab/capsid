@@ -1,4 +1,4 @@
-use capsid_core::units::MIB;
+use capsid_core::{is_default, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_protocol::entries::{decode_message, encode_message};
 use serde::{Deserialize, Serialize};
@@ -24,11 +24,16 @@ pub struct Claimed {
 
     pub committed: u64,
 
+    // Entries that the replica held are gone, so its log doesn't count.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub damaged: bool,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<Position>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotMeta>,
+    // The snapshots it keeps, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub snapshots: Vec<SnapshotMeta>,
 }
 
 impl Claimed {
@@ -38,6 +43,11 @@ impl Claimed {
 
     pub(crate) fn first(&self) -> u64 {
         self.base.map_or(1, |base| base.index + 1)
+    }
+
+    // The index of the newest snapshot, or 0.
+    pub(crate) fn snapshot_index(&self) -> u64 {
+        self.snapshots.last().map_or(0, |snapshot| snapshot.index)
     }
 
     // The order in which a claim adopts logs.
@@ -54,14 +64,20 @@ impl Claimed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    // Accept the generation and describe the log held.
+    // Accept the generation and describe the log held. With `reopen`, a
+    // person accepted what is lost, and a damaged log ends at its last good
+    // entry.
     Claim {
         log: String,
         generation: u64,
+        #[serde(default, skip_serializing_if = "is_default")]
+        reopen: bool,
     },
 
     // Take entries that follow `prev`; with none, only learn `committed`.
-    // `end` is where the log the generation adopted ends.
+    // `end` is where the log the generation adopted ends, and `snapshot` the
+    // sequencer's newest. The replica drops entries before `first`, the
+    // sequencer's, as far as its own snapshots.
     Append {
         log: String,
         generation: u64,
@@ -70,6 +86,8 @@ pub enum Request {
         entries: Vec<Entry>,
         committed: u64,
         end: u64,
+        first: u64,
+        snapshot: u64,
     },
 
     // Send the entries from `from` on, as many as a message carries.
@@ -86,11 +104,14 @@ pub enum Request {
     },
 
     // Take part of a snapshot at `offset`; the last part finishes it, and
-    // the replica keeps the newest `keep` snapshots.
+    // the replica keeps the newest `keep` snapshots. With `base`, a replica
+    // that lacks the entry there starts its log over after it.
     Install {
         log: String,
         generation: u64,
         snapshot: SnapshotMeta,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<Position>,
         keep: u16,
         offset: u64,
         #[serde(skip)]
@@ -105,13 +126,6 @@ pub enum Request {
         index: u64,
         offset: u64,
     },
-
-    // Drop entries through `through`, as far as the replica's snapshot.
-    Trim {
-        log: String,
-        generation: u64,
-        through: u64,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,19 +133,24 @@ pub enum Request {
 pub enum Reply {
     Claimed(Claimed),
 
-    // The replica's log is a prefix of the sequencer's through `through`.
+    // The replica's log is a prefix of the sequencer's through `through`, and
+    // its newest snapshot is at `snapshot`, or it has none at 0. The replica
+    // counts toward a majority once it is `whole`.
     Appended {
         through: u64,
+        snapshot: u64,
+        whole: bool,
     },
 
     // The append doesn't follow the replica's log; the sequencer sends again
     // from after `last` when `log_generation` is its own, else from after
-    // `committed`.
+    // `committed`, and from the start when the log is damaged.
     Diverged {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last: Option<Position>,
         committed: u64,
         log_generation: u64,
+        damaged: bool,
     },
 
     Entries {
@@ -140,17 +159,16 @@ pub enum Reply {
 
     Confirmed,
 
-    Installed,
+    // The replica took the part; its newest snapshot is at `snapshot`.
+    Installed {
+        snapshot: u64,
+    },
 
     Snapshot {
         snapshot: SnapshotMeta,
         offset: u64,
         #[serde(skip)]
         data: Vec<u8>,
-    },
-
-    Trimmed {
-        first: u64,
     },
 
     // The replica doesn't hold what was asked for.
@@ -200,8 +218,7 @@ impl Request {
             | Self::Fetch { log, .. }
             | Self::Confirm { log, .. }
             | Self::Install { log, .. }
-            | Self::FetchSnapshot { log, .. }
-            | Self::Trim { log, .. } => log,
+            | Self::FetchSnapshot { log, .. } => log,
         }
     }
 
@@ -212,8 +229,7 @@ impl Request {
             | Self::Fetch { generation, .. }
             | Self::Confirm { generation, .. }
             | Self::Install { generation, .. }
-            | Self::FetchSnapshot { generation, .. }
-            | Self::Trim { generation, .. } => *generation,
+            | Self::FetchSnapshot { generation, .. } => *generation,
         }
     }
 

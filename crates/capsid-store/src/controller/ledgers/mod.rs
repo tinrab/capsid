@@ -11,7 +11,10 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     LedgerId, Name, ProjectId, RequestId, Valid,
     event::{Detail, Kind as EventKind},
-    ledger::{Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Fork, Ledger, Spec, State, Writer},
+    ledger::{
+        Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Fork, Ledger, SetRequest, Spec, State,
+        Writer,
+    },
     project::Limit,
     time::UnixMillis,
 };
@@ -22,7 +25,7 @@ pub(crate) use self::{
     objects::{check_bucket_unkept, check_unkept},
     reports::owner,
     routes::ledger_routes,
-    segments::{forget, settled},
+    segments::{confirm, forget, recovering, settled},
 };
 use crate::{
     controller::{
@@ -71,8 +74,11 @@ const STORED_BYTES: &str = concat!(
     ")"
 );
 
-// What events say of a ledger that comes back from a backup.
+// What events say of a ledger that comes back from a backup, and of one whose
+// sequencer doesn't start.
 const RESTORING: &str = "restoring";
+
+const STOPPED: &str = "stopped";
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -97,7 +103,9 @@ enum Receipt {
 
         name: Name,
 
-        at: u64,
+        // As the request had it, since the source's tail moves on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
 
         ledger: LedgerId,
     },
@@ -127,14 +135,24 @@ impl events::Evented for Ledger {
     fn state(&self) -> String {
         if self.restoring {
             RESTORING.to_owned()
+        } else if self.stopped.is_some() {
+            STOPPED.to_owned()
         } else {
             self.state.to_string()
         }
     }
 
     // A move is noted where its reason is known.
-    fn details(_before: Option<&Self>, _after: &Self) -> Vec<Detail> {
-        Vec::new()
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let known = before.and_then(|before| before.stopped.as_ref());
+        after
+            .stopped
+            .iter()
+            .filter(|reason| known != Some(reason))
+            .map(|reason| Detail::Reason {
+                reason: reason.clone(),
+            })
+            .collect()
     }
 }
 
@@ -156,6 +174,9 @@ fn new_ledger(project: ProjectId, name: Name) -> Ledger {
         snapshots: Vec::new(),
         fork: None,
         restoring: false,
+        stopped: None,
+        reopening: false,
+        recovering: None,
         reported: None,
         waiting: Some("the leader has not yet chosen its workers".to_owned()),
         moved_at: UnixMillis::from_ms(0),
@@ -217,6 +238,22 @@ pub(crate) fn update(connection: &Connection, ledger: &Ledger, now: UnixMillis) 
     events::record(connection, before.as_ref(), ledger, now)
 }
 
+// Takes everything of a ledger but its record, whose workers delete its entries
+// once their routes no longer name it.
+fn remove(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Result<()> {
+    objects::forget(connection, ledger.id)?;
+    LEDGER_KEYS.delete(connection, ledger.id)?;
+    measures::forget(connection, &ledger.id.to_string())?;
+    ledger.state = State::Removed;
+    ledger.sequencer = None;
+    ledger.replicas.clear();
+    ledger.previous.clear();
+    ledger.stopped = None;
+    ledger.recovering = None;
+    ledger.waiting = None;
+    update(connection, ledger, now)
+}
+
 // The ledger that an earlier attempt of the request made or removed.
 fn replayed(
     connection: &Connection,
@@ -267,54 +304,79 @@ impl ControllerStore {
         Ok(ledger)
     }
 
+    // The ledger that an earlier attempt of the fork made: the same request's,
+    // or an unfinished copy of the same source, which then goes on.
+    pub fn find_ledger_fork(
+        &self,
+        request: RequestId,
+        source: LedgerId,
+        name: &Name,
+        at: Option<u64>,
+    ) -> Result<Option<Ledger>> {
+        let replayed = replayed(
+            &self.connection,
+            self.scope,
+            request,
+            |receipt| match receipt {
+                Receipt::Fork {
+                    source: old_source,
+                    name: old_name,
+                    at: old_at,
+                    ledger,
+                } if (old_source, &old_name, old_at) == (source, name, at) => Some(ledger),
+                _ => None,
+            },
+        )?;
+        if let Some(ledger) = replayed {
+            if ledger.state == State::Removed {
+                return Err(StoreError::conflict(format!(
+                    "the copy to ledger {name} failed, or the ledger was removed since"
+                )));
+            }
+            return Ok(Some(ledger));
+        }
+
+        let source: Ledger = named::find_named(&self.connection, self.scope, source)?;
+        let named: Option<Ledger> = named::get_in(&self.connection, source.project, name)?;
+        Ok(named.filter(|ledger| {
+            ledger.fork.is_some_and(|fork| {
+                fork.source == source.id && at.is_none_or(|index| index == fork.at)
+            })
+        }))
+    }
+
     // A new ledger named `name` that the API fills with what `source` held
-    // through `at`; it has the source's limits, and refuses every call but
-    // the copy's until `finish_fork`. The same fork again, before it is
-    // finished, answers the ledger so its copy goes on.
+    // through `through`, which is `at` if the request had it; it has the
+    // source's limits, and refuses every call but the copy's until
+    // `finish_fork`.
     pub fn fork_ledger(
         &mut self,
         request: RequestId,
         source: LedgerId,
         name: &Name,
-        at: u64,
+        at: Option<u64>,
+        through: u64,
         now: UnixMillis,
     ) -> Result<Ledger> {
-        let tx = self.connection.write()?;
-        let replayed = replayed(&tx, self.scope, request, |receipt| match receipt {
-            Receipt::Fork {
-                source: old_source,
-                name: old_name,
-                at: old_at,
-                ledger,
-            } if (old_source, &old_name, old_at) == (source, name, at) => Some(ledger),
-            _ => None,
-        })?;
-        if let Some(ledger) = replayed {
+        if let Some(ledger) = self.find_ledger_fork(request, source, name, at)? {
             return Ok(ledger);
         }
 
+        let tx = self.connection.write()?;
         let source: Ledger = named::find_named(&tx, self.scope, source)?;
-        let fork = Some(Fork {
-            source: source.id,
-            at,
-        });
-        let unfinished: Option<Ledger> =
-            named::get_in(&tx, source.project, name)?.filter(|named: &Ledger| named.fork == fork);
-        let ledger = if let Some(ledger) = unfinished {
-            ledger
-        } else {
-            named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
-            quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
-            let ledger = Ledger {
-                max_mib: source.max_mib,
-                spread: source.spread.clone(),
-                keep_snapshots: source.keep_snapshots,
-                fork,
-                ..new_ledger(source.project, name.clone())
-            };
-            insert(&tx, &ledger, now)?;
-            ledger
+        named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
+        quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
+        let ledger = Ledger {
+            max_mib: source.max_mib,
+            spread: source.spread.clone(),
+            keep_snapshots: source.keep_snapshots,
+            fork: Some(Fork {
+                source: source.id,
+                at: through,
+            }),
+            ..new_ledger(source.project, name.clone())
         };
+        insert(&tx, &ledger, now)?;
         let receipt = Receipt::Fork {
             source: source.id,
             name: name.clone(),
@@ -337,6 +399,73 @@ impl ControllerStore {
         Ok(ledger)
     }
 
+    // Removes a fork whose copy can't be finished.
+    pub fn cancel_fork(&mut self, ledger: LedgerId, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        if let Some(mut ledger) = get(&tx, ledger)?.filter(|ledger| ledger.fork.is_some()) {
+            remove(&tx, &mut ledger, now)?;
+        }
+        tx.commit()
+    }
+
+    // Changes what a ledger may store and how many snapshots it keeps, as far
+    // as the project's profile allows.
+    pub fn set_ledger(
+        &mut self,
+        target: impl Into<Target<LedgerId>>,
+        change: &Valid<SetRequest>,
+        now: UnixMillis,
+    ) -> Result<Ledger> {
+        let tx = self.connection.write()?;
+        let mut ledger: Ledger = named::find_named(&tx, self.scope, target)?;
+        if let Some(mib) = change.max_mib {
+            let mut spec = Spec {
+                name: ledger.name.clone(),
+                max_mib: Some(mib),
+                spread: None,
+                keep_snapshots: None,
+            };
+            projects::terms_for(&tx, ledger.project, self.home)?.admit_ledger(&mut spec)?;
+            ledger.max_mib = mib;
+        }
+
+        if let Some(keep) = change.keep_snapshots {
+            ledger.keep_snapshots = keep;
+        }
+
+        update(&tx, &ledger, now)?;
+        tx.commit()?;
+        Ok(ledger)
+    }
+
+    // Has a ledger that is stopped, or that waits for its workers after a
+    // restore, go on from the best copy that is left, without the acknowledged
+    // entries that are missing from it.
+    pub fn reopen_ledger(
+        &mut self,
+        target: impl Into<Target<LedgerId>>,
+        now: UnixMillis,
+    ) -> Result<Ledger> {
+        let tx = self.connection.write()?;
+        let mut ledger: Ledger = named::find_named(&tx, self.scope, target)?;
+        if ledger.stopped.take().is_none() && ledger.recovering.take().is_none() {
+            if ledger.reopening {
+                return Ok(ledger);
+            }
+            return Err(StoreError::conflict(format!(
+                "ledger {} is not stopped",
+                ledger.name
+            )));
+        }
+
+        ledger.reopening = true;
+        ledger.generation += 1;
+        ledger.waiting = Some("its sequencer starts with what is left of its entries".to_owned());
+        update(&tx, &ledger, now)?;
+        tx.commit()?;
+        Ok(ledger)
+    }
+
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
         in_scope(&self.connection, self.scope)
     }
@@ -351,8 +480,7 @@ impl ControllerStore {
         records::exists(&self.connection, LEDGER_EXISTS, [])
     }
 
-    // Removes a ledger that nothing binds; its workers delete its entries
-    // once their routes no longer name it.
+    // Removes a ledger that nothing binds.
     pub fn remove_ledger(
         &mut self,
         target: impl Into<Target<LedgerId>>,
@@ -374,15 +502,7 @@ impl ControllerStore {
 
         let mut ledger: Ledger = named::find_named(&tx, self.scope, &target)?;
         bindings::ensure_unused(&tx, ledger.project, Bound::Ledger(ledger.id))?;
-        objects::forget(&tx, ledger.id)?;
-        LEDGER_KEYS.delete(&tx, ledger.id)?;
-        measures::forget(&tx, &ledger.id.to_string())?;
-        ledger.state = State::Removed;
-        ledger.sequencer = None;
-        ledger.replicas.clear();
-        ledger.previous.clear();
-        ledger.waiting = None;
-        update(&tx, &ledger, now)?;
+        remove(&tx, &mut ledger, now)?;
         let receipt = Receipt::Remove {
             target: target.to_string(),
             ledger: ledger.id,

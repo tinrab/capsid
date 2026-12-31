@@ -1,14 +1,15 @@
-use std::{collections::BTreeMap, fmt::Debug, fs, sync::Mutex};
+mod simulation;
+
+use std::{collections::BTreeMap, error, fmt::Debug, fs, pin::pin, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     AttemptId, InstanceId, ProjectId, RequestId,
-    ledger::{
-        Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
-    },
+    ledger::{Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader},
+    time::UnixMillis,
 };
-use tokio::time::Instant;
+use tokio::{task, time::Instant};
 
 use super::*;
 use crate::keys::{Asking, LedgerKeys};
@@ -78,13 +79,6 @@ struct Fixture {
     route: LedgerRoute,
 }
 
-fn writer() -> Writer {
-    Writer::Attempt {
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
-
 impl Fixture {
     fn create(count: usize) -> Result<Self> {
         let directory = tempfile::tempdir()?;
@@ -116,7 +110,7 @@ impl Fixture {
             previous: Vec::new(),
             clients: Vec::new(),
             max_bytes: 1 << 30,
-            batch_bytes: 1 << 20,
+            entry_bytes: 1 << 20,
             append_rate: DEFAULT_APPEND_RATE,
             snapshot_bytes: 1 << 28,
             keep_snapshots: 2,
@@ -124,6 +118,9 @@ impl Fixture {
             spent: None,
             holder: None,
             settled: false,
+            stopped: None,
+            reached: 0,
+            reopen: false,
             call_only: false,
             copying: false,
             faults: Vec::new(),
@@ -196,23 +193,14 @@ impl Fixture {
             .await?)
     }
 
-    async fn append(
-        &self,
-        writer: Writer,
-        epoch: Option<u64>,
-        entries: &[&str],
-    ) -> Result<Appended> {
-        let bodies = entries
-            .iter()
-            .map(|entry| entry.as_bytes().to_vec())
-            .collect();
+    async fn append(&self, data: &str) -> Result<Appended> {
         let call = Call::Append {
-            writer,
+            writer: Writer::Operator,
             request_id: RequestId::new(),
-            epoch,
+            epoch: None,
             expect_next: None,
         };
-        match self.call(call, bodies).await? {
+        match self.call(call, vec![data.as_bytes().to_vec()]).await? {
             (Answer::Appended(appended), _) => Ok(appended),
             (other, _) => Err(format!("unexpected answer {other:?}").into()),
         }
@@ -226,18 +214,6 @@ impl Fixture {
         };
         match self.call(call, Vec::new()).await? {
             (Answer::Page(page), bodies) => Ok((page, bodies)),
-            (other, _) => Err(format!("unexpected answer {other:?}").into()),
-        }
-    }
-
-    async fn claim(&self, writer: Writer, expect_next: Option<u64>) -> Result<Claimed> {
-        let call = Call::Claim {
-            writer,
-            request_id: RequestId::new(),
-            expect_next,
-        };
-        match self.call(call, Vec::new()).await? {
-            (Answer::Claimed(claimed), _) => Ok(claimed),
             (other, _) => Err(format!("unexpected answer {other:?}").into()),
         }
     }
@@ -266,12 +242,9 @@ async fn test_calls_come_only_from_workers_whose_sandboxes_bind_the_ledger() -> 
         let answer = sequencer.call(from, fixture.ledger, call, bodies).await;
         category(answer.map_err(Into::into))
     };
-    let tail = || Call::Tail {
-        linearizable: false,
-    };
-    assert_eq!(ask(client, tail()).await, None);
+    assert_eq!(ask(client, Call::Tail).await, None);
     assert_eq!(
-        ask(stranger, tail()).await,
+        ask(stranger, Call::Tail).await,
         Some(Category::PermissionDenied)
     );
     // Nor is a worker the operator, whose writes no claim stops.
@@ -285,206 +258,10 @@ async fn test_calls_come_only_from_workers_whose_sandboxes_bind_the_ledger() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result {
-    let mut fixture = Fixture::create(3)?;
-    fixture.settle(fixture.route.clone()).await?;
-    let (first, second) = (writer(), writer());
-    fixture.append(first, None, &["unclaimed"]).await?;
-    assert_eq!(
-        category(fixture.claim(first, Some(5)).await),
-        Some(Category::Conflict)
-    );
-    let claimed = fixture.claim(first, Some(2)).await?;
-    assert_eq!((claimed.epoch, claimed.index), (1, 2));
-    assert_eq!(
-        category(fixture.append(first, None, &["no epoch"]).await),
-        Some(Category::Conflict)
-    );
-    assert_eq!(
-        category(fixture.append(second, Some(1), &["not the holder"]).await),
-        Some(Category::Conflict)
-    );
-    fixture.append(first, Some(1), &["held"]).await?;
-
-    let taken = fixture.claim(second, None).await?;
-    assert_eq!(taken.epoch, 2);
-    assert_eq!(
-        category(fixture.append(first, Some(1), &["stale"]).await),
-        Some(Category::Conflict)
-    );
-    let release = Call::Release {
-        writer: second,
-        request_id: RequestId::new(),
-        epoch: 2,
-    };
-    let (released, _) = fixture.call(release, Vec::new()).await?;
-    assert_eq!(released, Answer::Claimed(Claimed { epoch: 3, index: 5 }));
-    assert_eq!(
-        category(fixture.append(second, Some(3), &["released"]).await),
-        Some(Category::Conflict)
-    );
-    assert_eq!(
-        category(fixture.append(second, None, &["released"]).await),
-        Some(Category::Conflict)
-    );
-
-    let (page, _) = fixture.read(1).await?;
-    let kinds: Vec<EntryKind> = page.entries.iter().map(|entry| entry.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            EntryKind::Data,
-            EntryKind::Claim,
-            EntryKind::Data,
-            EntryKind::Claim,
-            EntryKind::Release
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_retry_is_answered_from_the_window_even_after_failover() -> Result {
-    let mut fixture = Fixture::create(4)?;
-    fixture.settle(fixture.route.clone()).await?;
-    let request_id = RequestId::new();
-    let call = |body: &str| {
-        (
-            Call::Append {
-                writer: Writer::Operator,
-                request_id,
-                epoch: None,
-                expect_next: None,
-            },
-            vec![body.as_bytes().to_vec()],
-        )
-    };
-    let (call_a, body_a) = call("a");
-    let (first, _) = fixture.call(call_a.clone(), body_a.clone()).await?;
-    let (again, _) = fixture.call(call_a.clone(), body_a.clone()).await?;
-    assert_eq!(
-        (first.clone(), again),
-        (
-            Answer::Appended(Appended {
-                start: 1,
-                end: 1,
-                tail: 2,
-                epoch: 0
-            }),
-            Answer::Appended(Appended {
-                start: 1,
-                end: 1,
-                tail: 2,
-                epoch: 0
-            })
-        )
-    );
-    let (call_b, body_b) = call("b");
-    assert_eq!(
-        category(fixture.call(call_b, body_b).await),
-        Some(Category::Conflict)
-    );
-
-    // The sequencer's worker is lost; a new sequencer reads the window back.
-    let old = fixture.route.sequencer;
-    lock(&fixture.network.down).insert(old);
-    let mut moved = fixture.route.clone();
-    moved.generation = 2;
-    moved.sequencer = fixture.nodes[1];
-    moved.previous = moved.replicas.clone();
-    moved.replicas = vec![fixture.nodes[1], fixture.nodes[2], fixture.nodes[3]];
-    let end = fixture.settle(moved).await?;
-    assert_eq!(end, 1);
-    let (retried, _) = fixture.call(call_a, body_a).await?;
-    assert!(matches!(
-        retried,
-        Answer::Appended(Appended {
-            start: 1,
-            end: 1,
-            ..
-        })
-    ));
-    let (page, _) = fixture.read(1).await?;
-    assert_eq!(page.entries.len(), 1);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
-    let mut fixture = Fixture::create(3)?;
-    fixture.settle(fixture.route.clone()).await?;
-    for value in ["1", "2", "3", "4"] {
-        fixture.append(Writer::Operator, None, &[value]).await?;
-    }
-    assert_eq!(
-        category(
-            fixture
-                .call(
-                    Call::Trim {
-                        writer: Writer::Operator,
-                        request_id: RequestId::new(),
-                        epoch: None,
-                        through: 2,
-                    },
-                    Vec::new()
-                )
-                .await
-        ),
-        Some(Category::Conflict)
-    );
-
-    let request_id = RequestId::new();
-    let part = |offset: u64, last: bool| Call::PutSnapshot {
-        writer: Writer::Operator,
-        request_id,
-        epoch: None,
-        index: 3,
-        offset,
-        last,
-        objects: false,
-    };
-    let (answer, _) = fixture.call(part(0, false), vec![b"sum=".to_vec()]).await?;
-    assert_eq!(answer, Answer::Part { offset: 4 });
-    let (answer, _) = fixture.call(part(4, true), vec![b"6".to_vec()]).await?;
-    let Answer::Snapshot(snapshot) = answer else {
-        return Err("the snapshot was not stored".into());
-    };
-    assert_eq!((snapshot.index, snapshot.size_bytes), (3, 5));
-
-    let (trimmed, _) = fixture
-        .call(
-            Call::Trim {
-                writer: Writer::Operator,
-                request_id: RequestId::new(),
-                epoch: None,
-                through: 3,
-            },
-            Vec::new(),
-        )
-        .await?;
-    assert_eq!(trimmed, Answer::Trimmed(Trimmed { first: 4 }));
-    let (page, bodies) = fixture.read(1).await?;
-    assert_eq!(page.snapshot.map(|snapshot| snapshot.index), Some(3));
-    assert_eq!(bodies, vec![b"4".to_vec()]);
-    let (answer, bodies) = fixture
-        .call(
-            Call::GetSnapshot {
-                index: None,
-                offset: 0,
-            },
-            Vec::new(),
-        )
-        .await?;
-    assert!(matches!(answer, Answer::SnapshotPart { offset: 0, .. }));
-    assert_eq!(bodies, vec![b"sum=6".to_vec()]);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result {
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
-    fixture.append(Writer::Operator, None, &["1"]).await?;
+    fixture.append("1").await?;
     let request_id = RequestId::new();
     let put = || Call::PutSnapshot {
         writer: Writer::Operator,
@@ -497,15 +274,14 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
     };
     let state = || vec![b"state".to_vec()];
     lock(&fixture.network.down).extend([fixture.nodes[1], fixture.nodes[2]]);
-    for _ in 0..2 {
-        assert_eq!(
-            category(fixture.call(put(), state()).await),
-            Some(Category::Busy)
-        );
-    }
+    let mut first = pin!(fixture.call(put(), state()));
+    let wait = Duration::from_millis(300);
+    assert!(time::timeout(wait, &mut first).await.is_err());
+    let mut again = pin!(fixture.call(put(), state()));
+    assert!(time::timeout(wait, &mut again).await.is_err());
 
     lock(&fixture.network.down).clear();
-    let (answer, _) = fixture.call(put(), state()).await?;
+    let (answer, _) = again.await?;
     assert!(matches!(answer, Answer::Snapshot(_)));
     let mut holders = 0;
     for root in &fixture.roots {
@@ -520,7 +296,7 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
 async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
-    fixture.append(Writer::Operator, None, &["kept"]).await?;
+    fixture.append("kept").await?;
 
     // The sequencer's worker restarts with what its files hold.
     let node = fixture.route.sequencer;
@@ -580,7 +356,9 @@ async fn test_a_sequencer_that_started_too_late_is_dropped() -> Result {
     fixture.settle(fixture.route.clone()).await?;
     let (first, node) = (fixture.route.clone(), fixture.route.sequencer);
     let ledgers = fixture.ledgers(node)?;
-    let late = ledgers.try_start(node, &first).await?;
+    let Tried::Serving(late) = ledgers.try_start(node, &first).await? else {
+        return Err("the sequencer did not start".into());
+    };
 
     let mut moved = first.clone();
     moved.generation = 2;
@@ -598,10 +376,7 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     let mut copying = fixture.route.clone();
     copying.copying = true;
     fixture.settle(copying).await?;
-    assert_eq!(
-        category(fixture.append(Writer::Operator, None, &["x"]).await),
-        Some(Category::Busy)
-    );
+    assert_eq!(category(fixture.append("x").await), Some(Category::Busy));
 
     let holder = Writer::Attempt {
         instance: InstanceId::new(),
@@ -643,34 +418,35 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     };
     let bodies = vec![b"6".to_vec(), b"7".to_vec()];
     let (answer, _) = fixture.call(entries.clone(), bodies.clone()).await?;
-    assert!(matches!(
-        answer,
-        Answer::Appended(Appended {
-            start: 6,
-            end: 7,
-            epoch: 2,
-            ..
-        })
-    ));
-    // A retry that went in already is refused: the copy goes on from the
+    assert_eq!(answer, Answer::Imported { next: 8 });
+    // Another copy of the same fork put them in, and this one goes on from the
     // fork's tail.
     assert_eq!(
         category(fixture.call(entries, bodies).await),
-        Some(Category::Conflict)
+        Some(Category::Busy)
     );
     let finish = Call::FinishImport {
         request_id: RequestId::new(),
     };
     let (answer, _) = fixture.call(finish, Vec::new()).await?;
-    assert_eq!(answer, Answer::Claimed(Claimed { epoch: 3, index: 8 }));
+    assert!(matches!(
+        answer,
+        Answer::Claimed(Claimed {
+            epoch: 3,
+            index: 8,
+            ..
+        })
+    ));
 
     // The copy is done: the fork takes every call, and no more imports.
     let mut done = fixture.route.clone();
     done.copying = false;
     fixture.publish(&done)?;
     fixture.route = done;
-    let (page, bodies) = fixture.read(1).await?;
-    assert_eq!(page.snapshot.map(|snapshot| snapshot.index), Some(5));
+    let (page, _) = fixture.read(1).await?;
+    assert_eq!(page.trimmed.map(|snapshot| snapshot.index), Some(5));
+    assert_eq!((page.next, page.entries.len()), (1, 0));
+    let (page, bodies) = fixture.read(6).await?;
     let read: Vec<(u64, EntryKind, Writer)> = page
         .entries
         .iter()
@@ -685,10 +461,34 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         ]
     );
     assert_eq!(bodies[..2], [b"6".to_vec(), b"7".to_vec()]);
-    assert_eq!(fixture.claim(Writer::Operator, Some(9)).await?.epoch, 4);
     assert_eq!(
         category(fixture.call(import(0, true), vec![b"x".to_vec()]).await),
         Some(Category::Conflict)
     );
+    Ok(())
+}
+
+// An append holds the log's progress while it writes to the store, and a
+// report needs both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_appends_and_reports_do_not_block_each_other() -> Result {
+    let mut fixture = Fixture::create(1)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let ledgers = fixture.ledgers(fixture.route.sequencer)?;
+    let reporting = task::spawn_blocking(move || {
+        for _ in 0..500 {
+            if let Some(report) = ledgers.report() {
+                ledgers.reported(report.sequence);
+            }
+        }
+    });
+    let appending = async {
+        for _ in 0..100 {
+            fixture.append("x").await?;
+        }
+        Ok::<_, Box<dyn error::Error>>(())
+    };
+    time::timeout(SETTLE_TIMEOUT, appending).await??;
+    time::timeout(SETTLE_TIMEOUT, reporting).await??;
     Ok(())
 }

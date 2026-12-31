@@ -12,7 +12,8 @@
 // request counts from the start with the longest answer that its caller
 // expects, since answers that come later draw on the same budget. A
 // connection that fails fails every request on it, and the next request
-// connects again.
+// connects again. Whether the other worker did one that was sent is unknown, so
+// it fails as timed out, and one that wasn't as busy.
 
 use std::{
     collections::BTreeMap,
@@ -170,8 +171,8 @@ impl Shared {
     fn close(&self, error: &Error) {
         let pending = lock(&self.pending).take().unwrap_or_default();
         for waiting in pending.into_values() {
-            let _ = waiting.answer.send(Err(Error::busy(format!(
-                "the connection failed: {}",
+            let _ = waiting.answer.send(Err(Error::timed_out(format!(
+                "the connection failed before the answer: {}",
                 reason::of(error)
             ))));
         }
@@ -288,7 +289,9 @@ impl Connection {
         if self.outgoing.send((id, message)).await.is_err() {
             return Err(closed());
         }
-        reply.await.map_err(|error| closed().with_source(error))?
+        reply.await.map_err(|error| {
+            Error::timed_out("the connection closed before the answer").with_source(error)
+        })?
     }
 }
 

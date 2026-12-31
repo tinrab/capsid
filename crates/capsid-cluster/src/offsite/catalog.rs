@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use capsid_durable_storage::Object;
 use capsid_error::{Error, Result};
-use capsid_model::{DurableClassId, LedgerId, ledger::SnapshotRef};
+use capsid_model::{
+    DurableClassId, LedgerId,
+    ledger::{EntryHeader, SnapshotRef},
+};
 use capsid_offsite::{Files, Index, Repository, Space};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -63,13 +66,15 @@ pub(crate) struct LedgerCopy {
     pub(crate) parts: Vec<Part>,
 }
 
-// The entries `first` through `last`, as pages that the ledger answered.
+// The entries from the index `first` through `last`, as pages that the ledger
+// answered. A ledger that has the same `last` has all before it too, and one
+// that lost entries since doesn't.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Part {
     pub(crate) first: u64,
 
-    pub(crate) last: u64,
+    pub(crate) last: EntryHeader,
 
     pub(crate) file: ContentDigest,
 }
@@ -86,7 +91,7 @@ impl LedgerCopy {
     pub(crate) fn next(&self) -> u64 {
         self.parts
             .last()
-            .map_or_else(|| self.first(), |part| part.last + 1)
+            .map_or_else(|| self.first(), |part| part.last.index + 1)
     }
 
     pub(crate) fn files(&self) -> impl Iterator<Item = &ContentDigest> {

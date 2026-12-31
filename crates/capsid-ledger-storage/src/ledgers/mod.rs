@@ -4,9 +4,10 @@
 // The worker follows its routes. A route that makes it the sequencer at a
 // new generation starts one, which claims the generation at the replicas,
 // adopts and aligns the log, and is reported as settled; it takes calls
-// once its route says the controller recorded that. A worker deletes a
-// ledger's directory when its routes name the ledger as removed, or no
-// longer name it as one the worker keeps.
+// once its route says the controller recorded that. One that finds
+// acknowledged entries missing doesn't start, and is reported as stopped. A
+// worker deletes a ledger's directory when its routes name the ledger as
+// removed, or no longer name it as one the worker keeps.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,18 +25,23 @@ use capsid_host::{Entries, StateRoot, secret::LedgerCipher};
 use capsid_model::{
     LedgerId, NodeId,
     fault::ReplicaFault,
-    ledger::{Answer, Call, LedgerReport, LedgerSettled, Writer},
+    ledger::{Answer, Call, LedgerReport, LedgerSettled, LedgerStopped, Writer},
     private_network::{LedgerRoute, Routes},
-    time::UnixMillis,
 };
-use capsid_quorum::{Peers, Pending, Sending, Slots};
-use capsid_segment_log::{Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, serve};
-use tokio::{task, time};
+use capsid_quorum::{Peers, Pending, Sending, Slots, offload};
+use capsid_segment_log::{
+    Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, Started, serve,
+};
+use tokio::time;
 
-use crate::{keys::LedgerKeys, sequencing::Sequencing};
+use crate::{clock, keys::LedgerKeys, sequencing::Sequencing};
 
 // How long a sequencer that failed to start waits before it claims again.
 const START_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+// How long one that is stopped waits before it looks whether the missing
+// entries are back.
+const STOPPED_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 const LOG_PREFIX: &str = "ledger/";
 
@@ -63,6 +69,9 @@ struct State {
 
     // The generations a sequencer is starting at.
     starting: BTreeSet<(LedgerId, u64)>,
+
+    // Those of them that found entries missing.
+    stopped: BTreeMap<LedgerId, LedgerStopped>,
 
     reports: Pending<LedgerReport>,
 }
@@ -93,6 +102,13 @@ impl State {
 #[derive(Clone)]
 pub struct Ledgers(Arc<Inner>);
 
+// What came of a try to start a sequencer.
+enum Tried {
+    Serving(Arc<Sequencing>),
+
+    Stopped(String),
+}
+
 // The peers of one ledger's sequencer, through what the faults in its route do
 // to the sends to some replicas. It holds the routes weakly, since they hold
 // the sequencer.
@@ -109,7 +125,7 @@ impl FaultedPeers {
     fn fault(&self, node: NodeId) -> Option<ReplicaFault> {
         let inner = self.inner.upgrade()?;
         let state = lock(&inner.state);
-        let now = UnixMillis::now();
+        let now = clock::now();
         state
             .routes
             .get(&self.ledger)?
@@ -181,6 +197,7 @@ impl Ledgers {
     // those it no longer does, and deletes what it no longer keeps.
     pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
         let mut starts = Vec::new();
+        let mut settled = Vec::new();
         let kept: BTreeSet<LedgerId>;
         let left: BTreeMap<LedgerId, Arc<Mutex<SegmentStore>>>;
         {
@@ -196,14 +213,23 @@ impl Ledgers {
                 routes: current,
                 sequencing,
                 starting,
+                stopped,
                 ..
             } = &mut *state;
+            stopped.retain(|ledger, stopped| {
+                current
+                    .get(ledger)
+                    .is_some_and(|route| route.generation == stopped.generation)
+            });
             sequencing.retain(|ledger, running| {
                 let route = current.get(ledger).filter(|route| {
                     route.sequencer == node && route.generation == running.generation()
                 });
                 if let Some(route) = route {
                     running.update(route);
+                    if route.settled {
+                        settled.push(Arc::clone(running));
+                    }
                     true
                 } else {
                     running.sequencer.stop();
@@ -232,6 +258,11 @@ impl Ledgers {
                 .keep(|ledger| kept.contains(ledger))
                 .into_iter()
                 .collect();
+        }
+
+        // Waits for each ledger's store, so not under the lock of all of them.
+        for sequencing in settled {
+            sequencing.sequencer.settle();
         }
 
         if !routes.keep_unnamed {
@@ -275,7 +306,7 @@ impl Ledgers {
 
         let cipher = LedgerCipher::create(&self.0.keys.key(ledger).await?)?;
         let directory = self.0.root.ledger(ledger);
-        let store = task::spawn_blocking(move || {
+        let store = offload(move || {
             slot.with(
                 || {
                     let store = SegmentStore::open(&directory, cipher)?;
@@ -297,13 +328,16 @@ impl Ledgers {
         );
         let mut failures = Repeated::at(Level::Warning);
         while self.is_starting(node, &route) {
-            match self.try_start(node, &route).await {
-                Ok(sequencing) => return self.started(node, &route, sequencing),
-                Err(error) => {
-                    failures.update(&what, Some(error.report().to_string()));
-                    time::sleep(START_RETRY_DELAY).await;
+            let (failure, delay) = match self.try_start(node, &route).await {
+                Ok(Tried::Serving(sequencing)) => return self.started(node, &route, sequencing),
+                Ok(Tried::Stopped(reason)) => {
+                    self.stopped_at(&route, &reason);
+                    (reason, STOPPED_RETRY_DELAY)
                 }
-            }
+                Err(error) => (error.report().to_string(), START_RETRY_DELAY),
+            };
+            failures.update(&what, Some(failure));
+            time::sleep(delay).await;
         }
     }
 
@@ -321,18 +355,30 @@ impl Ledgers {
 
     // Takes a sequencer that started for `route`, unless the routes changed
     // while it did.
-    fn started(&self, node: NodeId, route: &LedgerRoute, sequencing: Sequencing) {
+    fn started(&self, node: NodeId, route: &LedgerRoute, sequencing: Arc<Sequencing>) {
         let mut state = lock(&self.0.state);
         state.starting.remove(&(route.ledger, route.generation));
+        state.stopped.remove(&route.ledger);
         if let Some(current) = state.current(node, route) {
             sequencing.update(current);
-            state.sequencing.insert(route.ledger, Arc::new(sequencing));
+            state.sequencing.insert(route.ledger, sequencing);
         } else {
             sequencing.sequencer.stop();
         }
     }
 
-    async fn try_start(&self, node: NodeId, route: &LedgerRoute) -> Result<Sequencing> {
+    fn stopped_at(&self, route: &LedgerRoute, reason: &str) {
+        lock(&self.0.state).stopped.insert(
+            route.ledger,
+            LedgerStopped {
+                ledger: route.ledger,
+                generation: route.generation,
+                reason: reason.to_owned(),
+            },
+        );
+    }
+
+    async fn try_start(&self, node: NodeId, route: &LedgerRoute) -> Result<Tried> {
         let store = self.store(route.ledger).await?;
         let segment = SegmentRoute {
             log: log_name(route.ledger),
@@ -341,15 +387,20 @@ impl Ledgers {
             replicas: route.replicas.clone(),
             previous: route.previous.clone(),
             keep_snapshots: route.keep_snapshots,
+            reached: route.reached,
+            reopen: route.reopen,
         };
         let peers = Arc::new(FaultedPeers {
             peers: Arc::clone(&self.0.peers),
             inner: Arc::downgrade(&self.0),
             ledger: route.ledger,
         });
-        let sequencer = Sequencer::start(segment, node, store, peers).await?;
-        match Sequencing::open(sequencer.clone(), route.clone(), UnixMillis::now()).await {
-            Ok(sequencing) => Ok(sequencing),
+        let sequencer = match Sequencer::start(segment, node, store, peers).await? {
+            Started::Serving(sequencer) => sequencer,
+            Started::Damaged(reason) => return Ok(Tried::Stopped(reason)),
+        };
+        match Sequencing::open(sequencer.clone(), route.clone(), clock::now()).await {
+            Ok(sequencing) => Ok(Tried::Serving(Arc::new(sequencing))),
             Err(error) => {
                 sequencer.stop();
                 Err(error)
@@ -377,7 +428,7 @@ impl Ledgers {
             generation: route.generation,
             sequencer: route.sequencer,
         };
-        task::spawn_blocking(move || serve(&mut lock(&store), routed, from, &request)).await?
+        offload(move || serve(&mut lock(&store), routed, from, &request)).await?
     }
 
     // Answers a call to a ledger this worker sequences, from worker `from`:
@@ -415,6 +466,12 @@ impl Ledgers {
             }
         }
 
+        if let Some(reason) = &route.stopped {
+            return Err(Error::busy(format!(
+                "ledger {ledger} is stopped until its missing entries are back, or `capsid ledger reopen` continues without them: {reason}"
+            )));
+        }
+
         let sequencing = lock(&self.0.state)
             .sequencing
             .get(&ledger)
@@ -426,7 +483,7 @@ impl Ledgers {
                 route.generation
             )));
         };
-        sequencing.call(call, bodies).await
+        sequencing.call(call, bodies, clock::now()).await
     }
 
     // The ledgers whose sequencer here started but whose route doesn't yet
@@ -450,24 +507,56 @@ impl Ledgers {
             .collect()
     }
 
+    // The ledgers whose sequencer here doesn't start, as far as their routes
+    // don't say so yet.
+    pub fn stopped(&self) -> Vec<LedgerStopped> {
+        let state = lock(&self.0.state);
+        state
+            .stopped
+            .values()
+            .filter(|stopped| {
+                state
+                    .routes
+                    .get(&stopped.ledger)
+                    .is_some_and(|route| route.stopped.as_ref() != Some(&stopped.reason))
+            })
+            .cloned()
+            .collect()
+    }
+
     // Where the ledgers sequenced here stand, as one report with a new
     // sequence number, or the last one again until the leader takes it.
     pub fn report(&self) -> Option<LedgerReport> {
-        let mut state = lock(&self.0.state);
-        let State {
-            sequencing,
-            reports,
-            ..
-        } = &mut *state;
-        reports.next(|sequence| {
-            (!sequencing.is_empty()).then(|| LedgerReport {
-                sequence,
-                ledgers: sequencing
-                    .values()
-                    .map(|sequencing| sequencing.report())
-                    .collect(),
-            })
-        })
+        let serving: Vec<Arc<Sequencing>> = {
+            let state = lock(&self.0.state);
+            if let Some(report) = state.reports.waiting() {
+                return Some(report);
+            }
+
+            state
+                .sequencing
+                .values()
+                .filter(|sequencing| {
+                    state
+                        .routes
+                        .get(&sequencing.ledger)
+                        .is_some_and(|route| route.settled)
+                })
+                .cloned()
+                .collect()
+        };
+        if serving.is_empty() {
+            return None;
+        }
+
+        // Waits for each ledger's store, so not under the lock of all of them.
+        let ledgers = serving
+            .iter()
+            .map(|sequencing| sequencing.report())
+            .collect();
+        lock(&self.0.state)
+            .reports
+            .next(|sequence| Some(LedgerReport { sequence, ledgers }))
     }
 
     pub fn reported(&self, sequence: u64) {
@@ -485,7 +574,7 @@ fn writer(call: &Call) -> Option<Writer> {
         Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. } => {
             Some(Writer::Operator)
         }
-        Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } | Call::Snapshots => None,
+        Call::Read { .. } | Call::Tail | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
 }
 

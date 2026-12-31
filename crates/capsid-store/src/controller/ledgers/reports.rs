@@ -3,13 +3,14 @@ use capsid_database::Result;
 use capsid_model::{
     NodeId,
     cluster::Labels,
+    event::Detail,
     ledger::{Ledger, LedgerReport, Reported, SnapshotRef, State},
     time::UnixMillis,
     usage::{MILLI, Meter},
 };
 
 use crate::controller::{
-    ControllerStore,
+    ControllerStore, events,
     ledgers::{get, objects, update},
     measures::{Counted, Counter},
     metering::{self, Owner},
@@ -109,6 +110,11 @@ impl ControllerStore {
 
             if compared != before {
                 update(&tx, &ledger, now)?;
+            }
+
+            for worker in &used.damaged {
+                let detail = Detail::ReplicaDamaged { worker: *worker };
+                events::noted(&tx, &ledger, detail, now)?;
             }
         }
 

@@ -15,8 +15,8 @@ use capsid_model::{
     IdempotentRequest, Name, RequestId, Validate,
     api::route,
     ledger::{
-        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_BATCH_ENTRIES,
-        MAX_BATCH_KIB, MAX_WAIT_MS, PageHeader, SnapshotRef, Spec, Tail, Target, Trimmed,
+        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_ENTRY_KIB,
+        MAX_WAIT_MS, PageHeader, SetRequest, SnapshotRef, Spec, Tail, Target, Trimmed,
     },
     project::parse_mib,
 };
@@ -83,18 +83,50 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Change what a ledger may store, or how many snapshots it keeps")]
+    Set {
+        target: Target,
+
+        #[arg(
+            long,
+            value_parser = parse_mib,
+            help = "What the ledger may store, snapshots included, such as 1GiB"
+        )]
+        max_size: Option<u64>,
+
+        #[arg(
+            long,
+            help = "The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them"
+        )]
+        keep_snapshots: Option<u16>,
+    },
+
     #[command(
-        about = "Append the data, or standard input, as one entry; with --lines, each line as an entry of one batch"
+        about = "Continue a stopped ledger without the acknowledged entries that are missing, which needs --yes"
+    )]
+    Reopen {
+        target: Target,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
+    },
+
+    #[command(
+        about = "Append the data, or standard input, as one entry; with --lines, each line as an entry, one after another"
     )]
     Append {
         target: Target,
 
         data: Option<String>,
 
-        #[arg(long, help = "Append each line as an entry of its own")]
+        #[arg(
+            long,
+            conflicts_with_all = ["expect_next", "request_id"],
+            help = "Append each line as an entry of its own"
+        )]
         lines: bool,
 
-        #[arg(long, help = "Append only if the first entry gets this index")]
+        #[arg(long, help = "Append only if the entry gets this index")]
         expect_next: Option<u64>,
 
         #[arg(long, help = "The epoch of your claim, if you hold one")]
@@ -119,15 +151,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Show where the ledger ends and who holds its claim")]
-    Tail {
-        target: Target,
-
-        #[arg(
-            long,
-            help = "Ask a majority of the replicas first, so no acknowledged entry is missing"
-        )]
-        linearizable: bool,
-    },
+    Tail { target: Target },
 
     #[command(about = "Become the only writer, at the next epoch")]
     Claim {
@@ -160,9 +184,6 @@ pub(crate) enum Command {
 
         #[arg(long, help = "The epoch of your claim, if you hold one")]
         epoch: Option<u64>,
-
-        #[command(flatten)]
-        request: RequestArgs,
     },
 
     #[command(
@@ -270,6 +291,24 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .await?;
             output.line(&ledger, &ledger.name)?;
         }
+        Command::Set {
+            target,
+            max_size,
+            keep_snapshots,
+        } => {
+            let change = SetRequest {
+                max_mib: max_size.map(u32::try_from).transpose()?,
+                keep_snapshots,
+            };
+            change.validate()?;
+            let ledger: Ledger = client.post(&route::ledger_set(&target), &change).await?;
+            output.line(&ledger, &ledger.name)?;
+        }
+        Command::Reopen { target, confirm } => {
+            confirm.require("the ledger without the entries that are missing")?;
+            let ledger: Ledger = client.post_empty(&route::ledger_reopen(&target)).await?;
+            output.line(&ledger, &ledger.name)?;
+        }
         Command::Append {
             target,
             data,
@@ -278,17 +317,23 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             epoch,
             request,
         } => {
-            let batch = batch(input(data)?, lines)?;
             let path = Query::new(route::ledger_entries(&target))
                 .with_some("expect_next", expect_next)
                 .with_some("epoch", epoch)
                 .into_path();
-            let id = request.announce("ledger append", output);
-            let appended: Appended = write(client, &path, id, &batch).await?;
-            output.line(
-                &appended,
-                format_args!("{}..{}", appended.start, appended.end),
-            )?;
+            let input = input(data)?;
+            if lines {
+                for line in input
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                {
+                    let line = line.to_vec();
+                    append(client, &path, RequestId::new(), line, output).await?;
+                }
+            } else {
+                let id = request.announce("ledger append", output);
+                append(client, &path, id, input, output).await?;
+            }
         }
         Command::Read {
             target,
@@ -296,12 +341,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             limit,
             follow,
         } => read(client, &target, from, limit, follow, output).await?,
-        Command::Tail {
-            target,
-            linearizable,
-        } => {
-            let query = Query::new(route::ledger_tail(&target)).with("linearizable", linearizable);
-            let tail: Tail = client.get(&query.into_path()).await?;
+        Command::Tail { target } => {
+            let path = route::ledger_tail(&target);
+            let tail: Tail = retried(|| client.get(&path)).await?;
             output.describe(&tail)?;
         }
         Command::Claim {
@@ -313,7 +355,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .with_some("expect_next", expect_next)
                 .into_path();
             let id = request.announce("ledger claim", output);
-            let claimed: Claimed = write(client, &path, id, &[]).await?;
+            let claimed: Claimed = write(client, &path, id, Vec::new()).await?;
             output.line(&claimed, format_args!("epoch {}", claimed.epoch))?;
         }
         Command::Release {
@@ -325,21 +367,19 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .with("epoch", epoch)
                 .into_path();
             let id = request.announce("ledger release", output);
-            let released: Claimed = write(client, &path, id, &[]).await?;
+            let released: Claimed = write(client, &path, id, Vec::new()).await?;
             output.line(&released, format_args!("epoch {}", released.epoch))?;
         }
         Command::Trim {
             target,
             through,
             epoch,
-            request,
         } => {
             let path = Query::new(route::ledger_trim(&target))
                 .with("through", through)
                 .with_some("epoch", epoch)
                 .into_path();
-            let id = request.announce("ledger trim", output);
-            let trimmed: Trimmed = write(client, &path, id, &[]).await?;
+            let trimmed: Trimmed = retried(|| client.post_empty(&path)).await?;
             output.line(&trimmed, format_args!("first {}", trimmed.first))?;
         }
         Command::Fork {
@@ -406,10 +446,26 @@ async fn write<T: DeserializeOwned>(
     client: &Client,
     path: &str,
     request: RequestId,
-    batch: &[Vec<u8>],
+    body: Vec<u8>,
 ) -> Result<T> {
-    let reply = retried(|| client.ledger_write(path, request, batch)).await?;
-    Ok(serde_json::from_slice(&reply)?)
+    retried(|| client.ledger_write(path, request, body.clone())).await
+}
+
+async fn append(
+    client: &Client,
+    path: &str,
+    request: RequestId,
+    entry: Vec<u8>,
+    output: Output,
+) -> Result<()> {
+    if len_u64(entry.len()) > u64::from(MAX_ENTRY_KIB) * KIB {
+        return Err(Error::invalid(format!(
+            "an entry holds at most {MAX_ENTRY_KIB} KiB"
+        )));
+    }
+
+    let appended: Appended = write(client, path, request, entry).await?;
+    Ok(output.line(&appended, appended.index)?)
 }
 
 fn input(data: Option<String>) -> Result<Vec<u8>> {
@@ -420,35 +476,6 @@ fn input(data: Option<String>) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     io::stdin().lock().read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-fn batch(input: Vec<u8>, lines: bool) -> Result<Vec<Vec<u8>>> {
-    if !lines {
-        return Ok(vec![input]);
-    }
-
-    let batch: Vec<Vec<u8>> = input
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect();
-    if batch.is_empty() {
-        return Err(Error::invalid("the input has no lines to append"));
-    }
-
-    if batch.len() > MAX_BATCH_ENTRIES {
-        return Err(Error::invalid(format!(
-            "an append holds at most {MAX_BATCH_ENTRIES} entries; split the input"
-        )));
-    }
-
-    let max_bytes = u64::from(MAX_BATCH_KIB) * KIB;
-    if batch.iter().map(|entry| len_u64(entry.len())).sum::<u64>() > max_bytes {
-        return Err(Error::invalid(format!(
-            "an append holds at most {MAX_BATCH_KIB} KiB; split the input"
-        )));
-    }
-    Ok(batch)
 }
 
 // An entry as `read --json` prints it: its data as text when it is UTF-8.
@@ -466,7 +493,7 @@ struct Printed<'a> {
 
 #[derive(Serialize)]
 struct Skipped<'a> {
-    snapshot: &'a SnapshotRef,
+    trimmed: &'a SnapshotRef,
 }
 
 async fn read(
@@ -488,15 +515,19 @@ async fn read(
         let bytes = retried(|| client.get_bytes(&path)).await?;
         let (header, frames): (PageHeader, _) = entries::decode_message(&bytes)?;
         let mut stdout = output::stdout().lock();
-        if let Some(snapshot) = &header.snapshot {
+        if let Some(snapshot) = &header.trimmed {
             if output.json {
-                output::json(&mut stdout, &Skipped { snapshot }, false)?;
+                output::json(&mut stdout, &Skipped { trimmed: snapshot }, false)?;
             } else {
                 output.progress(format_args!(
                     "entries through {0} were trimmed into a snapshot; `capsid ledger snapshot get --index {0}` fetches it",
                     snapshot.index
                 ));
             }
+
+            stdout.flush()?;
+            from = snapshot.index + 1;
+            continue;
         }
 
         for (entry, data) in header.entries.iter().zip(frames) {

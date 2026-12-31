@@ -142,7 +142,7 @@ enum Job {
         // The key whose object a sandbox claims, with the claim's number.
         object: Option<(&'static str, Writer)>,
         route: Route,
-        round: ClaimRound,
+        round: Box<ClaimRound>,
         phase: Box<Phase>,
         transfers: VecDeque<Transfer>,
         done: bool,
@@ -987,7 +987,7 @@ impl World {
             local,
             object,
             route,
-            round,
+            round: Box::new(round),
             phase: Box::new(Phase::Asking),
             transfers: VecDeque::new(),
             done: false,

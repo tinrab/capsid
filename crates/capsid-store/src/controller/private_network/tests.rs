@@ -499,6 +499,7 @@ fn report_holder(
             }),
             stored_bytes: 0,
             snapshots: Vec::new(),
+            damaged: Vec::new(),
             appends: 0,
             append_bytes: 0,
         }],

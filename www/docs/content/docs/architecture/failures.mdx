@@ -151,6 +151,11 @@ The moves need most of the replicas to answer.
 
 If you forget most of the workers that kept a ledger or a shard, it continues from what is left, and an event says that its newest writes may be missing.
 If you forget the last one, it's lost: calls are refused until you remove the ledger or the durable class.
+Without `--yes`, `capsid cluster forget` lists both kinds.
+
+A disk that loses data without failing is a case of its own.
+A ledger's replica finds this out when it opens, and gets a new copy from the others.
+If too few of them are whole to tell which entries were acknowledged, the ledger [stops](/docs/architecture/segment-log#when-entries-are-missing) until you accept the loss with `capsid ledger reopen`.
 
 ### Leases
 
@@ -293,6 +298,8 @@ No host deletes a file for being unknown to the controller until you run [`capsi
   Its files stay on its worker, also after you accept the restore.
 - Backups, ledgers, durables, datasets, images, and objects from after the snapshot aren't in the cluster either.
   Their files stay until you accept the restore, in case you restore a later snapshot.
+- A ledger that moved to other workers after the snapshot has all its entries.
+  It takes calls once most of the workers that keep it have connected and said which copies are the newest.
 - An instance that moved to another worker after the snapshot is lost.
 - A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
 - A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and one whose labels or taints changed has the old ones again.

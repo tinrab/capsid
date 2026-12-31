@@ -18,12 +18,12 @@ A sandbox uses the ledgers that its launch names, such as with `capsid run --led
 import capsidpy
 
 events = capsidpy.Ledger("events")
-events.append("second", "third")
+events.append("second")
 for entry in events.read().entries:
     print(entry.index, entry.data)
 ```
 
-`events.follow()` waits for more, and gives you each entry as it's appended.
+`events.follow()` waits for more, and gives you each entry after it was appended.
 
 ## When to use one
 
@@ -58,6 +58,7 @@ If other sandboxes need to reach the holder, a private network can give it [a na
 ## Snapshots
 
 A ledger holds 1 GiB unless you give it more, up to 16 GiB, and then refuses appends.
+`capsid ledger set` changes the size later.
 To keep it small, store your state as a **snapshot** at an index, and trim the entries before it.
 Entries stay until you trim them.
 

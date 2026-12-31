@@ -20,6 +20,11 @@ impl<T> Default for Pending<T> {
 }
 
 impl<T: Clone> Pending<T> {
+    // The report that wasn't taken yet.
+    pub fn waiting(&self) -> Option<T> {
+        self.report.as_ref().map(|(_, report)| report.clone())
+    }
+
     // The report not taken yet, or else a new one that `build` makes for its
     // sequence number, if there is something to report.
     pub fn next(&mut self, build: impl FnOnce(u64) -> Option<T>) -> Option<T> {
@@ -27,7 +32,7 @@ impl<T: Clone> Pending<T> {
             self.report = build(self.next).map(|report| (self.next, report));
             self.next += u64::from(self.report.is_some());
         }
-        self.report.as_ref().map(|(_, report)| report.clone())
+        self.waiting()
     }
 
     pub fn taken(&mut self, sequence: u64) {

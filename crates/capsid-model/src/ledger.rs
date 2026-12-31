@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    is_default, named_enum, range, string_newtype,
+    Category, is_default, named_enum, range, string_newtype,
     units::{MIB, MIB_PER_GIB, SECOND_MS},
 };
 use capsid_protocol::ContentDigest;
@@ -27,12 +27,9 @@ pub const DEFAULT_MAX_MIB: u32 = 1024;
 
 pub(crate) const MAX_MAX_MIB: u32 = 16 * MIB_PER_GIB;
 
-// One append: entries, and bytes of entries.
-pub const MAX_BATCH_ENTRIES: usize = 1000;
+pub(crate) const DEFAULT_ENTRY_KIB: u32 = 1024;
 
-pub(crate) const DEFAULT_BATCH_KIB: u32 = 1024;
-
-pub const MAX_BATCH_KIB: u32 = 1024;
+pub const MAX_ENTRY_KIB: u32 = 1024;
 
 // Appends a second to one ledger.
 pub const DEFAULT_APPEND_RATE: u32 = 200;
@@ -64,7 +61,7 @@ pub const MAX_PAGE_BYTES: u64 = 4 * MIB;
 pub const MAX_WAIT_MS: u64 = 30 * SECOND_MS;
 
 // How long a retried write with the same request ID is answered from the
-// first instead of written again.
+// first instead of written again. A trim keeps the entries of that time.
 pub const DEDUPE_WINDOW_MS: u64 = 60 * SECOND_MS;
 
 // How long a worker must have been silent before its ledgers move.
@@ -157,16 +154,20 @@ pub struct Spec {
     pub keep_snapshots: Option<u16>,
 }
 
+fn check_limits(max_mib: Option<u32>, keep_snapshots: Option<u16>) -> Result<()> {
+    if let Some(keep) = keep_snapshots {
+        range::check("keep_snapshots", keep, 1..=MAX_KEEP_SNAPSHOTS)?;
+    }
+
+    if let Some(mib) = max_mib {
+        range::check("max_mib", mib, 1..=MAX_MAX_MIB)?;
+    }
+    Ok(())
+}
+
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if let Some(keep) = self.keep_snapshots {
-            range::check("keep_snapshots", keep, 1..=MAX_KEEP_SNAPSHOTS)?;
-        }
-
-        if let Some(mib) = self.max_mib {
-            range::check("max_mib", mib, 1..=MAX_MAX_MIB)?;
-        }
-
+        check_limits(self.max_mib, self.keep_snapshots)?;
         if self.spread.as_deref().is_some_and(|key| !valid_key(key)) {
             return Err(Error::invalid("a ledger's spread names a label key"));
         }
@@ -312,6 +313,20 @@ pub struct Reported {
     pub at: UnixMillis,
 }
 
+// What the workers of a ledger said of its replicas since the controllers went
+// back to an earlier state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Recovering {
+    // The generation that the known replicas are of, from before the restore.
+    pub generation: u64,
+
+    // Those of them that know no newer one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmed: Vec<NodeId>,
+}
+
 // A ledger and its chain: the sequencer and replicas of its newest
 // generation, the replicas before it until the new ones hold the log, and
 // where each generation's entries start and end.
@@ -361,6 +376,21 @@ pub struct Ledger {
     // until it has, every other call is refused.
     #[serde(default, skip_serializing_if = "is_default")]
     pub restoring: bool,
+
+    // Why its sequencer doesn't start: acknowledged entries are missing, or
+    // may be. It takes no calls until they are back or somebody accepts the
+    // loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+
+    // Somebody accepted the loss, and its sequencer goes on from what is left.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reopening: bool,
+
+    // Set by a restore of the controllers, until its workers say that these are
+    // its newest replicas. It takes no calls before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovering: Option<Recovering>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
@@ -485,18 +515,16 @@ pub struct Holder {
     pub state: HolderState,
 }
 
-// An append's answer, once a majority of the replicas hold the batch.
+// An append's answer, once a majority of the replicas hold the entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Appended {
-    pub start: u64,
-
-    pub end: u64,
-
-    pub tail: u64,
+    pub index: u64,
 
     pub epoch: u64,
+
+    pub generation: u64,
 }
 
 // A claim's or a release's answer: the new epoch and the entry's index.
@@ -507,6 +535,93 @@ pub struct Claimed {
     pub epoch: u64,
 
     pub index: u64,
+
+    pub generation: u64,
+}
+
+named_enum! {
+    // What about the ledger refused a write.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LedgerCause"))]
+    pub enum Cause {
+        // The entry would get another index than the write expects.
+        ExpectNext = "expect_next",
+        // The write names another epoch than the claim's, or none.
+        Epoch = "epoch",
+        // Somebody else holds the claim.
+        NotHolder = "not_holder",
+        // Nobody holds the claim, so only a claim is taken.
+        Released = "released",
+        // The request ID belongs to another write of the last minute.
+        RequestId = "request_id",
+        // The index that the write expects was trimmed, so nobody can tell
+        // whether an earlier try put it there.
+        Trimmed = "trimmed",
+    }
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Done {
+        // This attempt wrote nothing, and nothing of it will turn up later.
+        No = "no",
+        // The entry may be in the ledger, or get there.
+        Unknown = "unknown",
+    }
+}
+
+// Why a write failed, as its caller gets it. One that the ledger's state
+// refused has its cause, with where the ledger stood then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerWriteFailure"))]
+#[serde(deny_unknown_fields)]
+pub struct WriteFailure {
+    pub failure: Category,
+
+    pub reason: String,
+
+    pub done: Done,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+
+    // The index that the next entry gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Holder>,
+
+    // When the append rate lets the next one in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+}
+
+impl WriteFailure {
+    // One that says nothing of the ledger's state. After a timeout or a fault
+    // nobody knows whether the write was done; any other failure came before.
+    pub fn new(failure: Category, reason: String) -> Self {
+        let done = match failure {
+            Category::TimedOut | Category::Internal => Done::Unknown,
+            _ => Done::No,
+        };
+        Self {
+            failure,
+            reason,
+            done,
+            cause: None,
+            next: None,
+            epoch: None,
+            holder: None,
+            retry_after_ms: None,
+        }
+    }
 }
 
 // A page of a read; the entries' bytes follow as frames, one per header.
@@ -518,14 +633,17 @@ pub struct PageHeader {
 
     pub tail: u64,
 
-    // Set when the read started below the trim point: the entries start
-    // after it.
+    pub generation: u64,
+
+    // The entry to read first is gone, and this snapshot has what it did. The
+    // page has no entries, so a reader that doesn't look stands still.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<SnapshotRef>,
+    pub trimmed: Option<SnapshotRef>,
 
     pub entries: Vec<EntryHeader>,
 }
 
+// Where a ledger stands, which a majority of its replicas confirmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -536,11 +654,17 @@ pub struct Tail {
 
     pub epoch: u64,
 
+    pub generation: u64,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Holder>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotRef>,
+
+    pub stored_bytes: u64,
+
+    pub max_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +672,8 @@ pub struct Tail {
 #[serde(deny_unknown_fields)]
 pub struct Trimmed {
     pub first: u64,
+
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,13 +685,35 @@ pub struct CreateRequest {
     pub spec: Spec,
 }
 
+// What to change of a ledger; what is unset stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerSetRequest"))]
+#[serde(deny_unknown_fields)]
+pub struct SetRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mib: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_snapshots: Option<u16>,
+}
+
+impl Validate for SetRequest {
+    fn validate(&self) -> Result<()> {
+        if self == &Self::default() {
+            return Err(Error::invalid("nothing to change"));
+        }
+        check_limits(self.max_mib, self.keep_snapshots)
+    }
+}
+
 // One call to a ledger's sequencer, from a sandbox through its worker or
 // from the operator. Entries and snapshot parts travel beside it as bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
-    // The entries follow, one body each.
+    // The entry follows as one body.
     Append {
         writer: Writer,
 
@@ -604,10 +752,7 @@ pub enum Call {
         wait_ms: u64,
     },
 
-    Tail {
-        #[serde(default)]
-        linearizable: bool,
-    },
+    Tail,
 
     // One part of a snapshot at `index`, which follows as one body; the last
     // part stores it.
@@ -675,8 +820,6 @@ pub enum Call {
     Trim {
         writer: Writer,
 
-        request_id: RequestId,
-
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
 
@@ -688,7 +831,7 @@ impl Call {
     pub fn writes(&self) -> bool {
         !matches!(
             self,
-            Self::Read { .. } | Self::Tail { .. } | Self::GetSnapshot { .. } | Self::Snapshots
+            Self::Read { .. } | Self::Tail | Self::GetSnapshot { .. } | Self::Snapshots
         )
     }
 }
@@ -700,6 +843,12 @@ pub enum Answer {
     Appended(Appended),
 
     Claimed(Claimed),
+
+    // The write failed, for a reason that the sequencer knows.
+    Failed(WriteFailure),
+
+    // The entries of a copy were written, and `next` is the index after them.
+    Imported { next: u64 },
 
     // The entries' bytes follow, one body each.
     Page(PageHeader),
@@ -756,6 +905,11 @@ pub struct LedgerUse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<SnapshotRef>,
 
+    // The workers whose replica was found damaged since the last report, and
+    // gets a new copy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub damaged: Vec<NodeId>,
+
     #[serde(default, skip_serializing_if = "is_default")]
     pub appends: u64,
 
@@ -774,4 +928,17 @@ pub struct LedgerSettled {
     pub generation: u64,
 
     pub end: u64,
+}
+
+// A sequencer that doesn't start at `generation`, since acknowledged entries
+// are missing or may be. It keeps trying.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LedgerStopped {
+    pub ledger: LedgerId,
+
+    pub generation: u64,
+
+    pub reason: String,
 }

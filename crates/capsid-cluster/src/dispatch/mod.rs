@@ -24,7 +24,7 @@ use capsid_model::{
     edge::{Traffic, passes::Entered},
     execution::{Command, Inventory, Observation, Receipt},
     image::Image,
-    ledger::{LedgerReport, LedgerSettled},
+    ledger::{LedgerReport, LedgerSettled, LedgerStopped},
     load::{Calls, PreparedImage, Shortage, Usage},
     private_network::Network,
     time::UnixMillis,
@@ -218,6 +218,10 @@ pub(crate) struct Changes {
     // Ledgers whose new sequencer here aligned their replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers_settled: Vec<LedgerSettled>,
+
+    // Ledgers whose sequencer here doesn't start, since entries are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers_stopped: Vec<LedgerStopped>,
 
     // Where the ledgers sequenced here stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -993,6 +997,7 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         }
 
         store.settle_ledgers(node, &changes.ledgers_settled, now)?;
+        store.stop_ledgers(node, &changes.ledgers_stopped, now)?;
         if let Some(ledgers) = &changes.ledgers {
             store.report_ledgers(node, ledgers, now)?;
         }

@@ -1,7 +1,7 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, StartupStage,
-    failure::{self, ForgetPreview, Loss, LostVolume, LostWorker, Phase, WORKER_LOST},
+    failure::{self, ForgetPreview, Loss, LostLedger, LostVolume, LostWorker, Phase, WORKER_LOST},
     time::UnixMillis,
     volume::{self, Volume, backup},
 };
@@ -10,7 +10,9 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore, buckets,
     dispatch::departures,
-    durables, instances, leaving, ledgers, metering, reach, relocations, saves,
+    durables, instances, leaving, ledgers, metering,
+    reach::{self, Remains},
+    relocations, saves,
     volumes::{fail_backup, update_volume},
 };
 
@@ -133,8 +135,17 @@ impl ControllerStore {
         let volumes: Vec<Volume> = records::list(&tx, LIST_VOLUMES_ON_WORKER, [node])?;
         let ledgers = ledgers::active(&tx)?
             .into_iter()
-            .filter(|ledger| reach::keeps_alone(&ledger.replicas, &ledger.previous, node))
-            .map(|ledger| ledger.name)
+            .filter_map(|ledger| {
+                let left = match reach::remains(&ledger.replicas, &ledger.previous, node) {
+                    Remains::Enough => return None,
+                    Remains::Few { left } => left,
+                    Remains::Nothing => 0,
+                };
+                Some(LostLedger {
+                    name: ledger.name,
+                    left,
+                })
+            })
             .collect();
         drop(tx);
 
@@ -158,7 +169,7 @@ impl ControllerStore {
                 .collect(),
             volumes: lost_volumes,
             ledgers,
-            shards: durables::shards_kept_alone(&self.connection, node)?,
+            shards: durables::shards_at_risk(&self.connection, node)?,
             blobs: buckets::holders::held_alone(&self.connection, node)?,
         })
     }

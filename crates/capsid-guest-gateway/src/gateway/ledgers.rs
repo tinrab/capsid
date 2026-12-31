@@ -8,7 +8,6 @@ use axum::{
     response::Response,
 };
 use capsid_error::{Error, Result};
-use capsid_host::net::request_id;
 use capsid_model::{
     guest_api::BoundLedger,
     ledger::{Access, Binding, Writer},
@@ -21,7 +20,7 @@ use crate::{
         request::{Parameters, parameters},
     },
     ledgers::{
-        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TailQuery, TrimQuery,
+        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TrimQuery, Unwritten,
         snapshot_index, snapshot_objects,
     },
 };
@@ -65,12 +64,9 @@ pub(crate) async fn append(
     query: Parameters<AppendQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
-    let request = request_id(&headers)?;
-    Ok(ledger
-        .append(request, parameters(query)?, &headers, body)
-        .await)
+    ledger.append(parameters(query)?, &headers, body).await
 }
 
 pub(crate) async fn read(
@@ -78,21 +74,17 @@ pub(crate) async fn read(
     Path(name): Path<String>,
     query: Parameters<ReadQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)
+    ledger(&context, &name, Access::Read)
         .await?
         .read(parameters(query)?)
-        .await)
+        .await
 }
 
 pub(crate) async fn tail(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    query: Parameters<TailQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)
-        .await?
-        .tail(parameters(query)?)
-        .await)
+    ledger(&context, &name, Access::Read).await?.tail().await
 }
 
 pub(crate) async fn claim(
@@ -100,11 +92,9 @@ pub(crate) async fn claim(
     Path(name): Path<String>,
     query: Parameters<ClaimQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
-    Ok(ledger
-        .claim(request_id(&headers)?, parameters(query)?)
-        .await)
+    ledger.claim(parameters(query)?, &headers).await
 }
 
 pub(crate) async fn release(
@@ -112,21 +102,18 @@ pub(crate) async fn release(
     Path(name): Path<String>,
     query: Parameters<EpochQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
-    Ok(ledger
-        .release(request_id(&headers)?, parameters(query)?)
-        .await)
+    ledger.release(parameters(query)?, &headers).await
 }
 
 pub(crate) async fn trim(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
     query: Parameters<TrimQuery>,
-    headers: HeaderMap,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
-    Ok(ledger.trim(request_id(&headers)?, parameters(query)?).await)
+    ledger.trim(parameters(query)?).await
 }
 
 pub(crate) async fn put_snapshot(
@@ -135,7 +122,7 @@ pub(crate) async fn put_snapshot(
     query: Parameters<EpochQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
     let (body, objects) = snapshot_objects(&headers, body).await?;
     let kept = objects.is_some();
@@ -148,19 +135,19 @@ pub(crate) async fn put_snapshot(
         ask::<()>(&context, operation).await?;
     }
 
-    Ok(ledger
-        .put_snapshot(request_id(&headers)?, index, parameters(query)?, kept, body)
-        .await)
+    ledger
+        .put_snapshot(index, parameters(query)?, kept, &headers, body)
+        .await
 }
 
 pub(crate) async fn snapshots(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
 ) -> Result<Response> {
-    Ok(ledger(&context, &name, Access::Read)
+    ledger(&context, &name, Access::Read)
         .await?
         .snapshots()
-        .await)
+        .await
 }
 
 pub(crate) async fn get_snapshot(
@@ -168,10 +155,10 @@ pub(crate) async fn get_snapshot(
     Path((name, index)): Path<(String, String)>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&context, &name, Access::Read)
+    ledger(&context, &name, Access::Read)
         .await?
         .get_snapshot(index)
-        .await)
+        .await
 }
 
 pub(crate) fn bindings(context: &Context) -> Vec<BoundLedger> {

@@ -202,7 +202,7 @@ pub struct LedgerRoute {
 
     pub max_bytes: u64,
 
-    pub batch_bytes: u64,
+    pub entry_bytes: u64,
 
     pub append_rate: u32,
 
@@ -211,12 +211,11 @@ pub struct LedgerRoute {
     pub keep_snapshots: u16,
 
     // The ledgers of the project, or of a level above it, hold as much as
-    // that level's `ledger_mib` quota, so appends and claims are refused.
+    // that level's `ledger_mib` quota, so appends are refused.
     #[serde(default, skip_serializing_if = "is_default")]
     pub storage_full: bool,
 
-    // Why a budget that appends draw on is used up, so appends and claims
-    // are refused.
+    // Why a budget that appends draw on is used up, so appends are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<String>,
 
@@ -228,6 +227,19 @@ pub struct LedgerRoute {
     // dropped `previous`, so the sequencer serves.
     #[serde(default, skip_serializing_if = "is_default")]
     pub settled: bool,
+
+    // Why the sequencer doesn't start, as it told the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+
+    // Until it is settled, the last index that the controller knows the ledger
+    // had, 0 for none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reached: u64,
+
+    // Somebody accepted the loss of entries that are damaged or missing.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reopen: bool,
 
     // The worker keeps none of the ledger's entries, and has the route only
     // to send its sandboxes' calls to the sequencer.

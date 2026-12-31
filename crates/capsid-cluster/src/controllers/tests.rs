@@ -169,6 +169,7 @@ fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
                     objects: false,
                 })
                 .collect(),
+            damaged: Vec::new(),
             appends: 4,
             append_bytes: 40,
         }],

@@ -52,6 +52,13 @@ struct ForkOptions {
     )]
     network: Option<Selector>,
 
+    #[arg(
+        long = "append-ledger",
+        value_name = "NAME",
+        help = "A ledger that the source binds and the forks may append to as well; by default they only read its ledgers"
+    )]
+    append_ledgers: Vec<Name>,
+
     #[command(flatten)]
     request: RequestArgs,
 }
@@ -66,6 +73,7 @@ impl ForkOptions {
             names: fork_names(self.names, self.count)?,
             placement,
             network: self.network.as_ref().map(Selector::to_string),
+            append_ledgers: self.append_ledgers,
             queued: false,
         })
     }

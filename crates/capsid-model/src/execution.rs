@@ -5,13 +5,14 @@ use capsid_protocol::{ContentDigest, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, VolumeId,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, VolumeId,
     checkpoint::{Checkpoint, RestoreSource},
     cluster::WorkerSession,
     error::Result,
     logs::RetainedLog,
     management::{self, Intent},
     pool::{Arm, Lease},
+    private_network::LedgerRoute,
     usage::Span,
     volume::Volume,
     worker::WorkerRecord,
@@ -103,6 +104,44 @@ pub struct Inventory {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<Volume>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers: Vec<HeldLedger>,
+}
+
+// A ledger that a worker keeps a replica of, by the newest route it got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HeldLedger {
+    pub ledger: LedgerId,
+
+    pub generation: u64,
+
+    pub sequencer: NodeId,
+
+    pub replicas: Vec<NodeId>,
+
+    // Those before them, unless the controller had recorded that the new ones
+    // hold everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+}
+
+impl HeldLedger {
+    pub fn of(route: &LedgerRoute) -> Self {
+        Self {
+            ledger: route.ledger,
+            generation: route.generation,
+            sequencer: route.sequencer,
+            replicas: route.replicas.clone(),
+            previous: if route.settled {
+                Vec::new()
+            } else {
+                route.previous.clone()
+            },
+        }
+    }
 }
 
 // An instance that a worker has and didn't remove.

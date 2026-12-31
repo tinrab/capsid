@@ -468,22 +468,24 @@ Another controller that takes over continues with it, and its record stays for a
 The routes from `entries` on work like those of the [guest API](/docs/reference/guest-api-ledgers), which has their parameters and formats.
 The writer is the operator.
 
-| Route                                    | Input                                       | Returns                  | Action         | Meaning                    |
-| ---------------------------------------- | ------------------------------------------- | ------------------------ | -------------- | -------------------------- |
-| `GET /v1/ledgers`                        |                                             | List of `ledger::Ledger` | `ledger.read`  | List the ledgers           |
-| `POST /v1/ledgers`                       | `ledger::CreateRequest`                     | `ledger::Ledger`         | `ledger.write` | Create a ledger            |
-| `GET /v1/ledgers/TARGET`                 |                                             | `ledger::Ledger`         | `ledger.read`  | Read a ledger              |
-| `POST /v1/ledgers/TARGET/fork`           | `ledger::ForkRequest`                       | `ledger::Ledger`         | `ledger.write` | Copy a ledger to a new one |
-| `POST /v1/ledgers/TARGET/remove`         | `IdempotentRequest`                         | `ledger::Ledger`         | `ledger.write` | Remove a ledger            |
-| `GET /v1/ledgers/TARGET/entries`         | Query: `from`, `limit`, `wait_ms`, `follow` | A page of entries        | `ledger.read`  | Read entries               |
-| `POST /v1/ledgers/TARGET/entries`        | The entries; query: `expect_next`, `epoch`  | `Appended`               | `ledger.write` | Append entries             |
-| `GET /v1/ledgers/TARGET/tail`            | Query: `linearizable`                       | `Tail`                   | `ledger.read`  | Read where the ledger ends |
-| `POST /v1/ledgers/TARGET/claim`          | Query: `expect_next`                        | `Claimed`                | `ledger.write` | Become the only writer     |
-| `POST /v1/ledgers/TARGET/release`        | Query: `epoch`                              | `Claimed`                | `ledger.write` | End a claim                |
-| `POST /v1/ledgers/TARGET/trim`           | Query: `through`, `epoch`                   | `Trimmed`                | `ledger.write` | Delete the oldest entries  |
-| `GET /v1/ledgers/TARGET/snapshots`       |                                             | List of descriptions     | `ledger.read`  | List the snapshots         |
-| `GET /v1/ledgers/TARGET/snapshots/INDEX` |                                             | The bytes                | `ledger.read`  | Read a snapshot            |
-| `PUT /v1/ledgers/TARGET/snapshots/INDEX` | The bytes; query: `epoch`                   | Its description          | `ledger.write` | Store a snapshot           |
+| Route                                    | Input                                    | Returns                  | Action         | Meaning                                               |
+| ---------------------------------------- | ---------------------------------------- | ------------------------ | -------------- | ----------------------------------------------------- |
+| `GET /v1/ledgers`                        |                                          | List of `ledger::Ledger` | `ledger.read`  | List the ledgers                                      |
+| `POST /v1/ledgers`                       | `ledger::CreateRequest`                  | `ledger::Ledger`         | `ledger.write` | Create a ledger                                       |
+| `GET /v1/ledgers/TARGET`                 |                                          | `ledger::Ledger`         | `ledger.read`  | Read a ledger                                         |
+| `POST /v1/ledgers/TARGET/fork`           | `ledger::ForkRequest`                    | `ledger::Ledger`         | `ledger.write` | Copy a ledger to a new one                            |
+| `POST /v1/ledgers/TARGET/set`            | `ledger::SetRequest`                     | `ledger::Ledger`         | `ledger.write` | Change a ledger's size or how many snapshots it keeps |
+| `POST /v1/ledgers/TARGET/reopen`         |                                          | `ledger::Ledger`         | `ledger.write` | Accept the loss of a stopped ledger's missing entries |
+| `POST /v1/ledgers/TARGET/remove`         | `IdempotentRequest`                      | `ledger::Ledger`         | `ledger.write` | Remove a ledger                                       |
+| `GET /v1/ledgers/TARGET/entries`         | Query: `from`, `limit`, `wait_ms`        | A page of entries        | `ledger.read`  | Read entries                                          |
+| `POST /v1/ledgers/TARGET/entries`        | The entry; query: `expect_next`, `epoch` | `Appended`               | `ledger.write` | Append an entry                                       |
+| `GET /v1/ledgers/TARGET/tail`            |                                          | `Tail`                   | `ledger.read`  | Read where the ledger ends                            |
+| `POST /v1/ledgers/TARGET/claim`          | Query: `expect_next`                     | `Claimed`                | `ledger.write` | Become the only writer                                |
+| `POST /v1/ledgers/TARGET/release`        | Query: `epoch`                           | `Claimed`                | `ledger.write` | End a claim                                           |
+| `POST /v1/ledgers/TARGET/trim`           | Query: `through`, `epoch`                | `Trimmed`                | `ledger.write` | Delete the oldest entries                             |
+| `GET /v1/ledgers/TARGET/snapshots`       |                                          | List of descriptions     | `ledger.read`  | List the snapshots                                    |
+| `GET /v1/ledgers/TARGET/snapshots/INDEX` |                                          | The bytes                | `ledger.read`  | Read a snapshot                                       |
+| `PUT /v1/ledgers/TARGET/snapshots/INDEX` | The bytes; query: `epoch`                | Its description          | `ledger.write` | Store a snapshot                                      |
 
 ### Scripts and kinds
 

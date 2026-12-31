@@ -211,6 +211,7 @@ impl Reports {
             shortage: self.shortage(),
             shards_settled: shards.settled(),
             ledgers_settled: ledgers.settled(),
+            ledgers_stopped: ledgers.stopped(),
             ..Changes::default()
         };
         if self.usage.due() {

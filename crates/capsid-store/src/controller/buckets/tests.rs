@@ -336,6 +336,7 @@ fn report_snapshots(
                     objects: true,
                 })
                 .collect(),
+            damaged: Vec::new(),
             appends: 0,
             append_bytes: 0,
         }],

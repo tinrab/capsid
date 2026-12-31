@@ -105,16 +105,27 @@ fn route(
     let terms = projects::terms(connection, ledger.project)?;
     let limit = |ceiling| terms.ledger_limit(ceiling);
     let spent = spent(connection, &terms)?;
+    let settled = settled(ledger);
+    let reached = ledger
+        .reported
+        .as_ref()
+        .filter(|_| !settled)
+        .map_or(0, |reported| reported.next - 1);
     Ok(LedgerRoute {
         ledger: ledger.id,
         project: ledger.project,
-        generation: ledger.generation,
+        // The replicas are still those of the generation before, so a worker
+        // that is asked again after another restore says so.
+        generation: ledger
+            .recovering
+            .as_ref()
+            .map_or(ledger.generation, |recovering| recovering.generation),
         sequencer,
         replicas: ledger.replicas.clone(),
         previous: ledger.previous.clone(),
         clients: records::values(connection, LIST_WORKERS_BINDING_LEDGER, [ledger.id])?,
         max_bytes: ledger.max_bytes(),
-        batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
+        entry_bytes: limit(Ceiling::LedgerEntryKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
         keep_snapshots: ledger.keep_snapshots,
@@ -126,7 +137,10 @@ fn route(
         )?,
         spent,
         holder: holder(connection, ledger)?,
-        settled: settled(ledger),
+        settled,
+        stopped: ledger.stopped.clone(),
+        reached,
+        reopen: ledger.reopening,
         call_only,
         copying: ledger.fork.is_some() || ledger.restoring,
         faults: faults::replica_faults(connection, ledger.id)?,

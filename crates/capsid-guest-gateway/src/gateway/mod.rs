@@ -40,7 +40,7 @@ use crate::{
     calls::GuestCallRequest,
     durables::Owners,
     gateway::s3::Multiparts,
-    ledgers::{LedgerCalls, MAX_APPEND_BODY},
+    ledgers::{LedgerCalls, MAX_ENTRY_BYTES},
 };
 
 const MAX_DEFINITION_BYTES: usize = bytes_usize(64 * KIB);
@@ -53,8 +53,8 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
-// One append plus room for the request line and headers around it.
-const MAX_BUFFER_BYTES: usize = MAX_APPEND_BODY + bytes_usize(16 * KIB);
+// One entry plus room for the request line and headers around it.
+const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + bytes_usize(16 * KIB);
 
 // Those of 14 guests with as many as they may have; the others wait.
 const HOST_CONNECTIONS: usize = 4096;

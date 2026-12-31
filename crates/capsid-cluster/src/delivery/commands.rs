@@ -3,7 +3,10 @@ use std::time::Duration;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceId, cluster::WorkerSession, execution::Delivery, private_network::Network,
+    InstanceId,
+    cluster::WorkerSession,
+    execution::{Delivery, HeldLedger},
+    private_network::Network,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -44,21 +47,31 @@ impl Commands {
     async fn receive(&self, session: WorkerSession) -> Result<Polled> {
         let root = &self.handles.root;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
+        let table = RouteTable::load(root)?;
+        let mut inventory = self
+            .unadopted
+            .as_deref()
+            .map(|created| journal.inventory(created))
+            .transpose()?;
+        if let (Some(inventory), Some(table)) = (&mut inventory, &table) {
+            inventory.ledgers = table
+                .routes
+                .ledgers
+                .iter()
+                .filter(|route| route.keeps(session.node))
+                .map(HeldLedger::of)
+                .collect();
+        }
+
         let request = WorkerPoll {
             session,
             receipt: journal.get_execution_receipt()?,
-            inventory: self
-                .unadopted
-                .as_deref()
-                .map(|created| journal.inventory(created))
-                .transpose()?,
+            inventory,
             volumes: journal.volume_report()?.digest,
             private_networks: networks_held(root)?,
             withdrawn_gpus: capsid_host::read_json_optional(&root.withdrawn_gpus())?
                 .unwrap_or_default(),
-            private_routes: RouteTable::load(root)?
-                .map(|routes| routes.digest())
-                .transpose()?,
+            private_routes: table.map(|table| table.digest()).transpose()?,
             edge: Share::load(root)?.map(|share| share.digest()).transpose()?,
         };
         let polled = self.handles.link.call(&request).await?;

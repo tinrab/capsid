@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, LedgerId, Name, RequestId, Valid,
+    IdempotentRequest, LedgerId, RequestId, Valid,
     ledger::{self, Ledger, SnapshotObject},
 };
 
@@ -66,6 +66,35 @@ impl Request for Remove {
     }
 }
 
+pub(crate) struct Set {
+    pub target: String,
+
+    pub change: ledger::SetRequest,
+}
+
+impl Request for Set {
+    type Reply = Ledger;
+
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        let change = Valid::create(self.change)?;
+        Ok(context
+            .store
+            .set_ledger(&self.target, &change, context.wall)?)
+    }
+}
+
+pub(crate) struct Reopen {
+    pub target: String,
+}
+
+impl Request for Reopen {
+    type Reply = Ledger;
+
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context.store.reopen_ledger(&self.target, context.wall)?)
+    }
+}
+
 pub(crate) struct KeepObjects {
     pub ledger: LedgerId,
 
@@ -87,29 +116,51 @@ impl Request for KeepObjects {
     }
 }
 
-pub(crate) struct Fork {
-    pub request_id: RequestId,
-
+// The ledger that an earlier try of a fork made.
+pub(crate) struct FindFork {
     pub source: LedgerId,
 
-    pub name: Name,
+    pub request: ledger::ForkRequest,
+}
 
-    pub at: u64,
+impl Request for FindFork {
+    type Reply = Option<Ledger>;
+
+    fn run(self, context: Context<'_>) -> Result<Option<Ledger>> {
+        let request = self.request;
+        Ok(context.store.find_ledger_fork(
+            request.request_id,
+            self.source,
+            &request.name,
+            request.at,
+        )?)
+    }
+}
+
+pub(crate) struct Fork {
+    pub source: LedgerId,
+
+    pub request: ledger::ForkRequest,
+
+    // The last index that it copies.
+    pub through: u64,
 }
 
 impl Request for Fork {
     type Reply = Ledger;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
+        let request = self.request;
         Ok(context.store.fork_ledger(
-            self.request_id,
+            request.request_id,
             self.source,
-            &self.name,
-            self.at,
+            &request.name,
+            request.at,
+            self.through,
             context.wall,
         )?)
     }
@@ -124,5 +175,17 @@ impl Request for FinishFork {
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         Ok(context.store.finish_fork(self.ledger, context.wall)?)
+    }
+}
+
+pub(crate) struct CancelFork {
+    pub ledger: LedgerId,
+}
+
+impl Request for CancelFork {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        Ok(context.store.cancel_fork(self.ledger, context.wall)?)
     }
 }

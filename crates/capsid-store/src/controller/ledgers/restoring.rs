@@ -35,6 +35,7 @@ impl ControllerStore {
             ledger.restoring = true;
             ledger.segments.clear();
             ledger.snapshots.clear();
+            ledger.recovering = None;
             ledger.reported = None;
             ledger.waiting = Some("the leader has not yet chosen its workers".to_owned());
             update(&tx, &ledger, now)?;

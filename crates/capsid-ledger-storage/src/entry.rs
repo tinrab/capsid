@@ -12,6 +12,8 @@ use capsid_model::{
 use capsid_segment_log::Entry;
 use serde::{Deserialize, Serialize};
 
+use crate::sequencing::WriteKey;
+
 const LENGTH_BYTES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +40,11 @@ impl Stamp {
             request_id: header.request_id,
             committed_at: header.committed_at,
         }
+    }
+
+    // What a retry is recognized by.
+    pub(crate) fn key(&self) -> WriteKey {
+        (self.writer.retrying(), self.request_id)
     }
 
     // The holder of the claim once this entry is applied.

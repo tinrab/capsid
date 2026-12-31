@@ -4,7 +4,12 @@ use capsid_host::secret::Keyring;
 use capsid_model::{
     InstanceSpec, LedgerId, NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
-    ledger::{Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerUse, Writer},
+    execution::{HeldLedger, Inventory},
+    ledger::{
+        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerStopped, LedgerUse, Recovering,
+        Writer,
+    },
+    private_network::LedgerRoute,
     time::UnixMillis,
 };
 
@@ -50,6 +55,26 @@ fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Led
         now(),
     )?;
     Ok(store.find_ledger(ledger.to_string())?)
+}
+
+fn report(store: &mut ControllerStore, sequencer: NodeId, ledger: &Ledger, next: u64) -> Result {
+    let report = LedgerReport {
+        sequence: 1,
+        ledgers: vec![LedgerUse {
+            ledger: ledger.id,
+            generation: ledger.generation,
+            first: 1,
+            next,
+            epoch: 0,
+            holder: None,
+            stored_bytes: 0,
+            snapshots: Vec::new(),
+            damaged: Vec::new(),
+            appends: 0,
+            append_bytes: 0,
+        }],
+    };
+    Ok(store.report_ledgers(sequencer, &report, now())?)
 }
 
 #[test]
@@ -125,6 +150,106 @@ fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
             .waiting
             .is_some_and(|reason| reason.contains("majority"))
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_ledger_that_misses_entries_stays_stopped_until_it_is_reopened() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(4);
+    store.assign_ledgers(now(), &online(&nodes[..3]))?;
+    let first = settle(&mut store, ledger, 0)?;
+    let sequencer = first.sequencer.ok_or("no sequencer")?;
+    report(&mut store, sequencer, &first, 8)?;
+
+    // The next sequencer has to find what this one reported.
+    let mut contacts = online(&nodes);
+    contacts.retain(|contact| contact.node != sequencer);
+    contacts.push(silent(sequencer, LEDGER_GONE_MS));
+    store.assign_ledgers(now(), &contacts)?;
+    let moved = store.find_ledger("tasks")?;
+    let next = moved.sequencer.ok_or("no sequencer")?;
+    let route = |store: &mut ControllerStore| -> Result<LedgerRoute> {
+        let tx = store.connection.write()?;
+        Ok(ledger_routes(&tx, next)?.routes.remove(0))
+    };
+    let asked = route(&mut store)?;
+    assert_eq!((asked.reached, asked.reopen), (7, false));
+
+    let stopped = [LedgerStopped {
+        ledger,
+        generation: moved.generation,
+        reason: "entries 6 and 7 are missing".to_owned(),
+    }];
+    store.stop_ledgers(next, &stopped, now())?;
+    store.assign_ledgers(now(), &contacts)?;
+    let found = store.find_ledger("tasks")?;
+    assert_eq!(found.generation, moved.generation);
+    assert_eq!(route(&mut store)?.stopped, Some(stopped[0].reason.clone()));
+
+    let reopened = store.reopen_ledger("tasks", now())?;
+    assert_eq!(reopened.generation, moved.generation + 1);
+    assert!(route(&mut store)?.reopen);
+    let settled = settle(&mut store, ledger, 5)?;
+    assert_eq!((settled.stopped, settled.reopening), (None, false));
+    assert_eq!(settled.segments[0].end, Some(5));
+    assert_eq!(settled.segments[1].first, 6);
+    Ok(())
+}
+
+// The replicas moved from the first three workers to the others after the state
+// that is restored. The first three have nothing left, and would start the
+// ledger empty.
+#[test]
+fn test_a_restored_leader_waits_for_the_workers_that_have_the_newest_replicas() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?.id;
+    let nodes = workers(6);
+    store.assign_ledgers(now(), &online(&nodes[..3]))?;
+    let known = settle(&mut store, ledger, 0)?;
+    let tx = store.connection.write()?;
+    let restored = Ledger {
+        generation: known.generation + 1_000,
+        recovering: Some(Recovering {
+            generation: known.generation,
+            confirmed: Vec::new(),
+        }),
+        ..known.clone()
+    };
+    update(&tx, &restored, now())?;
+    tx.commit()?;
+    let contacts = online(&nodes);
+    let answer =
+        |store: &mut ControllerStore, node: NodeId, ledgers: Vec<HeldLedger>| -> Result<Ledger> {
+            let inventory = Inventory {
+                ledgers,
+                ..Inventory::default()
+            };
+            assert!(store.worker_unadopted(node, None)?.is_some());
+            store.adopt_worker(node, None, &inventory, now())?;
+            store.assign_ledgers(now(), &contacts)?;
+            Ok(store.find_ledger("tasks")?)
+        };
+    for node in &nodes[..3] {
+        let waiting = answer(&mut store, *node, Vec::new())?;
+        assert_eq!(waiting.recovering, restored.recovering);
+    }
+
+    let held = HeldLedger {
+        ledger,
+        generation: known.generation + 2,
+        sequencer: nodes[4],
+        replicas: nodes[3..].to_vec(),
+        previous: Vec::new(),
+    };
+    let one = answer(&mut store, nodes[3], vec![held.clone()])?;
+    assert!(one.recovering.is_some() && one.waiting.is_some());
+    let found = answer(&mut store, nodes[4], vec![held.clone()])?;
+    assert_eq!(found.recovering, None);
+    assert_eq!(found.sequencer, Some(held.sequencer));
+    assert_eq!(found.replicas, held.replicas);
+    assert_eq!(found.generation, restored.generation);
     Ok(())
 }
 
@@ -250,6 +375,7 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
             holder: Some(holder),
             stored_bytes: 100,
             snapshots: Vec::new(),
+            damaged: Vec::new(),
             appends: 3,
             append_bytes: 30,
         }],
