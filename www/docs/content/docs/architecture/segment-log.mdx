@@ -3,19 +3,20 @@ title: The segment log
 description: How a ledger's entries are kept on up to three workers, how an append is acknowledged, and how a ledger moves when a worker is lost or drained.
 ---
 
-A [ledger](/docs/concepts/ledgers) is a segment log: one **sequencer** that numbers entries, and up to three **replicas** that store them.
+Each [shard](/docs/concepts/ledgers#shards) of a ledger is a segment log: one **sequencer** that numbers entries, and up to three **replicas** that store them.
+Most ledgers have one shard, and this page says "ledger" where it makes no difference.
 The leader picks both, and moves them when a worker is lost or drained.
 An append is answered once a majority of the replicas have synced it, and every later sequencer finds it.
 A **generation**, a number that only grows, keeps an old sequencer from writing after a move.
 
 ## Where the entries are
 
-Each ledger has up to three replicas, on different workers.
+Each shard has up to three replicas, on different workers.
 The sequencer runs on the first of them.
 A worker that other workers can't reach, one with `--control-only`, keeps no replicas, since sandboxes elsewhere couldn't call its sequencer.
-`capsid ledger inspect NAME` lists them under `replicas`, and the worker under `sequencer`.
+`capsid ledger shards NAME` lists them for each shard under `replicas`, and the worker under `sequencer`.
 
-A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:
+A replica keeps its copy under the worker's state directory, in `ledgers/ID/`, where the ID is the shard's:
 
 - `chunks/`: append-only files of about 8 MiB.
   Each is a run of records with a length, a CRC32 checksum, the entry's index, the generation that wrote it, the last index that was synced when the record was written, and the entry's bytes, encrypted.
@@ -31,11 +32,12 @@ If not, nobody was told about the entry, and the replica cuts its log there.
 ### Encryption
 
 Each ledger has a data key of its own, which the leader makes when a worker first asks for it.
-The leader keeps it in the database, encrypted by the project's key, and gives it only to a worker that keeps a replica.
+The leader keeps it in the database, encrypted by the project's key.
+From it and the shard's ID, the leader derives a key for each shard with HKDF-SHA256, and gives that one only to a worker that keeps a replica of the shard.
 The worker holds the key in memory, never on disk.
 So while the keyring is sealed, a worker that restarts can't open its replicas: no sequencer starts there, and its replicas take no appends until the keyring is unsealed.
 
-The worker derives two keys from it with HKDF-SHA256.
+The worker derives two more keys from it, one for entries and one for snapshots.
 Each entry is sealed with AES-256-GCM-SIV, its nonce made of the entry's index and generation and both bound into the tag, so an entry read at another position fails.
 GCM-SIV keeps the contents hidden even if one position is ever written twice, where GCM would expose its authentication key.
 A snapshot is encrypted with AES-256-CTR from a random counter block at the start of its file, so a part at any offset can be decrypted without the rest.
@@ -128,7 +130,7 @@ sequenceDiagram
 4. It copies what its own replica lacks, and sends the others what they lack, from each one's commit index.
    An empty append at the adopted end cuts any longer suffix that an old generation left on the new sequencer's replica.
 5. It reports to the leader that it settled, with the index where the old log ended.
-   The leader closes the old segment there and opens the new one; `capsid ledger inspect` lists them under `segments`.
+   The leader closes the old segment there and opens the new one; `capsid ledger shards` lists them under `segments`.
 6. Once its route says the leader recorded the settlement, it takes calls, and tells the replicas its commit index.
    Until then, a call gets `503 busy`, which the SDK retries.
 
@@ -154,7 +156,7 @@ A damaged replica keeps its files, and still accepts generations, so it helps to
 Its log doesn't count, neither in a claim nor toward the majority of an append.
 
 The sequencer repairs it where it is: it sends its own log, or its oldest snapshot and the entries after that, and the replica counts again once it holds everything that was acknowledged by then.
-Capsid records an event of kind `ledger` that names the worker.
+Capsid records an event of kind `ledger_shard` that names the worker.
 Look at the disk of that worker, since a disk that lost one record may lose more.
 
 ## When entries are missing
@@ -166,12 +168,12 @@ This happens when:
 - the best log ends before an entry that the leader knows of, for example since disks came back from an old copy;
 - no replica has a whole copy of the newest snapshot.
 
-The ledger is then stopped: calls get `503`, `capsid ledger inspect` says why under `stopped`, and an event says the same.
+The shard is then stopped: calls get `503`, `capsid ledger shards` says why under `stopped`, and an event says the same.
 The sequencer looks again every few seconds, so a worker that comes back with the entries ends it.
 If they won't come back, accept the loss:
 
 ```sh
-capsid ledger reopen NAME
+capsid ledger reopen NAME --shard NUMBER --yes
 ```
 
 The ledger continues from the best log that is left.
@@ -202,9 +204,12 @@ The segment log stores bytes, and the ledger layer on the sequencer reads and wr
   A replica that lacks entries which the sequencer has trimmed gets the sequencer's oldest snapshot, and starts its log after the trim point.
   A snapshot can name bucket objects.
   The controller keeps those unchanged until no kept snapshot names them, which it learns from the sequencer's reports.
+- **Many entries at once.**
+  Entries of one request for one shard are numbered in their order and written with one sync, and the rate limit counts them as one append.
+  A sandbox's worker sends one request to each worker that has a sequencer in question, for reads, tails, and appends, however many shards are meant.
 - **Forks.**
   A fork is a new ledger that the API fills from the source's sequencer.
-  It starts the fork's log with the source's newest snapshot at or below the fork's index, and copies the entries after it with their stamps.
+  For each shard that hasn't ended, it starts the fork's log with the source's newest snapshot at or below the fork's index, and copies the entries after it with their stamps.
   So each entry keeps its index, epoch, writer, and commit time.
   While it copies, the fork takes only the copy's calls and `tail`; an interrupted copy starts again from the fork's tail.
   If the source is removed meanwhile, the fork fails and goes too.
@@ -212,6 +217,30 @@ The segment log stores bytes, and the ledger layer on the sequencer reads and wr
 - **Reads.**
   A read with `wait_ms` waits on the commit index, so it sees a new entry at once.
   A `tail` confirms at a majority that the generation is still the newest, and waits until every entry that it counts is committed.
+
+## Shards and their ends
+
+Workers learn of shards in two ways.
+The routes that a worker gets from the leader have the shards that it keeps replicas of.
+For ledgers that its sandboxes may use, it also asks the leader for the list of all shards, and then for what changed since the version that it has.
+It keeps the list on disk, so it can serve it to its sandboxes and find sequencers while there is no leader.
+How far each shard's log goes and how much it stores comes to the leader every 2 seconds and isn't in the list, so an append wakes no worker.
+
+A split has to be safe although the program that does it can stop at any point.
+The end of a shard is an entry, so it takes effect once a majority of the replicas have it, and every later sequencer finds it.
+The sequencers check three rules:
+
+- An end names only shards that were created with this one as their parent, at the epoch of the claim that writes the end.
+- A successor takes no entry before its sequencer has asked the parent's sequencer, and found it ended with this shard among its successors.
+  So there's no moment when a parent and its successor both take writes.
+- A successor doesn't end before it has a snapshot of its own.
+
+The leader removes a shard that ended once nobody needs it: when each successor has a snapshot of its own, which includes what the parent had.
+It waits an hour more, and with [backups of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) until one has those snapshots.
+It also removes shards that were created to follow another one that then ended without them, or that got a later epoch.
+After a restore of the controllers, it removes nothing until you accept the restored state.
+
+A test tries every order of splits, ends, snapshots, removals, and restores among four shards, and checks that no key is without its data and none has two shards that take writes.
 
 ## When a worker is lost
 
@@ -226,9 +255,9 @@ Once the sequencer's worker has been silent for 6 seconds, the leader moves the 
 In the test suite for clusters, an append loop resumed about 6 seconds after the sequencer's worker was killed.
 
 A ledger moves only while a majority of its replicas, and of `previous`, are reachable.
-Until then it stays where it is, and `capsid ledger inspect` says why under `waiting`.
+Until then it stays where it is, and `capsid ledger shards` says why under `waiting`.
 
-Each move is an event of kind `ledger`, with a reason:
+Each move is an event of kind `ledger_shard`, with a reason:
 
 | Reason     | When                                                                 |
 | ---------- | -------------------------------------------------------------------- |
@@ -283,12 +312,12 @@ With three or more workers, no acknowledged entry is lost with any one of them.
 
 ## Where the code is
 
-| Crate                   | What it holds                                                                                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with a simulation of crashes, the messages in `src/protocol.rs` |
-| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                   |
-| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing/`, with a simulation of writers that race and retry                     |
-| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                                   |
-| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                            |
-| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                                  |
-| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, failover, and stopped ledgers in `segments.rs`, the routes that workers get in `routes.rs`, and the keys in `keys.rs`           |
+| Crate                   | What it holds                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with a simulation of crashes, the messages in `src/protocol.rs`                              |
+| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                |
+| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing/`, with a simulation of writers that race and retry                                                  |
+| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                                                                |
+| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs` and `src/gateway/many_shards.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                        |
+| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                                                               |
+| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, failover, and stopped ledgers in `segments.rs`, the routes that workers get in `routes.rs`, what goes after a split in `lineage/`, and the keys in `keys.rs` |

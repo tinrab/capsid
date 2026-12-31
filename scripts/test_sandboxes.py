@@ -206,7 +206,7 @@ def connections_live_through_captures(report, session, cli, image):
     """Capture a sandbox three times while it is used in every way a host can."""
     session.json("ledger", "create", "notes", "--max-size", "16MiB")
     session.wait(
-        lambda: session.json("ledger", "inspect", "notes").get("sequencer"),
+        lambda: session.shard("notes").get("sequencer"),
         60,
         description="a sequencer for the ledger",
     )

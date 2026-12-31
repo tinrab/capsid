@@ -60,7 +60,7 @@ def main():
             {
                 "faults": ("fault", "ls"),
                 "kv": ("workload", "inspect", "kv"),
-                "ledger": ("ledger", "inspect", "kv"),
+                "ledger": ("ledger", "shards", "kv"),
             },
         )
 
@@ -89,7 +89,7 @@ def main():
             return checked["reports"][-1]
 
         def settled():
-            record = session.json("ledger", "inspect", "kv")
+            record = session.shard("kv")
             ready = (
                 len(record.get("replicas", [])) == 3
                 and not record.get("previous")

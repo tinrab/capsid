@@ -46,7 +46,7 @@ named_enum! {
         Ledger = "ledger",
         // A shard of a ledger, also when it got a new generation, with a new
         // sequencer or replicas.
-        LedgerShard = "ledger-shard",
+        LedgerShard = "ledger_shard",
         JobGroup = "job_group",
         Function = "function",
         ScriptVersion = "script_version",

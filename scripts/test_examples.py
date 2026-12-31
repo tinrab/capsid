@@ -480,9 +480,8 @@ def databases(report, state, args):
         len(everywhere[0]) == 18
         and all(found == everywhere[0] for found in everywhere),
     )
-    # The ledger's worker reports what it keeps every 2 seconds.
     session.wait(
-        lambda: session.json("ledger", "inspect", "sql")["reported"]["first"] > 1,
+        lambda: session.json("ledger", "tail", "sql")["first"] > 1,
         timeout=60,
         description="a trim after a snapshot",
     )

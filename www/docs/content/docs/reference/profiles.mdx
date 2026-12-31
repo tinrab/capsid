@@ -57,6 +57,7 @@ The quota is how much a project and every project below it can hold together.
 | `--routes`          | `routes`          | 512                | Routes                                                         |
 | `--api-keys`        | `api_keys`        | 2,048              | API keys for routes                                            |
 | `--ledgers`         | `ledgers`         | 512                | Ledgers                                                        |
+| `--ledger-shards`   | `ledger_shards`   | none               | The shards of ledgers together                                 |
 | `--ledger-size`     | `ledger_mib`      | none               | What ledgers store together, with their snapshots              |
 | `--buckets`         | `buckets`         | 512                | Buckets                                                        |
 | `--bucket-size`     | `bucket_mib`      | none               | What buckets hold together                                     |
@@ -168,12 +169,12 @@ The limits that no profile changes are in [Durable class](/docs/reference/durabl
 
 ### Ledgers
 
-| Name                  | Default | Range                | Limits                         |
-| --------------------- | ------- | -------------------- | ------------------------------ |
-| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one ledger stores         |
-| `ledger_entry_kib`    | 1,024   | 1 to 1,024           | One entry of a ledger          |
-| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one ledger a second |
-| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger       |
+| Name                  | Default | Range                | Limits                        |
+| --------------------- | ------- | -------------------- | ----------------------------- |
+| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one shard stores         |
+| `ledger_entry_kib`    | 1,024   | 1 to 1,024           | One entry of a ledger         |
+| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one shard a second |
+| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger      |
 
 ### When a ceiling is checked
 

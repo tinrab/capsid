@@ -137,9 +137,9 @@ for entry in ledger.read().entries:
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `append(entry, expect_next=None)`      | Appends bytes or text as one entry, up to 1 MiB, and returns an `Appended`                                                       |
 | `read(start=1, limit=None, wait=0)`    | Returns a `Page` of entries                                                                                                      |
-| `follow(start=1)`                      | Yields each `Entry`, forever. In place of entries that were trimmed comes a `SnapshotRef`                                        |
+| `follow(start=1)`                      | Yields each `Entry` until the shard ends. In place of entries that were trimmed comes a `SnapshotRef`                            |
 | `tail()`                               | Returns a `Tail`                                                                                                                 |
-| `claim(expect_next=None)`              | Claims the ledger, and returns a `Claimed`                                                                                       |
+| `claim(expect_next=None, data="")`     | Claims the ledger, and returns a `Claimed`. Whoever asks for the holder gets `data`, up to 1 KiB of text                         |
 | `release()`                            | Releases the claim, and returns a `Claimed`                                                                                      |
 | `holding(expect_next=None)`            | A `with` block that claims the ledger, gives you the epoch, and releases the claim at its end                                    |
 | `put_snapshot(index, data)`            | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                             |
@@ -149,16 +149,16 @@ for entry in ledger.read().entries:
 | `trim(through)`                        | Deletes entries through `through`, or through the oldest snapshot that the ledger keeps, if that is earlier. Returns a `Trimmed` |
 | `epoch`                                | The epoch of this object's claim, or `None`. The ledger sends it with every write                                                |
 
-| Class         | Attributes                                                                                                               |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Appended`    | `index`, `epoch`, `generation`                                                                                           |
-| `Page`        | `entries`, `next`, `tail`, `generation`, and `trimmed`, the `SnapshotRef` to load if `start` was trimmed                 |
-| `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data |
-| `Tail`        | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`                                |
-| `Claimed`     | `epoch`, `generation`, and the `index` of the claim's or release's entry                                                 |
-| `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                            |
-| `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                     |
-| `Trimmed`     | `first`, the first index left                                                                                            |
+| Class         | Attributes                                                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Appended`    | `index`, `epoch`, `generation`                                                                                                                     |
+| `Page`        | `entries`, `next`, `tail`, `generation`, `trimmed`, the `SnapshotRef` to load if `start` was trimmed, and `ended`, an `End` if the shard has ended |
+| `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data                           |
+| `Tail`        | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`, `ended`                                                 |
+| `Claimed`     | `epoch`, `generation`, and the `index` of the entry of the claim, release, or end                                                                  |
+| `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                                                      |
+| `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                                               |
+| `Trimmed`     | `first`, the first index left                                                                                                                      |
 
 **Rules**
 
@@ -168,6 +168,47 @@ for entry in ledger.read().entries:
   To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expect_next`.
 - A refused write raises `Conflict`, whose `details` have the [`cause`](/docs/reference/guest-api-ledgers#failures) and the ledger's `next` and `epoch`.
 - If you start `holding()` on the main thread, SIGTERM releases the claim and ends the process with status 143.
+
+### Shards
+
+A `Ledger` is one [shard](/docs/reference/guest-api-ledgers#shards) of the ledger, shard 0 unless you choose another.
+Each has an `epoch` of its own:
+
+```python
+import capsidpy
+
+orders = capsidpy.Ledger("orders")
+orders.claim()
+left, right = orders.create_successors(["a-m", "n-z"])
+orders.shard(left.shard).claim(data="10.0.0.7:7000")
+orders.end([left.shard, right.shard])
+for shard in orders.shards().shards:
+    print(shard.shard, shard.note, shard.writable)
+```
+
+| Name                                      | Meaning                                                                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `shard(number)`                           | Returns a `Ledger` for another shard. `number` is the number of this one                                               |
+| `shards(after=0, wait=0)`                 | Returns a `ShardList` with the shards that changed after that version. `wait` is how many seconds to wait for a change |
+| `create_shards(notes)`                    | Creates a shard for each note, a text or `None`, and returns a list of `ListedShard`                                   |
+| `create_successors(notes)`                | The same for shards that take over from this one, which needs its claim                                                |
+| `end(successors=(), expect_next=None)`    | Ends this shard, and returns a `Claimed`. `successors` are numbers                                                     |
+| `read_shards(starts, limit=None, wait=0)` | Returns a `ShardRead` for each shard with something new. `starts` maps numbers to the first index to read              |
+| `tails(shards)`                           | Returns a `ShardTail` for each number                                                                                  |
+| `append_all(appends)`                     | Appends each `AppendTo` of a list, and returns a `ShardAppend` for each                                                |
+
+| Class         | Attributes                                                                                                                   |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ShardList`   | `version`, `all`, and `shards`, a list of `ListedShard`                                                                      |
+| `ListedShard` | `shard`, `note`, `writable`, and the other [fields of the list](/docs/reference/guest-api-ledgers#the-list-of-shards)        |
+| `End`         | `index` and `successors`                                                                                                     |
+| `ShardRead`   | `shard`, and `page` or `failure`, an error that isn't raised                                                                 |
+| `ShardTail`   | `shard`, and `tail` or `failure`                                                                                             |
+| `AppendTo`    | `shard`, `data`, `epoch=None`, `expect_next=None`, and `request_id`, a new one by default                                    |
+| `ShardAppend` | `append`, the `AppendTo`, and one of `appended`, `failure`, and `after`, the `AppendTo` whose failure this one waited behind |
+
+`append_all` sends nothing again, and raises nothing for an entry that was refused.
+To repeat the ones that failed, pass the same `AppendTo` objects, which keep their request IDs.
 
 ### Replicas
 

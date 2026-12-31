@@ -101,15 +101,15 @@ Extend it with a property for each name in the script file:
 
 These are the types of what the methods take and return:
 
-| Types                                                                                            | Used by                                                                       |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `ObjectDescription`, `ObjectBody`, `BucketListing`                                               | What a `Bucket` returns for an object, an object with its content, and a list |
-| `BucketValue`, `Conditions`, `Range`                                                             | The value, the `onlyIf`, and the `range` that a `Bucket` takes                |
-| `LedgerEntry`, `LedgerPage`, `LedgerTail`, `Appended`, `Writer`, `SnapshotRef`, `SnapshotObject` | The answers of a `Ledger`, and the objects of `putSnapshotObjects`            |
-| `Data`                                                                                           | The text or bytes that a `Ledger` and a `KmsKey` take                         |
-| `FunctionCalls`                                                                                  | `call`, `stream`, and `spawn` of a `RemoteFunction` or of one of its methods  |
-| `DurableHandle`                                                                                  | A handle on one durable object                                                |
-| `Manifest`                                                                                       | The manifest that `Sandboxes` takes, as JSON                                  |
+| Types                                                                                                                            | Used by                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `ObjectDescription`, `ObjectBody`, `BucketListing`                                                                               | What a `Bucket` returns for an object, an object with its content, and a list |
+| `BucketValue`, `Conditions`, `Range`                                                                                             | The value, the `onlyIf`, and the `range` that a `Bucket` takes                |
+| `LedgerEntry`, `LedgerPage`, `LedgerTail`, `LedgerEnd`, `LedgerShardList`, `Appended`, `Writer`, `SnapshotRef`, `SnapshotObject` | The answers of a `Ledger`, and the objects of `putSnapshotObjects`            |
+| `Data`                                                                                                                           | The text or bytes that a `Ledger` and a `KmsKey` take                         |
+| `FunctionCalls`                                                                                                                  | `call`, `stream`, and `spawn` of a `RemoteFunction` or of one of its methods  |
+| `DurableHandle`                                                                                                                  | A handle on one durable object                                                |
+| `Manifest`                                                                                                                       | The manifest that `Sandboxes` takes, as JSON                                  |
 
 ## Durable objects
 

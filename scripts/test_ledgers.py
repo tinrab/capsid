@@ -117,7 +117,7 @@ def single(args):
         )
         settled = session.wait(
             lambda: (
-                (record := ledger("inspect", "events")).get("sequencer")
+                (record := session.shard("events")).get("sequencer")
                 and not record.get("previous")
                 and record
             ),
@@ -322,7 +322,7 @@ def cluster(args):
         def ledger(*argv):
             return session.json("ledger", *argv)
 
-        report.diagnose(session, {"ledger": ("ledger", "inspect", "events")})
+        report.diagnose(session, {"ledger": ("ledger", "shards", "events")})
 
         # The controller's own worker keeps no replica.
         zones = [{"labels": [f"zone={zone}"]} for zone in ZONES]
@@ -331,7 +331,7 @@ def cluster(args):
         ledger("create", "events", "--spread", "zone")
 
         def settled(expected=None):
-            record = ledger("inspect", "events")
+            record = session.shard("events")
             ready = (
                 record.get("sequencer")
                 and not record.get("previous")
@@ -418,7 +418,7 @@ def cluster(args):
             description="a drain that waits for the ledger to move",
         )
         session.command("cluster", "resume", drained)
-        sequencer = ledger("inspect", "events")["sequencer"]
+        sequencer = session.shard("events")["sequencer"]
         session.command("cluster", "drain", sequencer, "--timeout", "300s", "-d")
         session.wait(
             lambda: (

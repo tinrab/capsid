@@ -134,9 +134,9 @@ await orders.release();
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `append(entry, { expectNext })`      | Appends bytes or text as one entry, up to 1 MiB, and returns an `Appended`                                                                       |
 | `read({ from, limit, wait })`        | Returns a `Page` of entries, from index 1 by default. `wait` is how many seconds to wait for one, up to 30                                       |
-| `follow({ from })`                   | Yields each `Entry`, forever. In place of entries that were trimmed comes `{ trimmed }` with a `SnapshotRef`                                     |
+| `follow({ from })`                   | Yields each `Entry` until the shard ends. In place of entries that were trimmed comes `{ trimmed }` with a `SnapshotRef`                         |
 | `tail()`                             | Returns a `Tail`                                                                                                                                 |
-| `claim({ expectNext })`              | Claims the ledger, and returns a `Claimed`                                                                                                       |
+| `claim({ expectNext, data })`        | Claims the ledger, and returns a `Claimed`. Whoever asks for the holder gets `data`, up to 1 KiB of text                                         |
 | `release()`                          | Releases the claim, and returns a `Claimed`                                                                                                      |
 | `putSnapshot(index, data)`           | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                                             |
 | `putSnapshotObjects(index, objects)` | Stores an array of `SnapshotObject`, which name [bucket objects](/docs/reference/guest-api-ledgers#snapshots-of-bucket-objects), as the snapshot |
@@ -146,18 +146,18 @@ await orders.release();
 | `name`                               | The ledger's name                                                                                                                                |
 | `epoch`                              | The epoch of this object's claim, or `undefined`. The ledger sends it with every write                                                           |
 
-| Type             | Fields                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `Appended`       | `index`, `epoch`, `generation`                                                                                     |
-| `Page`           | `entries`, `next`, `tail`, `generation`, and `trimmed`, the `SnapshotRef` to load if `from` was trimmed, or `null` |
-| `Entry`          | `data`, a `Buffer`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries)                      |
-| `Writer`         | `kind`, and for an attempt its `instance` and `attempt`                                                            |
-| `Tail`           | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`                          |
-| `Claimed`        | `epoch`, `generation`, and the `index` of the claim's or release's entry                                           |
-| `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                      |
-| `SnapshotObject` | `bucket`, `key`, `etag`                                                                                            |
-| `Snapshot`       | `index`, `digest`, `data`, `objects`                                                                               |
-| `Trimmed`        | `first`, the first index left                                                                                      |
+| Type             | Fields                                                                                                                                                                       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Appended`       | `index`, `epoch`, `generation`                                                                                                                                               |
+| `Page`           | `entries`, `next`, `tail`, `generation`, `trimmed`, the `SnapshotRef` to load if `from` was trimmed, or `null`, and `ended`, a `LedgerEnd` if the shard has ended, or `null` |
+| `Entry`          | `data`, a `Buffer`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries)                                                                                |
+| `Writer`         | `kind`, and for an attempt its `instance` and `attempt`                                                                                                                      |
+| `Tail`           | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`, `ended`                                                                           |
+| `Claimed`        | `epoch`, `generation`, and the `index` of the entry of the claim, release, or end                                                                                            |
+| `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                                                                                |
+| `SnapshotObject` | `bucket`, `key`, `etag`                                                                                                                                                      |
+| `Snapshot`       | `index`, `digest`, `data`, `objects`                                                                                                                                         |
+| `Trimmed`        | `first`, the first index left                                                                                                                                                |
 
 **Rules**
 
@@ -166,6 +166,48 @@ await orders.release();
 - Every method that writes takes `requestId`.
   To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expectNext`.
 - A refused write throws `Conflict`, whose `details` have the [`cause`](/docs/reference/guest-api-ledgers#failures) and the ledger's `next` and `epoch`.
+
+### Shards
+
+A `Ledger` is one [shard](/docs/reference/guest-api-ledgers#shards) of the ledger, shard 0 unless you choose another.
+Each has an `epoch` of its own:
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+const orders = guest().ledger('orders');
+await orders.claim();
+const [left, right] = await orders.createSuccessors(['a-m', 'n-z']);
+await orders.shard(left.shard).claim({ data: '10.0.0.7:7000' });
+await orders.end({ successors: [left.shard, right.shard] });
+for (const { shard, note, writable } of (await orders.shards()).shards) {
+  console.log(shard, note, writable);
+}
+```
+
+| Name                                  | Meaning                                                                                                                      |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `shard(number)`                       | Returns a `Ledger` for another shard. `number` is the number of this one                                                     |
+| `shards({ after, wait })`             | Returns a `LedgerShardList` with the shards that changed after that version. `wait` is how many seconds to wait for a change |
+| `createShards(notes)`                 | Creates a shard for each note, a text or `undefined`, and returns an array of `ListedLedgerShard`                            |
+| `createSuccessors(notes)`             | The same for shards that take over from this one, which needs its claim                                                      |
+| `end({ successors, expectNext })`     | Ends this shard, and returns a `Claimed`. `successors` are numbers                                                           |
+| `readShards(starts, { limit, wait })` | Returns a `ShardRead` for each shard with something new. `starts` is a `Map` from numbers to the first index to read         |
+| `tails(shards)`                       | Returns a `ShardTail` for each number                                                                                        |
+| `appendAll(appends)`                  | Appends each `AppendTo` of an array, and returns a `ShardAppend` for each, in the same order                                 |
+
+| Type                | Fields                                                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `LedgerShardList`   | `version`, `all`, and `shards`, an array of `ListedLedgerShard`                                                            |
+| `ListedLedgerShard` | `shard`, `note`, `writable`, and the other [fields of the list](/docs/reference/guest-api-ledgers#the-list-of-shards)      |
+| `LedgerEnd`         | `index` and `successors`                                                                                                   |
+| `ShardRead`         | `shard`, and `page` or `failure`, an error that isn't thrown                                                               |
+| `ShardTail`         | `shard`, and `tail` or `failure`                                                                                           |
+| `AppendTo`          | `shard`, `data`, and optionally `epoch`, `expectNext`, and `requestId`                                                     |
+| `ShardAppend`       | `requestId`, and one of `appended`, `failure`, and `after`, the position of the entry whose failure this one waited behind |
+
+`appendAll` sends nothing again, and throws nothing for an entry that was refused.
+To repeat one that failed, pass it with the `requestId` of its `ShardAppend`.
 
 ### Replicas
 

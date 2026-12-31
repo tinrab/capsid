@@ -57,7 +57,7 @@ If other sandboxes need to reach the holder, a private network can give it [a na
 
 ## Snapshots
 
-A ledger holds 1 GiB unless you give it more, up to 16 GiB, and then refuses appends.
+A ledger holds 1 GiB in each of its [shards](#shards) unless you give it more, up to 16 GiB, and then refuses appends.
 `capsid ledger set` changes the size later.
 To keep it small, store your state as a **snapshot** at an index, and trim the entries before it.
 Entries stay until you trim them.
@@ -66,6 +66,41 @@ A reader that starts before the oldest entry gets the snapshot first, and then t
 With `--keep-snapshots 4`, the ledger keeps the last four and the entries since the oldest, so you can go back to any of them.
 
 `Replica` in the Python and TypeScript SDKs does this for you: it applies the entries to your state, claims the ledger when nobody holds it, and stores snapshots.
+
+## Shards
+
+One ledger takes 200 appends a second by default, and every replica of a store applies all of them.
+For more, spread your data over several **shards**.
+Each shard is a list of entries with its own claim, snapshots, and size, and its entries can be on other workers than those of the next one.
+
+```sh
+capsid ledger create orders --shards 4
+capsid ledger append orders --shard 2 "first"
+```
+
+A ledger has one shard, shard 0, unless you ask for more, and a command that names no shard means that one.
+A launch names the ledger, and its sandboxes can use all of its shards.
+
+Entries of different shards have no order between them, and no append writes to two shards at once.
+So keep what changes together in one shard, such as all orders of one customer.
+
+A program can also create shards while it runs, and split one that has become too big:
+
+```python
+orders = capsidpy.Ledger("orders")
+orders.claim()
+shards = orders.create_successors(["customers a-m", "customers n-z"])
+orders.end([shard.shard for shard in shards])
+```
+
+After its **end**, a shard refuses all writes, and names the **successors** that took over from it.
+The successors refuse entries until then, so there's never a moment when two shards take writes for the same customer.
+The text that each one got is its note, which Capsid only stores.
+`orders.shards()` lists the shards with their notes and holders, so every sandbox can find where a customer's orders are.
+
+A successor starts empty.
+Its holder reads the old shard to its end, and then stores its part of the state as the successor's first snapshot.
+An hour after every successor has a snapshot, Capsid removes the old shard.
 
 ## Forks
 
@@ -76,17 +111,19 @@ capsid ledger fork events events-before-the-bug --at 1200
 ```
 
 Without `--at`, it copies the whole ledger.
+Of a ledger with several shards, it copies each one that hasn't ended, up to where that one stands when its turn comes.
+So the copies of two shards aren't of the same moment, and `--at` works only for a ledger with one shard.
 The source stays as it is, and the first sandbox that writes to the fork has to claim it.
 
 ## When a worker is lost
 
-A ledger's entries are on up to three workers, and an append is answered once most of them have written it to disk.
-With three, you can lose one: the ledger continues on the others about 6 seconds later, with every answered append.
+The entries of a shard are on up to three workers, and an append is answered once most of them have written it to disk.
+With three, you can lose one: the shard continues on the others about 6 seconds later, with every answered append.
 With two, it waits until the lost one is back, or until you remove it with `capsid cluster forget`.
 On a single host, there's one copy.
-If you remove the last worker that had the entries, the ledger is `lost`.
+If you remove the last worker that had the entries, the shard is `lost`.
 It comes back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), without the entries that were appended after it.
-Without such a backup, all you can do with a lost ledger is remove it.
+Without such a backup, its entries are gone, and all you can do is remove the ledger.
 
 An append that was under way may or may not be in the ledger.
 The SDK and the CLI send it again with the same request ID, and the ledger adds it once.

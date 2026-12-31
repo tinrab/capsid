@@ -825,7 +825,7 @@ export type Event = {
   state: string;
 };
 
-export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "cluster_backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "ledger-shard" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
+export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "cluster_backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "ledger_shard" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
 
 export type EventPhase = "preparing" | "starting" | "switching" | "draining" | "retiring" | "aborting" | "succeeded" | "failed";
 

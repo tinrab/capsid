@@ -733,7 +733,7 @@ These fields let the program use Capsid through the [guest API](/docs/reference/
 | `ca`        | none    | up to 16 tables | The [certificate authorities](/docs/reference/ca#bindings) that it may use           |
 | `kms`       | none    | up to 16 tables | The [KMS keys](/docs/reference/kms#bindings) that it may use                         |
 
-The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
+The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `ledger_shard`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
 
 Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name` and an `access`:
 

@@ -4,7 +4,7 @@ description: The routes of the guest API for reading, appending to, claiming, an
 ---
 
 A sandbox reads and writes the [ledgers](/docs/concepts/ledgers) in its `ledgers` setting with these routes.
-A ledger is an ordered list of binary entries on up to three workers.
+A ledger is an ordered list of binary entries on up to three workers, or several such lists, its [shards](#shards).
 An append is answered once a majority of these workers have it on disk.
 [Guest API](/docs/reference/guest-api#conventions) has the address and the conventions of every route.
 
@@ -16,8 +16,9 @@ curl -s http://127.0.0.1:7377/v1/ledgers/orders/tail
 
 ## Routes
 
-Every input is in the query, except entries and snapshots, which are the body.
+Every input is in the query, except entries, snapshots, and the data of a claim, which are the body.
 **ID** means that the request needs an `x-capsid-request-id`.
+Every route in this table also takes `shard`, which is 0 by default.
 
 | Route                                  | Input                                                   | Returns                                                               |
 | -------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -25,7 +26,7 @@ Every input is in the query, except entries and snapshots, which are the body.
 | `POST /v1/ledgers/NAME/entries`        | **ID.** The entry; optionally `expect_next` and `epoch` | `index`, `epoch`, and `generation`                                    |
 | `GET /v1/ledgers/NAME/entries`         | Optionally `from`, `limit`, and `wait_ms`               | A page of [entries](#entries)                                         |
 | `GET /v1/ledgers/NAME/tail`            |                                                         | [Where the ledger stands](#tail)                                      |
-| `POST /v1/ledgers/NAME/claim`          | **ID.** Optionally `expect_next`                        | The new `epoch`, the `index` of the claim's entry, and `generation`   |
+| `POST /v1/ledgers/NAME/claim`          | **ID.** Optionally the holder's data and `expect_next`  | The new `epoch`, the `index` of the claim's entry, and `generation`   |
 | `POST /v1/ledgers/NAME/release`        | **ID.** `epoch`                                         | The new `epoch`, the `index` of the release's entry, and `generation` |
 | `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** The snapshot; optionally `epoch`                | The [snapshot's description](#snapshots)                              |
 | `GET /v1/ledgers/NAME/snapshots`       |                                                         | The descriptions of the snapshots that the ledger keeps, oldest first |
@@ -40,10 +41,22 @@ Every input is in the query, except entries and snapshots, which are the body.
 | `expect_next` | none     |             | Write only if this is the ledger's next index     |
 | `epoch`       | none     |             | The epoch of the claim that the writer holds      |
 | `through`     | required |             | Delete the entries up to and including this index |
+| `shard`       | 0        |             | The number of a [shard](#shards)                  |
+
+These routes are for ledgers with several shards:
+
+| Route                          | Input                                                                      | Returns                                                                                               |
+| ------------------------------ | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `GET /v1/ledgers/NAME/shards`  | Optionally `after`, a version, and `wait_ms`                               | [The shards](#the-list-of-shards) that changed after that version                                     |
+| `POST /v1/ledgers/NAME/shards` | `request_id`, and `shards`, a list of 1 to 64 with `note` and `parent`     | The new shards                                                                                        |
+| `POST /v1/ledgers/NAME/end`    | **ID.** `shard`, `epoch`, optionally `expect_next`; the body: `successors` | The new `epoch`, the `index` of the end's entry, and `generation`                                     |
+| `POST /v1/ledgers/NAME/read`   | `shards`, a list with `shard` and `from`; optionally `wait_ms` and `limit` | [A page of each shard](#many-shards-in-one-request) that has something new                            |
+| `POST /v1/ledgers/NAME/tail`   | `shards`, a list of numbers                                                | A list with the `shard` and the `tail` of each, or the `failure` of one that didn't answer            |
+| `POST /v1/ledgers/NAME/append` | Up to 1,000 entries, each with its shard                                   | [What came of each entry](#many-shards-in-one-request), in a line of JSON as soon as that one is done |
 
 A ledger that the sandbox doesn't bind gets 404, and a write through a `read` binding gets 403.
 
-`generation` is a number that grows each time Capsid moves the ledger to another worker or changes its copies.
+`generation` is a number that grows each time Capsid moves the shard to another worker or changes its copies.
 Nothing depends on it, but it helps to explain a pause in a log or a trace.
 
 ## Entries
@@ -61,6 +74,7 @@ The first frame is JSON:
 | `tail`       | The index that the next append gets, as far as this worker knows           |
 | `generation` | The ledger's generation                                                    |
 | `trimmed`    | The latest snapshot, if the entry at `from` was trimmed. The page is empty |
+| `ended`      | The `index` of the last entry and the `successors`, if the shard has ended |
 | `entries`    | The header of each entry on the page                                       |
 
 One frame follows for each entry, with its bytes.
@@ -78,14 +92,17 @@ The header of an entry has these fields:
 | Field                        | Meaning                                                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `index`                      | The entry's place, from 1                                                                              |
-| `kind`                       | `data`, `claim`, or `release`                                                                          |
+| `kind`                       | `data`, `claim`, `release`, or `end`                                                                   |
 | `epoch`                      | The epoch after the entry                                                                              |
+| `claim`                      | The index of the claim that the entry was written under, if there was one                              |
+| `successors`                 | The successors that an `end` names                                                                     |
 | `generation`                 | The generation in which it was appended                                                                |
 | `writer`                     | `{"kind": "attempt", "instance", "attempt"}`, or `{"kind": "operator"}` for the CLI                    |
 | `request_id`, `committed_at` | The request that appended the entry, and when. `committed_at` is never earlier than the entry's before |
 | `size_bytes`                 | The size of the entry's data                                                                           |
 
-Claims and releases are entries of their own, so a reader sees them in order with the data.
+Claims, releases, and ends are entries of their own, so a reader sees them in order with the data.
+The bytes of a claim's entry are the holder's data.
 
 ## Tail
 
@@ -97,7 +114,8 @@ Claims and releases are entries of their own, so a reader sees them in order wit
 | `next`                      | The index that the next append gets                                                                        |
 | `epoch`                     | The current epoch, 0 before the first claim                                                                |
 | `generation`                | The ledger's generation                                                                                    |
-| `holder`                    | The `writer` that holds the claim, and its `state`. Missing if nobody does                                 |
+| `holder`                    | The `writer` that holds the claim, its `data`, and its `state`. Missing if nobody does                     |
+| `ended`                     | The `index` of the last entry and the `successors`, if the shard has ended                                 |
 | `snapshot`                  | The description of the latest snapshot, if there is one                                                    |
 | `stored_bytes`, `max_bytes` | What the ledger and its snapshots take, and what they may take. Store a snapshot and trim before they meet |
 
@@ -161,6 +179,7 @@ A claim makes one attempt the ledger's only writer.
 - With `expect_next`, a claim succeeds only if the ledger's next index is that one.
   If several sandboxes try to claim it at the same index, only one succeeds.
 - After a release, the ledger accepts only a claim.
+- The body of a claim has at most 1 KiB of text that whoever asks for the holder gets as its `data`, such as the address at which it takes requests.
 - A claim works on a ledger that is full, so whoever takes over can store a snapshot and trim.
 
 A program that takes over a ledger does it in this order:
@@ -173,6 +192,106 @@ A program that takes over a ledger does it in this order:
 The holder is an attempt, which is one start of one instance.
 To find out whether that's you, compare `instance` and `attempt` with [`GET /v1/self`](/docs/reference/guest-api#identity).
 Ask for it again after a fork, a restore, or a wake, since a sandbox that was copied is another instance.
+
+## Shards
+
+A ledger has the shard 0, and more if it was created with `--shards` or if a program asked for them.
+Each shard has its own entries, claim, snapshots, and size limit, and all that this page says of a ledger holds for each of them.
+Numbers count up in their ledger, and none is used twice.
+
+### Create shards
+
+```sh
+curl -s http://127.0.0.1:7377/v1/ledgers/orders/shards -H 'content-type: application/json' \
+  -d "{\"request_id\": \"$(uuidgen)\", \"shards\": [{\"note\": \"a-m\"}, {\"note\": \"n-z\"}]}"
+```
+
+This needs `append` access, and creates all the shards or none.
+The same request ID gets the same shards, for as long as they exist.
+A `note` has at most 1 KiB of text, which Capsid doesn't read and which never changes.
+
+### The list of shards
+
+`GET /v1/ledgers/NAME/shards` answers with these fields:
+
+| Field     | Meaning                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `version` | The version to pass as `after` in the next request                                                          |
+| `all`     | True if the list has every shard of the ledger. Forget any that isn't there, since it was removed           |
+| `shards`  | The shards that changed after the version that you named, in the order of their versions, or all the shards |
+
+With `wait_ms`, the request waits until something changes.
+A shard in the list has these fields:
+
+| Field      | Meaning                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------- |
+| `shard`    | Its number                                                                                      |
+| `state`    | `active`, `lost`, or `removed`                                                                  |
+| `note`     | The text that it was created with                                                               |
+| `parent`   | The `shard` that it takes over from, and the `epoch` at which that one's holder means to end it |
+| `writable` | Whether it takes entries: once its parent has ended, and until its own end                      |
+| `ended`    | The `index` of its last entry, and its `successors`                                             |
+| `epoch`    | The epoch of its newest claim, release, or end                                                  |
+| `holder`   | The `writer` that holds the claim, and its `data`                                               |
+| `snapshot` | The description of its latest snapshot                                                          |
+| `version`  | When it last changed, as a version of the list                                                  |
+
+The list can be a few seconds old, but it never leads to a wrong write: the shard itself checks the claim and its end.
+Ask `tail` if you need to know where a shard stands now.
+
+### Split a shard
+
+The holder of a shard splits it in three steps:
+
+1. Create the successors, each with a `parent`: this `shard`, and the `epoch` of your claim.
+2. Claim them, if this sandbox is to serve them too.
+   They take claims at once, but no entries and no snapshots.
+3. `end` the shard with their numbers as `successors`.
+
+The end is the last entry of the shard.
+From then on it refuses every write with the cause `ended` and its successors, and they take entries.
+If the holder stops before step 3, the shard stays as it is.
+Successors that weren't named in an end are removed once the shard has another epoch, so create new ones after a new claim.
+
+To merge or to stop using a shard, end it without successors.
+
+A successor starts without entries.
+What it takes over from its parent comes from the parent's snapshot and entries, which stay until every successor has a snapshot of its own.
+A successor needs that snapshot before it can end.
+Capsid removes an ended shard an hour after its successors have their snapshots, and in a cluster with backups once one of them has these too.
+
+### Many shards in one request
+
+`read` waits like a read of one shard, until one of the shards has an entry at or after its `from`, was trimmed there, or didn't answer.
+It returns only those shards.
+The first frame is a list, and each item has a `shard` and either its `page`, with the fields of [a page](#entries), or a `failure`.
+The bytes of all entries follow, a frame for each, in the order of the list.
+A reply has up to 1,000 entries and 4 MiB from all shards together, and the shards take turns, so ask again until it's empty.
+
+`append` takes its entries in one of two forms, and answers in lines of JSON:
+
+| `content-type`                 | Body                                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `application/x-capsid-entries` | Frames: a JSON list that has `shard`, `request_id`, `epoch`, and `expect_next` for each entry, and then the bytes of each |
+| `application/x-ndjson`         | One line of JSON for each entry, with the same fields and its bytes in `data`, as text, or in `data_base64`               |
+
+```sh
+curl -s http://127.0.0.1:7377/v1/ledgers/orders/append -H 'content-type: application/x-ndjson' -d '
+{"shard": 1, "data": "one"}
+{"shard": 2, "data": "two"}'
+```
+
+Each line of the answer has `append`, the position of the entry in the request from 0, its `shard`, and one of these:
+
+| Field      | Meaning                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------- |
+| `appended` | The entry is in the ledger, with its `index`, `epoch`, and `generation`                  |
+| `failed`   | It was refused, or nobody knows. The value has the fields of [a failure](#failures)      |
+| `skipped`  | Nothing was written, since the entry at the position `after`, for the same shard, wasn't |
+
+The entries for one shard are written in their order, up to the first that fails.
+Between shards, nothing is promised: one can take its entries while another refuses them.
+With `accept: application/x-ndjson`, `read` also answers in lines, one for each shard, whose entries have `data` or `data_base64`.
 
 ## Failures
 
@@ -200,7 +319,7 @@ If the connection breaks or your client gives up, you don't know either.
 A write waits up to 30 seconds for a majority, so set a longer timeout.
 
 `cause` says what about the ledger refused the write.
-`next`, `epoch`, and `holder` are from the same moment.
+`next`, `epoch`, `holder`, and `ended` are from the same moment.
 
 | Status | `cause`       | Meaning                                                                                                  | What to do                                             |
 | ------ | ------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
@@ -208,6 +327,10 @@ A write waits up to 30 seconds for a majority, so set a longer timeout.
 | 409    | `epoch`       | You hold the claim, but named an old epoch or none                                                       | Use the epoch of your newest claim                     |
 | 409    | `not_holder`  | Another attempt holds the claim                                                                          | Stop writing. You have lost the claim                  |
 | 409    | `released`    | Nobody holds the claim, but the ledger has been claimed before                                           | Claim it                                               |
+| 409    | `ended`       | The shard has ended, and `ended` has its `successors`                                                    | Write to the successor that has your data              |
+| 409    | `parent`      | The shard's parent hasn't ended yet                                                                      | Try again once it has                                  |
+| 409    | `successor`   | The end names a shard that wasn't created with this one as its parent, at your epoch                     | Create the successors again under your claim           |
+| 409    | `snapshot`    | The shard took over from another, and has no snapshot yet                                                | Store one, and end the shard then                      |
 | 409    | `request_id`  | You used the request ID for a write with other content                                                   | Use one ID for each write                              |
 | 504    | `trimmed`     | `expect_next` was trimmed, so the ledger can't tell whether an earlier try wrote it. `done` is `unknown` | Look into your state for the effect of the write       |
 
@@ -242,15 +365,20 @@ After 60 seconds without `expect_next`, the ledger appends the entry a second ti
 
 ## Limits
 
-| What                        | Limit                                                |
-| --------------------------- | ---------------------------------------------------- |
-| An entry                    | 1 MiB                                                |
-| A ledger with its snapshots | 1,024 MiB by default, up to 16 GiB with `--max-size` |
-| A snapshot                  | 256 MiB by default                                   |
-| A list of bucket objects    | 4 MiB                                                |
+| What                               | Limit                                                |
+| ---------------------------------- | ---------------------------------------------------- |
+| An entry                           | 1 MiB                                                |
+| A shard with its snapshots         | 1,024 MiB by default, up to 16 GiB with `--max-size` |
+| A snapshot                         | 256 MiB by default                                   |
+| A list of bucket objects           | 4 MiB                                                |
+| The shards of a ledger             | 256 by default, up to 8,192 with `--max-shards`      |
+| The shards of a cluster            | 16,384                                               |
+| The shards in one `read` or `tail` | 1,000                                                |
+| The entries in one `append`        | 1,000, with 4 MiB together                           |
+| A `note`, and the data of a claim  | 1 KiB each                                           |
 
 [Profiles](/docs/reference/profiles#ceilings) can change the defaults, and a project's `ledger_mib` quota limits what all its ledgers store together.
-[`capsid ledger set`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-set) changes the size of a ledger and how many snapshots it keeps.
+[`capsid ledger set`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-set) changes the size of a ledger's shards, how many there may be, and how many snapshots each keeps.
 
-Outside a sandbox, [`capsid ledger`](/docs/reference/cli/durables-and-ledgers#capsid-ledger) creates, forks, and removes ledgers, and has a command for each route.
+Outside a sandbox, [`capsid ledger`](/docs/reference/cli/durables-and-ledgers#capsid-ledger) creates, forks, and removes ledgers, and has a command for each route that works on one shard, except `end`.
 Those commands write as the operator, who follows the same rules for claims.

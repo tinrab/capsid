@@ -19,16 +19,16 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 
 ## Kinds
 
-| Kind             | Command                                                       | What it does                                                                                 |
-| ---------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `partition`      | `capsid fault partition --between T... --and T...`            | Refuses the calls between two sides, both ways, and cuts the open ones                       |
-| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`     | Holds each piece of the calls between two sides for this time, both ways                     |
-| `lost_answers`   | `capsid fault lost-answers T [--one-in 3]`                    | Does the instance's writes through the guest API, and answers one in three with a 504        |
-| `pause`          | `capsid fault pause T`                                        | Pauses the instance's VM, which answers nothing and isn't ready until the fault ends         |
-| `kill`           | `capsid fault kill T`                                         | Kills the instance's attempt without its `pre_stop`, and it restarts by its policy           |
-| `clock`          | `capsid fault clock T --by 1h`                                | Steps the guest's clock, back with a `-` as in `--by -1h`, and undoes the step at the end    |
-| `ledger_move`    | `capsid fault ledger-move LEDGER`                             | Gives the ledger a new generation, with another replica as the sequencer                     |
-| `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by 200ms]` | Stops the ledger's sequencer sending to the replica on `NODE`, or delays each send by `--by` |
+| Kind             | Command                                                       | What it does                                                                                |
+| ---------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `partition`      | `capsid fault partition --between T... --and T...`            | Refuses the calls between two sides, both ways, and cuts the open ones                      |
+| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`     | Holds each piece of the calls between two sides for this time, both ways                    |
+| `lost_answers`   | `capsid fault lost-answers T [--one-in 3]`                    | Does the instance's writes through the guest API, and answers one in three with a 504       |
+| `pause`          | `capsid fault pause T`                                        | Pauses the instance's VM, which answers nothing and isn't ready until the fault ends        |
+| `kill`           | `capsid fault kill T`                                         | Kills the instance's attempt without its `pre_stop`, and it restarts by its policy          |
+| `clock`          | `capsid fault clock T --by 1h`                                | Steps the guest's clock, back with a `-` as in `--by -1h`, and undoes the step at the end   |
+| `ledger_move`    | `capsid fault ledger-move LEDGER [--shard 3]`                 | Gives the shard a new generation, with another replica as the sequencer                     |
+| `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by 200ms]` | Stops the shard's sequencer sending to the replica on `NODE`, or delays each send by `--by` |
 
 `T` is a target:
 
@@ -51,8 +51,9 @@ Workers stop applying a fault at its end even if they can't reach a controller.
   A sandbox's egress isn't affected.
 - If a partition and a delay cover the same pair, the partition wins.
   Of two delays for one pair, or two faults of one ledger replica, the older one holds.
-- `NODE` is the ID of a worker that keeps a replica of the ledger and isn't its sequencer.
-  `capsid ledger inspect` shows them.
+- Both ledger faults are for shard 0 unless `--shard` names another.
+- `NODE` is the ID of a worker that keeps a replica of the shard and isn't its sequencer.
+  `capsid ledger shards` shows them.
 - A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
 - `--one-in 1`, the default of `lost-answers`, loses the answer of every write.
 - What a killed VM's kernel had written to its disks survives, even without a flush.

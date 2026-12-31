@@ -142,25 +142,28 @@ export default {
 };
 ```
 
-| Method                                                     | Returns                                                                                                                          |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `append(entry, { epoch, expectNext, requestId })`          | `index`, `epoch`, and `generation`, for one entry of up to 1 MiB                                                                 |
-| `read({ from, limit, waitMs })`                            | `next`, `tail`, `generation`, `entries`, and `trimmed`, the snapshot to load if `from` was trimmed, or `null`                    |
-| `follow({ from })`                                         | An async iterator of entries. In place of entries that were trimmed comes `{ trimmed }` with the snapshot                        |
-| `tail()`                                                   | `first`, `next`, `epoch`, `generation`, `stored_bytes`, `max_bytes`, and the `holder` and the latest `snapshot` if there are any |
-| `claim({ expectNext, requestId })`                         | `index`, `epoch`, and `generation`                                                                                               |
-| `release({ epoch, requestId })`                            | `index`, `epoch`, and `generation`. `epoch` is required                                                                          |
-| `trim(through, { epoch, requestId })`                      | `first`, the first index the ledger keeps                                                                                        |
-| `putSnapshot(index, data, { epoch, requestId })`           | The snapshot's `index`, `size_bytes`, `digest`, and `epoch`                                                                      |
-| `putSnapshotObjects(index, objects, { epoch, requestId })` | The same, for a list of objects with `bucket`, `key`, and `etag`, which the ledger keeps from being changed                      |
-| `snapshot(index)`                                          | `index`, `digest`, `objects`, and `data`. Without `index`, the latest                                                            |
-| `snapshots()`                                              | The snapshots the ledger keeps, oldest first                                                                                     |
+| Method                                                     | Returns                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `append(entry, { epoch, expectNext, requestId })`          | `index`, `epoch`, and `generation`, for one entry of up to 1 MiB                                                                                        |
+| `read({ from, limit, waitMs })`                            | `next`, `tail`, `generation`, `entries`, `trimmed`, the snapshot to load if `from` was trimmed, or `null`, and `ended`, the end of the shard, or `null` |
+| `follow({ from })`                                         | An async iterator of entries until the shard ends. In place of entries that were trimmed comes `{ trimmed }` with the snapshot                          |
+| `tail()`                                                   | `first`, `next`, `epoch`, `generation`, `stored_bytes`, `max_bytes`, and the `holder` and the latest `snapshot` if there are any                        |
+| `claim({ expectNext, requestId, data })`                   | `index`, `epoch`, and `generation`. Whoever asks for the holder gets `data`, up to 1 KiB of text                                                        |
+| `release({ epoch, requestId })`                            | `index`, `epoch`, and `generation`. `epoch` is required                                                                                                 |
+| `trim(through, { epoch, requestId })`                      | `first`, the first index the ledger keeps                                                                                                               |
+| `putSnapshot(index, data, { epoch, requestId })`           | The snapshot's `index`, `size_bytes`, `digest`, and `epoch`                                                                                             |
+| `putSnapshotObjects(index, objects, { epoch, requestId })` | The same, for a list of objects with `bucket`, `key`, and `etag`, which the ledger keeps from being changed                                             |
+| `snapshot(index)`                                          | `index`, `digest`, `objects`, and `data`. Without `index`, the latest                                                                                   |
+| `snapshots()`                                              | The snapshots the ledger keeps, oldest first                                                                                                            |
+| `shard(number)`                                            | The same methods for another [shard](/docs/concepts/ledgers#shards) of the ledger. The binding itself is shard 0                                        |
+| `shards({ after, waitMs })`                                | The [list of shards](/docs/reference/guest-api-ledgers#the-list-of-shards)                                                                              |
 
 An entry has `index`, `generation`, `epoch`, `kind`, `writer`, `request_id`, `committed_at`, `size_bytes`, and `data`, a `Uint8Array`.
 
 **Rules**
 
 - `from` is 1 by default, and `waitMs` is at most 30,000.
+- A script can't create or end shards.
 - The binding remembers no claim, since all invocations share it.
   Pass the `epoch` that `claim` returned to each write under that claim.
 - A write without `requestId` gets a random one.
