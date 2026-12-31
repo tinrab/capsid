@@ -4,6 +4,7 @@ pub mod blobs;
 pub mod calls;
 pub mod children;
 pub mod durables;
+pub mod faults;
 pub mod gateway;
 pub mod leader;
 pub mod ledgers;

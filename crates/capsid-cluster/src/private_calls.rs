@@ -5,6 +5,7 @@ use std::{
 
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::faults::CallFaults;
 use capsid_model::{
     AttemptId,
     load::{Calls, Wakes},
@@ -33,6 +34,8 @@ struct Shared {
     changed: watch::Sender<()>,
 
     routed: watch::Sender<()>,
+
+    faults: CallFaults,
 }
 
 impl CallCounter {
@@ -86,6 +89,10 @@ impl CallCounter {
     // Wakes when a call starts to wait, or an attempt has none left.
     pub(crate) fn watch(&self) -> watch::Receiver<()> {
         self.0.changed.subscribe()
+    }
+
+    pub(crate) fn faults(&self) -> &CallFaults {
+        &self.0.faults
     }
 
     pub(crate) fn routes_changed(&self) {

@@ -46,7 +46,7 @@ use crate::{
     CaOperation, GuestOperation,
     gateway::{
         Context, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api, ask, buckets, calls, children,
-        durables, kinds, ledgers,
+        disturbance, durables, kinds, ledgers,
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
         s3, scripts, storage,
     },
@@ -178,6 +178,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .fallback(s3::serve)
         .method_not_allowed_fallback(unknown)
         .layer(middleware::from_fn_with_state(Arc::clone(&context), acting))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&context),
+            disturbance::disturb,
+        ))
         .with_state(context)
 }
 

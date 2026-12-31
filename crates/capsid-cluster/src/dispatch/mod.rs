@@ -16,7 +16,7 @@ use capsid_guest_gateway::{self as guest, GuestCall, GuestReply, calls::InSessio
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, ProjectId, Validate, VolumeId,
+    AttemptId, BackupId, CheckpointId, FaultId, InstanceId, NodeId, ProjectId, Validate, VolumeId,
     bucket::HeldBlob,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
@@ -226,6 +226,10 @@ pub struct Changes {
     // Where the ledgers sequenced here stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<LedgerReport>,
+
+    // How often faults took effect here, for those where that changed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub faults: BTreeMap<FaultId, u64>,
 
     // The running sandboxes here that may sleep, with when each was last busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1004,6 +1008,10 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         store.stop_ledgers(node, &changes.ledgers_stopped, now)?;
         if let Some(ledgers) = &changes.ledgers {
             store.report_ledgers(node, ledgers, now)?;
+        }
+
+        if !changes.faults.is_empty() {
+            store.report_faults(node, &changes.faults)?;
         }
 
         let (commits, wall, now) = (store.commits(), now, Instant::now());

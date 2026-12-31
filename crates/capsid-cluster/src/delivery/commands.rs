@@ -115,6 +115,7 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(root)?;
             images.expect(routes.images.clone());
+            calls.faults().replace(routes.routes.faults.clone());
             calls.routes_changed();
             shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;

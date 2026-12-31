@@ -64,11 +64,11 @@ capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
 
 - A replica that has to stop gets a [`stopping` event](/docs/reference/guest-api#handing-over-before-a-stop), and up to `--handover-ms` to answer it.
 - `fault kill` ends an attempt at once, and `fault pause` makes the replica's requests wait.
-- `fault ledger-move` and `fault ledger-replica` work on the simulated workers.
+- `fault ledger-move` and `fault ledger-replica` work on the simulated workers, and `fault lost-answers` and partitions and delays with `capsid/api` on the replicas' calls.
 
 ## What it leaves out
 
 - No program runs, and there's no disk, no network between replicas, and no CPU or memory limit.
 - The service has only ledgers: no durables, buckets, or functions.
-- The faults `partition`, `delay`, and `clock` have no effect, because they act on a sandbox's network and clock.
+- The fault `clock` has no effect, and neither has a `partition` or a `delay` between replicas, because they act on a sandbox's clock and network.
 - It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

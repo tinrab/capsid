@@ -515,34 +515,52 @@ Faults injected into a project's instances, calls, and ledgers, to test it.
 
 ### capsid fault partition
 
-Refuse private calls between two sets of instances, and cut open ones.
+Refuse calls between two sets of instances, or to the guest API, and cut open ones.
 
 ```txt
 capsid fault partition [OPTIONS] --between <BETWEEN>... --and <AND>...
 ```
 
-| Option                    | Default  | Meaning                                                                     |
-| ------------------------- | -------- | --------------------------------------------------------------------------- |
-| `--between BETWEEN`       | required | Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL |
-| `--and AND`               | required | Instances on the other side                                                 |
-| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                        |
-| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once        |
+| Option                    | Default  | Meaning                                                                                      |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------- |
+| `--between BETWEEN`       | required | One side: an instance, workload/NAME, workload/NAME/ORDINAL, or capsid/api for the guest API |
+| `--and AND`               | required | The other side                                                                               |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                                         |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once                         |
 
 ### capsid fault delay
 
-Hold each piece of the private calls between two sets of instances.
+Hold each piece of the calls between two sets of instances, or each call to the guest API.
 
 ```txt
 capsid fault delay [OPTIONS] --between <BETWEEN>... --and <AND>... --by <BY>
 ```
 
-| Option                    | Default  | Meaning                                                                     |
-| ------------------------- | -------- | --------------------------------------------------------------------------- |
-| `--between BETWEEN`       | required | Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL |
-| `--and AND`               | required | Instances on the other side                                                 |
-| `--by BY`                 | required | How long each piece waits, such as 200ms                                    |
-| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                        |
-| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once        |
+| Option                    | Default  | Meaning                                                                                      |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------- |
+| `--between BETWEEN`       | required | One side: an instance, workload/NAME, workload/NAME/ORDINAL, or capsid/api for the guest API |
+| `--and AND`               | required | The other side                                                                               |
+| `--by BY`                 | required | How long each piece waits, such as 200ms                                                     |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                                         |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once                         |
+
+### capsid fault lost-answers
+
+Do some of an instance's writes through the guest API, and answer that they took too long.
+
+```txt
+capsid fault lost-answers [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, workload/NAME, or workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--one-in ONE_IN`         | `1`     | Lose the answer of one in this many writes                           |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
 
 ### capsid fault pause
 

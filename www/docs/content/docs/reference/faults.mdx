@@ -1,6 +1,6 @@
 ---
 title: Faults
-description: The faults a project injects into its instances, the private calls between them, and its ledgers, with their targets, fields, and limits.
+description: The faults a project injects into its instances, their calls to each other and to Capsid, and its ledgers, with their targets, fields, and limits.
 ---
 
 A fault breaks one thing in a project for a while, so you can see what your services do when it happens.
@@ -21,8 +21,9 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 
 | Kind             | Command                                                       | What it does                                                                                 |
 | ---------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `partition`      | `capsid fault partition --between T... --and T...`            | Refuses private calls between two sets of instances, both ways, and cuts the open ones       |
-| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`     | Holds each piece of the private calls between two sets of instances for this time, both ways |
+| `partition`      | `capsid fault partition --between T... --and T...`            | Refuses the calls between two sides, both ways, and cuts the open ones                       |
+| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`     | Holds each piece of the calls between two sides for this time, both ways                     |
+| `lost_answers`   | `capsid fault lost-answers T [--one-in 3]`                    | Does the instance's writes through the guest API, and answers one in three with a 504        |
 | `pause`          | `capsid fault pause T`                                        | Pauses the instance's VM, which answers nothing and isn't ready until the fault ends         |
 | `kill`           | `capsid fault kill T`                                         | Kills the instance's attempt without its `pre_stop`, and it restarts by its policy           |
 | `clock`          | `capsid fault clock T --by 1h`                                | Steps the guest's clock, back with a `-` as in `--by -1h`, and undoes the step at the end    |
@@ -31,11 +32,12 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 
 `T` is a target:
 
-| Target                  | What it names                           |
-| ----------------------- | --------------------------------------- |
-| `NAME` or an ID         | One instance                            |
-| `workload/NAME`         | Every replica of a workload             |
-| `workload/NAME/ORDINAL` | One replica of a workload, such as `/0` |
+| Target                  | What it names                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `NAME` or an ID         | One instance                                                                         |
+| `workload/NAME`         | Every replica of a workload                                                          |
+| `workload/NAME/ORDINAL` | One replica of a workload, such as `/0`                                              |
+| `capsid/api`            | The [guest API](/docs/reference/guest-api), only as a side of a partition or a delay |
 
 **Rules**
 
@@ -44,16 +46,35 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 - A target without an instance is refused, and `pause`, `kill`, and `clock` need a running one.
 - `pause`, `kill`, and `clock` take one instance, which can have only one of these faults at a time.
 - `pause` and `clock` need an instance of the `firecracker` runtime.
-- No instance can be on both sides of a partition or a delay.
-- Partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
-  A sandbox's egress and its calls to the guest API aren't affected.
-- If a partition and a delay cover the same pair of instances, the partition wins.
+- No instance can be on both sides of a partition or a delay, and neither can `capsid/api`.
+- Between instances, partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
+  A sandbox's egress isn't affected.
+- If a partition and a delay cover the same pair, the partition wins.
   Of two delays for one pair, or two faults of one ledger replica, the older one holds.
 - `NODE` is the ID of a worker that keeps a replica of the ledger and isn't its sequencer.
   `capsid ledger inspect` shows them.
 - A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
+- `--one-in 1`, the default of `lost-answers`, loses the answer of every write.
 - What a killed VM's kernel had written to its disks survives, even without a flush.
   So a `kill` finds a missing `fsync` only for data that was still in the guest's memory.
+
+### Calls to the guest API
+
+A partition or a delay with `capsid/api` on one side is between the instances on the other side and Capsid.
+The instances keep running, reach each other, and answer their clients, but can't use their ledgers, buckets, or anything else of the guest API:
+
+```sh
+capsid fault partition --between workload/kv/0 --and capsid/api --for 30s
+```
+
+- Under a partition, each call ends without an answer, also one that waits for new entries of a ledger.
+  A write that was cut may have been done.
+- Under a delay, each call waits before it's made.
+- An answer that has begun isn't cut, such as the output of a command.
+- `lost_answers` changes only requests that write, which are those with another method than `GET`, and only the ones that worked.
+  Their 504 has `"done": "unknown"`, like that of a write that took too long.
+
+The SDKs repeat a ledger append with the same request ID, so these faults show less through them than in the instance's raw calls.
 
 ## Durations
 
@@ -83,6 +104,7 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 | `spec.kind`        | The kind                                                                                   |
 | `spec.duration_ms` | How long the fault lasts                                                                   |
 | `reach`            | What the targets were at the start: an `instance`, `calls` between two sets, or a `ledger` |
+| `effects`          | How often a fault of calls took effect, by the worker that applied it                      |
 | `created_at`       | When the fault started                                                                     |
 | `ends_at`          | When it ends, unless you remove it first                                                   |
 | `state`            | `active`, or `ended` with the time in `at` and a `reason`                                  |
@@ -93,6 +115,7 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 | ---------------- | ------------------------------------------------- |
 | `partition`      | `between` and `and`, each a list of targets       |
 | `delay`          | `between`, `and`, and the delay in `ms`           |
+| `lost_answers`   | `instance` and `one_in`                           |
 | `pause`, `kill`  | `instance`                                        |
 | `clock`          | `instance` and `offset_ms`, negative to step back |
 | `ledger_move`    | `ledger`                                          |
@@ -106,6 +129,10 @@ A fault ends for one of these reasons:
 | `removed` | You removed it                                             |
 | `done`    | It has done all that it does, for `kill` and `ledger_move` |
 | `gone`    | Its instance or ledger was removed                         |
+
+`effects` counts calls that were refused or cut, pieces that were held, and answers that were lost.
+It's missing while there are none, so a test can see whether its fault hit anything.
+It's a few seconds behind.
 
 [Events](/docs/guides/monitor-a-cluster#follow-events) of the kind `fault` record each start and end.
 

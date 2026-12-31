@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, future, io,
     os::unix::net::UnixStream as StdUnixStream,
-    sync::Mutex,
     time::Duration,
 };
 
@@ -10,10 +9,13 @@ use capsid_attempt::private_network;
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
 use capsid_cluster_registry::Revoked;
-use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
+use capsid_core::{IgnoreNotFound, len_u64};
 use capsid_durable_storage::KeySeat;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::blobs::{BlobAccess, BlobGrant};
+use capsid_guest_gateway::{
+    blobs::{BlobAccess, BlobGrant},
+    faults::CallFaults,
+};
 use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, Policy, read_frame, write_frame},
@@ -24,7 +26,7 @@ use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     checkpoint::CheckpointRoute,
     cluster::Role,
-    fault::CallFault,
+    fault::Party,
     image::RuntimeImage,
     private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
     publication,
@@ -355,61 +357,17 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     // The caller's worker holds the pieces of a delayed call, also of one
     // opened before the delay began; both workers cut one that a partition
     // comes between.
-    let held = Mutex::new(None);
-    let hold = || {
-        let now = UnixMillis::now();
-        lock(&held)
-            .as_ref()
-            .filter(|fault: &&CallFault| !fault.ends_at.reached_by(now))
-            .and_then(|fault| fault.delay_ms)
-            .map_or(Duration::ZERO, |ms| Duration::from_millis(ms.into()))
-    };
+    let faults = calls.faults();
+    let (caller, called) = (
+        Party::Instance(source.instance),
+        Party::Instance(backend.instance),
+    );
     tokio::select! {
-        relayed = net::relay_held(&mut stream, &mut remote, hold) => Ok(relayed?),
-        () = follow(root, calls, source.instance, backend.instance, &held) => Ok(()),
+        relayed = net::relay_held(&mut stream, &mut remote, || faults.hold(caller, called)) => {
+            Ok(relayed?)
+        }
+        () = faults.cut(caller, called) => Ok(()),
         error = revoked(root, calls, backend.node, Role::Worker) => Err(error),
-    }
-}
-
-// The fault that comes between `caller` and `backend` now, if one does. A
-// partition wins over the delays it overlaps, whichever began first.
-fn fault(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> Option<&CallFault> {
-    let now = UnixMillis::now();
-    table
-        .routes
-        .faults
-        .iter()
-        .filter(|fault| fault.covers(caller, backend, now))
-        .min_by_key(|fault| fault.delay_ms.is_some())
-}
-
-fn partition(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> bool {
-    fault(table, caller, backend).is_some_and(|fault| fault.delay_ms.is_none())
-}
-
-// Follows the routes while a call lasts: keeps `held` at the fault between
-// `caller` and `backend`, and ends once a partition comes between them.
-async fn follow(
-    root: &StateRoot,
-    calls: &CallCounter,
-    caller: InstanceId,
-    backend: InstanceId,
-    held: &Mutex<Option<CallFault>>,
-) {
-    let mut routed = calls.watch_routes();
-    loop {
-        if let Ok(table) = RouteTable::require(root) {
-            let found = fault(&table, caller, backend).cloned();
-            if found.as_ref().is_some_and(|fault| fault.delay_ms.is_none()) {
-                return;
-            }
-
-            *lock(held) = found;
-        }
-
-        if routed.changed().await.is_err() {
-            return future::pending().await;
-        }
     }
 }
 
@@ -434,7 +392,7 @@ async fn reach(
         let connected = capsid_host::with_deadline(
             GUEST_TIMEOUT,
             "private worker connection",
-            connect(root, member, &table, route, source),
+            connect(root, calls.faults(), member, &table, route, source),
         )
         .await
         .map_err(Error::from)
@@ -473,6 +431,7 @@ async fn closed(stream: &UnixStream) {
 // backend's worker refuses or does not answer.
 async fn connect(
     root: &StateRoot,
+    faults: &CallFaults,
     member: &Membership,
     table: &RouteTable,
     route: &CallRoute,
@@ -493,7 +452,8 @@ async fn connect(
     };
     let mut failure = None;
     for backend in backends {
-        if partition(table, source.instance, backend.instance) {
+        let called = Party::Instance(backend.instance);
+        if faults.cuts(Party::Instance(source.instance), called) {
             failure.get_or_insert_with(|| {
                 Error::busy("a fault partitions the caller from the service")
             });
@@ -584,7 +544,11 @@ where
         ));
     }
 
-    if partition(&table, caller.instance, call.backend) {
+    let (from, to) = (
+        Party::Instance(caller.instance),
+        Party::Instance(call.backend),
+    );
+    if calls.faults().cuts(from, to) {
         return Err(Error::busy(
             "a fault partitions the caller from the service",
         ));
@@ -606,7 +570,6 @@ where
         })
     };
     let attempt = call.attempt;
-    let backend = call.backend;
     let opened = {
         let root = root.clone();
         task::spawn_blocking(move || guest(&root, ends.here, &call)).await??
@@ -619,11 +582,9 @@ where
             None => Ok(net::relay(&mut stream, &mut guest).await?),
         }
     };
-    // The backend's worker only cuts a partitioned call.
-    let held = Mutex::new(None);
     tokio::select! {
         relayed = relay => relayed,
-        () = follow(&root, &calls, caller.instance, backend, &held) => Ok(()),
+        () = calls.faults().cut(from, to) => Ok(()),
     }
 }
 

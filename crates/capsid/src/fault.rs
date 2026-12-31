@@ -20,7 +20,9 @@ const MOVE_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Refuse private calls between two sets of instances, and cut open ones")]
+    #[command(
+        about = "Refuse calls between two sets of instances, or to the guest API, and cut open ones"
+    )]
     Partition {
         #[command(flatten)]
         sides: Sides,
@@ -29,13 +31,33 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Hold each piece of the private calls between two sets of instances")]
+    #[command(
+        about = "Hold each piece of the calls between two sets of instances, or each call to the guest API"
+    )]
     Delay {
         #[command(flatten)]
         sides: Sides,
 
         #[arg(long, value_parser = parse::duration, help = "How long each piece waits, such as 200ms")]
         by: Duration,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Do some of an instance's writes through the guest API, and answer that they took too long"
+    )]
+    LostAnswers {
+        #[arg(help = "An instance, workload/NAME, or workload/NAME/ORDINAL")]
+        instance: Target,
+
+        #[arg(
+            long,
+            default_value = "1",
+            help = "Lose the answer of one in this many writes"
+        )]
+        one_in: u32,
 
         #[command(flatten)]
         lasting: Lasting,
@@ -116,11 +138,11 @@ pub(crate) struct Sides {
         long,
         required = true,
         num_args = 1..,
-        help = "Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL"
+        help = "One side: an instance, workload/NAME, workload/NAME/ORDINAL, or capsid/api for the guest API"
     )]
     between: Vec<Target>,
 
-    #[arg(long, required = true, num_args = 1.., help = "Instances on the other side")]
+    #[arg(long, required = true, num_args = 1.., help = "The other side")]
     and: Vec<Target>,
 }
 
@@ -186,6 +208,7 @@ fn kind(fault: &Fault) -> &'static str {
     match fault.spec.kind {
         Kind::Partition { .. } => "partition",
         Kind::Delay { .. } => "delay",
+        Kind::LostAnswers { .. } => "lost-answers",
         Kind::Pause { .. } => "pause",
         Kind::Kill { .. } => "kill",
         Kind::Clock { .. } => "clock",
@@ -209,6 +232,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 and: sides.and,
                 ms: ms(by)?,
             };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LostAnswers {
+            instance,
+            one_in,
+            lasting,
+        } => {
+            let kind = Kind::LostAnswers { instance, one_in };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
         Command::Pause { instance, lasting } => {

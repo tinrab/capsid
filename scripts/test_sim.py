@@ -163,6 +163,32 @@ def check_ledger(report, sim):
     )
 
 
+def check_faults(report, sim):
+    """Appends while a replica's calls are cut, and while their answers are lost."""
+    ledger = capsidpy.Ledger("cut", client=sim.guest(1))
+
+    def during(*fault):
+        created = sim.cli.json("fault", *fault, "--for", "2s")
+        # The replica's worker has it a moment later.
+        until(
+            lambda: (
+                ledger.append(b"faulty")
+                and sim.cli.json("fault", "inspect", created["id"]).get("effects")
+            )
+        )
+        return created["id"]
+
+    during("partition", "--between", "workload/app/1", "--and", "capsid/api")
+    during("lost-answers", "workload/app/1", "--one-in", 2)
+    written = ledger.tail().next - 1
+    entries = ledger.read(limit=written).entries
+    report["during_faults"] = written
+    report.check(
+        "appends that a fault cut or whose answers it lost are made once",
+        [entry.data for entry in entries] == [b"faulty"] * written,
+    )
+
+
 def check_replica(report, sim):
     replicas = [
         capsidpy.Replica(
@@ -294,11 +320,14 @@ def main():
     with suite(args, requires=lambda: tools("node", "pnpm")) as report:
         started = time.monotonic()
         sim = Simulator(
-            ledgers=["log", "total", "sql"], replicas=2, binary=str(args.capsid)
+            ledgers=["log", "cut", "total", "sql"],
+            replicas=2,
+            binary=str(args.capsid),
         )
         report.defer(sim.close)
         report["started_s"] = round(time.monotonic() - started, 2)
         check_ledger(report, sim)
+        check_faults(report, sim)
         check_sqlite(report, sim)
         check_replica(report, sim)
         check_handover(report, sim)

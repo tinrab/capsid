@@ -6,6 +6,7 @@ use capsid_durable_storage::Shards;
 use capsid_error::Result;
 use capsid_guest_gateway::{
     Streams,
+    faults::CallFaults,
     gateway::{Gateway, Peers},
 };
 use capsid_host::{StateRoot, boot_id};
@@ -58,6 +59,8 @@ pub(crate) struct Worker {
 
     gateway: Arc<Gateway>,
 
+    faults: CallFaults,
+
     changed: Notify,
 }
 
@@ -72,11 +75,13 @@ impl Worker {
             Arc::<InProcess>::clone(&leader),
         );
         links.add(node, ledgers.clone());
+        let faults = CallFaults::default();
         let gateway = Gateway::new(
             root.clone(),
             Arc::<InProcess>::clone(&leader),
             Streams::default(),
             Shards::new(root.clone(), Arc::new(link.clone())),
+            faults.clone(),
             Peers {
                 owners: Arc::new(link.clone()),
                 ledgers: Arc::new(link.clone()),
@@ -90,6 +95,7 @@ impl Worker {
             leader,
             ledgers,
             gateway: Arc::new(gateway),
+            faults,
             changed: Notify::new(),
         })
     }
@@ -119,6 +125,7 @@ impl Worker {
         loop {
             if let Some(routes) = self.leader.receive(&mut journal).await? {
                 self.ledgers.route(self.node, &routes)?;
+                self.faults.replace(routes.faults);
             }
 
             self.reconcile(&mut journal, &mut sandboxes)?;
@@ -135,10 +142,12 @@ impl Worker {
         loop {
             let ledgers = positions.due().then(|| self.ledgers.report()).flatten();
             let told = ledgers.as_ref().map(|report| report.sequence);
+            let faults = self.faults.report();
             let changes = Changes {
                 ledgers_settled: self.ledgers.settled(),
                 ledgers_stopped: self.ledgers.stopped(),
                 ledgers,
+                faults: faults.clone(),
                 ..Changes::default()
             };
             let reported = self.leader.report(&mut journal, changes).await;
@@ -149,6 +158,7 @@ impl Worker {
                 continue;
             }
 
+            self.faults.reported(&faults);
             if let Some(sequence) = told {
                 self.ledgers.reported(sequence);
             }

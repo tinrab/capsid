@@ -2,6 +2,7 @@ mod api;
 mod buckets;
 mod calls;
 mod children;
+mod disturbance;
 mod durables;
 mod kinds;
 mod ledgers;
@@ -12,6 +13,7 @@ mod scripts;
 mod storage;
 
 use std::{
+    error,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -27,7 +29,12 @@ use capsid_host::{StateRoot, with_deadline};
 use capsid_model::{Runtime, RuntimeMode};
 use capsid_protocol::{guest, ports};
 use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
-use hyper::server::conn::http1;
+use hyper::{
+    Request,
+    body::Incoming,
+    server::conn::http1,
+    service::{Service as _, service_fn},
+};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -38,7 +45,8 @@ use crate::{
     GuestCall, GuestOperation, GuestReply, Streams,
     blobs::Holders,
     durables::Owners,
-    gateway::s3::Multiparts,
+    faults::CallFaults,
+    gateway::{disturbance::Cut, s3::Multiparts},
     leader::Leader,
     ledgers::{LedgerCalls, MAX_ENTRY_BYTES},
 };
@@ -89,9 +97,10 @@ pub fn start(
     leader: Arc<dyn Leader>,
     streams: Streams,
     shards: Shards,
+    faults: CallFaults,
     peers: Peers,
 ) -> GatewayService {
-    let gateway = Gateway::new(root.clone(), leader, streams, shards, peers);
+    let gateway = Gateway::new(root.clone(), leader, streams, shards, faults, peers);
     GatewayService::start(root, mode, HOST_CONNECTIONS, gateway)
 }
 
@@ -105,6 +114,8 @@ pub struct Gateway {
     // The durable shards this worker keeps, which owners commit to and read
     // from here, without a controller in the way.
     shards: Shards,
+
+    faults: CallFaults,
 
     owners: Arc<dyn Owners>,
 
@@ -123,6 +134,7 @@ impl Gateway {
         leader: Arc<dyn Leader>,
         streams: Streams,
         shards: Shards,
+        faults: CallFaults,
         peers: Peers,
     ) -> Self {
         let Peers {
@@ -135,6 +147,7 @@ impl Gateway {
             leader,
             streams,
             shards,
+            faults,
             owners,
             ledgers,
             holders,
@@ -153,17 +166,37 @@ impl Gateway {
     }
 }
 
-// Answers the one request of a connection.
+// Answers the one request of a connection, or ends it without an answer if a
+// fault cuts the call.
 pub async fn serve(router: Router, stream: UnixStream) -> Result<()> {
-    http1::Builder::new()
+    let service = service_fn(move |request: Request<Incoming>| {
+        let answered = TowerToHyperService::new(router.clone()).call(request);
+        async move {
+            let response = match answered.await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            };
+            match response.extensions().get::<Cut>() {
+                Some(cut) => Err(*cut),
+                None => Ok(response),
+            }
+        }
+    });
+    let served = http1::Builder::new()
         .keep_alive(false)
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
         .max_buf_size(MAX_BUFFER_BYTES)
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+        .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
-        .await
-        .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
+        .await;
+    match served {
+        Err(error) if error::Error::source(&error).is_some_and(<dyn error::Error>::is::<Cut>) => {
+            Ok(())
+        }
+        served => served
+            .map_err(|error| Error::internal("guest gateway connection failed").with_source(error)),
+    }
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose

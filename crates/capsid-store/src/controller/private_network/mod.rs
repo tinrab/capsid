@@ -800,12 +800,7 @@ impl ControllerStore {
         routes.ledgers = ledgers.routes;
         routes.held_ledgers = ledgers.held;
         routes.lost_ledgers = ledgers.lost;
-        let here: BTreeSet<InstanceId> = parties
-            .iter()
-            .filter(local)
-            .map(|party| party.instance.id)
-            .collect();
-        routes.faults = faults::call_faults(&self.connection, &here)?;
+        routes.faults = faults::call_faults(&self.connection, node)?;
         routes.keep_unnamed = self.held_since()?.is_some();
         Ok(routes)
     }

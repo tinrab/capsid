@@ -338,7 +338,7 @@ pub struct Routes {
     // until they wake.
     pub sleepers: Vec<Sleeper>,
 
-    // The faults that partition or delay calls to or from its instances.
+    // The faults of the calls to and from its instances.
     pub faults: Vec<CallFault>,
 
     // The controllers' state was restored and nobody has accepted it, so the

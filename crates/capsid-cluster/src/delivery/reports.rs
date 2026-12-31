@@ -192,6 +192,7 @@ impl Reports {
             ledgers,
             ..
         } = &self.handles;
+        let faults = self.handles.calls.faults();
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let instances = journal.list_execution_instances()?;
         // A worker that never accepted a volume snapshot has no facts to report.
@@ -229,6 +230,7 @@ impl Reports {
 
         if self.ledgers.due() {
             changes.ledgers = ledgers.report();
+            changes.faults = faults.report();
         }
 
         let mut drained = None;
@@ -274,6 +276,7 @@ impl Reports {
             ledgers.reported(report.sequence);
         }
 
+        faults.reported(&changes.faults);
         if volumes {
             self.volumes = Some(digest);
         }

@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, fmt, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    str::FromStr,
+};
 
 use capsid_core::{
     named_enum, range,
@@ -25,10 +29,18 @@ const MAX_CLOCK_OFFSET_MS: u64 = DAY_MS;
 // The most instances one side of a partition or a delay names.
 const MAX_TARGETS: usize = 64;
 
-// The instances a fault names: one instance by name or ID, every replica of
-// a workload (`workload/NAME`), or one replica (`workload/NAME/ORDINAL`).
+const MAX_ONE_IN: u32 = 1_000;
+
+// Capsid itself, as the instances reach it through the guest API.
+const API: &str = "capsid/api";
+
+// What a fault names: one instance by name or ID, every replica of a workload
+// (`workload/NAME`), one replica (`workload/NAME/ORDINAL`), or for a side of
+// calls, the guest API (`capsid/api`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
+    Api,
+
     Instance(String),
 
     Workload(Name),
@@ -42,10 +54,14 @@ impl FromStr for Target {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
+        if value == API {
+            return Ok(Self::Api);
+        }
+
         let Some(rest) = value.strip_prefix("workload/") else {
             if value.is_empty() || value.contains('/') {
                 return Err(Error::invalid(
-                    "a target is an instance, workload/NAME, or workload/NAME/ORDINAL",
+                    "a target is an instance, workload/NAME, workload/NAME/ORDINAL, or capsid/api",
                 ));
             }
             return Ok(Self::Instance(value.to_owned()));
@@ -65,6 +81,7 @@ impl FromStr for Target {
 impl fmt::Display for Target {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Api => formatter.write_str(API),
             Self::Instance(instance) => formatter.write_str(instance),
             Self::Workload(workload) => write!(formatter, "workload/{workload}"),
             Self::Replica { workload, ordinal } => {
@@ -78,20 +95,30 @@ impl fmt::Display for Target {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Kind {
-    // Private calls between the two sets are refused, and open ones are cut.
+    // Private calls between the two sets are refused, and open ones are cut,
+    // and so are calls to the guest API.
     Partition {
         between: Vec<Target>,
 
         and: Vec<Target>,
     },
 
-    // Each piece of a private call between the two sets waits `ms`.
+    // Each piece of a private call between the two sets waits `ms`, and each
+    // call to the guest API before it is made.
     Delay {
         between: Vec<Target>,
 
         and: Vec<Target>,
 
         ms: u32,
+    },
+
+    // Of the writes that the instance makes through the guest API, one of each
+    // `one_in` is done, and the instance hears that it took too long.
+    LostAnswers {
+        instance: Target,
+
+        one_in: u32,
     },
 
     // The instance's VM is paused.
@@ -156,6 +183,15 @@ fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {
     Ok(())
 }
 
+fn check_instance(target: &Target) -> Result<()> {
+    if *target == Target::Api {
+        return Err(Error::invalid(format!(
+            "{API} is only a side of a partition or a delay"
+        )));
+    }
+    Ok(())
+}
+
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         range::check("duration_ms", self.duration_ms, 1..=MAX_DURATION_MS)?;
@@ -165,7 +201,15 @@ impl Validate for Spec {
                 check_sides(between, and)?;
                 check_delay(*ms)
             }
-            Kind::Clock { offset_ms, .. } => {
+            Kind::LostAnswers { instance, one_in } => {
+                range::check("one_in", *one_in, 1..=MAX_ONE_IN)?;
+                check_instance(instance)
+            }
+            Kind::Clock {
+                instance,
+                offset_ms,
+            } => {
+                check_instance(instance)?;
                 if *offset_ms == 0 || offset_ms.unsigned_abs() > MAX_CLOCK_OFFSET_MS {
                     return Err(Error::invalid(format!(
                         "offset_ms is at most {MAX_CLOCK_OFFSET_MS} either way, and not 0"
@@ -174,7 +218,8 @@ impl Validate for Spec {
                 Ok(())
             }
             Kind::LedgerReplica { ms, .. } => ms.map_or(Ok(()), check_delay),
-            Kind::Pause { .. } | Kind::Kill { .. } | Kind::LedgerMove { .. } => Ok(()),
+            Kind::Pause { instance } | Kind::Kill { instance } => check_instance(instance),
+            Kind::LedgerMove { .. } => Ok(()),
         }
     }
 }
@@ -224,6 +269,11 @@ pub struct Fault {
 
     pub reach: Reach,
 
+    // How often a fault of calls took effect on each worker so far: a call that
+    // was refused or cut, a piece that was held, or an answer that was lost.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub effects: BTreeMap<NodeId, u64>,
+
     pub created_at: UnixMillis,
 
     pub ends_at: UnixMillis,
@@ -242,9 +292,9 @@ pub enum Reach {
     },
 
     Calls {
-        between: BTreeSet<InstanceId>,
+        between: BTreeSet<Party>,
 
-        and: BTreeSet<InstanceId>,
+        and: BTreeSet<Party>,
     },
 
     Ledger {
@@ -283,8 +333,52 @@ pub enum InstanceAction {
     Clock { offset_ms: i64 },
 }
 
-// What workers do to the private calls between two sets of instances: refuse
-// them, or with `delay_ms`, hold each piece that long.
+// One end of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Party {
+    Api,
+
+    Instance(InstanceId),
+}
+
+capsid_core::text_serde!(Party);
+
+impl FromStr for Party {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == API {
+            return Ok(Self::Api);
+        }
+
+        let instance = value.parse().map_err(|error| {
+            Error::invalid(format!("a party is an instance's ID or {API}")).with_source(error)
+        })?;
+        Ok(Self::Instance(instance))
+    }
+}
+
+impl fmt::Display for Party {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api => formatter.write_str(API),
+            Self::Instance(instance) => instance.fmt(formatter),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CallEffect {
+    Cut,
+
+    Hold { ms: u32 },
+
+    LoseAnswer { one_in: u32 },
+}
+
+// What workers do to the calls between two sets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -293,20 +387,19 @@ pub struct CallFault {
 
     pub ends_at: UnixMillis,
 
-    pub between: BTreeSet<InstanceId>,
+    pub between: BTreeSet<Party>,
 
-    pub and: BTreeSet<InstanceId>,
+    pub and: BTreeSet<Party>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay_ms: Option<u32>,
+    pub effect: CallEffect,
 }
 
 impl CallFault {
-    // Whether the fault holds for a call from `caller` to `backend` at `now`.
-    pub fn covers(&self, caller: InstanceId, backend: InstanceId, now: UnixMillis) -> bool {
+    // Whether the fault holds for a call from `caller` to `called` at `now`.
+    pub fn covers(&self, caller: Party, called: Party, now: UnixMillis) -> bool {
         !self.ends_at.reached_by(now)
-            && (self.between.contains(&caller) && self.and.contains(&backend)
-                || self.and.contains(&caller) && self.between.contains(&backend))
+            && (self.between.contains(&caller) && self.and.contains(&called)
+                || self.and.contains(&caller) && self.between.contains(&called))
     }
 }
 

@@ -1,18 +1,22 @@
-// Faults that a project injects into its own instances, the private calls
-// between them, and its ledgers, to test what runs there. Each ends at its
+// Faults that a project injects into its own instances, the calls between them
+// and to Capsid, and its ledgers, to test what runs there. Each ends at its
 // `ends_at`, and the workers that apply one stop at that time too, even if
 // they don't hear that it ended.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    slice,
+};
 
 use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    FaultId, Instance, InstanceId, LedgerId, ObservedState, ProjectId, RequestId, Runtime, Valid,
+    FaultId, Instance, InstanceId, LedgerId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
+    Valid,
     event::{Detail, Kind as EventKind},
     fault::{
-        CallFault, EndReason, Fault, InstanceAction, InstanceFault, Kind, Reach, ReplicaFault,
-        Spec, State, Target as FaultTarget,
+        CallEffect, CallFault, EndReason, Fault, InstanceAction, InstanceFault, Kind, Party, Reach,
+        ReplicaFault, Spec, State, Target as FaultTarget,
     },
     ledger::{Ledger, SegmentReason, State as LedgerState},
     time::UnixMillis,
@@ -121,6 +125,9 @@ fn describe(kind: &Kind) -> String {
     match kind {
         Kind::Partition { between, and } => format!("partition {}", sides(between, and)),
         Kind::Delay { between, and, ms } => format!("delay {ms} ms {}", sides(between, and)),
+        Kind::LostAnswers { instance, one_in } => {
+            format!("lost answers of one in {one_in} writes of {instance}")
+        }
         Kind::Pause { instance } => format!("pause {instance}"),
         Kind::Kill { instance } => format!("kill {instance}"),
         Kind::Clock {
@@ -166,14 +173,18 @@ fn update(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()>
         return Ok(());
     }
 
+    store(connection, fault)?;
+    events::record(connection, Some(&before), fault, now)
+}
+
+fn store(connection: &Connection, fault: &Fault) -> Result<()> {
     records::update(
         connection,
         UPDATE_FAULT,
         params![fault.id, records::encode(fault)?],
         Resource::Fault,
         fault.id,
-    )?;
-    events::record(connection, Some(&before), fault, now)
+    )
 }
 
 fn active(connection: &Connection) -> Result<Vec<Fault>> {
@@ -200,6 +211,9 @@ fn resolve(
             .collect::<BTreeSet<_>>()
     };
     let found = match target {
+        FaultTarget::Api => {
+            return Err(StoreError::invalid(format!("{target} is no instance")));
+        }
         FaultTarget::Instance(instance) => {
             let instance: Instance =
                 named::find_named(connection, scope, Target::<InstanceId>::parse(instance))?;
@@ -224,12 +238,18 @@ fn resolve_side(
     connection: &Connection,
     project: ProjectId,
     side: &[FaultTarget],
-) -> Result<BTreeSet<InstanceId>> {
-    let mut instances = BTreeSet::new();
+) -> Result<BTreeSet<Party>> {
+    let mut parties = BTreeSet::new();
     for target in side {
-        instances.extend(resolve(connection, project, target)?);
+        if *target == FaultTarget::Api {
+            parties.insert(Party::Api);
+            continue;
+        }
+
+        let instances = resolve(connection, project, target)?;
+        parties.extend(instances.into_iter().map(Party::Instance));
     }
-    Ok(instances)
+    Ok(parties)
 }
 
 // The one running instance that a fault of an instance names, which has no
@@ -337,11 +357,18 @@ fn start(
             let and = resolve_side(connection, project, and)?;
             if !between.is_disjoint(&and) {
                 return Err(StoreError::invalid(
-                    "an instance is on both sides of the fault",
+                    "an instance or the API is on both sides of the fault",
                 ));
             }
             Ok((Reach::Calls { between, and }, State::Active))
         }
+        Kind::LostAnswers { instance, .. } => Ok((
+            Reach::Calls {
+                between: resolve_side(connection, project, slice::from_ref(instance))?,
+                and: BTreeSet::from([Party::Api]),
+            },
+            State::Active,
+        )),
         Kind::Pause { instance: target } => {
             let instance = target_instance(connection, project, target)?;
             firecracker(&instance, target)?;
@@ -478,6 +505,7 @@ impl ControllerStore {
             ends_at: now.after(spec.duration_ms),
             spec: spec.clone(),
             reach,
+            effects: BTreeMap::new(),
             created_at: now,
             state,
         };
@@ -515,6 +543,26 @@ impl ControllerStore {
         Ok(ended)
     }
 
+    // How often faults took effect on `node`, which counts from zero again
+    // when it restarts.
+    pub fn report_faults(&mut self, node: NodeId, effects: &BTreeMap<FaultId, u64>) -> Result<()> {
+        let tx = self.connection.write()?;
+        for (&id, &count) in effects {
+            let found = records::get(&tx, FAULT_BY_ID, params![id, Scope::All.glob()])?;
+            let Some::<Fault>(mut fault) = found else {
+                continue;
+            };
+            let known = fault.effects.entry(node).or_default();
+            if *known >= count {
+                continue;
+            }
+
+            *known = count;
+            store(&tx, &fault)?;
+        }
+        tx.commit()
+    }
+
     // Ends the faults whose time ran out, whose kill is done, or whose
     // instance or ledger is gone, and forgets those that ended long ago.
     pub fn end_faults(&mut self, now: UnixMillis) -> Result<Vec<Fault>> {
@@ -532,30 +580,43 @@ impl ControllerStore {
     }
 }
 
-// The partitions and delays of calls to or from the instances in `local`.
-pub(crate) fn call_faults(
-    connection: &Connection,
-    local: &BTreeSet<InstanceId>,
-) -> Result<Vec<CallFault>> {
-    Ok(active(connection)?
-        .into_iter()
-        .filter_map(|fault| {
-            let Reach::Calls { between, and } = fault.reach else {
-                return None;
-            };
-            let delay_ms = match fault.spec.kind {
-                Kind::Delay { ms, .. } => Some(ms),
-                _ => None,
-            };
-            (!local.is_disjoint(&between) || !local.is_disjoint(&and)).then_some(CallFault {
-                fault: fault.id,
-                ends_at: fault.ends_at,
-                between,
-                and,
-                delay_ms,
-            })
-        })
-        .collect())
+// The faults of calls to or from the instances on `node`.
+pub(crate) fn call_faults(connection: &Connection, node: NodeId) -> Result<Vec<CallFault>> {
+    let runs_here = |party: &Party| {
+        let Party::Instance(instance) = party else {
+            return Ok(false);
+        };
+        let instance = instances::get(connection, *instance)?;
+        Ok::<_, StoreError>(instance.is_some_and(|instance| instance.worker == node))
+    };
+    let mut found = Vec::new();
+    for fault in active(connection)? {
+        let Reach::Calls { between, and } = fault.reach else {
+            continue;
+        };
+        let mut here = false;
+        for party in between.iter().chain(&and) {
+            here = here || runs_here(party)?;
+        }
+
+        if !here {
+            continue;
+        }
+
+        let effect = match fault.spec.kind {
+            Kind::Delay { ms, .. } => CallEffect::Hold { ms },
+            Kind::LostAnswers { one_in, .. } => CallEffect::LoseAnswer { one_in },
+            _ => CallEffect::Cut,
+        };
+        found.push(CallFault {
+            fault: fault.id,
+            ends_at: fault.ends_at,
+            between,
+            and,
+            effect,
+        });
+    }
+    Ok(found)
 }
 
 // What the sequencer of `ledger` does to its replicas.

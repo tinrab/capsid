@@ -669,13 +669,14 @@ impl Services {
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
         let table = private_services::RouteTable::load(&root)?;
+        let calls = CallCounter::default();
         if let Some(table) = &table {
+            calls.faults().replace(table.routes.faults.clone());
             let node = load_membership(&root, Role::Worker)?.node();
             shards.route(node, &table.routes, &table.seats)?;
             ledgers.route(node, &table.routes)?;
         }
 
-        let calls = CallCounter::default();
         let holders = BlobHolders::new(root.clone());
         let guest_gateway = guest::start(
             root.clone(),
@@ -683,6 +684,7 @@ impl Services {
             Arc::clone(&leader),
             streams.clone(),
             shards.clone(),
+            calls.faults().clone(),
             guest::Peers {
                 owners: Arc::new(ShardOwners::new(
                     root.clone(),
