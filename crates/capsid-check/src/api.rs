@@ -1,0 +1,116 @@
+use std::time::Duration;
+
+use capsid_client::Client;
+use capsid_core::Category;
+use capsid_model::{
+    FaultId, IdempotentRequest, Instance, InstanceId, Name,
+    api::route,
+    fault::{self, Fault},
+    ledger::{Claimed, Ledger, Tail, Writer},
+    workload::Inspection,
+};
+use capsid_protocol::RequestId;
+use tokio::time;
+
+use crate::error::Result;
+
+// The leader may be busy, or move, while faults hit what it runs.
+const TRIES: u32 = 5;
+
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+// What a check asks of Capsid.
+pub(crate) struct Api<'c>(pub(crate) &'c Client);
+
+impl Api<'_> {
+    // Tries again what may work a moment later. A request that changes
+    // something carries an ID, so it's done once however often it is sent.
+    async fn patiently<T>(
+        &self,
+        ask: impl AsyncFn(&Client) -> capsid_client::Result<T>,
+    ) -> Result<T> {
+        let mut tries = 1;
+        loop {
+            match ask(self.0).await {
+                Err(error)
+                    if tries < TRIES
+                        && matches!(
+                            error.category(),
+                            Category::Busy | Category::TimedOut | Category::Internal
+                        ) =>
+                {
+                    tries += 1;
+                    time::sleep(RETRY_DELAY).await;
+                }
+                answered => return Ok(answered?),
+            }
+        }
+    }
+
+    // The instances of the workload's replicas, by their numbers.
+    pub(crate) async fn replicas(&self, workload: &Name) -> Result<Vec<(u16, Instance)>> {
+        let path = route::workload(workload);
+        let inspection: Inspection = self
+            .patiently(async |client| client.get(&path).await)
+            .await?;
+        Ok(inspection
+            .replicas
+            .into_iter()
+            .filter_map(|entry| Some((entry.replica.ordinal, entry.instance?)))
+            .collect())
+    }
+
+    pub(crate) async fn ledger(&self, name: &Name) -> Result<Ledger> {
+        let path = route::ledger(name);
+        self.patiently(async |client| client.get(&path).await).await
+    }
+
+    // The instance that holds the ledger's claim.
+    pub(crate) async fn holder(&self, ledger: &Name) -> Result<Option<InstanceId>> {
+        let path = route::ledger_tail(ledger);
+        let tail: Tail = self
+            .patiently(async |client| client.get(&path).await)
+            .await?;
+        Ok(tail.holder.and_then(|holder| match holder.writer {
+            Writer::Attempt { instance, .. } => Some(instance),
+            Writer::Operator => None,
+        }))
+    }
+
+    // Leaves the ledger without a holder, whoever had its claim.
+    pub(crate) async fn take_claim(&self, ledger: &Name) -> Result<()> {
+        let claimed: Claimed = self.write(&route::ledger_claim(ledger)).await?;
+        let release = format!("{}?epoch={}", route::ledger_release(ledger), claimed.epoch);
+        let _: Claimed = self.write(&release).await?;
+        Ok(())
+    }
+
+    async fn write(&self, path: &str) -> Result<Claimed> {
+        let request = RequestId::new();
+        self.patiently(async |client| client.ledger_write(path, request, Vec::new()).await)
+            .await
+    }
+
+    pub(crate) async fn inject(&self, spec: fault::Spec) -> Result<Fault> {
+        let request = fault::CreateRequest {
+            request_id: RequestId::new(),
+            spec,
+        };
+        self.patiently(async |client| client.post(route::FAULTS, &request).await)
+            .await
+    }
+
+    pub(crate) async fn fault(&self, fault: FaultId) -> Result<Fault> {
+        let path = route::fault(fault);
+        self.patiently(async |client| client.get(&path).await).await
+    }
+
+    pub(crate) async fn end(&self, fault: FaultId) -> Result<Fault> {
+        let request = IdempotentRequest {
+            request_id: RequestId::new(),
+        };
+        let path = route::fault_remove(fault);
+        self.patiently(async |client| client.post(&path, &request).await)
+            .await
+    }
+}

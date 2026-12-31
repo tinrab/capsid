@@ -8,21 +8,13 @@ use std::{
 use capsid_error::Result;
 use capsid_history::{History, Model, Verdict};
 use clap::{
-    Args, Subcommand,
+    Args,
     builder::{PossibleValuesParser, TypedValueParser},
 };
 
-use crate::{cli::Scope, exit, output::Output};
+use crate::{exit, output::Output};
 
 const STANDARD_INPUT: &str = "-";
-
-#[derive(Subcommand)]
-pub(crate) enum Command {
-    #[command(
-        about = "Check what the clients of a database recorded: whether some order of their operations explains every answer"
-    )]
-    History(HistoryArgs),
-}
 
 #[derive(Args)]
 pub(crate) struct HistoryArgs {
@@ -39,21 +31,7 @@ pub(crate) struct HistoryArgs {
     model: Model,
 }
 
-impl Command {
-    pub(crate) fn scope(&self) -> Scope {
-        match self {
-            Self::History(_) => Scope::Host,
-        }
-    }
-}
-
-pub(crate) fn run(command: Command, output: Output) -> Result<ExitCode> {
-    match command {
-        Command::History(args) => history(&args, output),
-    }
-}
-
-fn history(args: &HistoryArgs, output: Output) -> Result<ExitCode> {
+pub(crate) fn run(args: &HistoryArgs, output: Output) -> Result<ExitCode> {
     let history = if args.file == Path::new(STANDARD_INPUT) {
         History::read(io::stdin().lock())
     } else {

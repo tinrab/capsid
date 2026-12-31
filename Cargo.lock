@@ -674,6 +674,7 @@ dependencies = [
  "capsid-api",
  "capsid-attachment",
  "capsid-authority",
+ "capsid-check",
  "capsid-client",
  "capsid-cluster",
  "capsid-cluster-protocol",
@@ -948,6 +949,26 @@ dependencies = [
  "capsid-protocol",
  "capsid-runtime",
  "tempfile",
+]
+
+[[package]]
+name = "capsid-check"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "capsid-client",
+ "capsid-core",
+ "capsid-history",
+ "capsid-model",
+ "capsid-protocol",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2079,12 +2100,14 @@ dependencies = [
  "axum",
  "capsid-api",
  "capsid-artifact",
+ "capsid-attempt",
  "capsid-authority",
  "capsid-client",
  "capsid-cluster",
  "capsid-core",
  "capsid-daemon",
  "capsid-durable-storage",
+ "capsid-egress",
  "capsid-error",
  "capsid-guest-gateway",
  "capsid-host",
@@ -2093,10 +2116,12 @@ dependencies = [
  "capsid-placement",
  "capsid-protocol",
  "capsid-quorum",
+ "capsid-runtime",
  "capsid-segment-log",
  "capsid-store",
  "capsid-worker-journal",
  "capsid-workspace-host",
+ "nix 0.31.3",
  "rustix 1.1.5",
  "serde",
  "serde_json",

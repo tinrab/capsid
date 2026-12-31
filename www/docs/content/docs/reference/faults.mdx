@@ -5,7 +5,7 @@ description: The faults a project injects into its instances, their calls to eac
 
 A fault breaks one thing in a project for a while, so you can see what your services do when it happens.
 You start one with a `capsid fault` command, and Capsid undoes it when its time ends or when you remove it.
-[Test a database under faults](/docs/guides/test-a-database-under-faults) shows them in use.
+[`capsid check`](/docs/reference/check) injects them while it tests a database.
 
 ```sh
 capsid fault partition --between workload/kv/0 \

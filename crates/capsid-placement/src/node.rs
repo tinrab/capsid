@@ -272,6 +272,11 @@ pub enum Ingress {
         version: u32,
     },
 
+    // Workers in one process, as of the simulator, which call each other there.
+    InProcess {
+        version: u32,
+    },
+
     Direct {
         version: u32,
 
@@ -288,10 +293,15 @@ pub enum Ingress {
 }
 
 impl Ingress {
+    // Whether other workers can call it.
+    pub fn serves_others(self) -> bool {
+        !matches!(self, Self::Local { .. })
+    }
+
     // Where other hosts reach it.
     pub fn destination(self) -> Option<NodeAddress> {
         match self {
-            Self::Local { .. } => None,
+            Self::Local { .. } | Self::InProcess { .. } => None,
             Self::Direct { endpoint, .. } => Some(NodeAddress::Tcp { endpoint }),
             Self::Libp2p { peer, .. } => Some(NodeAddress::Libp2p { peer }),
         }
@@ -300,6 +310,7 @@ impl Ingress {
     pub fn version(self) -> u32 {
         match self {
             Self::Local { version }
+            | Self::InProcess { version }
             | Self::Direct { version, .. }
             | Self::Libp2p { version, .. } => version,
         }
@@ -308,7 +319,7 @@ impl Ingress {
     pub fn endpoint(self) -> Option<SocketAddr> {
         match self {
             Self::Direct { endpoint, .. } => Some(endpoint),
-            Self::Local { .. } | Self::Libp2p { .. } => None,
+            Self::Local { .. } | Self::InProcess { .. } | Self::Libp2p { .. } => None,
         }
     }
 
@@ -321,7 +332,7 @@ impl Ingress {
 
     pub fn available(self) -> bool {
         match self {
-            Self::Local { .. } | Self::Direct { .. } => true,
+            Self::Local { .. } | Self::InProcess { .. } | Self::Direct { .. } => true,
             Self::Libp2p { connected, .. } => connected,
         }
     }

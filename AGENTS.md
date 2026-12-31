@@ -65,7 +65,7 @@ The layers, from the bottom:
 
 1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-history`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, `capsid-issuer`, `capsid-offsite`, and `capsid-screen`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, `capsid-issuer`, `capsid-offsite`, `capsid-screen`, and `capsid-check`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-quorum`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, `capsid-edge`, and `capsid-announce`.
@@ -79,7 +79,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Shared definitions
 
-- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, `Places`, which one holder may take only so many of, the longest silence of a connection, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
+- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, random numbers that follow from a seed, `Places`, which one holder may take only so many of, the longest silence of a connection, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
   It depends only on std, serde, uuid, base64, rustix, and zeroize, with rusqlite behind its `sql` feature and schemars behind its `schema` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
   Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
@@ -156,6 +156,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `cut` and `courier` modules are for a worker, which reads a file in pieces and carries each with a pass that the leader made: a signed URL and the key of that piece alone.
 - `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port, which for someone who may only watch follows both directions in `viewing`: their input ends the connection, and what is copied on the screen doesn't reach them.
   The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
+
+- `capsid-check`: the driver of `capsid check run` and `capsid check sim`, which tests a database that runs on Capsid: `clients` that use it at every replica through the HTTP requests in `contract`, `steps` of faults from a seed or a file, which `nemesis` makes through the project's API, and the `report` with its verdict, over the history that `capsid-history` checks.
 
 ### Storage and errors
 
@@ -274,8 +276,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Binaries
 
 - `capsid-daemon`: the host service's wiring: the control actor's periodic work, with the leader's ACME orders in `certificates`, the daemon, the internal task dispatcher, in `network_helper` the process beside each sandbox with a network, which answers its DNS and carries its private services and what its egress policy allows, and `capsid doctor`.
-- `capsid-sim`: `capsid sim`: the daemon's own controller, and beside it workers whose sandboxes are only sockets that answer the guest API.
+- `capsid-sim`: `capsid sim`: the daemon's own controller, and beside it workers whose sandboxes are sockets that answer the guest API, or processes of this machine.
   A worker has its journal, its ledgers on disk, and its guest gateway; `links` calls the other workers' ledgers directly, `sandbox` has the sockets of an attempt, and `lifecycle` answers the events and holds that a guest agent would.
+  With a program, `process` starts one for each replica, `program` has the processes that give it namespaces, the guest API at its usual address, and the names of its network, and `network` carries its connections over the leader's own routes, with their faults.
 - `capsid`: the executable: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks.
   `capsid install`, in `install/`, sets up the host it runs on from a release: the packages, the release under `/opt/capsid`, the seal file, the systemd unit of a controller or a worker, and `/etc/capsid/host.json`, which says what it did; `capsid uninstall` undoes it.
   `capsid cluster up` and `cluster down`, in `cluster_up/`, bring the hosts of a cluster file to what it says over the operator's `ssh`: `probe` asks every host what it has, `plan` turns the file and the answers into actions, and each host's own `capsid install --request` does its work.
@@ -283,6 +286,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   `capsid build`, in `build/`, uploads what `.dockerignore` leaves of the context as a version of a dataset, asks the leader for the build, and follows its sandbox; `capsid deploy` does the same for a manifest with `build`.
   `capsid cluster backup`, in `cluster_backup.rs`, sets the bucket of the cluster's backups, and `capsid cluster snapshot`, in `snapshot.rs`, restores from it on a host without a daemon.
   The wrapper around BuildKit in the build image is in `scripts/build_builder.py`.
+  `capsid check`, in `check/`, tests a database as a service or in the simulator with `capsid-check`, and checks the histories of other clients.
   `runtime.rs` picks gVisor for a new sandbox when no worker has KVM, `egress.rs` has the options for what a sandbox may reach, and `sleep.rs` when one that somebody drives call by call sleeps.
   `capsid checkpoint fork --gradually`, in `gradual.rs`, asks for each fork alone and repeats those that found no room, which keeps their place in the queue; the SDKs do the same.
   `capsid dev`, in `dev/`, runs a repository's code from its `capsid.toml`: `lock` evaluates the packages in a sandbox of Nix and walks their closure over the binary caches, `build` stores the archives in the `nix-store` dataset and asks the controller (`POST /v1/nix-layers`, in `capsid-api`) for the layer before running the steps, runs mount a snapshot of the tree from the `dev-src-NAME` dataset, and an instance is a child project with the file's services and a box that each push brings up to date.
@@ -302,6 +306,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `guest/`: guest-side scripts and probes that the fixtures install.
 - `examples/`: manifests and images for services, jobs, the ledger examples, the databases on ledgers, the crawler swarm, an agent beside its browser, a chat model, a batch of embeddings, Blender scripts, and a provider with customers.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
+  `planted_bugs.py` makes versions of the key-value store in `examples/databases` with one mistake each, which `test_check.py` wants `capsid check` to find.
   `release.py` packs a release, and fills in `install.sh.in`, the script that people install it with; `try_release.sh` installs, uses, and removes one on a machine that is thrown away.
 - `nix/`: the test VM, the kernel's configuration, and in `third-party.nix` the programs in a release that others wrote, with the libraries linked into them, from which their licenses and sources are collected.
 - `about.toml` and `about.hbs`: the licenses that crates in a release may have, and the page that `cargo about` writes of them.

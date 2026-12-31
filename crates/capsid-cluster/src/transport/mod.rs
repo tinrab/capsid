@@ -32,7 +32,10 @@ use crate::{
     project_api::{ProjectApi, Slot},
 };
 
-pub use crate::transport::{in_process::InProcess, service::Service};
+pub use crate::transport::{
+    in_process::{InProcess, OpenPort},
+    service::Service,
+};
 
 const MAX_OPERATIONS: u16 = 32;
 

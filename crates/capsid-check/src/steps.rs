@@ -1,0 +1,353 @@
+use std::{fmt, iter, str::FromStr};
+
+use capsid_core::{is_default, named_enum, random::Rng, units::SECOND_MS};
+use capsid_model::{Validate as _, fault};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    error::{Error, Result},
+    subject::Subject,
+};
+
+pub(crate) const MAX_STEPS: usize = 200;
+
+const HOLDER: &str = "holder";
+
+// The first fault hits a database that worked for a while.
+const FIRST_QUIET_MS: u64 = 5 * SECOND_MS;
+
+// The end of a run without a step.
+const LAST_QUIET_MS: u64 = 10 * SECOND_MS;
+
+// About how long the database takes to answer again after a step.
+const RECOVERY_MS: u64 = 2 * SECOND_MS;
+
+// How often a step hits the holder, in percent.
+const AIM: u64 = 70;
+
+// Whom a step hits: one replica by its number, or the one that holds the
+// ledger's claim when the step starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Holder,
+
+    Replica(u16),
+}
+
+capsid_core::text_serde!(Target);
+
+impl FromStr for Target {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        if value == HOLDER {
+            return Ok(Self::Holder);
+        }
+
+        value.parse().map(Self::Replica).map_err(|error| {
+            Error::invalid("a step's target is `holder` or a replica's number").with_source(error)
+        })
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Holder => formatter.write_str(HOLDER),
+            Self::Replica(ordinal) => ordinal.fmt(formatter),
+        }
+    }
+}
+
+// Not `deny_unknown_fields`, which serde can't keep with `flatten`; `Action`
+// refuses what neither knows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    // How long nothing happens before it, once the database recovered from the
+    // step before.
+    pub quiet_ms: u64,
+
+    #[serde(flatten)]
+    pub action: Action,
+
+    // Nothing for one that is over at once.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    // The process ends at once, and starts again by its policy.
+    Kill { target: Target },
+
+    // The VM stands still.
+    Pause { target: Target },
+
+    // The VM's clock is wrong.
+    Clock { target: Target, offset_ms: i64 },
+
+    // The replica and the others can't reach each other.
+    Partition { target: Target },
+
+    // What the replica and the others send each other is late.
+    Delay { target: Target, ms: u32 },
+
+    // The replica can't reach Capsid, while it answers its clients.
+    ApiPartition { target: Target },
+
+    // The replica's calls to Capsid are late.
+    ApiDelay { target: Target, ms: u32 },
+
+    // Of the replica's writes to Capsid, one of each `one_in` is done and
+    // answered with a timeout.
+    LostAnswers { target: Target, one_in: u32 },
+
+    // The holder can't reach Capsid, and loses its claim meanwhile, so it
+    // doesn't know when another replica takes over.
+    TakeClaim,
+
+    // Another worker takes the ledger's writes.
+    LedgerMove,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Kind {
+        Kill = "kill",
+        Pause = "pause",
+        Clock = "clock",
+        Partition = "partition",
+        Delay = "delay",
+        ApiPartition = "api_partition",
+        ApiDelay = "api_delay",
+        LostAnswers = "lost_answers",
+        TakeClaim = "take_claim",
+        LedgerMove = "ledger_move",
+    }
+}
+
+impl Action {
+    pub(crate) fn kind(&self) -> Kind {
+        match self {
+            Self::Kill { .. } => Kind::Kill,
+            Self::Pause { .. } => Kind::Pause,
+            Self::Clock { .. } => Kind::Clock,
+            Self::Partition { .. } => Kind::Partition,
+            Self::Delay { .. } => Kind::Delay,
+            Self::ApiPartition { .. } => Kind::ApiPartition,
+            Self::ApiDelay { .. } => Kind::ApiDelay,
+            Self::LostAnswers { .. } => Kind::LostAnswers,
+            Self::TakeClaim => Kind::TakeClaim,
+            Self::LedgerMove => Kind::LedgerMove,
+        }
+    }
+
+    // Nothing for a move, which hits the ledger and no replica.
+    pub(crate) fn target(&self) -> Option<Target> {
+        match self {
+            Self::Kill { target }
+            | Self::Pause { target }
+            | Self::Clock { target, .. }
+            | Self::Partition { target }
+            | Self::Delay { target, .. }
+            | Self::ApiPartition { target }
+            | Self::ApiDelay { target, .. }
+            | Self::LostAnswers { target, .. } => Some(*target),
+            Self::TakeClaim => Some(Target::Holder),
+            Self::LedgerMove => None,
+        }
+    }
+}
+
+impl Step {
+    // The fault that hits the replica `ordinal`.
+    pub(crate) fn fault(&self, subject: &Subject, ordinal: u16) -> Result<fault::Spec> {
+        let replica = |ordinal| fault::Target::Replica {
+            workload: subject.workload.clone(),
+            ordinal,
+        };
+        let instance = replica(ordinal);
+        let others = || {
+            (0..subject.replicas)
+                .filter(|other| *other != ordinal)
+                .map(replica)
+                .collect()
+        };
+        let api = || vec![fault::Target::Api];
+        let kind = match self.action {
+            Action::Kill { .. } => fault::Kind::Kill { instance },
+            Action::Pause { .. } => fault::Kind::Pause { instance },
+            Action::Clock { offset_ms, .. } => fault::Kind::Clock {
+                instance,
+                offset_ms,
+            },
+            Action::Partition { .. } => fault::Kind::Partition {
+                between: vec![instance],
+                and: others(),
+            },
+            Action::Delay { ms, .. } => fault::Kind::Delay {
+                between: vec![instance],
+                and: others(),
+                ms,
+            },
+            Action::ApiPartition { .. } | Action::TakeClaim => fault::Kind::Partition {
+                between: vec![instance],
+                and: api(),
+            },
+            Action::ApiDelay { ms, .. } => fault::Kind::Delay {
+                between: vec![instance],
+                and: api(),
+                ms,
+            },
+            Action::LostAnswers { one_in, .. } => fault::Kind::LostAnswers { instance, one_in },
+            Action::LedgerMove => fault::Kind::LedgerMove {
+                ledger: subject
+                    .ledger
+                    .clone()
+                    .ok_or_else(|| Error::invalid("a ledger moves only if the check names it"))?,
+            },
+        };
+        Ok(fault::Spec {
+            kind,
+            duration_ms: match self.action {
+                // They are over at once, however long they may take.
+                Action::Kill { .. } | Action::LedgerMove => SECOND_MS,
+                _ => self.duration_ms,
+            },
+        })
+    }
+
+    pub(crate) fn check(&self, subject: &Subject) -> Result<()> {
+        let kind = self.action.kind();
+        if subject.without.contains(&kind) {
+            return Err(Error::invalid(format!("{kind} can't hit this database")));
+        }
+
+        let ordinal = match self.action.target() {
+            Some(Target::Holder) if subject.ledger.is_none() => {
+                return Err(Error::invalid(format!(
+                    "{kind} hits the holder of a ledger, which the check doesn't name"
+                )));
+            }
+            Some(Target::Replica(ordinal)) if ordinal >= subject.replicas => {
+                return Err(Error::invalid(format!(
+                    "there is no replica {ordinal}; they count from 0"
+                )));
+            }
+            Some(Target::Replica(ordinal)) => ordinal,
+            Some(Target::Holder) | None => 0,
+        };
+        Ok(self.fault(subject, ordinal)?.validate()?)
+    }
+
+    fn total_ms(&self) -> u64 {
+        self.quiet_ms + self.duration_ms + RECOVERY_MS
+    }
+}
+
+// The steps of a seed, for about `duration_ms`: half of the kinds that are
+// possible, so that each seed tries another mix, and with a ledger always one
+// that takes the claim from a holder which is alive.
+pub(crate) fn seeded(seed: u64, subject: &Subject, duration_ms: u64) -> Vec<Step> {
+    let mut random = Rng::new(seed);
+    let mut possible: Vec<_> = Kind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| !subject.without.contains(kind))
+        .filter(|kind| match kind {
+            Kind::Kill | Kind::ApiPartition | Kind::ApiDelay | Kind::LostAnswers => true,
+            Kind::Pause | Kind::Clock => subject.virtual_machines,
+            Kind::Partition | Kind::Delay => subject.replicas > 1,
+            Kind::LedgerMove => subject.movable,
+            Kind::TakeClaim => false,
+        })
+        .collect();
+    let mut kinds: Vec<_> = subject
+        .ledger
+        .is_some()
+        .then_some(Kind::TakeClaim)
+        .into_iter()
+        .collect();
+    for _ in 0..possible.len().div_ceil(2) {
+        kinds.push(possible.swap_remove(random.index(possible.len())));
+    }
+
+    // Without a ledger nobody knows a holder, and every replica has its turn.
+    let mut turn = random.below(u64::from(subject.replicas));
+    let mut quiet_ms = FIRST_QUIET_MS;
+    let mut left = duration_ms.saturating_sub(LAST_QUIET_MS);
+    let mut first = kinds.first().copied();
+    iter::from_fn(|| {
+        let kind = first
+            .take()
+            .unwrap_or_else(|| kinds[random.index(kinds.len())]);
+        turn += 1;
+        let target = if subject.ledger.is_some() && random.chance(AIM) {
+            Target::Holder
+        } else {
+            Target::Replica(small(turn % u64::from(subject.replicas)))
+        };
+        let step = random_step(kind, target, quiet_ms, &mut random);
+        quiet_ms = between(&mut random, 2_000, 5_000);
+        left = left.checked_sub(step.total_ms())?;
+        Some(step)
+    })
+    .take(MAX_STEPS)
+    .collect()
+}
+
+fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> Step {
+    let duration_ms = match kind {
+        Kind::Kill | Kind::LedgerMove => 0,
+        Kind::Pause => between(random, 1_000, 8_000),
+        // The others take over before the holder hears of it.
+        Kind::TakeClaim => between(random, 5_000, 8_000),
+        _ => between(random, 3_000, 8_000),
+    };
+    let action = match kind {
+        Kind::Kill => Action::Kill { target },
+        Kind::Pause => Action::Pause { target },
+        Kind::Clock => {
+            let offset_ms = i64::from(small::<u32>(between(random, 1_000, 120_000)));
+            Action::Clock {
+                target,
+                offset_ms: if random.chance(50) {
+                    offset_ms
+                } else {
+                    -offset_ms
+                },
+            }
+        }
+        Kind::Partition => Action::Partition { target },
+        Kind::Delay => Action::Delay {
+            target,
+            ms: small(between(random, 50, 1_000)),
+        },
+        Kind::ApiPartition => Action::ApiPartition { target },
+        Kind::ApiDelay => Action::ApiDelay {
+            target,
+            ms: small(between(random, 50, 1_000)),
+        },
+        Kind::LostAnswers => Action::LostAnswers {
+            target,
+            one_in: small(between(random, 1, 5)),
+        },
+        Kind::TakeClaim => Action::TakeClaim,
+        Kind::LedgerMove => Action::LedgerMove,
+    };
+    Step {
+        quiet_ms,
+        action,
+        duration_ms,
+    }
+}
+
+fn between(random: &mut Rng, low: u64, high: u64) -> u64 {
+    low + random.below(high - low + 1)
+}
+
+// A number that was drawn small enough for its type.
+fn small<T: TryFrom<u64> + Default>(value: u64) -> T {
+    T::try_from(value).unwrap_or_default()
+}

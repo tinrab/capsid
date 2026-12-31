@@ -4,7 +4,7 @@ use capsid_egress::dns::Zone;
 // A service that the instance may not call has no address, and its name
 // doesn't leave the host either. Service names are labels, so `ORDINAL.SERVICE`
 // and `holder.SERVICE` name no other service.
-pub(crate) fn of(context: Option<&Context>) -> Zone {
+pub fn zone(context: Option<&Context>) -> Zone {
     let mut zone = Zone::default();
     let Some(context) = context else {
         return zone;

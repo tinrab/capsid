@@ -1,15 +1,15 @@
-use std::{convert::Infallible, path::Path, sync::Arc, time::Duration};
+use std::{convert::Infallible, mem, path::Path, pin::pin, sync::Arc, time::Duration};
 
 use capsid_cluster::{Changes, InProcess, Service};
 use capsid_core::{ErrorReport as _, diagnostic::Repeated, throttle::Every, units::MIB};
 use capsid_durable_storage::Shards;
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     Streams,
     faults::CallFaults,
     gateway::{Gateway, Peers},
 };
-use capsid_host::{StateRoot, boot_id};
+use capsid_host::{StateRoot, boot_id, net::bind_owned_socket};
 use capsid_ledger_storage::Ledgers;
 use capsid_model::{
     ARCHITECTURE, AttemptId, DesiredState, Instance, InstanceId, NodeId, OPERATING_SYSTEM,
@@ -23,10 +23,14 @@ use capsid_model::{
 use capsid_placement::node::{Capability, Capacity, Ingress, Report, Scheduling};
 use capsid_protocol::ExitOutcome;
 use capsid_worker_journal::WorkerJournal;
-use rustix::process::Signal;
 use tokio::{sync::Notify, time};
 
-use crate::{links::Links, sandbox::Sandboxes};
+use crate::{
+    links::Links,
+    network::Calls,
+    process::{Shared, State},
+    sandbox::{Ending, Programs, Sandboxes},
+};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -61,11 +65,19 @@ pub(crate) struct Worker {
 
     faults: CallFaults,
 
+    // None if the sandboxes are only sockets.
+    programs: Option<Shared>,
+
     changed: Notify,
 }
 
 impl Worker {
-    pub(crate) async fn join(cluster: &Service, root: StateRoot, links: &Links) -> Result<Self> {
+    pub(crate) async fn join(
+        cluster: &Service,
+        root: StateRoot,
+        links: &Links,
+        programs: Option<Shared>,
+    ) -> Result<Self> {
         let leader = Arc::new(cluster.join_in_process(&root).await?);
         let node = leader.node();
         let link = links.from(node);
@@ -96,19 +108,40 @@ impl Worker {
             ledgers,
             gateway: Arc::new(gateway),
             faults,
+            programs,
             changed: Notify::new(),
         })
     }
 
     pub(crate) async fn run(&self, directory: &Path) -> Result<Infallible> {
-        let sandboxes = Sandboxes::new(directory.to_owned(), Arc::clone(&self.gateway));
+        let gateway = Arc::clone(&self.gateway);
+        let ports = self
+            .programs
+            .as_ref()
+            .map_or_default(|shared| shared.ports.clone());
+        let calls = Calls::new(ports.clone(), self.faults.clone());
+        let programs = self
+            .programs
+            .clone()
+            .map(|shared| {
+                let socket = self.root.private_socket();
+                tokio::spawn(calls.clone().serve(bind_owned_socket(&socket)?));
+                Ok::<_, Error>(Programs {
+                    shared,
+                    networks: Vec::new(),
+                    calls: socket,
+                    changed: Arc::default(),
+                })
+            })
+            .transpose()?;
+        let sandboxes = Sandboxes::new(directory.to_owned(), gateway, programs);
         // The leader gives commands only to a worker that it heard from.
         self.leader.heartbeat(self.report()).await?;
         tokio::select! {
             ended = self.beat() => ended,
-            ended = self.follow(sandboxes) => ended,
+            ended = self.follow(sandboxes, &calls) => ended,
             ended = self.tell() => ended,
-            ended = self.leader.serve_operators(&self.ledgers) => ended,
+            ended = self.leader.serve_attachments(&self.ledgers, Arc::new(ports)) => ended,
         }
     }
 
@@ -119,13 +152,33 @@ impl Worker {
         }
     }
 
-    // Follows the leader's commands and routes.
-    async fn follow(&self, mut sandboxes: Sandboxes) -> Result<Infallible> {
+    // Follows the leader's commands and routes, and what the programs do.
+    async fn follow(&self, mut sandboxes: Sandboxes, calls: &Calls) -> Result<Infallible> {
+        let mut inbox = WorkerJournal::open(&self.root.worker_db())?;
         let mut journal = WorkerJournal::open(&self.root.worker_db())?;
+        let programs = sandboxes
+            .programs
+            .as_ref()
+            .map_or_default(|programs| Arc::clone(&programs.changed));
         loop {
-            if let Some(routes) = self.leader.receive(&mut journal).await? {
+            let mut receiving = pin!(self.leader.receive(&mut inbox));
+            let news = loop {
+                tokio::select! {
+                    news = &mut receiving => break news?,
+                    () = programs.notified() => {
+                        self.reconcile(&mut journal, &mut sandboxes)?;
+                        self.changed.notify_one();
+                    }
+                }
+            };
+            if let Some(mut routes) = news.routes {
                 self.ledgers.route(self.node, &routes)?;
-                self.faults.replace(routes.faults);
+                self.faults.replace(mem::take(&mut routes.faults));
+                calls.route(routes);
+            }
+
+            if let (Some(networks), Some(programs)) = (news.networks, &mut sandboxes.programs) {
+                programs.networks = networks;
             }
 
             self.reconcile(&mut journal, &mut sandboxes)?;
@@ -198,13 +251,17 @@ impl Worker {
         match instance.desired {
             DesiredState::Running | DesiredState::Stopped if ended => Ok(()),
             DesiredState::Running if killed(instance) => {
-                let outcome = ExitOutcome::Signal(Signal::KILL.as_raw());
-                self.end(journal, sandboxes, instance, Some(outcome))
+                self.end(journal, sandboxes, instance, Ending::Kill)?;
+                Ok(())
             }
             DesiredState::Running => {
-                sandboxes.run(instance)?;
+                let state = sandboxes.run(instance)?;
+                if let State::Ended(outcome) = state {
+                    return self.ended(journal, sandboxes, instance, outcome);
+                }
+
                 let running = ObservedState::Running {
-                    application_ready: true,
+                    application_ready: state == State::Ready,
                     readiness: None,
                     sidecars: Vec::new(),
                     changes: instance.changes,
@@ -213,18 +270,35 @@ impl Worker {
                 journal.put_attempt(&record, UnixMillis::now())?;
                 Ok(journal.observe_execution(instance.id, instance.attempt, running)?)
             }
-            DesiredState::Stopped => self.end(journal, sandboxes, instance, None),
+            DesiredState::Stopped => {
+                self.end(journal, sandboxes, instance, Ending::Stop)?;
+                Ok(())
+            }
             DesiredState::Absent => {
-                if !ended {
-                    self.end(journal, sandboxes, instance, None)?;
+                if ended || self.end(journal, sandboxes, instance, Ending::Stop)? {
+                    self.remove(journal, instance)?;
                 }
-
-                self.remove(journal, instance)
+                Ok(())
             }
         }
     }
 
+    // Ends the sandbox, and answers whether it has ended.
     fn end(
+        &self,
+        journal: &mut WorkerJournal,
+        sandboxes: &mut Sandboxes,
+        instance: &Instance,
+        ending: Ending,
+    ) -> Result<bool> {
+        let State::Ended(outcome) = sandboxes.end(instance, ending) else {
+            return Ok(false);
+        };
+        self.ended(journal, sandboxes, instance, outcome)?;
+        Ok(true)
+    }
+
+    fn ended(
         &self,
         journal: &mut WorkerJournal,
         sandboxes: &mut Sandboxes,
@@ -232,7 +306,7 @@ impl Worker {
         outcome: Option<ExitOutcome>,
     ) -> Result<()> {
         let (id, attempt) = (instance.id, instance.attempt);
-        sandboxes.stop(attempt)?;
+        sandboxes.remove(attempt)?;
         let stopped = ObservedState::Stopped { outcome };
         let record = WorkerRecord {
             cleanup: CleanupState::TerminationConfirmed,
@@ -280,10 +354,10 @@ impl Worker {
                 Capability::Execution,
                 Capability::Attachments,
                 Capability::Volumes,
+                Capability::PrivateNetworks,
             ]
             .into(),
-            // The workers call each other in memory.
-            ingress: Some(Ingress::Local {
+            ingress: Some(Ingress::InProcess {
                 version: versions::CLUSTER_PROTOCOL,
             }),
             edge: None,

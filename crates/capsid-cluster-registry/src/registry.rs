@@ -355,4 +355,11 @@ impl Moment {
             boot_ms: capsid_host::boot_time()?.ms,
         })
     }
+
+    // How long ago this leader heard something. Another request may have
+    // brought it after this moment, while the one of this moment waited for the
+    // registry.
+    pub(crate) fn since(self, seen_ms: u64) -> u64 {
+        self.boot_ms.saturating_sub(seen_ms)
+    }
 }

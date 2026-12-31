@@ -137,7 +137,7 @@ impl RouteTable {
                     .filter(|r| r.serves_private_networks())?;
                 Some((node.id, report.ingress?))
             })
-            .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
+            .filter(|(id, ingress)| *id == node || ingress.serves_others())
             .collect();
 
         // An instance here that calls durables reaches the sandbox of a key
@@ -151,7 +151,7 @@ impl RouteTable {
                 let report = node.report.as_ref().filter(|r| r.serves_ingress())?;
                 Some((node.id, report.ingress?))
             })
-            .filter(|(id, ingress)| *id == node || ingress.destination().is_some())
+            .filter(|(id, ingress)| *id == node || ingress.serves_others())
             .collect();
         let mut routes = store.private_routes(node)?;
         for route in &mut routes.calls {

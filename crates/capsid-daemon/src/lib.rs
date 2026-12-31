@@ -12,7 +12,7 @@ pub mod host;
 pub mod internal;
 mod issuers;
 mod keyring;
-mod network_helper;
-mod runtime;
+pub mod network_helper;
+pub mod runtime;
 
 pub use capsid_preparation::BuilderConcurrency;

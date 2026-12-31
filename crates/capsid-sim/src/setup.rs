@@ -12,6 +12,7 @@ use capsid_model::{
     api::route,
     image::{Image, Layer, ObjectSpec, version::Origin},
     ledger::{self, Ledger, Tail},
+    private_network::{self, Network, NetworkSpec, ServicePort},
     time::UnixMillis,
     workload::{self, Inspection},
 };
@@ -24,6 +25,9 @@ use crate::Options;
 
 // The image of every sandbox here, which nothing starts.
 const IMAGE: &str = "sim";
+
+// The network of the service, if it has a port.
+const NETWORK: &str = "sim";
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -50,8 +54,8 @@ pub(crate) fn add_image(authority: &Authority, options: &Options) -> Result<()> 
             files: 1,
         }],
         defaults: ImageDefaults {
-            entrypoint: vec!["/program".to_owned()],
-            command: Vec::new(),
+            entrypoint: Vec::new(),
+            command: vec!["/program".to_owned()],
             environment: BTreeMap::new(),
             working_directory: "/".to_owned(),
             user: "0:0".to_owned(),
@@ -89,6 +93,16 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
         }
     }
 
+    if let Some(service) = options.service()? {
+        let request = private_network::CreateRequest {
+            request_id: RequestId::new(),
+            spec: network(options, service)?,
+        };
+        while started(client.post::<_, Network>(route::NETWORKS, &request).await)?.is_none() {
+            time::sleep(RETRY_INTERVAL).await;
+        }
+    }
+
     let request = workload::DeployRequest {
         request_id: RequestId::new(),
         spec: service(options)?,
@@ -121,7 +135,7 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
 
 fn service(options: &Options) -> Result<workload::Spec> {
     let bindings: Vec<_> = options.ledgers.iter().map(binding).collect();
-    Ok(serde_json::from_value(json!({
+    let mut spec = json!({
         "name": options.name,
         "kind": "service",
         "image": IMAGE,
@@ -130,7 +144,39 @@ fn service(options: &Options) -> Result<workload::Spec> {
         "egress": "none",
         "ledgers": bindings,
         "disruption": { "handover_ms": options.handover_ms },
-    }))?)
+    });
+    if let Some(program) = &options.program {
+        spec["argv"] = json!(program.argv);
+        // The holder stops last.
+        spec["disruption"]["ledger"] = json!(options.ledgers.first());
+    }
+
+    if let Some(service) = options.service()? {
+        spec["private_network"] = json!({
+            "network": NETWORK,
+            "provide": [service],
+            "allow": [service],
+        });
+    }
+    Ok(serde_json::from_value(spec)?)
+}
+
+// Every replica has a name of its own, and so has the holder of the first
+// ledger.
+fn network(options: &Options, service: ServicePort) -> Result<NetworkSpec> {
+    let name = service.service.clone();
+    let holder = options.ledgers.first().cloned();
+    Ok(NetworkSpec {
+        name: NETWORK.parse()?,
+        services: vec![service],
+        ordinals: BTreeMap::from([(name.clone(), options.replicas.get())]),
+        holders: holder
+            .into_iter()
+            .map(|ledger| (name.clone(), ledger))
+            .collect(),
+        addresses: BTreeMap::new(),
+        imports: Vec::new(),
+    })
 }
 
 fn binding(ledger: &Name) -> serde_json::Value {

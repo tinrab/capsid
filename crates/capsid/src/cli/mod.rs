@@ -169,7 +169,7 @@ pub(crate) enum Commands {
     Check(check::Command),
 
     #[command(
-        about = "Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets"
+        about = "Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are processes here, or only sockets"
     )]
     Sim(sim::SimArgs),
 
@@ -180,6 +180,9 @@ pub(crate) enum Commands {
         about = "Print the version of this binary, and with --json the formats it reads and writes"
     )]
     Version,
+
+    #[command(name = capsid_sim::COMMAND, hide = true)]
+    SimProgram(sim::ProgramArgs),
 
     #[command(hide = true)]
     Transport(ssh::TransportArgs),
@@ -562,7 +565,8 @@ impl Commands {
             | Self::Install(_)
             | Self::Uninstall(_)
             | Self::Version
-            | Self::Internal(_) => Scope::Host,
+            | Self::Internal(_)
+            | Self::SimProgram(_) => Scope::Host,
         }
     }
 }

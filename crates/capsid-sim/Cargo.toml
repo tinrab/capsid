@@ -16,12 +16,14 @@ include.workspace = true
 axum.workspace = true
 capsid-api.workspace = true
 capsid-artifact.workspace = true
+capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster.workspace = true
 capsid-core.workspace = true
 capsid-daemon.workspace = true
 capsid-durable-storage.workspace = true
+capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
@@ -30,14 +32,24 @@ capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-quorum.workspace = true
+capsid-runtime.workspace = true
 capsid-segment-log.workspace = true
 capsid-store.workspace = true
 capsid-worker-journal.workspace = true
 capsid-workspace-host.workspace = true
-rustix = { workspace = true, features = ["process"] }
+nix = { workspace = true, features = ["process", "sched", "signal"] }
+rustix = { workspace = true, features = ["mount", "net", "process", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = [
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt",
+    "sync",
+    "time",
+] }
 tokio-util = { workspace = true, features = ["rt"] }
 
 [lints]

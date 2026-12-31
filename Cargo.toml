@@ -13,6 +13,7 @@ members = [
     "crates/capsid-authority",
     "crates/capsid-builder",
     "crates/capsid-bundle",
+    "crates/capsid-check",
     "crates/capsid-checkpoint",
     "crates/capsid-client",
     "crates/capsid-cluster",
@@ -91,6 +92,7 @@ default-members = [
     "crates/capsid-authority",
     "crates/capsid-builder",
     "crates/capsid-bundle",
+    "crates/capsid-check",
     "crates/capsid-checkpoint",
     "crates/capsid-client",
     "crates/capsid-cluster",
@@ -171,6 +173,7 @@ capsid-attachment = { version = "0.1.0-alpha.6", path = "crates/capsid-attachmen
 capsid-attempt = { version = "0.1.0-alpha.6", path = "crates/capsid-attempt" }
 capsid-authority = { version = "0.1.0-alpha.6", path = "crates/capsid-authority" }
 capsid-bundle = { version = "0.1.0-alpha.6", path = "crates/capsid-bundle" }
+capsid-check = { version = "0.1.0-alpha.6", path = "crates/capsid-check" }
 capsid-checkpoint = { version = "0.1.0-alpha.6", path = "crates/capsid-checkpoint" }
 capsid-client = { version = "0.1.0-alpha.6", path = "crates/capsid-client" }
 capsid-cluster = { version = "0.1.0-alpha.6", path = "crates/capsid-cluster" }

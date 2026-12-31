@@ -14,7 +14,7 @@
 
 use std::{mem, path::Path};
 
-use capsid_core::{testing::Rng, uuid::Uuid};
+use capsid_core::{random::Rng, uuid::Uuid};
 use capsid_model::ledger::{Cause, DEDUPE_WINDOW_MS, Done, Tail, WriteFailure};
 use tokio::runtime;
 

@@ -1,6 +1,7 @@
 use std::{
     fs::Permissions,
     io::{self, Write as _},
+    net::SocketAddr,
     num::{NonZeroU8, NonZeroU16},
     os::unix::fs::PermissionsExt as _,
     path::PathBuf,
@@ -10,9 +11,10 @@ use std::{
 
 use capsid_error::{Error, Result};
 use capsid_model::Name;
-use capsid_sim::Options;
+use capsid_sim::{Options, Program, Stage};
 use clap::Args;
 use serde::Serialize;
+use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +23,7 @@ use crate::{
     output::{self, Output},
 };
 
-const HANDOVER_MS: u64 = 10_000;
+pub(crate) const HANDOVER_MS: u64 = 10_000;
 
 #[derive(Args)]
 pub(crate) struct SimArgs {
@@ -62,6 +64,37 @@ pub(crate) struct SimArgs {
         help = "End once standard input closes, as it does when the program that started it ends"
     )]
     watch_stdin: bool,
+
+    #[arg(
+        long,
+        requires = "program",
+        help = "The port that every replica listens at; they reach each other as `NAME:PORT`, `0.NAME:PORT`, and `holder.NAME:PORT` for the holder of the first ledger"
+    )]
+    port: Option<NonZeroU16>,
+
+    #[arg(
+        last = true,
+        help = "What each replica runs, as a process of this machine; without it, a replica is only a socket"
+    )]
+    program: Vec<String>,
+}
+
+#[derive(Args)]
+pub(crate) struct ProgramArgs {
+    #[arg(long)]
+    first: bool,
+
+    launch: PathBuf,
+}
+
+// The processes of a replica that runs a program.
+pub(crate) fn program(args: &ProgramArgs) -> Result<ExitCode> {
+    let stage = if args.first {
+        Stage::First
+    } else {
+        Stage::Launch
+    };
+    capsid_sim::run(stage, &args.launch)
 }
 
 // Where programs and operators reach the simulated cluster.
@@ -70,6 +103,10 @@ struct Ready {
     api: PathBuf,
 
     replicas: Vec<PathBuf>,
+
+    // Where the port of each replica is on this machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<SocketAddr>,
 }
 
 pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
@@ -77,12 +114,7 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
     let temporary = args
         .dir
         .is_none()
-        .then(|| {
-            tempfile::Builder::new()
-                .prefix("capsid-sim-")
-                .permissions(Permissions::from_mode(0o700))
-                .tempdir()
-        })
+        .then(|| temporary("capsid-sim-"))
         .transpose()?;
     let directory = temporary
         .as_ref()
@@ -96,10 +128,16 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
         replicas: args.replicas,
         ledgers: args.ledger,
         handover_ms: args.handover_ms,
+        program: (!args.program.is_empty()).then_some(Program {
+            argv: args.program,
+            port: args.port,
+            logs: None,
+        }),
     };
-    let sockets = Ready {
+    let mut answers = Ready {
         api: options.api(),
         replicas: options.sockets(),
+        ports: Vec::new(),
     };
     let stop = CancellationToken::new();
     if args.watch_stdin {
@@ -112,10 +150,11 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
         });
     }
 
-    let (ready, answers) = oneshot::channel();
+    let (ready, hears) = oneshot::channel();
     let announced = async {
-        if answers.await.is_ok() {
-            announce(&sockets, output)?;
+        if let Ok(ports) = hears.await {
+            answers.ports = ports;
+            announce(&answers, output)?;
         }
         Ok(())
     };
@@ -124,17 +163,29 @@ pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn announce(sockets: &Ready, output: Output) -> Result<()> {
+// The sockets of a simulated cluster belong to whoever started it.
+pub(crate) fn temporary(prefix: &str) -> io::Result<TempDir> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+fn announce(answers: &Ready, output: Output) -> Result<()> {
     let mut out = output::stdout();
     if output.json {
         // One line, since whoever reads it waits for no end of the output.
-        output::json(&mut out, sockets, false)?;
+        output::json(&mut out, answers, false)?;
         return Ok(());
     }
 
-    writeln!(out, "api\t{}", sockets.api.display())?;
-    for socket in &sockets.replicas {
+    writeln!(out, "api\t{}", answers.api.display())?;
+    for socket in &answers.replicas {
         writeln!(out, "replica\t{}", socket.display())?;
+    }
+
+    for port in &answers.ports {
+        writeln!(out, "port\t{port}")?;
     }
     Ok(())
 }

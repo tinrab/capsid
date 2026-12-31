@@ -248,15 +248,35 @@ impl Display for Disturbance {
 
 const COLUMNS: usize = 5;
 
+// How much of an operation or its answer is shown; the line of the history has
+// the rest.
+const SHOWN_CHARS: usize = 100;
+
 fn row(operation: &Operation) -> [String; COLUMNS] {
     let end = operation.end.map_or_default(seconds);
     [
         format!("{}–{end}", seconds(operation.start)),
         format!("process {}", operation.process),
         operation.node.clone().unwrap_or_default(),
-        call(&operation.call),
-        outcome(&operation.outcome),
+        shortened(call(&operation.call)),
+        shortened(outcome(&operation.outcome)),
     ]
+}
+
+// Leaves out the middle of a long text.
+fn shortened(text: String) -> String {
+    let characters: Vec<_> = text.chars().collect();
+    if characters.len() <= SHOWN_CHARS {
+        return text;
+    }
+
+    let (start, _) = characters.split_at(SHOWN_CHARS / 2);
+    let (_, end) = characters.split_at(characters.len() - SHOWN_CHARS / 2);
+    format!(
+        "{} … {}",
+        start.iter().collect::<String>(),
+        end.iter().collect::<String>()
+    )
 }
 
 fn call(call: &Call) -> String {

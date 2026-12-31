@@ -1,4 +1,10 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddrV4},
+    num::NonZeroU16,
+    sync::Arc,
+    time::Duration,
+};
 
 use capsid_attempt::private_network::Context;
 use capsid_error::{Error, Result};
@@ -25,16 +31,27 @@ pub(crate) async fn serve(context: Context, listener: TcpListener, stop: Cancell
         "private connection denied or failed",
         move |stream| {
             let context = Arc::clone(&context);
-            async move { forward(&context, stream).await }
+            async move {
+                let original = getsockopt(&stream, OriginalDst).map_err(io::Error::from)?;
+                let service = SocketAddrV4::new(
+                    Ipv4Addr::from(original.sin_addr.s_addr.to_ne_bytes()),
+                    u16::from_be(original.sin_port),
+                );
+                connect(&context, stream, service).await
+            }
         },
     )
     .await;
 }
 
-async fn forward(context: &Context, mut stream: TcpStream) -> Result<()> {
-    let original = getsockopt(&stream, OriginalDst).map_err(io::Error::from)?;
-    let address = Ipv4Addr::from(original.sin_addr.s_addr.to_ne_bytes());
-    let port = NonZeroU16::new(u16::from_be(original.sin_port))
+// Carries a guest's connection to `service`, an address of its private network.
+pub async fn connect(
+    context: &Context,
+    mut stream: TcpStream,
+    service: SocketAddrV4,
+) -> Result<()> {
+    let address = *service.ip();
+    let port = NonZeroU16::new(service.port())
         .ok_or_else(|| Error::invalid("invalid private TCP destination"))?;
     if address.octets()[..2] != PRIVATE_SERVICES_PREFIX {
         return Err(Error::denied(

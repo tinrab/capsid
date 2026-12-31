@@ -1,4 +1,4 @@
-use capsid_core::testing::Rng;
+use capsid_core::random::Rng;
 use capsid_history::{
     Answer, Call, History, Item, Kind, Model, Operation, Outcome, Page, Verdict, check,
 };

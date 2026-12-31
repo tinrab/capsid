@@ -20,12 +20,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{
-    len_u64,
-    sync::lock,
-    testing::{Result, Rng},
-    uuid::Uuid,
-};
+use capsid_core::{len_u64, random::Rng, sync::lock, testing::Result, uuid::Uuid};
 use capsid_protocol::ContentDigest;
 use capsid_quorum::Sending;
 use tokio::{

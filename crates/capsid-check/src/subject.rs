@@ -1,0 +1,81 @@
+use capsid_client::Client;
+use capsid_model::{Instance, Name, Runtime, ledger::Access};
+
+use crate::{
+    api::Api,
+    clients::Replica,
+    error::{Error, Result},
+    http::Address,
+    plan::Plan,
+    steps::Kind,
+};
+
+// The database, as Capsid runs it.
+pub(crate) struct Subject {
+    pub(crate) workload: Name,
+
+    // How many replicas it has, whose numbers count from 0.
+    pub(crate) replicas: u16,
+
+    pub(crate) ledger: Option<Name>,
+
+    // Every replica is a VM.
+    pub(crate) virtual_machines: bool,
+
+    // The ledger has another worker to move to.
+    pub(crate) movable: bool,
+
+    pub(crate) without: Vec<Kind>,
+}
+
+impl Subject {
+    // Finds the database and its replicas, in the order of their numbers.
+    pub(crate) async fn find(plan: &Plan, client: &Client) -> Result<(Self, Vec<Replica>)> {
+        let api = Api(client);
+        let workload = plan.workload.clone();
+        let mut replicas = api.replicas(&workload).await?;
+        replicas.sort_by_key(|(ordinal, _)| *ordinal);
+        let Some((_, first)) = replicas.first() else {
+            return Err(Error::invalid(format!("{workload} has no replica to test")));
+        };
+        let ledger = plan.ledger.clone().or_else(|| appended(first));
+        let movable = match &ledger {
+            Some(ledger) => api.ledger(ledger).await?.replicas.len() > 1,
+            None => false,
+        };
+        let subject = Self {
+            workload,
+            replicas: u16::try_from(replicas.len())
+                .map_err(|error| Error::invalid("too many replicas").with_source(error))?,
+            ledger,
+            virtual_machines: replicas
+                .iter()
+                .all(|(_, instance)| instance.spec.runtime == Runtime::Firecracker),
+            movable,
+            without: plan.without.clone(),
+        };
+        let replicas = replicas
+            .iter()
+            .map(|(ordinal, instance)| Replica {
+                name: ordinal.to_string(),
+                address: Address {
+                    client: client.clone(),
+                    instance: instance.id,
+                    port: plan.port,
+                },
+            })
+            .collect();
+        Ok((subject, replicas))
+    }
+}
+
+// The only ledger that the replica may append to.
+fn appended(replica: &Instance) -> Option<Name> {
+    let mut appended = replica
+        .spec
+        .ledgers
+        .iter()
+        .filter(|binding| binding.access == Access::Append);
+    let ledger = appended.next()?;
+    appended.next().is_none().then(|| ledger.name.clone())
+}

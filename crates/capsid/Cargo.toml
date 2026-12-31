@@ -23,6 +23,7 @@ base64.workspace = true
 capsid-api.workspace = true
 capsid-attachment.workspace = true
 capsid-authority.workspace = true
+capsid-check.workspace = true
 capsid-client.workspace = true
 capsid-cluster.workspace = true
 capsid-cluster-protocol.workspace = true

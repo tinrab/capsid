@@ -207,8 +207,10 @@ With `ledger = "sql"`, Capsid stops the holder last, so an update of all replica
 ## Test it on your machine
 
 The [simulator](/docs/reference/simulator) runs a whole cluster in one process, without sandboxes.
-A test in Python starts it with `capsidpy.testing.Simulator`, and one in TypeScript with `Simulator` from `@capsidjs/testing`.
-Its replicas are sockets that answer the guest API, so the test runs both sides of a takeover itself:
+It can start a program for each replica: [Test a database under faults](/docs/guides/test-a-database-under-faults#check-a-change-on-your-machine) runs `kv` in it.
+
+A test of your own starts it in Python with `capsidpy.testing.Simulator`, and in TypeScript with `Simulator` from `@capsidjs/testing`.
+There the replicas are sockets that answer the guest API, so the test runs both sides of a takeover itself:
 
 ```python
 import time

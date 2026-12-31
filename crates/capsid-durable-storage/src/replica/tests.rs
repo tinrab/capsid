@@ -17,10 +17,7 @@ use std::{
     fs, mem, thread,
 };
 
-use capsid_core::{
-    testing::{Result, Rng},
-    uuid::Uuid,
-};
+use capsid_core::{random::Rng, testing::Result, uuid::Uuid};
 use capsid_host::StateRoot;
 use capsid_model::{DurableClassId, NodeId, ProjectId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;

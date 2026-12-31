@@ -1,10 +1,7 @@
 use std::{array, thread, time::Instant};
 
 use capsid_cluster_protocol::sessions::LIVE_MS;
-use capsid_core::{
-    testing::{Result, Rng},
-    units::DAY_MS,
-};
+use capsid_core::{random::Rng, testing::Result, units::DAY_MS};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
     RequestId, SleepReason,

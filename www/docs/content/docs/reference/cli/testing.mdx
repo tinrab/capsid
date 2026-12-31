@@ -10,6 +10,54 @@ description: The commands that test a database, and that run a simulated cluster
 
 Test whether a database keeps its promises while things fail.
 
+### capsid check run
+
+Test a database that runs as a service: clients use it while faults hit it, and their answers are checked.
+
+```txt
+capsid check run [OPTIONS] <SERVICE:PORT>
+```
+
+| Argument       | Default  | Meaning                                                                                     |
+| -------------- | -------- | ------------------------------------------------------------------------------------------- |
+| `SERVICE:PORT` | required | The service whose replicas are the database, and the port at which each answers its clients |
+
+| Option              | Default | Values    | Meaning                                                                                                                         |
+| ------------------- | ------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--ledger LEDGER`   | none    |           | The ledger that the database keeps its data in; without it, the only one that its replicas append to                            |
+| `--for TIME`        | `2m`    |           | About how long each run takes, at most 1h                                                                                       |
+| `--seed SEED`       | none    |           | What the operations and the faults follow from; a random one unless set                                                         |
+| `--seeds COUNT`     | `1`     | 1 to 1000 | How many runs to make, each with the next seed; the first that finds something is the last                                      |
+| `--steps FILE`      | none    |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run |
+| `--clients CLIENTS` | `8`     | 1 to 64   | How many clients use the database at once                                                                                       |
+| `--out DIRECTORY`   | none    |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                          |
+
+### capsid check sim
+
+Test a database in the same way in the simulator, before it is deployed.
+
+```txt
+capsid check sim [OPTIONS] --port <PORT> -- <PROGRAM>...
+```
+
+| Argument     | Default  | Meaning                                              |
+| ------------ | -------- | ---------------------------------------------------- |
+| `PROGRAM...` | required | What each replica runs, as a process of this machine |
+
+| Option                | Default  | Values    | Meaning                                                                                                                         |
+| --------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--name NAME`         | `app`    |           | The name of the service, whose replicas reach each other as `NAME:PORT` and `0.NAME:PORT`                                       |
+| `--port PORT`         | required | 1 or more | The port at which every replica answers its clients                                                                             |
+| `--replicas REPLICAS` | `3`      | 1 or more | How many replicas the service has                                                                                               |
+| `--ledger LEDGER`     | none     |           | The ledger that the database keeps its data in; the replicas reach the one that holds its claim as `holder.NAME:PORT`           |
+| `--workers WORKERS`   | `3`      | 1 or more | How many workers to simulate                                                                                                    |
+| `--for TIME`          | `2m`     |           | About how long each run takes, at most 1h                                                                                       |
+| `--seed SEED`         | none     |           | What the operations and the faults follow from; a random one unless set                                                         |
+| `--seeds COUNT`       | `1`      | 1 to 1000 | How many runs to make, each with the next seed; the first that finds something is the last                                      |
+| `--steps FILE`        | none     |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run |
+| `--clients CLIENTS`   | `8`      | 1 to 64   | How many clients use the database at once                                                                                       |
+| `--out DIRECTORY`     | none     |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                          |
+
 ### capsid check history
 
 Check what the clients of a database recorded: whether some order of their operations explains every answer.
@@ -28,18 +76,23 @@ capsid check history [OPTIONS] <FILE>
 
 ## capsid sim
 
-Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets.
+Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are processes here, or only sockets.
 
 ```txt
-capsid sim [OPTIONS]
+capsid sim [OPTIONS] [-- <PROGRAM>...]
 ```
 
-| Option                      | Default | Values    | Meaning                                                                          |
-| --------------------------- | ------- | --------- | -------------------------------------------------------------------------------- |
-| `--dir DIR`                 | none    |           | An empty directory for the state and the sockets; a temporary one unless set     |
-| `--name NAME`               | `app`   |           | The name of the service, whose replicas are `NAME-0`, `NAME-1`, and so on        |
-| `--replicas REPLICAS`       | `1`     | 1 or more | How many replicas the service has                                                |
-| `--ledger LEDGER`           | none    |           | A ledger that every replica may append to; repeat for several                    |
-| `--workers WORKERS`         | `3`     | 1 or more | How many workers to simulate                                                     |
-| `--handover-ms HANDOVER_MS` | `10000` |           | How long a replica that is to stop may take to hand over, in milliseconds        |
-| `--watch-stdin`             | none    |           | End once standard input closes, as it does when the program that started it ends |
+| Argument     | Meaning                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| `PROGRAM...` | What each replica runs, as a process of this machine; without it, a replica is only a socket |
+
+| Option                      | Default | Values    | Meaning                                                                                                                                                |
+| --------------------------- | ------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--dir DIR`                 | none    |           | An empty directory for the state and the sockets; a temporary one unless set                                                                           |
+| `--name NAME`               | `app`   |           | The name of the service, whose replicas are `NAME-0`, `NAME-1`, and so on                                                                              |
+| `--replicas REPLICAS`       | `1`     | 1 or more | How many replicas the service has                                                                                                                      |
+| `--ledger LEDGER`           | none    |           | A ledger that every replica may append to; repeat for several                                                                                          |
+| `--workers WORKERS`         | `3`     | 1 or more | How many workers to simulate                                                                                                                           |
+| `--handover-ms HANDOVER_MS` | `10000` |           | How long a replica that is to stop may take to hand over, in milliseconds                                                                              |
+| `--watch-stdin`             | none    |           | End once standard input closes, as it does when the program that started it ends                                                                       |
+| `--port PORT`               | none    | 1 or more | The port that every replica listens at; they reach each other as `NAME:PORT`, `0.NAME:PORT`, and `holder.NAME:PORT` for the holder of the first ledger |

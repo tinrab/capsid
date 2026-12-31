@@ -13,6 +13,8 @@ pub(crate) const TEMPORARY_FAILURE: u8 = 75;
 // What `capsid check` found, beside the codes of the command's own failures.
 pub(crate) const VIOLATION: u8 = 20;
 
+pub(crate) const STUCK: u8 = 21;
+
 pub(crate) const INCONCLUSIVE: u8 = 22;
 
 pub(crate) const NO_OUTCOME: u8 = 125;

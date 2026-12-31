@@ -9,6 +9,7 @@ mod tls;
 mod upstream;
 
 use std::{
+    convert::Infallible,
     future, io,
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
@@ -75,6 +76,13 @@ pub struct Context {
 
 pub trait Authority: Send + Sync + 'static {
     fn ask(&self, ask: Ask) -> impl Future<Output = Result<Answer>> + Send;
+}
+
+// Nobody to ask, where no gateway is.
+impl Authority for Infallible {
+    async fn ask(&self, _ask: Ask) -> Result<Answer> {
+        match *self {}
+    }
 }
 
 // Where a name leads that a program looks up.

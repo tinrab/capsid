@@ -148,6 +148,11 @@ test-snapshots *args:
 test-sim *args:
     {{ python }} scripts/test_sim.py "$@"
 
+# Test the kv store of examples/databases with `capsid check sim`, and versions of it with one mistake each, which have to be found.
+[positional-arguments]
+test-check *args:
+    {{ python }} scripts/test_check.py "$@"
+
 # Drive a ledger on workers as the operator: lines, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
 [positional-arguments]
 test-ledgers *args:

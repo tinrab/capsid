@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, convert::Infallible, num::NonZeroU64, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    num::{NonZeroU16, NonZeroU64},
+    sync::{Arc, Mutex},
+};
 
 use capsid_attachment::{Claimed, Destination, Operation, Ticket};
 use capsid_client::Attachment;
@@ -19,21 +24,21 @@ use capsid_host::{StateRoot, net, secret::SealingKey};
 use capsid_identity::{PeerDigest, SigningRequest};
 use capsid_ledger_storage::{Asking, LedgerKeys, Ledgers};
 use capsid_model::{
-    LedgerId, NodeId,
+    AttemptId, LedgerId, NodeId,
     cluster::{Role, WorkerSession},
-    private_network::Routes,
+    private_network::{Network, Routes},
     time::UnixMillis,
     versions,
 };
 use capsid_placement::node::Report;
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
-use tokio::io;
+use tokio::{io, net::UnixStream};
 
 use crate::{
     attachments::worker::serve_ledger,
     delivery::{accept_commands, acknowledge, batch},
-    dispatch::{Changes, WorkerPoll, WorkerReport},
+    dispatch::{Changes, WorkerPoll, WorkerReport, networks_digest},
     keys::LedgerKeyRequest,
     transport::{
         Connection,
@@ -53,14 +58,29 @@ pub struct InProcess {
     sent: Mutex<Sent>,
 }
 
+// Opens a port of a sandbox that the worker runs.
+pub trait OpenPort: Send + Sync {
+    fn open(&self, attempt: AttemptId, port: NonZeroU16) -> Answering<'_, UnixStream>;
+}
+
 // What the leader and the worker have of each other.
 #[derive(Default)]
 struct Sent {
     heartbeats: u64,
 
+    networks: Option<ContentDigest>,
+
     routes: Option<ContentDigest>,
 
     edge: Option<ContentDigest>,
+}
+
+// What changed for a worker, beside the commands in its journal.
+#[derive(Default)]
+pub struct News {
+    pub networks: Option<Vec<Network>>,
+
+    pub routes: Option<Routes>,
 }
 
 // Enrolls the worker whose journal is in `root`, and starts its session.
@@ -126,9 +146,8 @@ impl InProcess {
         Ok(())
     }
 
-    // Waits for news from the leader. Commands go into the journal, and routes
-    // that changed are returned.
-    pub async fn receive(&self, journal: &mut WorkerJournal) -> Result<Option<Routes>> {
+    // Waits for news from the leader, of which commands go into the journal.
+    pub async fn receive(&self, journal: &mut WorkerJournal) -> Result<News> {
         let request = {
             let sent = lock(&self.sent);
             WorkerPoll {
@@ -136,7 +155,7 @@ impl InProcess {
                 receipt: journal.get_execution_receipt()?,
                 inventory: None,
                 volumes: None,
-                private_networks: None,
+                private_networks: sent.networks.clone(),
                 withdrawn_gpus: BTreeMap::new(),
                 private_routes: sent.routes.clone(),
                 edge: sent.edge.clone(),
@@ -149,11 +168,18 @@ impl InProcess {
             sent.edge = Some(share.digest()?);
         }
 
-        let Some(table) = polled.private_routes else {
-            return Ok(None);
-        };
-        sent.routes = Some(table.digest()?);
-        Ok(Some(table.routes))
+        if let Some(networks) = &polled.private_networks {
+            sent.networks = Some(networks_digest(networks)?);
+        }
+
+        if let Some(table) = &polled.private_routes {
+            sent.routes = Some(table.digest()?);
+        }
+
+        Ok(News {
+            networks: polled.private_networks,
+            routes: polled.private_routes.map(|table| table.routes),
+        })
     }
 
     // Tells the leader what the journal observed since the last report, and
@@ -174,8 +200,13 @@ impl InProcess {
         acknowledge(journal, &observations, &reported)
     }
 
-    // Serves the calls of operators to the ledgers that this worker sequences.
-    pub async fn serve_operators(&self, ledgers: &Ledgers) -> Result<Infallible> {
+    // Serves the calls of operators to the ledgers that this worker sequences,
+    // and to the ports of its sandboxes, which `ports` opens.
+    pub async fn serve_attachments(
+        &self,
+        ledgers: &Ledgers,
+        ports: Arc<dyn OpenPort>,
+    ) -> Result<Infallible> {
         loop {
             let tickets =
                 polls::attachments(&self.connection, self.peer.clone(), self.session).await?;
@@ -186,35 +217,55 @@ impl InProcess {
                 };
                 let claimed =
                     attachments::claim(&self.connection, self.peer.clone(), claim).await?;
-                tokio::spawn(serve(ledgers.clone(), ticket, claimed));
+                let ports = Arc::<dyn OpenPort>::clone(&ports);
+                tokio::spawn(serve(ledgers.clone(), ports, ticket, claimed));
             }
         }
     }
 }
 
-async fn serve(ledgers: Ledgers, ticket: Ticket, claimed: Claimed) {
+async fn serve(ledgers: Ledgers, ports: Arc<dyn OpenPort>, ticket: Ticket, claimed: Claimed) {
     let Claimed {
         response, cancel, ..
     } = claimed;
-    let (Destination::Worker { project, node }, Operation::Ledger { ledger }) =
-        (ticket.target, ticket.operation)
-    else {
-        let _ = response.send(Err(Error::unsupported(
-            "a worker in the controller's process serves calls to ledgers alone",
-        )));
-        return;
-    };
     let (channel, mut served) = io::duplex(net::RELAY_BUFFER_BYTES);
-    if response.send(Ok(channel)).is_err() {
-        return;
-    }
-
-    tokio::select! {
-        () = cancel.cancelled() => {}
-        result = serve_ledger(&ledgers, project, node, ledger, &mut served) => {
-            if let Err(error) = result {
-                diagnostic::error!("operator's call to ledger {ledger}: {}", error.report());
+    match (ticket.target, ticket.operation) {
+        (Destination::Worker { project, node }, Operation::Ledger { ledger }) => {
+            if response.send(Ok(channel)).is_err() {
+                return;
             }
+
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                result = serve_ledger(&ledgers, project, node, ledger, &mut served) => {
+                    if let Err(error) = result {
+                        diagnostic::error!("operator's call to ledger {ledger}: {}", error.report());
+                    }
+                }
+            }
+        }
+        (Destination::Attempt(target), Operation::Tcp { port }) => {
+            let mut socket = match ports.open(target.attempt, port).await {
+                Ok(socket) => socket,
+                Err(error) => {
+                    let _ = response.send(Err(error));
+                    return;
+                }
+            };
+            if response.send(Ok(channel)).is_err() {
+                return;
+            }
+
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                // Either side may leave at any time.
+                _ = net::relay_framed(&mut served, &mut socket) => {}
+            }
+        }
+        _ => {
+            let _ = response.send(Err(Error::unsupported(
+                "a simulated worker serves no attachments but those to ports and ledgers",
+            )));
         }
     }
 }

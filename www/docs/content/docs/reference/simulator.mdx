@@ -1,11 +1,13 @@
 ---
 title: Simulator
-description: What capsid sim runs, how a test reaches its replicas and its controller, and what it leaves out.
+description: What capsid sim runs, how programs and tests reach its replicas and its controller, and what it leaves out.
 ---
 
 `capsid sim` runs a cluster in one process on Linux, without root, KVM, or a network.
 The controller and what workers do for ledgers are the code that a real cluster runs.
-Only the sandboxes are missing: each replica is a socket that answers the [guest API](/docs/reference/guest-api) as inside a sandbox, and your test calls it in place of a program.
+Only the sandboxes are missing.
+Each replica is a socket that answers the [guest API](/docs/reference/guest-api) as inside a sandbox, and a test calls it in place of a program.
+With a program, the simulator starts it once for each replica, as a [process of your machine](#programs).
 
 ```sh
 capsid sim --replicas 2 --ledger orders --dir /tmp/orders-sim
@@ -17,6 +19,8 @@ In another terminal, append through one replica and read through the other:
 curl -s --unix-socket /tmp/orders-sim/app-0.sock http://capsid/v1/ledgers/orders/entries --data-binary 'one'
 curl -s --unix-socket /tmp/orders-sim/app-1.sock 'http://capsid/v1/ledgers/orders/tail'
 ```
+
+[`capsid check sim`](/docs/reference/check) starts a simulator too, and tests a database in it under faults.
 
 The simulator ends with Ctrl+C.
 With `--watch-stdin`, it also ends once its standard input closes, so it never outlives the test that started it.
@@ -48,6 +52,33 @@ With `--json`, it prints one line once everything answers:
   Without `--dir`, the simulator makes one and removes it at the end.
 - Its path can't be longer than about 60 characters, because the path of a Unix socket has a limit.
 
+## Programs
+
+With a program after `--`, every replica runs it:
+
+```sh
+capsid sim --name kv --replicas 3 --ledger kv --port 8080 -- ./my-database
+```
+
+A program finds what it would find in a sandbox:
+
+- The guest API is at `http://127.0.0.1:7377`, and at the socket in `CAPSID_SOCKET`.
+- The replicas reach each other at the port of `--port` as `kv:8080`, one of them as `0.kv:8080`, and the holder of the first ledger's claim as `holder.kv:8080`.
+  A replica is ready once it listens there.
+- It has its own process IDs and its own network, without the internet.
+
+It isn't isolated beyond that.
+It runs as you, with your environment and your files, so run only programs that you trust, and give each replica a directory of its own if it writes files.
+The simulator needs user namespaces that an ordinary user can create, like [Capsid without root](/docs/guides/run-capsid-without-root#allow-user-namespaces-on-ubuntu).
+
+From your machine, each replica's port is at a port of `127.0.0.1`, which the simulator prints.
+With `--json`, they're in `ports`, in the order of the replicas.
+[`capsid forward`](/docs/reference/cli/sandboxes#capsid-forward) works too.
+What the programs print goes to standard error, with the name of the replica before each line.
+
+When a program ends, its attempt ends, and it starts again after a failure.
+A replica that has to stop gets SIGTERM after its handover.
+
 ## Attempts and stops
 
 A replica starts, stops, and starts again as in a cluster, and each attempt has a socket of its own.
@@ -68,7 +99,8 @@ capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
 
 ## What it leaves out
 
-- No program runs, and there's no disk, no network between replicas, and no CPU or memory limit.
+- There's no image, no volume, no egress, and no CPU or memory limit.
 - The service has only ledgers: no durables, buckets, or functions.
-- The fault `clock` has no effect, and neither has a `partition` or a `delay` between replicas, because they act on a sandbox's clock and network.
+- The fault `clock` has no effect.
+  Without programs, neither has a `partition` or a `delay` between replicas, because nothing connects them.
 - It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

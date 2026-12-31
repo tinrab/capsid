@@ -43,7 +43,7 @@ pub use crate::{
     edge::addresses::{AddressView, Reported},
     egress_authority::require_egress,
     offsite::repository,
-    transport::{InProcess, Service},
+    transport::{InProcess, OpenPort, Service},
 };
 
 #[cfg(test)]

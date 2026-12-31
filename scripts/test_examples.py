@@ -7,10 +7,10 @@
 through an edge route, a room that sleeps and wakes, its history and the alarm
 that clears it, the rate limit of one API key, and the Python durable that
 counts a room's messages.
-`databases` runs the stores of `examples/databases`: writes through each
-replica of both, read back with their index from every replica, snapshots and
-trims, a holder that crashes and another replica that takes its claim, and a
-fork of the SQL ledger that a second workload serves.
+`databases` runs the SQL service of `examples/databases`: writes through each
+replica, read back with their index from every replica, snapshots and trims, a
+holder that crashes and another replica that takes its claim, and a fork of the
+ledger that a second workload serves. `test_faults.py` tests the key-value store.
 """
 
 import collections
@@ -382,10 +382,7 @@ def rooms(report, state, args):
 CLIENT = """
 import sys, urllib.error, urllib.request
 data = sys.argv[3].encode() if len(sys.argv) > 3 else None
-headers = {"x-kv-request": sys.argv[4]} if len(sys.argv) > 4 else {}
-request = urllib.request.Request(
-    sys.argv[2], data=data, headers=headers, method=sys.argv[1]
-)
+request = urllib.request.Request(sys.argv[2], data=data, method=sys.argv[1])
 try:
     with urllib.request.urlopen(request, timeout=120) as answer:
         print(answer.status)
@@ -403,17 +400,15 @@ def databases(report, state, args):
     session = create_session(report, state, args)
     report.diagnose(
         session,
-        {name: ("workload", "inspect", name) for name in ("kv", "sql", "sql-copy")},
+        {name: ("workload", "inspect", name) for name in ("sql", "sql-copy")},
     )
     session.start()
     session.import_image(DATABASE_IMAGE, "database-examples")
-    for name in ("kv", "sql"):
-        session.command("ledger", "create", name)
+    session.command("ledger", "create", "sql")
     session.command(
         "network",
         "create",
         "store",
-        *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
         *("--service", "sql:8080", "--ordinals", "sql=3", "--holder", "sql=sql"),
     )
 
@@ -421,9 +416,8 @@ def databases(report, state, args):
         path = write_manifest(report.root, manifest)
         session.command("deploy", path, "-d")
 
-    for name in ("kv", "sql"):
-        environment = {f"{name.upper()}_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
-        deploy(example(f"databases/{name}.toml", environment=environment))
+    environment = {"SQL_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
+    deploy(example("databases/sql.toml", environment=environment))
 
     def running(name, count=3):
         live = {}
@@ -434,27 +428,13 @@ def databases(report, state, args):
                 live[entry["replica"]["ordinal"]] = instance["id"]
         return live if len(live) == count else None
 
-    def call(instance, method, path, body=None, *request):
+    def call(instance, method, path, body=None):
         argv = ["python", "-c", CLIENT, method, f"http://localhost:8080{path}"]
         if body is not None:
-            argv.append(body if isinstance(body, str) else json.dumps(body))
-        argv.extend(request)
+            argv.append(json.dumps(body))
         result = session.execute("exec", instance, "--", *argv)
         status, _, text = result.stdout.partition("\n")
         return int(status), text.strip()
-
-    def write(instance, method, path, body):
-        """A write, sent again while no replica holds the ledger, the holder
-        name hasn't followed the holder yet, or nobody knows how it went."""
-        request = str(uuid.uuid4())
-        if isinstance(body, dict):
-            body = {**body, "request": request}
-
-        def sent():
-            answer = call(instance, method, path, body, request)
-            return None if answer[0] in (503, 504) else answer
-
-        return session.wait(sent, 60, 1, description="a holder that takes writes")
 
     def holder(live):
         roles = {o: call(i, "GET", "/role")[1] for o, i in live.items()}
@@ -462,32 +442,23 @@ def databases(report, state, args):
         # A tuple, since ordinal 0 is false.
         return (holders[0],) if len(holders) == 1 else None
 
-    kv = session.wait(
-        lambda: running("kv"), timeout=600, description="three kv replicas"
-    )
     sql = session.wait(
         lambda: running("sql"), timeout=600, description="three sql replicas"
     )
-    session.wait(lambda: holder(kv), timeout=120, description="a kv holder")
     session.wait(lambda: holder(sql), timeout=120, description="a sql holder")
 
-    # Writes through every replica reach the holder through holder.kv, and a
-    # read with the last index sees them all on every replica.
-    expected, last = {}, 0
-    for ordinal, instance in kv.items():
-        for number in range(8):
-            key = f"r{ordinal}-{number}"
-            status, index = write(instance, "PUT", f"/{key}", key)
-            assert status == 200, (status, index)
-            expected[key], last = key, max(last, int(index))
-    dumps = [json.loads(call(i, "GET", f"/?index={last}")[1]) for i in kv.values()]
-    report.check(
-        "KV writes through each replica are read with their index from every replica",
-        all(dump == expected for dump in dumps),
-    )
-
     def execute(instance, *statements):
-        status, text = write(instance, "POST", "/exec", {"statements": statements})
+        """A write, sent again while no replica holds the ledger, the holder
+        name hasn't followed the holder yet, or nobody knows how it went."""
+        body = {"statements": statements, "request": str(uuid.uuid4())}
+
+        def sent():
+            answer = call(instance, "POST", "/exec", body)
+            return None if answer[0] in (503, 504) else answer
+
+        status, text = session.wait(
+            sent, 60, 1, description="a holder that takes writes"
+        )
         assert status == 200, (status, text)
         return json.loads(text)["index"]
 
