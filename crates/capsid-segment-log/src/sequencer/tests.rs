@@ -47,6 +47,9 @@ const FAULTS_TIMEOUT: Duration = Duration::from_secs(20);
 
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
+// More than the replicators need to send what there is.
+const SENDING_DELAY: Duration = Duration::from_millis(100);
+
 fn node_id(index: u128) -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(index + 1))
 }
@@ -975,11 +978,11 @@ async fn test_no_replica_learns_what_is_committed_before_the_generation_is_settl
     let replicas = Arc::new(replicas);
     let sequencer = replicas.serve().await?;
     let known = || [0, 1].map(|index| lock(replicas.store(index)).state().committed);
-    time::sleep(COMMIT_INTERVAL * 2).await;
+    time::sleep(SENDING_DELAY).await;
     assert_eq!((sequencer.committed(), known()), (1, [0, 0]));
 
     sequencer.settle();
-    time::sleep(COMMIT_INTERVAL * 2).await;
+    time::sleep(SENDING_DELAY).await;
     assert_eq!(known(), [1, 1]);
     Ok(())
 }

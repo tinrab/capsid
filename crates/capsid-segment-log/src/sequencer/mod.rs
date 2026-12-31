@@ -13,7 +13,7 @@
 //   with the position of the entry before it (`prev`). An entry is
 //   acknowledged once a majority of the replicas (1 of 1, 2 of 2, 2 of 3)
 //   has fsynced it. The commit index and the trim point ride on the next
-//   append, or on an empty one after `COMMIT_INTERVAL`.
+//   append, or on an empty one if no entry waits.
 // - Log generations. Each replica records the generation whose sequencer
 //   last made its log a prefix of that sequencer's own: an append at the
 //   replica's log generation must follow its last entry; one at a newer
@@ -74,7 +74,7 @@ use capsid_quorum::{
     CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, offload, send,
 };
 use tokio::{
-    sync::{Notify, watch},
+    sync::watch,
     task::AbortHandle,
     time::{self, Instant},
 };
@@ -93,10 +93,6 @@ const ALIGN_TIMEOUT: Duration = Duration::from_mins(2);
 
 // How long a majority may take to hold a snapshot.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
-
-// How long a replicator waits for new entries before it sends the commit
-// index alone.
-const COMMIT_INTERVAL: Duration = Duration::from_millis(50);
 
 // How long a replicator waits after a failed request, at first and at most.
 const RETRY_DELAY: Duration = Duration::from_millis(200);
@@ -210,7 +206,7 @@ fn rank(claimed: &Claimed) -> (u64, u64) {
 }
 
 // What a replica holds of this generation's log, as it last answered.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Held {
     last: u64,
 
@@ -260,9 +256,9 @@ struct Inner {
 
     progress: Mutex<Progress>,
 
-    committed: watch::Sender<u64>,
-
-    wake: Notify,
+    // Marked after every change of `progress`, and of the store's snapshots and
+    // trim point: whoever waits for one looks again.
+    changed: watch::Sender<()>,
 
     tasks: Mutex<Vec<AbortHandle>>,
 }
@@ -325,7 +321,6 @@ impl Sequencer {
             )));
         }
 
-        let (committed, _) = watch::channel(0);
         let sequencer = Self {
             inner: Arc::new(Inner {
                 route: route.clone(),
@@ -334,8 +329,7 @@ impl Sequencer {
                 peers,
                 keep_snapshots: AtomicU16::new(route.keep_snapshots),
                 progress: Mutex::default(),
-                committed,
-                wake: Notify::new(),
+                changed: watch::Sender::new(()),
                 tasks: Mutex::default(),
             }),
         };
@@ -457,7 +451,7 @@ impl Sequencer {
     pub fn settle(&self) {
         lock(&self.inner.progress).settled = true;
         self.tell_committed();
-        self.inner.wake.notify_waiters();
+        self.inner.changed.send_replace(());
     }
 
     // The replicas that this generation found damaged since the last call.
@@ -469,13 +463,9 @@ impl Sequencer {
         &self.inner.store
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.inner.committed.subscribe()
-    }
-
     pub fn stop(&self) {
         lock(&self.inner.progress).stopped = true;
-        self.wake_all();
+        self.inner.changed.send_replace(());
         for task in lock(&self.inner.tasks).drain(..) {
             task.abort();
         }
@@ -536,7 +526,6 @@ impl Sequencer {
         progress.replicas.entry(inner.local).or_default().last = last;
         drop(progress);
         self.recompute();
-        inner.wake.notify_waiters();
         Ok(Placed { value, first, last })
     }
 
@@ -562,7 +551,7 @@ impl Sequencer {
 
     // Waits until `done`, and answers whether it was by the deadline.
     async fn until(&self, deadline: Instant, done: impl Fn(&Progress) -> bool) -> Result<bool> {
-        let mut changed = self.inner.committed.subscribe();
+        let mut changed = self.inner.changed.subscribe();
         loop {
             {
                 let progress = lock(&self.inner.progress);
@@ -716,7 +705,6 @@ impl Sequencer {
             }
 
             self.recompute();
-            inner.wake.notify_waiters();
         }
         self.wait(snapshot.index, Instant::now() + ALIGN_TIMEOUT)
             .await
@@ -747,9 +735,7 @@ impl Sequencer {
                 replica::serve(store, routed, local, &request)
             })
             .await?;
-        self.installed(local, &reply)?;
-        inner.wake.notify_waiters();
-        Ok(())
+        self.installed(local, &reply)
     }
 
     // Drops this replica's entries through `through`, as far as its oldest
@@ -758,7 +744,7 @@ impl Sequencer {
     pub fn trim(&self, through: u64) -> Result<u64> {
         self.usable(&lock(&self.inner.progress))?;
         let first = lock(&self.inner.store).trim(through)?;
-        self.inner.wake.notify_waiters();
+        self.inner.changed.send_replace(());
         Ok(first)
     }
 
@@ -797,13 +783,8 @@ impl Sequencer {
     // one: whoever waits for a commit fails at once.
     fn fence(&self, generation: u64) -> Error {
         lock(&self.inner.progress).fenced = Some(generation);
-        self.wake_all();
+        self.inner.changed.send_replace(());
         self.moved(generation)
-    }
-
-    fn wake_all(&self) {
-        self.inner.committed.send_modify(|_| {});
-        self.inner.wake.notify_waiters();
     }
 
     // The error of a reply that isn't the one its request asks for.
@@ -1133,54 +1114,58 @@ impl Sequencer {
             .entry(node)
             .or_default()
             .snapshot = *snapshot;
-        self.inner.committed.send_modify(|_| {});
+        self.inner.changed.send_replace(());
         Ok(())
     }
 
     // Keeps one replica up to date, its snapshots in a task of their own, so
     // that a large one doesn't hold up entries.
     fn replicate(&self, follower: Follower) {
-        let snapshots = snapshot_sender(Arc::downgrade(&self.inner), follower.node);
-        let entries = replicator(Arc::downgrade(&self.inner), follower);
+        let inner = Arc::downgrade(&self.inner);
+        let changed = self.inner.changed.subscribe();
+        let snapshots = snapshot_sender(Weak::clone(&inner), changed.clone(), follower.node);
+        let entries = replicator(inner, changed, follower);
         lock(&self.inner.tasks).extend([
             tokio::spawn(entries).abort_handle(),
             tokio::spawn(snapshots).abort_handle(),
         ]);
     }
 
-    // Raises the commit index to what a majority holds.
+    // Raises the commit index to what a majority holds, after a change of what
+    // a replica holds.
     fn recompute(&self) {
-        let inner = &self.inner;
-        let committed = {
-            let mut progress = lock(&inner.progress);
-            let mut matched: Vec<u64> = inner
-                .route
-                .replicas
-                .iter()
-                .map(|node| {
-                    progress
-                        .replicas
-                        .get(node)
-                        .filter(|held| held.whole)
-                        .map_or(0, |held| held.last)
-                })
-                .collect();
-            matched.sort_unstable_by(|a, b| b.cmp(a));
-            let reach = matched
-                .get(acknowledging(inner.route.replicas.len()) - 1)
-                .copied()
-                .unwrap_or_default();
-            // Part of the adopted log on a majority is not yet safe from a
-            // later claim, which may adopt a log without it.
-            if reach <= progress.committed || reach < progress.end {
-                return;
-            }
+        if self.raise_committed() {
+            self.tell_committed();
+        }
 
+        self.inner.changed.send_replace(());
+    }
+
+    fn raise_committed(&self) -> bool {
+        let replicas = &self.inner.route.replicas;
+        let mut progress = lock(&self.inner.progress);
+        let mut matched: Vec<u64> = replicas
+            .iter()
+            .map(|node| {
+                progress
+                    .replicas
+                    .get(node)
+                    .filter(|held| held.whole)
+                    .map_or(0, |held| held.last)
+            })
+            .collect();
+        matched.sort_unstable_by(|a, b| b.cmp(a));
+        let reach = matched
+            .get(acknowledging(replicas.len()) - 1)
+            .copied()
+            .unwrap_or_default();
+        // Part of the adopted log on a majority is not yet safe from a later
+        // claim, which may adopt a log without it.
+        let raised = reach > progress.committed && reach >= progress.end;
+        if raised {
             progress.committed = reach;
-            reach
-        };
-        self.tell_committed();
-        inner.committed.send_replace(committed);
+        }
+        raised
     }
 
     // Tells this worker's replica the commit index.
@@ -1239,17 +1224,20 @@ impl Sequencer {
                 follower.committed = committed;
                 follower.first = first;
                 follower.next = through + 1;
-                lock(&self.inner.progress).replicas.insert(
-                    follower.node,
-                    Held {
-                        last: through,
-                        snapshot,
-                        whole,
-                    },
-                );
-                self.recompute();
-                self.inner.committed.send_modify(|_| {});
-                // One that is still damaged waits for a snapshot.
+                let held = Held {
+                    last: through,
+                    snapshot,
+                    whole,
+                };
+                let before = lock(&self.inner.progress)
+                    .replicas
+                    .insert(follower.node, held);
+                // A damaged replica that says the same again waits for a
+                // snapshot, and must not wake its own replicator.
+                if before != Some(held) {
+                    self.recompute();
+                }
+
                 return Ok(whole || !is_empty);
             }
             Reply::Diverged {
@@ -1317,12 +1305,19 @@ impl Sequencer {
     }
 
     // Waits for a replica's next turn after this one, which sent it something
-    // or nothing or failed, and answers whether there is one.
-    async fn rest(self, sent: Result<bool>, retry: &mut Backoff) -> bool {
+    // or nothing or failed, and answers whether there is one. A change since
+    // `changed` was last marked, before the turn, starts the next at once.
+    async fn rest(
+        self,
+        sent: Result<bool>,
+        changed: &mut watch::Receiver<()>,
+        retry: &mut Backoff,
+    ) -> bool {
         match sent {
             Ok(true) => retry.reset(),
             Ok(false) => {
-                let _ = time::timeout(COMMIT_INTERVAL, self.inner.wake.notified()).await;
+                drop(self);
+                return changed.changed().await.is_ok();
             }
             Err(_) => {
                 if self.usable(&lock(&self.inner.progress)).is_err() {
@@ -1399,24 +1394,34 @@ impl Tail {
 
 // Sends one replica the entries it lacks, in order, with the commit index and
 // the trim point, until the sequencer stops.
-async fn replicator(inner: Weak<Inner>, mut follower: Follower) {
+async fn replicator(
+    inner: Weak<Inner>,
+    mut changed: watch::Receiver<()>,
+    mut follower: Follower,
+) {
     let mut retry = Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY);
     while let Some(inner) = inner.upgrade() {
+        changed.mark_unchanged();
         let sequencer = Sequencer { inner };
         let sent = sequencer.advance(&mut follower).await;
-        if !sequencer.rest(sent, &mut retry).await {
+        if !sequencer.rest(sent, &mut changed, &mut retry).await {
             return;
         }
     }
 }
 
 // Sends one replica the snapshots it lacks, until the sequencer stops.
-async fn snapshot_sender(inner: Weak<Inner>, node: NodeId) {
+async fn snapshot_sender(
+    inner: Weak<Inner>,
+    mut changed: watch::Receiver<()>,
+    node: NodeId,
+) {
     let mut retry = Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY);
     while let Some(inner) = inner.upgrade() {
+        changed.mark_unchanged();
         let sequencer = Sequencer { inner };
         let sent = sequencer.send_snapshot(node).await;
-        if !sequencer.rest(sent, &mut retry).await {
+        if !sequencer.rest(sent, &mut changed, &mut retry).await {
             return;
         }
     }
