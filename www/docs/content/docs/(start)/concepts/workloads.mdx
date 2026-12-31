@@ -67,6 +67,10 @@ Volumes outlive replicas.
 If you scale down and up again, the replica gets its old volume back.
 `capsid workload rm` keeps the volumes too, unless you add `--volumes --yes`.
 
+A volume is on one worker, so its replica waits for that worker, whatever `failover` says.
+If each replica can copy its data from the others, add `rebuild = true` to the table.
+A replica whose worker is lost then starts on another one with the same number and an [empty volume](/docs/reference/manifest#volumes-that-start-empty).
+
 ## One replica on every worker
 
 A workload with `kind = "system"` runs one replica on each worker, for programs such as log collectors.

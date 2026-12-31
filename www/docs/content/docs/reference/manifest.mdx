@@ -49,7 +49,7 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 
 - `replace_unreachable` replaces a replica once its worker has been silent for 40 seconds.
   It's for services, and can't be used with `standby = "always"`.
-  It doesn't replace a replica that has a volume, a workspace it writes, or `placement.node`.
+  It doesn't replace a replica that has a workspace it writes, `placement.node`, or a volume without [`rebuild`](#volumes-that-start-empty).
 - Once you declare a worker lost with `capsid cluster forget`, its replicas are replaced with `retain` too.
 - `ordering = "parallel"` needs `[volumes]`.
 - `seed` is for services, and can't be used with `[[mounts]]`.
@@ -372,21 +372,39 @@ Each entry mounts a volume that you made with [`capsid volume create`](/docs/ref
 Each table gives every replica a volume of its own, which makes the service stateful.
 Capsid creates them as `WORKLOAD-NAME-ORDINAL`, such as `kv-data-0`.
 
-| Field              | Default  | Range                   | Meaning                               |
-| ------------------ | -------- | ----------------------- | ------------------------------------- |
-| `size_mib`         | required | 32 to 1,048,576 (1 TiB) | The size of each volume               |
-| `path`             | required | a path                  | Where to mount it                     |
-| `uid`              | 0        | 0 to 4,294,967,294      | The user that owns the top directory  |
-| `gid`              | 0        | 0 to 4,294,967,294      | The group that owns the top directory |
-| `backups.schedule` | none     | a cron expression       | When to back up each volume, in UTC   |
-| `backups.keep`     | none     | 1 to 32                 | How many of these backups to keep     |
+| Field              | Default  | Range                   | Meaning                                                                                         |
+| ------------------ | -------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `size_mib`         | required | 32 to 1,048,576 (1 TiB) | The size of each volume                                                                         |
+| `path`             | required | a path                  | Where to mount it                                                                               |
+| `uid`              | 0        | 0 to 4,294,967,294      | The user that owns the top directory                                                            |
+| `gid`              | 0        | 0 to 4,294,967,294      | The group that owns the top directory                                                           |
+| `rebuild`          | `false`  | `true`, `false`         | Whether a replica may [start with an empty volume](#volumes-that-start-empty) on another worker |
+| `backups.schedule` | none     | a cron expression       | When to back up each volume, in UTC                                                             |
+| `backups.keep`     | none     | 1 to 32                 | How many of these backups to keep                                                               |
 
 **Rules**
 
 - `[volumes]` is for services, which have at most 4 of them.
 - `WORKLOAD-NAME-ORDINAL` has at most 63 characters, counting 3 digits for the ordinal.
 - `backups` needs both `schedule` and `keep`.
+- `rebuild` can't be used with `backups` or `seed`.
 - A deploy is refused if a volume with one of these names exists and isn't the workload's.
+
+#### Volumes that start empty
+
+`rebuild = true` says that the program can fill the volume again, for example from the other replicas.
+When the worker of a replica is lost, the replica starts on another one with the same number and an empty volume.
+
+- It takes effect once every table in `[volumes]` has it and the workload has no `[[mounts]]`.
+- With `failover = "retain"`, the replica is replaced after you declare its worker lost with `capsid cluster forget`.
+- With `failover = "replace_unreachable"`, it's replaced after its worker has been silent for 40 seconds.
+  This needs the `firecracker` runtime: such a replica pauses when its worker hasn't reached a controller for 20 seconds, so it never runs twice.
+  All of these replicas therefore pause while no controller answers.
+- `failover` applies to a replica with these volumes from its next start.
+- A replica that moves in a drain takes its volume with it, and one whose host restarts finds it there.
+- The old volume is deleted once its worker is back, and counts against the project's quota until then.
+
+The program finds out in [`GET /v1/self`](/docs/reference/guest-api#identity), where a volume that took the place of another has `replaced`.
 
 ### `[[workspaces]]`
 

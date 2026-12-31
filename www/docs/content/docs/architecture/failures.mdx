@@ -115,24 +115,26 @@ The host may have lost power, or a switch may have failed while its VMs still ru
 
 What happens to an instance depends on what it is:
 
-| On the worker                                                     | What Capsid does without you                                                                                      |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Replicas of services                                              | Waits, or starts replacements if the manifest sets `failover = "replace_unreachable"`                             |
-| The project's script host                                         | Starts a replacement replica, since it has that setting                                                           |
-| Jobs with `retry = "on_failure"`                                  | Starts the next attempt on another worker, if the job has attempts left                                           |
-| Function calls                                                    | Runs them again in other sandboxes, up to 10 times                                                                |
-| Sandboxes of a pool                                               | Starts others, and ends the claims there as `uncertain`                                                           |
-| Other jobs and sandboxes                                          | Waits                                                                                                             |
-| Services and jobs with a volume, or that write a shared workspace | Waits, whatever `failover` or `retry` is set to                                                                   |
-| Sleeping sandboxes with `--standby asleep`                        | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
-| Sandboxes with `--standby always`                                 | Resumes each from its last save, on the worker that has a copy                                                    |
-| Durables of script classes                                        | Moves their shards to script hosts on other workers                                                               |
-| Durable sandboxes with `storage_mib` and no volume                | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
-| Ledgers                                                           | Moves their sequencers                                                                                            |
-| Shards that Capsid assigned to a replica there                    | Gives them to replicas that follow them, after 6 seconds, whatever `failover` is set to                           |
+| On the worker                                                    | What Capsid does without you                                                                                      |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Replicas of services                                             | Waits, or starts replacements if the manifest sets `failover = "replace_unreachable"`                             |
+| The project's script host                                        | Starts a replacement replica, since it has that setting                                                           |
+| Jobs with `retry = "on_failure"`                                 | Starts the next attempt on another worker, if the job has attempts left                                           |
+| Function calls                                                   | Runs them again in other sandboxes, up to 10 times                                                                |
+| Sandboxes of a pool                                              | Starts others, and ends the claims there as `uncertain`                                                           |
+| Other jobs and sandboxes                                         | Waits                                                                                                             |
+| Replicas with volumes that have `rebuild = true`                 | Waits, or starts them elsewhere with empty volumes if `failover` is `"replace_unreachable"`                       |
+| Services and jobs with another volume, or that write a workspace | Waits, whatever `failover` or `retry` is set to                                                                   |
+| Sleeping sandboxes with `--standby asleep`                       | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
+| Sandboxes with `--standby always`                                | Resumes each from its last save, on the worker that has a copy                                                    |
+| Durables of script classes                                       | Moves their shards to script hosts on other workers                                                               |
+| Durable sandboxes with `storage_mib` and no volume               | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
+| Ledgers                                                          | Moves their sequencers                                                                                            |
+| Shards that Capsid assigned to a replica there                   | Gives them to replicas that follow them, after 6 seconds, whatever `failover` is set to                           |
 
 Waiting is the default for services because the old copy may still run.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
+A replica with `rebuild` volumes is an exception: it pauses 20 seconds after its worker last reached a controller, so it has stopped before another one starts under its number.
 A job with retries or a function call can run twice at the same time, for the same reason.
 That's fine for a web server, and wrong for a program that must run only once.
 
@@ -328,7 +330,7 @@ Each side does what the sections above say about the hosts that it can't reach.
 - **A worker that can't reach the leader** has no leader, as in the table above, while the leader treats it as a worker that disappeared.
   Its instances keep running.
   Replicas with `replace_unreachable`, jobs with retries, and function calls may run on both sides.
-  Script durables and sandboxes with `--standby always` don't, because the old side has stopped before the new one starts.
+  Script durables, sandboxes with `--standby always`, and replicas with `rebuild` volumes don't, because the old side has stopped before the new one starts.
   A durable sandbox can run twice for a while, but only the new one can commit to its storage.
   A ledger's old sequencer can't answer an append, since most replicas follow the new one.
 - **A leader that can't reach most controllers** stops leading, and the other side elects one.

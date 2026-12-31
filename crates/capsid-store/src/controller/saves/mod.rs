@@ -31,11 +31,16 @@ const LIST_SAVED: &str = "
     )
     ORDER BY rowid";
 
+// A replica whose volumes were given up has another in its place.
 const LIST_LEASED: &str = "
-    SELECT json_extract(record, '$.attempt') FROM instances
-    WHERE node = ?1 AND state IN ('pending', 'running')
-        AND json_extract(record, '$.spec.standby') = 'always'
-    ORDER BY rowid";
+    SELECT json_extract(i.record, '$.attempt') FROM instances i
+    WHERE i.node = ?1 AND i.state IN ('pending', 'running') AND (
+        json_extract(i.record, '$.spec.standby') = 'always'
+        OR json_extract(i.record, '$.spec.rebuild.leased') AND NOT EXISTS (
+            SELECT 1 FROM json_each(i.record, '$.spec.mounts') mount
+            JOIN volumes v ON v.id = json_extract(mount.value, '$.volume')
+            WHERE json_extract(v.record, '$.spare')))
+    ORDER BY i.rowid";
 
 // The attempts on `node` that may run on, since no other worker can take them
 // over before their leases end: a take-over comes no sooner than the grace after

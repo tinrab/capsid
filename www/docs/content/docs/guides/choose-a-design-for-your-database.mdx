@@ -73,6 +73,7 @@ A write waits for two of them, and a read asks two and takes the newest version.
 There's no ledger and no claim, so nothing has to be chosen again when a host is lost.
 
 You write more of it yourself: comparing versions, repairing a replica that missed writes, and copying to a replica whose disk was lost.
+With [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), Capsid starts such a replica on another host and tells it that its volume is a new one.
 Conditions such as "only if the key is absent" need a protocol of their own, and are simpler with a ledger.
 
 ### A follower of another database

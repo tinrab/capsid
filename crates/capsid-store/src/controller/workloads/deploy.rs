@@ -279,6 +279,7 @@ fn declare(
         update_status: None,
         healthy: None,
         remove_volumes: false,
+        claimed: BTreeMap::new(),
     };
     progress::track(connection, &mut workload, now)?;
     insert_workload(connection, &workload, now)?;

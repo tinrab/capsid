@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    ffi::{CString, c_int},
+    ffi::{CStr, CString, c_int},
     fs,
     io::Read,
     os::{fd::OwnedFd, unix::fs::FileTypeExt},
@@ -31,6 +31,10 @@ use rustix::{
 };
 
 use crate::{crypt, platform};
+
+// A volume whose metadata is damaged takes no more writes, which would damage it
+// further.
+const ON_DAMAGE: &CStr = c"errors=remount-ro";
 
 const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -140,7 +144,7 @@ impl Mounts {
             Some(encryption) => open_encrypted(binding, encryption, &mut self.mappings)?,
             None => PathBuf::from(drive(binding.device)?),
         };
-        mount(&source, fd_path(&target), "ext4", flags, None)?;
+        mount(&source, fd_path(&target), "ext4", flags, Some(ON_DAMAGE))?;
         let visible = visible(&binding.target);
         self.targets.push(visible.clone());
         let mounted = fs::File::from(open(

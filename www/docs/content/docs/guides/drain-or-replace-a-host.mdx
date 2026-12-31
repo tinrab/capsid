@@ -176,6 +176,7 @@ Capsid treats everything there as lost:
 - Services get other replicas, and jobs run again if their manifest allows a retry.
 - Sandboxes with a restart policy start elsewhere.
 - Sandboxes with a standby keep their memory and volumes. Other sleeping sandboxes lose their memory.
+- Replicas whose volumes have [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty) start with empty ones.
 - Other volumes are restored from their latest backup. Without one, the data is gone.
 - Ledgers, durables, and objects of buckets get another worker for the copy that was there. If it was the only one, they come back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), or not at all.
 

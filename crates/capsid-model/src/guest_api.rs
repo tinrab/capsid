@@ -41,6 +41,8 @@ pub struct Identity {
 
     pub ledgers: Vec<BoundLedger>,
 
+    pub volumes: Vec<MountedVolume>,
+
     pub children: Option<ChildBudget>,
 }
 
@@ -58,6 +60,17 @@ pub struct BoundLedger {
     // `POST /v1/self/shards` says which of its shards the replica should have.
     #[serde(skip_serializing_if = "is_default")]
     pub assign: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct MountedVolume {
+    pub path: String,
+
+    pub read_only: bool,
+
+    // It took the place of a volume whose data is gone.
+    pub replaced: bool,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -15,9 +15,9 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_model::{
-    Name, ca,
+    InstanceSpec, Name, ca,
     event::{Page as EventPage, Query as EventQuery},
-    guest_api::Identity,
+    guest_api::{Identity, MountedVolume},
     kms,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
@@ -224,6 +224,20 @@ async fn answer_stop(State(context): State<Arc<Context>>) -> Reply<Handover> {
     Ok(Json(ask(&context, GuestOperation::AnswerStop).await?))
 }
 
+fn volumes(spec: &InstanceSpec) -> Vec<MountedVolume> {
+    spec.mounts
+        .iter()
+        .map(|mount| MountedVolume {
+            path: mount.target.clone(),
+            read_only: mount.read_only,
+            replaced: spec
+                .rebuild
+                .as_ref()
+                .is_some_and(|rebuild| rebuild.replaced.contains(&mount.target)),
+        })
+        .collect()
+}
+
 async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
     let instance = &context.attempt.instance;
     let environment = &instance.spec.environment;
@@ -242,6 +256,7 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
         resources: instance.spec.resources.clone(),
         egress: instance.spec.egress,
         ledgers: ledgers::bindings(&context),
+        volumes: volumes(&instance.spec),
         children: instance.spec.children.clone(),
     })
 }

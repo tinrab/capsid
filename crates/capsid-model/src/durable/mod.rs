@@ -380,6 +380,11 @@ impl ClassSpec {
 
         if let Some(volume) = &self.volume {
             volume.validate()?;
+            if volume.rebuild {
+                return Err(Error::invalid(
+                    "rebuild is for the volumes of a service's replicas",
+                ));
+            }
         }
 
         self.placement

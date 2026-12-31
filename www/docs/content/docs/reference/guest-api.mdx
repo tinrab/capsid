@@ -77,7 +77,12 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 | `labels`                         | The `region` and `zone` labels of its node, if they're set                                    |
 | `resources`, `egress`            | What the sandbox was started with                                                             |
 | `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
+| `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                          |
 | `children`                       | Its budget for child sandboxes, or `null`                                                     |
+
+`replaced` is `true` for a volume that took the place of another one, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
+It stays `true` for as long as the volume exists, so write a file when your data is complete, and look for that file first.
+If it's missing, `replaced` says whether to copy the data from other replicas or to begin with none.
 
 An audience has 1 to 256 bytes.
 A token or a certificate lasts 15 minutes by default.

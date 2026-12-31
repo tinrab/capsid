@@ -19,7 +19,8 @@ use crate::{
     controller::{
         failure,
         instances::{self, cancel_intent, get_created, update_instance},
-        leaving, ledgers, placement, relocations,
+        leaving, ledgers, placement, relocations, saves,
+        volumes::spares,
         workloads::{
             budget, cleanup_request, find_revision, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
@@ -154,19 +155,30 @@ impl Replacement {
         instance: &Instance,
     ) -> Result<Option<&'static str>> {
         let definition = &self.definition;
+        let rebuilds = instance.spec.rebuild.is_some() && definition.mounts.is_empty();
         let has_volumes = !instance.spec.mounts.is_empty() || !definition.mounts.is_empty();
+        let pinned = has_volumes && !rebuilds;
         // A lost worker stopped its executions itself, and so did one whose host
         // goes down; nothing there can be retained or waited for.
         let lost = failure::lost(connection, instance.worker)?;
-        let ended = lost || leaving::get(connection, instance.worker)?.is_some();
+        let leaving = leaving::get(connection, instance.worker)?.is_some();
+        let ended = lost || leaving;
+        let lapsed = saves::takeover::lapsed(connection, instance)?;
         let reason = if relocations::under_way(connection, instance.id)?.is_some() {
             "worker unavailable: the replica moves to another worker"
-        } else if lost && has_volumes {
+        } else if lost && pinned {
             "worker lost: the replica comes back through a move that restores its volumes"
-        } else if has_volumes {
+        } else if pinned {
             "worker unavailable: local volumes remain pinned to their original node"
-        } else if instance.spec.has_exclusive_storage()
-            || definition.spec.launch.has_exclusive_storage()
+        } else if rebuilds && leaving && !lost {
+            "worker unavailable: the replica waits for its host, which has its volumes, to start again"
+        } else if rebuilds && instance.spec.leased() && !lapsed {
+            "worker lost: the replica may run until its lease ends"
+        } else if rebuilds && !lost && !lapsed && self.failover != FailoverPolicy::Retain {
+            "worker unavailable: the replica started before failover was set, so nothing says that it has stopped"
+        } else if !rebuilds
+            && (instance.spec.has_exclusive_storage()
+                || definition.spec.launch.has_exclusive_storage())
         {
             "worker unavailable: workspace writer requires confirmed fencing before replacement"
         } else if !ended && instance.desired != DesiredState::Running
@@ -242,6 +254,13 @@ pub(crate) fn retire_unavailable(
         if let Some(reason) = blocked {
             replica.blocked = Some(Blocked::new(reason, None));
             continue;
+        }
+
+        if instance.spec.rebuild.is_some() {
+            for owner in spares::abandon(connection, &instance, now)? {
+                let ordinals = workload.claimed.entry(owner.claim).or_default();
+                ordinals.insert(owner.ordinal);
+            }
         }
 
         retire(connection, replica, workload.update.drain_timeout_ms, now)?;

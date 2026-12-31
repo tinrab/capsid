@@ -4,7 +4,7 @@ use capsid_model::{
     checkpoint::{self, Checkpoint},
     relocation::{Relocation, State, VolumeMove},
     restart::Origin,
-    standby::{Save, Standby},
+    standby::Save,
     time::UnixMillis,
 };
 use capsid_placement::Candidate;
@@ -48,7 +48,7 @@ pub(crate) fn covered(connection: &Connection, instance: &Instance) -> Result<bo
 // Whether an attempt whose worker the leader can't reach is over: its lease has
 // run out since, and its supervisor paused it.
 pub(crate) fn lapsed(connection: &Connection, instance: &Instance) -> Result<bool> {
-    Ok(instance.spec.standby == Standby::Always && failure::silent(connection, instance.worker)?)
+    Ok(instance.spec.leased() && failure::silent(connection, instance.worker)?)
 }
 
 // Takes an attempt that is over, though no worker says so, for one that failed.

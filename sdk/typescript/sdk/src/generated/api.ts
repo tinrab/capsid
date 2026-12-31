@@ -426,6 +426,7 @@ export type Claim = {
   backups?: BackupPolicy | null;
   gid?: number;
   path: string;
+  rebuild?: boolean;
   size_mib: number;
   uid?: number;
 };
@@ -1157,6 +1158,7 @@ export type GuestIdentity = {
   ordinal?: number | null;
   replica?: string | null;
   resources: Resources;
+  volumes: MountedVolume[];
   workload?: string | null;
 };
 
@@ -1516,6 +1518,7 @@ export type InstanceSpec = {
   private_network?: AttachmentByNetworkId | null;
   process?: ProcessSettings;
   published_ports?: string[];
+  rebuild?: RebuildableVolumes | null;
   resources: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
@@ -1868,6 +1871,12 @@ export type MountStatus = {
   binding: GuestWorkspaceMount;
   message?: string | null;
   state: MountState;
+};
+
+export type MountedVolume = {
+  path: string;
+  read_only: boolean;
+  replaced: boolean;
 };
 
 export type MoveReason = "assign" | "rebalance" | "failover" | "drain";
@@ -2324,6 +2333,11 @@ export type QuotaBudget = {
   measure: string;
   overrun?: Overrun;
   period: Period;
+};
+
+export type RebuildableVolumes = {
+  leased?: boolean;
+  replaced?: string[];
 };
 
 export type ReconcilerKind = {
@@ -3290,6 +3304,7 @@ export type WorkerRejection = {
 };
 
 export type Workload = {
+  claimed?: Record<string, number[]>;
   created_by?: Principal | null;
   desired_replicas: number;
   disruption?: Disruption;

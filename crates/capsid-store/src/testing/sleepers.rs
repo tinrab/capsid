@@ -27,7 +27,8 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
         }
     }
 
-    let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 0)? else {
+    let ClaimVolumes::Ready { mounts, .. } = store.replica_volumes(&workload, &revision.spec, 0)?
+    else {
         return Err("the claim's volume is not ready".into());
     };
     let instance = launch(store, &revision, workload.replicas[0].run_request, mounts)?;

@@ -2022,6 +2022,9 @@
         "path": {
           "type": "string"
         },
+        "rebuild": {
+          "type": "boolean"
+        },
         "size_mib": {
           "format": "uint64",
           "minimum": 0,
@@ -5684,6 +5687,12 @@
         "resources": {
           "$ref": "#/$defs/Resources"
         },
+        "volumes": {
+          "items": {
+            "$ref": "#/$defs/MountedVolume"
+          },
+          "type": "array"
+        },
         "workload": {
           "type": [
             "string",
@@ -5699,7 +5708,8 @@
         "labels",
         "resources",
         "egress",
-        "ledgers"
+        "ledgers",
+        "volumes"
       ],
       "type": "object"
     },
@@ -7488,6 +7498,16 @@
           },
           "type": "array"
         },
+        "rebuild": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RebuildableVolumes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "resources": {
           "$ref": "#/$defs/Resources"
         },
@@ -9133,6 +9153,25 @@
       "required": [
         "binding",
         "state"
+      ],
+      "type": "object"
+    },
+    "MountedVolume": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "replaced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "read_only",
+        "replaced"
       ],
       "type": "object"
     },
@@ -11339,6 +11378,22 @@
         "amount",
         "period"
       ],
+      "type": "object"
+    },
+    "RebuildableVolumes": {
+      "additionalProperties": false,
+      "properties": {
+        "leased": {
+          "type": "boolean"
+        },
+        "replaced": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
       "type": "object"
     },
     "ReconcilerKind": {
@@ -16021,6 +16076,19 @@
     "Workload": {
       "additionalProperties": false,
       "properties": {
+        "claimed": {
+          "additionalProperties": {
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "type": "object"
+        },
         "created_by": {
           "anyOf": [
             {

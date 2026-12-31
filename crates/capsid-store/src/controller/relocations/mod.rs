@@ -475,9 +475,9 @@ impl ControllerStore {
     }
 
     // Standalone sandboxes with volumes and a restart policy, durable
-    // sandboxes with volumes, and service replicas with volumes, whose worker
-    // was lost, that aren't pinned to it, and that no move has tried to bring
-    // back.
+    // sandboxes with volumes, and service replicas with volumes that they can't
+    // do without, whose worker was lost, that aren't pinned to it, and that no
+    // move has tried to bring back.
     pub fn recovery_moves(&self) -> Result<Vec<WantedMove>> {
         let mut found = Vec::new();
         for worker in self.list_lost_workers()? {
@@ -487,6 +487,7 @@ impl ControllerStore {
                 let service = workloads::get_owner(&self.connection, instance.id)?.is_some();
                 let durable = durables::holds(&self.connection, &instance)?;
                 if instance.spec.mounts.is_empty()
+                    || instance.spec.rebuild.is_some()
                     || !service && !durable && instance.spec.restart.is_never()
                     || instance.desired == DesiredState::Absent
                     || !matches!(

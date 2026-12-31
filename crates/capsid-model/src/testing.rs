@@ -66,6 +66,7 @@ pub fn instance_spec() -> InstanceSpec {
         standby_every_ms: None,
         workspaces: Vec::new(),
         mounts: Vec::new(),
+        rebuild: None,
         bundles: Vec::new(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),

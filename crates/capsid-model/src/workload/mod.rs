@@ -28,7 +28,7 @@ pub use self::{
 };
 use crate::{
     CheckpointId, InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId,
-    RevisionId, RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    RevisionId, RunSpec, Runtime, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
@@ -206,6 +206,15 @@ impl Validate for Spec {
             ));
         }
 
+        if self.failover == FailoverPolicy::ReplaceUnreachable
+            && self.template.rebuilds()
+            && self.template.launch.runtime != Runtime::Firecracker
+        {
+            return Err(Error::invalid(
+                "replace_unreachable with rebuild = true needs runtime = \"firecracker\", which stops the old replica before another one starts",
+            ));
+        }
+
         if let Some(policy) = &self.autoscale {
             self.template.validate_autoscale(policy)?;
             if !(policy.min_replicas..=policy.max_replicas).contains(&self.replicas) {
@@ -349,6 +358,14 @@ impl Template {
         !self.volumes.is_empty()
     }
 
+    // Whether a replica can do without the volumes that it has, and start on
+    // another worker with empty ones.
+    pub fn rebuilds(&self) -> bool {
+        self.stateful()
+            && self.launch.mounts.is_empty()
+            && self.volumes.values().all(|claim| claim.rebuild)
+    }
+
     // Whether replicas start one after another and stop from the highest.
     pub fn ordered(&self) -> bool {
         self.stateful() && self.ordering == Ordering::Ordered
@@ -484,6 +501,12 @@ impl Validate for Template {
             if !launch.mounts.is_empty() {
                 return Err(Error::invalid(
                     "a seeded workload's volumes come from its claims",
+                ));
+            }
+
+            if self.volumes.values().any(|claim| claim.rebuild) {
+                return Err(Error::invalid(
+                    "a seed fills the volumes that rebuild = true wants empty",
                 ));
             }
         }
@@ -661,6 +684,11 @@ pub struct Workload {
     // Whether removal also removes the volumes its replicas own.
     #[serde(default, skip_serializing_if = "is_default")]
     pub remove_volumes: bool,
+
+    // The ordinals that had a volume for a claim, so that the next one is known to
+    // take its place.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claimed: BTreeMap<Name, BTreeSet<u16>>,
 }
 
 named_enum! {

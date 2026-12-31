@@ -364,6 +364,7 @@ fn box_spec(name: &str, found: &Found, launch: Launch) -> Result<Spec> {
             uid: 0,
             gid: 0,
             backups: None,
+            rebuild: false,
         },
     )]);
     Ok(spec)

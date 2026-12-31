@@ -2,7 +2,7 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     CheckpointId, Instance, NodeId, RequestId, VolumeId,
     time::UnixMillis,
-    volume::{Export, Moving, Purpose, Source, State, Volume},
+    volume::{Export, Moving, Owner, Purpose, Source, State, Volume},
 };
 use rusqlite::Connection;
 
@@ -142,6 +142,25 @@ pub(crate) fn swap(
         }
     }
     Ok(())
+}
+
+// Has the volumes of a replica that another takes the place of, with empty ones,
+// go once its worker has stopped it.
+pub(crate) fn abandon(
+    connection: &Connection,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<Vec<Owner>> {
+    let mut owners = Vec::new();
+    for mount in &instance.spec.mounts {
+        let mut old = volumes::find(connection, mount.volume)?;
+        owners.extend(old.owner.take());
+        backups::abandon(connection, &mut old, backups::VOLUME_GONE, now)?;
+        old.spare = true;
+        update_volume(connection, &old, now)?;
+        discard(connection, old.id, now)?;
+    }
+    Ok(owners)
 }
 
 // Deletes a spare, if it is one.
