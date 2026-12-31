@@ -47,7 +47,7 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 | `hold(seconds)`                        | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |
 | `handedOver()`                         | Tells Capsid, after a `stopping` event, that it can stop the sandbox                                                |
 | `service(name)`                        | Returns a [private service](/docs/reference/guest-api#private-services) that the sandbox may call, as a `Service`   |
-| `followService(service)`               | Yields the service each time that its ready backends change, forever                                                |
+| `followService(service)`               | Yields the service each time that it or its replicas change, forever                                                |
 | `spawn(definition, { requestId })`     | Starts a [child sandbox](#child-sandboxes), and returns a `Child`                                                   |
 | `children()`, `child(name)`            | Return the current children's records, or a `Child` by name                                                         |
 | `ledger(name)`                         | Returns a [`Ledger`](#ledgers)                                                                                      |
@@ -56,7 +56,7 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 | `operator(kind, reconcile, options)`   | [Reconciles](#operators) the objects of a kind                                                                      |
 
 - `after` is the `sequence` of the last event that you have, and `wait` is how many seconds one request waits, up to 30.
-- A `Service` has `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
+- A `Service` has `name`, `address`, `ports`, `ready`, `wakes`, `replicas`, `holder`, and `version`.
 - Some methods that change something take a `requestId`, the one field of `Retried`.
   If you repeat a request with the same ID, it takes effect once.
 - `Guest` has no methods for secrets, KMS keys, certificate authorities, durables, and the storage and alarm of a durable sandbox.

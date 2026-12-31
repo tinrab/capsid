@@ -15,7 +15,7 @@ use capsid_core::{ErrorReport, diagnostic, millis};
 use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{Streams, gateway as guest, leader::Leader};
+use capsid_guest_gateway::{Streams, gateway as guest, labels::NodeLabels, leader::Leader};
 use capsid_host::{ProcessOnBoot, ServiceTask, StateRoot, userfault};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
@@ -671,8 +671,10 @@ impl Services {
         // enrolls after its services start.
         let table = private_services::RouteTable::load(&root)?;
         let calls = CallCounter::default();
+        let labels = NodeLabels::default();
         if let Some(table) = &table {
             calls.faults().replace(table.routes.faults.clone());
+            labels.replace(table.routes.labels.clone());
             let node = load_membership(&root, Role::Worker)?.node();
             shards.route(node, &table.routes, &table.seats)?;
             ledgers.route(node, &table.routes)?;
@@ -685,8 +687,7 @@ impl Services {
             Arc::clone(&leader),
             streams.clone(),
             shards.clone(),
-            calls.faults().clone(),
-            guest::Peers {
+            guest::Shared {
                 owners: Arc::new(ShardOwners::new(
                     root.clone(),
                     shards.clone(),
@@ -694,6 +695,8 @@ impl Services {
                 )),
                 ledgers: ledgers.clone(),
                 holders: Arc::new(holders.clone()),
+                faults: calls.faults().clone(),
+                labels: labels.clone(),
             },
         );
         let keys = LeaderKeys::new(leader, Handle::current());
@@ -726,6 +729,7 @@ impl Services {
                 link: link.clone(),
                 signals: worker.signals().clone(),
                 calls: calls.clone(),
+                labels,
                 shares: shares.clone(),
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),

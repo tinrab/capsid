@@ -48,15 +48,27 @@ const ADDRESS: u16 = 1;
 
 const LOCAL_ADDRESS: u16 = 2;
 
+const ROUTE_DESTINATION: u16 = 1;
+
+const ROUTE_LINK: u16 = 4;
+
 const ROUTE_GATEWAY: u16 = 5;
 
 const LINK_UP: u32 = 1;
 
 const MAIN_TABLE: u8 = 254;
 
+const LOCAL_TABLE: u8 = 255;
+
+const EVERYWHERE: u8 = 0;
+
+const THIS_HOST: u8 = 254;
+
 const BOOT_PROTOCOL: u8 = 3;
 
 const UNICAST: u8 = 1;
+
+const LOCAL: u8 = 2;
 
 const HEADER_BYTES: usize = 16;
 
@@ -110,11 +122,22 @@ impl Links {
     }
 
     pub(crate) fn add_default_route(&self, gateway: Ipv4Addr) -> Result<()> {
-        let mut body = Body::default();
-        body.0
-            .extend([family(), 0, 0, 0, MAIN_TABLE, BOOT_PROTOCOL, 0, UNICAST]);
-        body.0.extend([0; 4]);
-        let body = body.attribute(ROUTE_GATEWAY, &gateway.octets())?;
+        let body = Body::route(0, MAIN_TABLE, EVERYWHERE, UNICAST)
+            .attribute(ROUTE_GATEWAY, &gateway.octets())?;
+        self.request(NEW_ROUTE, CREATE, &body)
+    }
+
+    // Takes what comes to any address of the network, as if the link `name` had
+    // them all.
+    pub(crate) fn add_local_network(
+        &self,
+        name: &str,
+        network: Ipv4Addr,
+        prefix: u8,
+    ) -> Result<()> {
+        let body = Body::route(prefix, LOCAL_TABLE, THIS_HOST, LOCAL)
+            .attribute(ROUTE_DESTINATION, &network.octets())?
+            .attribute(ROUTE_LINK, &self.index(name)?.to_ne_bytes())?;
         self.request(NEW_ROUTE, CREATE, &body)
     }
 
@@ -173,6 +196,22 @@ impl Body {
         body.0.extend(flags.to_ne_bytes());
         // Which of the flags change.
         body.0.extend(flags.to_ne_bytes());
+        body
+    }
+
+    fn route(prefix: u8, table: u8, scope: u8, kind: u8) -> Self {
+        let mut body = Self(vec![
+            family(),
+            prefix,
+            0,
+            0,
+            table,
+            BOOT_PROTOCOL,
+            scope,
+            kind,
+        ]);
+        // No flags.
+        body.0.extend([0; 4]);
         body
     }
 

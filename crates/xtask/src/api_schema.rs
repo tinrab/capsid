@@ -13,7 +13,9 @@ use capsid_model::{
     fork::{Fork, ForkRequest},
     function, guest_api,
     image::{request::ImageOperation, version},
-    kind, ledger, project, run, usage,
+    kind, ledger,
+    private_network::ServiceView,
+    project, run, usage,
 };
 use capsid_protocol::{GuestResult, MAX_FRAME_BYTES, fs as files, guest, identity, session};
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
@@ -267,6 +269,7 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<guest_api::ChildLogs>(generator);
     root::<guest_api::CommandStatus>(generator);
     root::<guest::LifecyclePage>(generator);
+    root::<ServiceView>(generator);
     root::<egress::Status>(generator);
     root::<identity::Certificate>(generator);
 }

@@ -8,7 +8,7 @@ use std::{
 use capsid_attempt::private_network;
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
-use capsid_cluster_registry::Revoked;
+use capsid_cluster_registry::{Revoked, placement::shown_labels};
 use capsid_core::{IgnoreNotFound, len_u64};
 use capsid_durable_storage::KeySeat;
 use capsid_error::{Error, Result};
@@ -28,7 +28,7 @@ use capsid_model::{
     cluster::Role,
     fault::Party,
     image::RuntimeImage,
-    private_network::{CallRoute, ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes},
+    private_network::{ConnectRequest, Endpoint, HOLD_TIMEOUT, Routes, Way, names_one},
     publication,
     time::UnixMillis,
 };
@@ -154,10 +154,12 @@ impl RouteTable {
             .filter(|(id, ingress)| *id == node || ingress.serves_others())
             .collect();
         let mut routes = store.private_routes(node)?;
+        routes.labels = shown_labels(nodes).remove(&node).unwrap_or_default();
         for route in &mut routes.calls {
             route.backends.retain(|backend| {
-                reachable.get(&backend.node).is_some_and(|address| {
-                    ingress.entry(backend.node).or_insert(*address);
+                let node = backend.endpoint.node;
+                reachable.get(&node).is_some_and(|address| {
+                    ingress.entry(node).or_insert(*address);
                     true
                 })
             });
@@ -384,7 +386,7 @@ async fn reach(
     loop {
         let mut routed = calls.watch_routes();
         let table = RouteTable::require(root)?;
-        let route = table.routes.call(source).ok_or_else(|| {
+        let way = table.routes.call(source).ok_or_else(|| {
             Error::denied(
                 "this worker's private routes do not let the caller reach that service; a new caller waits for the next update from the controller",
             )
@@ -392,12 +394,12 @@ async fn reach(
         let connected = capsid_host::with_deadline(
             GUEST_TIMEOUT,
             "private worker connection",
-            connect(root, calls.faults(), member, &table, route, source),
+            connect(root, calls.faults(), member, &table, &way, source),
         )
         .await
         .map_err(Error::from)
         .flatten();
-        let wakes = match (connected, route.wakes) {
+        let wakes = match (connected, way.wakes) {
             (Ok(remote), _) => return Ok(remote),
             (Err(error), None) => return Err(error),
             (Err(_), Some(wakes)) => wakes,
@@ -426,7 +428,7 @@ async fn closed(stream: &UnixStream) {
     }
 }
 
-// Tries the route's backends from a random one onward, so connections spread
+// Tries the backends from a random one onward, so connections spread
 // over the replicas, weighted by a canary split, and moves on when a
 // backend's worker refuses or does not answer.
 async fn connect(
@@ -434,12 +436,12 @@ async fn connect(
     faults: &CallFaults,
     member: &Membership,
     table: &RouteTable,
-    route: &CallRoute,
+    way: &Way<'_>,
     source: &ConnectRequest,
 ) -> Result<(Attachment, Endpoint)> {
-    let canary = route.canary.as_ref();
+    let canary = way.canary;
     let backends = publication::ordered(
-        route.backends.clone(),
+        way.backends.clone(),
         publication::random_turn(),
         canary.map(|canary| canary.percent),
         |backend| canary.is_some_and(|canary| canary.backends.contains(&backend.instance)),
@@ -465,7 +467,7 @@ async fn connect(
         };
         let call = Call {
             source: source.clone(),
-            service: route.service,
+            service: way.service,
             backend: backend.instance,
             attempt: backend.attempt,
         };
@@ -526,8 +528,10 @@ where
         read_frame(&mut stream),
     )
     .await??;
-    // Before it reads the routes, so that a drain cannot miss it.
-    let _open = calls.open(call.attempt);
+    // Before it reads the routes, so that a drain cannot miss it. Those that
+    // name the instance come until it stops, so a drain doesn't wait for them.
+    let named = names_one(call.source.address);
+    let _open = (!named).then(|| calls.open(call.attempt));
     let table = RouteTable::require(&root)?;
     let route = table
         .routes
@@ -541,6 +545,12 @@ where
     if !route.callers.contains(&caller) {
         return Err(Error::denied(
             "this worker's private routes do not admit the caller",
+        ));
+    }
+
+    if !route.serves && !named {
+        return Err(Error::denied(
+            "the backend takes only calls to its own address",
         ));
     }
 
@@ -595,6 +605,7 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         attempt: call.attempt,
         port: call.source.port,
         attached: false,
+        unready: names_one(call.source.address),
     };
     backend.open(root, |running| {
         if !running

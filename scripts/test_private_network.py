@@ -381,14 +381,9 @@ def declared(lab):
     )
 
 
-def ordinals(lab):
+def replicas(lab):
     session, guests = lab.session, lab.guests
-    named = session.json(
-        *("network", "create", "named", "--service", "echo:8080"),
-        *("--ordinals", "echo=2"),
-    )
-    service = named["services"][0]
-    assert len(service["ordinals"]) == 2, named
+    named = session.json("network", "create", "named", "--service", "echo:8080")
     spec = {
         "name": "named",
         "kind": "service",
@@ -406,16 +401,27 @@ def ordinals(lab):
         },
     }
     deployed = session.json("deploy", write_manifest(lab.root, spec))
-    caller = deployed["replicas"][0]["instance"]["id"]
-    for ordinal, address in enumerate(service["ordinals"]):
-        name = f"{ordinal}.echo:8080"
-        assert guests.probe(caller, "resolve", name).strip() == address
-        for _ in range(4):
-            answer = guests.probe(caller, "http", name)
-            assert answer == f"{ordinal}\n", answer
+    instances = [replica["instance"] for replica in deployed["replicas"]]
+    caller = instances[0]["id"]
+    for ordinal, instance in enumerate(instances):
+        for host in (f"{ordinal}.echo", instance["private_address"]):
+            for _ in range(4):
+                answer = guests.probe(caller, "http", f"{host}:8080")
+                assert answer == f"{ordinal}\n", (host, answer)
+    status, listed = guests.probe(
+        *(caller, "request", "GET", "127.0.0.1:7377", "/v1/services/echo")
+    ).split(" ", 1)
+    assert status == "200", listed
+    assert [
+        (replica["ordinal"], replica["address"], replica["state"], replica["ready"])
+        for replica in json.loads(listed)["replicas"]
+    ] == [
+        (ordinal, instance["private_address"], "serving", True)
+        for ordinal, instance in enumerate(instances)
+    ], listed
     answers = {guests.probe(caller, "http", "echo:8080") for _ in range(16)}
     assert answers == {"0\n", "1\n"}, answers
-    lab.report.check("an ordinal name reaches only the replica with that ordinal")
+    lab.report.check("a number and an address each reach only their own replica")
     session.command("workload", "rm", "named")
     session.command("network", "rm", "named")
 
@@ -503,7 +509,7 @@ def main():
             spoofing,
             replacement,
             declared,
-            ordinals,
+            replicas,
             shared,
             cleanup,
         ):

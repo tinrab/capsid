@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, net::Ipv4Addr};
 
 use capsid_core::{Category, is_default, named_enum};
 use capsid_protocol::{ExitOutcome, check, lifecycle::SidecarStatus, workspace::RequiredMount};
@@ -184,6 +184,18 @@ named_enum! {
 }
 
 impl ObservedState {
+    // Whether the application runs, ready or not.
+    pub fn runs(&self) -> bool {
+        matches!(
+            self,
+            Self::Running { .. }
+                | Self::Pending {
+                    stage: StartupStage::Application,
+                    ..
+                }
+        )
+    }
+
     pub fn kind(&self) -> ObservedStateKind {
         match self {
             Self::Pending { .. } => ObservedStateKind::Pending,
@@ -391,6 +403,11 @@ pub struct Instance {
     pub arrived: bool,
 
     pub spec: InstanceSpec,
+
+    // Its own address in private networks, if it provides a service. It keeps it
+    // through restarts and moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_address: Option<Ipv4Addr>,
 
     #[serde(default)]
     pub creation_input: Option<RunSpec>,

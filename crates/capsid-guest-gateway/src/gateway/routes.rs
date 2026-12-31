@@ -233,7 +233,9 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
         ordinal: environment
             .get(REPLICA_ORDINAL_ENVIRONMENT)
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
+        address: instance.private_address,
         node: instance.worker,
+        labels: context.gateway.labels.get(),
         resources: instance.spec.resources.clone(),
         egress: instance.spec.egress,
         ledgers: ledgers::bindings(&context),

@@ -721,6 +721,11 @@ impl Creator {
             attempt: AttemptId::new(),
             previous_attempt: None,
             arrived: false,
+            private_address: private_network::own_address(
+                connection,
+                id,
+                spec.private_network.as_ref(),
+            )?,
             spec,
             creation_input: input,
             desired: DesiredState::Running,

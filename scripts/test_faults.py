@@ -69,7 +69,7 @@ def main():
         session.command("ledger", "create", "kv")
         session.command(
             *("network", "create", "store"),
-            *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
+            *("--service", "kv:8080", "--holder", "kv=kv"),
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
         environment = '\n[environment]\nKV_SNAPSHOT_EVERY = "50"\n'

@@ -2,8 +2,8 @@
 # follow the `kv` ledger; kv.ts describes how a write reaches the holder.
 #
 # capsid ledger create kv
-# capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv \
-#     --service sql:8080 --ordinals sql=3 --holder sql=sql
+# capsid network create store --service kv:8080 --holder kv=kv \
+#     --service sql:8080 --holder sql=sql
 # capsid deploy kv.toml
 # capsid exec INSTANCE -- curl -sX PUT -d hello http://kv:8080/kv/greeting
 name = "kv"

@@ -631,6 +631,7 @@ where
             attempt: backend.attempt,
             port,
             attached,
+            unready: false,
         };
         backend.open(&root, |running| {
             if !attached && !running.instance.spec.exposed_ports.contains(&port) {

@@ -11,6 +11,7 @@ use std::{
 use capsid_core::{ErrorReport, diagnostic::Repeated, sync};
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::labels::NodeLabels;
 use capsid_host::StateRoot;
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::MemberLink;
@@ -94,6 +95,8 @@ pub(crate) struct Handles {
     pub(crate) signals: Signals,
 
     pub(crate) calls: CallCounter,
+
+    pub(crate) labels: NodeLabels,
 
     pub(crate) shares: Shares,
 

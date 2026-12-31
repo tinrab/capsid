@@ -1,10 +1,13 @@
 // What the guest API answers a program about its own sandbox and its children.
+
+use std::net::Ipv4Addr;
+
 use capsid_protocol::{ExitOutcome, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources, job::State,
-    ledger::Access, workload::Inspection,
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
+    cluster::Labels, job::State, ledger::Access, workload::Inspection,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,7 +26,13 @@ pub struct Identity {
 
     pub ordinal: Option<u16>,
 
+    // Where the callers of the service that it provides reach it alone.
+    pub address: Option<Ipv4Addr>,
+
     pub node: NodeId,
+
+    // The labels of the node that programs may see.
+    pub labels: Labels,
 
     pub resources: Resources,
 

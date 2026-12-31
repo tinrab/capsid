@@ -63,7 +63,7 @@ print(list(answer["values"]))
 ## Services
 
 A `Service` is a [private service](/docs/reference/guest-api#private-services) that the sandbox may call.
-It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
+It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `replicas`, `holder`, and `version`.
 `follow(wait=30)` yields the service each time it changes.
 
 ```python

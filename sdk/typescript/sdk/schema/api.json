@@ -5543,6 +5543,13 @@
     },
     "GuestIdentity": {
       "properties": {
+        "address": {
+          "format": "ipv4",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "attempt": {
           "$ref": "#/$defs/AttemptId"
         },
@@ -5561,6 +5568,9 @@
         },
         "instance": {
           "$ref": "#/$defs/InstanceId"
+        },
+        "labels": {
+          "$ref": "#/$defs/Labels"
         },
         "ledgers": {
           "items": {
@@ -5604,6 +5614,7 @@
         "attempt",
         "name",
         "node",
+        "labels",
         "resources",
         "egress",
         "ledgers"
@@ -6138,6 +6149,26 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "HolderView": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "format": "ipv4",
+          "type": "string"
+        },
+        "replica": {
+          "format": "ipv4",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
     },
     "HostSettings": {
       "additionalProperties": false,
@@ -6990,6 +7021,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "private_address": {
+          "format": "ipv4",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "project": {
@@ -11689,6 +11727,47 @@
       ],
       "type": "object"
     },
+    "ReplicaState": {
+      "enum": [
+        "serving",
+        "starting",
+        "stopping"
+      ],
+      "type": "string"
+    },
+    "ReplicaView": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "format": "ipv4",
+          "type": "string"
+        },
+        "labels": {
+          "$ref": "#/$defs/Labels"
+        },
+        "ordinal": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/ReplicaState"
+        }
+      },
+      "required": [
+        "address",
+        "state",
+        "ready"
+      ],
+      "type": "object"
+    },
     "Report": {
       "additionalProperties": false,
       "properties": {
@@ -13456,6 +13535,64 @@
       "required": [
         "revision",
         "run_request"
+      ],
+      "type": "object"
+    },
+    "ServiceView": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "format": "ipv4",
+          "type": "string"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HolderView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "ready": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "replicas": {
+          "items": {
+            "$ref": "#/$defs/ReplicaView"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        },
+        "wakes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "ports",
+        "ready",
+        "replicas",
+        "version"
       ],
       "type": "object"
     },

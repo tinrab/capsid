@@ -6,6 +6,7 @@ pub mod children;
 pub mod durables;
 pub mod faults;
 pub mod gateway;
+pub mod labels;
 pub mod leader;
 pub mod ledgers;
 pub mod objects;

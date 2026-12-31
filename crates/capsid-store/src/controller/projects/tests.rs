@@ -147,7 +147,6 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
         Valid::create(private_network::NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
-            ordinals: Default::default(),
             holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
@@ -423,7 +422,6 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         Valid::create(private_network::NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
-            ordinals: Default::default(),
             holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),

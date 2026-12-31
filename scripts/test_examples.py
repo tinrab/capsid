@@ -409,7 +409,7 @@ def databases(report, state, args):
         "network",
         "create",
         "store",
-        *("--service", "sql:8080", "--ordinals", "sql=3", "--holder", "sql=sql"),
+        *("--service", "sql:8080", "--holder", "sql=sql"),
     )
 
     def deploy(manifest):
@@ -521,7 +521,7 @@ def databases(report, state, args):
         "network",
         "create",
         "preview",
-        *("--service", "sql:8080", "--ordinals", "sql=1", "--holder", "sql=sql-copy"),
+        *("--service", "sql:8080", "--holder", "sql=sql-copy"),
     )
     manifest = example(
         "databases/sql.toml",

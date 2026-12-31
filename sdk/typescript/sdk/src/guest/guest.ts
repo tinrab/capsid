@@ -6,6 +6,7 @@ import type {
   GuestIdentity,
   Handover,
   LifecycleEvent,
+  ServiceView,
 } from '../generated/api.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
@@ -20,19 +21,11 @@ import { type Retried, requestHeaders } from './request.ts';
 // The longest one request waits for news.
 const MAX_WAIT = 30;
 
-// A private service this sandbox may call, and how many backends are ready.
-export interface Service {
-  name: string;
-  address: string;
-  ports: number[];
-  ready: number;
-  wakes?: boolean;
-  ordinals?: { ordinal: number; address: string; ready: boolean }[];
-  // The holder name's address, and whether a ready backend holds the
-  // ledger's claim, with its ordinal if it is a replica.
-  holder?: { address: string; ready: boolean; ordinal?: number };
-  version: string;
-}
+// A private service this sandbox may call, with every replica that runs, each at
+// an address of its own. The list can be seconds old and is a hint. `holder`,
+// for a service with a holder name, has that name's address and, once a ready
+// replica holds the ledger's claim, that replica's own.
+export type Service = ServiceView;
 
 export interface GuestEventsOptions {
   // The kinds to give, of those the launch declares in `events`.
@@ -134,7 +127,7 @@ export class Guest {
     return this.readService(name);
   }
 
-  // The service each time its ready backends change, forever.
+  // The service each time it or its replicas change, forever.
   async *followService(current: Service): AsyncGenerator<Service> {
     let version = current.version;
     while (true) {

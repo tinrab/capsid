@@ -4,12 +4,17 @@ use capsid_model::{
     ledger::{self, Claimant, LedgerReport, ShardUse},
     private_network::ConnectRequest,
     time::UnixMillis,
+    workload::Spec,
 };
 
 use crate::{
     WorkerContact,
     controller::private_network::*,
-    testing::{self, new_instance, valid_name},
+    testing::{
+        self, new_instance,
+        sleepers::{self, NOW},
+        valid_name,
+    },
 };
 
 #[test]
@@ -128,9 +133,8 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
 fn backends(store: &ControllerStore, request: &ConnectRequest) -> Result<Vec<InstanceId>> {
     let caller = store.find_instance(request.instance)?;
     let routes = store.private_routes(caller.worker)?;
-    Ok(routes.call(request).map_or_else(Vec::new, |route| {
-        route
-            .backends
+    Ok(routes.call(request).map_or_else(Vec::new, |way| {
+        way.backends
             .iter()
             .map(|backend| backend.instance)
             .collect()
@@ -155,7 +159,6 @@ fn spec() -> Result<NetworkSpec> {
     Ok(NetworkSpec {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],
-        ordinals: Default::default(),
         holders: Default::default(),
         addresses: Default::default(),
         imports: Default::default(),
@@ -476,6 +479,93 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
     Ok(())
 }
 
+#[test]
+fn test_both_instances_of_a_replica_take_calls_at_their_own_addresses() -> Result {
+    let mut store = testing::store()?;
+    let network = store.create_private_network(
+        RequestId::new(),
+        Valid::create(spec()?)?,
+        UnixMillis::now(),
+    )?;
+    let caller = store
+        .create_instance(new_instance(
+            RequestId::new(),
+            attached(
+                network.id,
+                "caller",
+                serde_json::json!({"allow":["db:5432"]}),
+            )?,
+        ))?
+        .instance;
+    let service = |version: &str| -> Result<Spec> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "name": "db", "kind": "service", "image": "mutable", "egress": "none",
+            "replicas": 1, "argv": [version],
+            "private_network": {"network": network.id, "provide": ["db:5432"]},
+        }))?)
+    };
+    let (_, old) = sleepers::service(&mut store, service("old")?)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(service("new")?)?, NOW)?;
+    let new = sleepers::candidate(&mut store, &workload)?;
+
+    let own = |instance: &Instance| instance.private_address.ok_or("no address of its own");
+    let (old_address, new_address) = (own(&old)?, own(&new)?);
+    let address = network.services[0].address;
+    let numbered = private_network::of_first_replica(address);
+    let reached = |store: &ControllerStore, address| {
+        backends(
+            store,
+            &ConnectRequest {
+                instance: caller.id,
+                attempt: caller.attempt,
+                address,
+                port: 5432.try_into()?,
+            },
+        )
+    };
+    let listed = |store: &ControllerStore| -> Result<Vec<_>> {
+        let view = store.private_service_view(caller.id, "db", &BTreeMap::new())?;
+        assert_eq!(view.ready, 1);
+        let replicas = view.replicas.iter();
+        Ok(replicas.map(|r| (r.ordinal, r.address, r.state)).collect())
+    };
+    for address in [address, numbered, old_address] {
+        assert_eq!(reached(&store, address)?, [old.id]);
+    }
+
+    assert_eq!(reached(&store, new_address)?, [new.id]);
+    assert_eq!(
+        listed(&store)?,
+        [
+            (Some(0), old_address, ReplicaState::Serving),
+            (Some(0), new_address, ReplicaState::Starting),
+        ]
+    );
+
+    let replica = &workload.replicas[0];
+    store.advance_rollout(
+        workload.id,
+        replica.id,
+        replica.rollout.as_ref().ok_or("no rollout")?,
+        UpdatePhase::Switching,
+        Some(new.id),
+        NOW,
+    )?;
+    for address in [address, numbered, new_address] {
+        assert_eq!(reached(&store, address)?, [new.id]);
+    }
+
+    assert_eq!(reached(&store, old_address)?, [old.id]);
+    assert_eq!(
+        listed(&store)?,
+        [
+            (Some(0), new_address, ReplicaState::Serving),
+            (Some(0), old_address, ReplicaState::Stopping),
+        ]
+    );
+    Ok(())
+}
+
 // Reports `holder` as the writer holding the claim of `ledger`'s shard 0, from
 // its sequencer.
 fn report_holder(
@@ -544,9 +634,8 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
         UnixMillis::now(),
     )?;
     let service = &network.services[0];
-    let holder = service.holder.ok_or("the service has no holder name")?;
-    assert_eq!(holder.ledger, ledger);
-    assert_ne!(holder.address, service.address);
+    assert_eq!(service.holder, Some(ledger));
+    let holder = private_network::of_holder(service.address);
 
     let caller = store
         .create_instance(new_instance(
@@ -583,27 +672,30 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
     let request = ConnectRequest {
         instance: caller.id,
         attempt: caller.attempt,
-        address: holder.address,
+        address: holder,
         port: 5432.try_into()?,
     };
 
     // No claim, no holder.
     assert_eq!(backends(&store, &request)?, Vec::<InstanceId>::new());
-    let unheld = store.private_service_view(caller.id, "db")?;
+    let unheld = store.private_service_view(caller.id, "db", &BTreeMap::new())?;
     let view = unheld.holder.clone().ok_or("the view has no holder")?;
-    assert_eq!(view.address, holder.address);
-    assert!(!view.ready);
+    assert_eq!(view.address, holder);
+    assert_eq!(view.replica, None);
 
     report_holder(&mut store, ledger, &providers[1], 1)?;
     assert_eq!(backends(&store, &request)?, [providers[1].id]);
-    let held = store.private_service_view(caller.id, "db")?;
-    assert!(held.holder.as_ref().is_some_and(|view| view.ready));
+    let held = store.private_service_view(caller.id, "db", &BTreeMap::new())?;
+    let named = held.holder.as_ref().and_then(|view| view.replica);
+    assert_eq!(named, providers[1].private_address);
     assert_ne!(held.version, unheld.version);
 
     report_holder(&mut store, ledger, &providers[0], 2)?;
     assert_eq!(backends(&store, &request)?, [providers[0].id]);
     assert_ne!(
-        store.private_service_view(caller.id, "db")?.version,
+        store
+            .private_service_view(caller.id, "db", &BTreeMap::new())?
+            .version,
         held.version
     );
     Ok(())

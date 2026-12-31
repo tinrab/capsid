@@ -1129,10 +1129,12 @@ export type GrantRequest = {
 };
 
 export type GuestIdentity = {
+  address?: string | null;
   attempt: AttemptId;
   children?: ChildBudget | null;
   egress: EgressPolicy;
   instance: InstanceId;
+  labels: Labels;
   ledgers: BoundLedger[];
   name: string;
   node: NodeId;
@@ -1243,6 +1245,11 @@ export type Holder = {
 };
 
 export type HolderState = "running" | "stopped" | "unknown";
+
+export type HolderView = {
+  address: string;
+  replica?: string | null;
+};
 
 export type HostSettings = {
   egress?: Egress;
@@ -1421,6 +1428,7 @@ export type Instance = {
   observed: ObservedState;
   operation: OperationId;
   previous_attempt?: AttemptId | null;
+  private_address?: string | null;
   project: ProjectId;
   pruned_attempts?: number;
   publisher?: WorkloadId | null;
@@ -2389,6 +2397,16 @@ export type ReplicaOf = {
   workload: WorkloadId;
 };
 
+export type ReplicaState = "serving" | "starting" | "stopping";
+
+export type ReplicaView = {
+  address: string;
+  labels?: Labels;
+  ordinal?: number | null;
+  ready: boolean;
+  state: ReplicaState;
+};
+
 export type Report = {
   active: number;
   authority: Authority;
@@ -2761,6 +2779,17 @@ export type Selected = number | string;
 export type Selection = {
   revision: RevisionId;
   run_request: RequestId;
+};
+
+export type ServiceView = {
+  address: string;
+  holder?: HolderView | null;
+  name: string;
+  ports: number[];
+  ready: number;
+  replicas: ReplicaView[];
+  version: string;
+  wakes?: boolean;
 };
 
 export type SessionEvent = {

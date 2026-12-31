@@ -49,6 +49,7 @@ use crate::{
     durables::Owners,
     faults::CallFaults,
     gateway::{disturbance::Cut, s3::Multiparts},
+    labels::NodeLabels,
     leader::Leader,
     ledgers::MAX_ENTRY_BYTES,
 };
@@ -83,14 +84,19 @@ const GVISOR_PROCESS_DEPTH: usize = 5;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
-// Where a guest's calls go: to the owners of durable shards, to the shards of
-// ledgers, and to the holders of blobs, here or on other workers.
-pub struct Peers {
+// What the gateway shares with the rest of the worker: where a guest's calls go,
+// to the owners of durable shards, to the shards of ledgers, and to the holders
+// of blobs, here or on other workers, and what the worker's routes say of it.
+pub struct Shared {
     pub owners: Arc<dyn Owners>,
 
     pub ledgers: Ledgers,
 
     pub holders: Arc<dyn Holders>,
+
+    pub faults: CallFaults,
+
+    pub labels: NodeLabels,
 }
 
 pub fn start(
@@ -99,10 +105,9 @@ pub fn start(
     leader: Arc<dyn Leader>,
     streams: Streams,
     shards: Shards,
-    faults: CallFaults,
-    peers: Peers,
+    shared: Shared,
 ) -> GatewayService {
-    let gateway = Gateway::new(root.clone(), leader, streams, shards, faults, peers);
+    let gateway = Gateway::new(root.clone(), leader, streams, shards, shared);
     GatewayService::start(root, mode, HOST_CONNECTIONS, gateway)
 }
 
@@ -118,6 +123,8 @@ pub struct Gateway {
     shards: Shards,
 
     faults: CallFaults,
+
+    labels: NodeLabels,
 
     owners: Arc<dyn Owners>,
 
@@ -136,20 +143,22 @@ impl Gateway {
         leader: Arc<dyn Leader>,
         streams: Streams,
         shards: Shards,
-        faults: CallFaults,
-        peers: Peers,
+        shared: Shared,
     ) -> Self {
-        let Peers {
+        let Shared {
             owners,
             ledgers,
             holders,
-        } = peers;
+            faults,
+            labels,
+        } = shared;
         Self {
             root,
             leader,
             streams,
             shards,
             faults,
+            labels,
             owners,
             ledgers,
             holders,

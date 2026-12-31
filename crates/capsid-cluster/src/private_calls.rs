@@ -110,6 +110,7 @@ impl CallCounter {
         let private = table
             .into_iter()
             .flat_map(|table| &table.routes.serves)
+            .filter(|route| route.serves)
             .map(|route| route.backend.attempt);
         let exposed = share.ports.iter().map(|exposed| exposed.backend.attempt);
         for attempt in private.chain(exposed) {

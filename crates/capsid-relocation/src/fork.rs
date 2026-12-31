@@ -391,7 +391,6 @@ mod tests {
                     .iter()
                     .map(|port| port.parse())
                     .collect::<capsid_model::Result<_>>()?,
-                ordinals: Default::default(),
                 holders: Default::default(),
                 addresses: Default::default(),
                 imports: Default::default(),

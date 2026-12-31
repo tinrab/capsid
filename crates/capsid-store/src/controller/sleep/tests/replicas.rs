@@ -4,7 +4,7 @@ use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     InstanceSpec, ProjectId, Valid,
     load::Wakes,
-    private_network::{Endpoint, NetworkSpec},
+    private_network::NetworkSpec,
     project::Limit,
     time::UnixMillis,
     workload::{Spec, Workload},
@@ -170,14 +170,14 @@ fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
 
     fall_asleep(&mut store, &database)?;
     let routes = store.private_routes(node())?;
-    assert_eq!(routes.calls[0].backends, [] as [Endpoint; 0]);
+    assert_eq!(routes.calls[0].backends, []);
     assert_eq!(routes.calls[0].wakes, held);
     let sleeper = Sleeper {
         instance: database.id,
         arrived: Vec::new(),
     };
     assert_eq!(routes.sleepers, slice::from_ref(&sleeper));
-    let view = store.private_service_view(caller.id, "db")?;
+    let view = store.private_service_view(caller.id, "db", &BTreeMap::new())?;
     assert_eq!((view.ready, view.wakes), (0, true));
 
     // While it wakes, its callers and its ports still wait for it.

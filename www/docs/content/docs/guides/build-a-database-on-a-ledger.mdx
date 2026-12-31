@@ -68,8 +68,8 @@ When an ID comes back, they answer with its index and append nothing.
 capsid ledger create kv
 capsid ledger create sql
 capsid network create store \
-  --service kv:8080 --ordinals kv=3 --holder kv=kv \
-  --service sql:8080 --ordinals sql=3 --holder sql=sql
+  --service kv:8080 --holder kv=kv \
+  --service sql:8080 --holder sql=sql
 ```
 
 Only the holder can write, so the other replicas forward the writes they get.

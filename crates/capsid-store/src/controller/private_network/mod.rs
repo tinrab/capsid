@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    iter,
     net::Ipv4Addr,
     num::NonZeroU16,
 };
@@ -9,18 +8,19 @@ use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, Launch, LedgerId, Name, NetworkId, NodeId,
     ObservedState, ProjectId, RequestId, RevisionId, ServiceId, Valid,
+    cluster::Labels,
     ledger::{Ledger, Writer},
     load::Wakes,
     private_network::{
-        self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel,
-        Endpoint, HolderView, Identity, Inspection, Member, Network, NetworkSpec, NetworkTarget,
-        OrdinalView, Routes, ServeRoute, Service, ServiceHolder, ServicePort, ServiceSource,
+        self, Attachment, Backend, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel, Endpoint,
+        HolderView, Identity, Inspection, Member, Network, NetworkSpec, NetworkTarget,
+        ReplicaState, ReplicaView, Routes, ServeRoute, Service, ServicePort, ServiceSource,
         ServiceView,
     },
     project::Limit,
     publication::Split,
     time::UnixMillis,
-    workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
+    workload::{Lifecycle, Replica, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -85,6 +85,10 @@ const LIST_IMPORTERS: &str = "
         WHERE json_extract(s.value, '$.source.network') = ?1)
     ORDER BY p.path, n.name";
 
+const ADDRESS_IS_TAKEN: &str = "
+    SELECT EXISTS(SELECT 1 FROM instances
+        WHERE json_extract(record, '$.private_address') = ?1 AND state <> 'removed')";
+
 named::named!(Network {
     id: NetworkId,
     resource: PrivateNetwork,
@@ -92,16 +96,16 @@ named::named!(Network {
     held
 });
 
-#[derive(Clone, Default)]
+// What an instance is to the callers of its services.
+#[derive(Clone)]
 struct PrivateRole {
-    may_call: bool,
-
-    may_serve: bool,
+    // `None` for one whose workload doesn't run, and for a publisher, which has
+    // no part in private networks.
+    state: Option<ReplicaState>,
 
     // The workload the instance is a replica of, for callers rules.
     workload: Option<Name>,
 
-    // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
 
     // The serving replica's revision, and the split its workload's update
@@ -109,6 +113,45 @@ struct PrivateRole {
     revision: Option<RevisionId>,
 
     split: Option<Split>,
+}
+
+impl PrivateRole {
+    // An instance that is no replica.
+    fn alone(state: Option<ReplicaState>) -> Self {
+        Self {
+            state,
+            workload: None,
+            ordinal: None,
+            revision: None,
+            split: None,
+        }
+    }
+}
+
+// What `instance`, which `request` launched, is to `replica`. A replica that
+// is being replaced has two instances until the old one has stopped.
+fn part(replica: &Replica, instance: InstanceId, request: RequestId) -> Option<ReplicaState> {
+    if replica.state == (State::Bound { instance }) {
+        return Some(ReplicaState::Serving);
+    }
+
+    if replica.run_request == request {
+        return Some(if replica.state == State::Pending {
+            ReplicaState::Starting
+        } else {
+            ReplicaState::Stopping
+        });
+    }
+
+    let rollout = replica.rollout.as_ref()?;
+    if rollout.selection.run_request == request {
+        return Some(match rollout.phase {
+            UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. } => ReplicaState::Starting,
+            _ => ReplicaState::Stopping,
+        });
+    }
+
+    (rollout.previous.run_request == request).then_some(ReplicaState::Stopping)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,16 +222,42 @@ impl Party {
     }
 
     // A caller may connect once its application runs, or before its first
-    // application observation reaches the controller, as a job may; stopped,
-    // unknown, and superseded attempts may not.
+    // application observation reaches the controller, as a job may; stopped and
+    // unknown attempts may not. A replica that is being replaced may, since it
+    // has calls to finish and state to hand over.
     fn calling(&self) -> bool {
         let pending = self.instance.desired == DesiredState::Running
             && matches!(self.instance.observed, ObservedState::Pending { .. });
-        self.role.may_call && (private_network::active(&self.instance) || pending)
+        self.role.state.is_some() && (private_network::active(&self.instance) || pending)
     }
 
+    // Whether calls to its own address may reach it, whether it is ready or not.
+    fn running(&self) -> bool {
+        private_network::active(&self.instance) && self.role.state.is_some()
+    }
+
+    // Whether it takes the calls to the service's address and its number's.
     fn serving(&self) -> bool {
-        self.instance.serves_traffic() && self.role.may_serve
+        self.instance.serves_traffic() && self.role.state == Some(ReplicaState::Serving)
+    }
+
+    // Whether the holder name of a service that follows `ledger` leads here.
+    // The claim says who holds it, so its place in an update doesn't matter.
+    fn holding(&self, ledger: Option<LedgerId>, holders: &Holders) -> bool {
+        let claimed = Writer::Attempt {
+            instance: self.instance.id,
+            attempt: self.instance.attempt,
+        };
+        self.running()
+            && self.instance.serves_traffic()
+            && ledger.is_some_and(|ledger| holders.get(&ledger) == Some(&claimed))
+    }
+
+    fn state(&self) -> Option<ReplicaState> {
+        if self.instance.handover.is_some() {
+            return Some(ReplicaState::Stopping);
+        }
+        self.role.state
     }
 
     // A sandbox that is no replica and wakes for a call. A replica wakes by its
@@ -196,7 +265,7 @@ impl Party {
     fn wakeable(&self) -> Option<Wakeable> {
         let attachment = self.attachment()?;
         let wakes = self.role.workload.is_none()
-            && self.role.may_serve
+            && self.role.state.is_some()
             && !attachment.provide.is_empty()
             && self.instance.holds_calls();
         wakes.then(|| Wakeable {
@@ -205,22 +274,6 @@ impl Party {
             egress: self.instance.spec.egress,
             attachment: attachment.clone(),
         })
-    }
-
-    // Whether a connection to `addressed` may reach this backend, given the
-    // writer holding each ledger's claim.
-    fn addressed(&self, addressed: Addressed, holders: &Holders) -> bool {
-        match addressed {
-            Addressed::Service => true,
-            Addressed::Ordinal(ordinal) => self.role.ordinal == Some(ordinal),
-            Addressed::Holder(ledger) => {
-                holders.get(&ledger)
-                    == Some(&Writer::Attempt {
-                        instance: self.instance.id,
-                        attempt: self.instance.attempt,
-                    })
-            }
-        }
     }
 
     fn provides(&self, network: NetworkId, binding: &ServicePort) -> bool {
@@ -267,8 +320,6 @@ fn refusal(
 struct Wakeable {
     wakes: Wakes,
 
-    // The ordinals that a call wakes by name: one that sleeps comes back, and a
-    // service scaled to zero has none to name.
     sleeping: Vec<u16>,
 
     egress: EgressPolicy,
@@ -277,15 +328,6 @@ struct Wakeable {
 }
 
 impl Wakeable {
-    // A holder name wakes nothing: the holder is a replica that runs.
-    fn addressed(&self, addressed: Addressed) -> bool {
-        match addressed {
-            Addressed::Service => true,
-            Addressed::Ordinal(ordinal) => self.sleeping.contains(&ordinal),
-            Addressed::Holder(_) => false,
-        }
-    }
-
     fn admits(&self, caller: &Party, serving: Serving, binding: &ServicePort) -> bool {
         self.attachment.network == serving.network
             && self.attachment.provide.contains(binding)
@@ -380,54 +422,33 @@ impl ControllerStore {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         let Some((record, request)) = owner else {
-            return Ok(PrivateRole {
-                may_call: instance.publisher.is_none(),
-                may_serve: instance.publisher.is_none(),
-                ..PrivateRole::default()
-            });
+            let serves = instance.publisher.is_none();
+            return Ok(PrivateRole::alone(serves.then_some(ReplicaState::Serving)));
         };
         let workload: Workload = records::decode(&record)?;
         if workload.state != Lifecycle::Active {
-            return Ok(PrivateRole::default());
+            return Ok(PrivateRole::alone(None));
         }
 
-        let split = workload
-            .update_status
-            .as_ref()
-            .and_then(UpdateStatus::split);
-        for replica in &workload.replicas {
-            if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
-                return Ok(PrivateRole {
-                    may_call: true,
-                    may_serve: true,
-                    workload: Some(workload.name),
-                    ordinal: Some(replica.ordinal),
-                    revision: Some(replica.revision),
-                    split,
-                });
-            }
-
-            // A candidate may need a database to start or become ready. Only
-            // the promoted bound instance may receive private connections.
-            let initial = replica.run_request == request && replica.state == State::Pending;
-            let candidate = matches!(replica.state, State::Bound { .. })
-                && replica.rollout.as_ref().is_some_and(|rollout| {
-                    rollout.selection.run_request == request
-                        && matches!(
-                            rollout.phase,
-                            UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. }
-                        )
-                });
-            if initial || candidate {
-                return Ok(PrivateRole {
-                    may_call: true,
-                    may_serve: false,
-                    workload: Some(workload.name),
-                    ..PrivateRole::default()
-                });
-            }
-        }
-        Ok(PrivateRole::default())
+        let found = workload
+            .replicas
+            .iter()
+            .find_map(|replica| part(replica, instance.id, request).map(|state| (replica, state)));
+        let Some((replica, state)) = found else {
+            return Ok(PrivateRole::alone(None));
+        };
+        let serving = state == ReplicaState::Serving;
+        Ok(PrivateRole {
+            state: Some(state),
+            ordinal: Some(replica.ordinal),
+            revision: serving.then_some(replica.revision),
+            split: workload
+                .update_status
+                .as_ref()
+                .and_then(UpdateStatus::split)
+                .filter(|_| serving),
+            workload: Some(workload.name),
+        })
     }
 
     fn party(&self, instance: Instance) -> Result<Party> {
@@ -477,7 +498,7 @@ impl ControllerStore {
                 let attachment = member
                     .attachment()
                     .filter(|attachment| attachment.network == network.id)?;
-                let active = private_network::active(&member.instance) && member.role.may_call;
+                let active = member.running();
                 let connections = attachment
                     .allow
                     .iter()
@@ -521,6 +542,7 @@ impl ControllerStore {
                     ready: member.serving(),
                     attachment: attachment.clone(),
                     ordinal: member.role.ordinal,
+                    address: member.instance.private_address,
                     denial: if !active {
                         Some(Denial::CallerInactive)
                     } else if attachment.allow.is_empty() {
@@ -538,7 +560,13 @@ impl ControllerStore {
     // The private service `name` as the instance `caller` sees it, by the
     // same checks as its routes; a service the caller may not use reads as
     // missing.
-    pub fn private_service_view(&self, caller: InstanceId, name: &str) -> Result<ServiceView> {
+    // `labels` are those of each worker that programs may see.
+    pub fn private_service_view(
+        &self,
+        caller: InstanceId,
+        name: &str,
+        labels: &BTreeMap<NodeId, Labels>,
+    ) -> Result<ServiceView> {
         let missing = || StoreError::missing(Resource::PrivateService, name.to_owned());
         // The methods below read through `self.connection`, which this covers.
         let _snapshot = self.connection.snapshot()?;
@@ -563,10 +591,10 @@ impl ControllerStore {
         let networks = self.networks()?;
         let parties = self.parties()?;
         let holders = ledgers::holders(&self.connection)?;
-        let ready: Vec<&Party> = parties
+        let backends: Vec<&Party> = parties
             .iter()
             .filter(|backend| {
-                backend.serving()
+                backend.running()
                     && bindings.iter().any(|binding| {
                         Serving::of(&networks, &network, binding).is_some_and(|serving| {
                             backend.provides(serving.network, binding)
@@ -575,56 +603,49 @@ impl ControllerStore {
                     })
             })
             .collect();
-        let ordinals: Vec<OrdinalView> = service
-            .addresses()
-            .filter_map(|(address, addressed)| match addressed {
-                Addressed::Ordinal(ordinal) => Some(OrdinalView {
-                    ordinal,
-                    address,
-                    ready: ready
-                        .iter()
-                        .any(|backend| backend.addressed(addressed, &holders)),
-                }),
-                Addressed::Service | Addressed::Holder(_) => None,
+        let ready = backends.iter().filter(|backend| backend.serving()).count();
+        let mut replicas: Vec<ReplicaView> = backends
+            .iter()
+            .filter_map(|backend| {
+                Some(ReplicaView {
+                    ordinal: backend.role.ordinal,
+                    address: backend.instance.private_address?,
+                    state: backend.state()?,
+                    ready: backend.instance.serves_traffic(),
+                    labels: labels
+                        .get(&backend.instance.worker)
+                        .cloned()
+                        .unwrap_or_default(),
+                })
             })
             .collect();
-        let holding = service.holder.and_then(|holder| {
-            ready
+        replicas.sort_by_key(|replica| (replica.ordinal, replica.state, replica.address));
+        let holder = service.holder.map(|ledger| HolderView {
+            address: private_network::of_holder(service.address),
+            replica: backends
                 .iter()
-                .find(|backend| backend.addressed(Addressed::Holder(holder.ledger), &holders))
+                .find(|backend| backend.holding(Some(ledger), &holders))
+                .and_then(|backend| backend.instance.private_address),
         });
-        let holder = service.holder.map(|holder| HolderView {
-            address: holder.address,
-            ready: holding.is_some(),
-            ordinal: holding.and_then(|backend| backend.role.ordinal),
-        });
-        let wakes = ready.is_empty()
+        let wakes = ready == 0
             && self.wakeable(&parties)?.iter().any(|service| {
                 bindings.iter().any(|binding| {
                     Serving::of(&networks, &network, binding)
                         .is_some_and(|serving| service.admits(&caller, serving, binding))
                 })
             });
-        let mut instances: Vec<String> = ready
-            .iter()
-            .map(|backend| backend.instance.id.to_string())
-            .collect();
-        instances.sort_unstable();
-        if let Some(holding) = holding {
-            instances.push(format!("holder={}", holding.instance.id));
-        }
-
-        let version = ContentDigest::of(instances.join(",").as_bytes()).to_string();
-        Ok(ServiceView {
+        let mut view = ServiceView {
             name: service.name.clone(),
             address: service.address,
             ports: bindings.iter().map(|binding| binding.port).collect(),
-            ready: to_u16(ready.len(), "ready service instances")?,
+            ready: to_u16(ready, "ready service instances")?,
             wakes,
-            ordinals,
+            replicas,
             holder,
-            version,
-        })
+            version: String::new(),
+        };
+        view.version = ContentDigest::of(records::encode(&view)?.as_bytes()).to_string();
+        Ok(view)
     }
 
     // The path of the caller's project from the backend's down, or `None` if
@@ -675,11 +696,9 @@ impl ControllerStore {
         Ok(wakeable)
     }
 
-    // A worker's routes: for each caller on it, the backends behind each
-    // address of each service it allows (an ordinal name's address reaches
-    // only the replica with that ordinal), for each backend on it, the
-    // callers of each service it provides, and the durable shards it owns or
-    // keeps.
+    // A worker's routes: for each caller on it, the backends of each service it
+    // allows, for each backend on it, the callers of each service it provides,
+    // and the durable shards it owns or keeps.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
         // The methods below read through `self.connection`, which this covers.
         let _snapshot = self.connection.snapshot()?;
@@ -701,41 +720,48 @@ impl ControllerStore {
                 let Ok(service) = network.service(binding) else {
                     continue;
                 };
-                // An unshared import keeps its addresses, which reach nothing.
+                // An unshared import keeps its address, which reaches nothing.
                 let serving = Serving::of(&networks, network, binding);
-                for (address, addressed) in service.addresses() {
-                    let backends: Vec<&Party> = serving.map_or_else(Vec::new, |serving| {
-                        parties
-                            .iter()
-                            .filter(|backend| {
-                                backend.serving()
-                                    && backend.provides(serving.network, binding)
-                                    && backend.addressed(addressed, &holders)
-                                    && serving.admits(backend, caller)
+                let reached: Vec<&Party> = serving.map_or_else(Vec::new, |serving| {
+                    parties
+                        .iter()
+                        .filter(|backend| {
+                            backend.running()
+                                && backend.provides(serving.network, binding)
+                                && serving.admits(backend, caller)
+                        })
+                        .collect()
+                });
+                let woken = serving.and_then(|serving| {
+                    wakeable
+                        .iter()
+                        .find(|service| service.admits(caller, serving, binding))
+                });
+                routes.calls.push(CallRoute {
+                    caller: endpoint,
+                    address: service.address,
+                    port: binding.port,
+                    service: serving.map_or(service.id, |serving| serving.service),
+                    canary: canary(&reached),
+                    backends: reached
+                        .iter()
+                        .filter_map(|backend| {
+                            Some(Backend {
+                                endpoint: backend.endpoint(),
+                                address: backend.instance.private_address?,
+                                ordinal: backend.role.ordinal,
+                                serves: backend.serving(),
+                                holds: backend.holding(service.holder, &holders),
                             })
-                            .collect()
-                    });
-                    routes.calls.push(CallRoute {
-                        caller: endpoint,
-                        address,
-                        port: binding.port,
-                        service: serving.map_or(service.id, |serving| serving.service),
-                        backends: backends.iter().map(|backend| backend.endpoint()).collect(),
-                        canary: canary(&backends),
-                        wakes: serving
-                            .and_then(|serving| {
-                                wakeable.iter().find(|service| {
-                                    service.addressed(addressed)
-                                        && service.admits(caller, serving, binding)
-                                })
-                            })
-                            .map(|service| service.wakes),
-                    });
-                }
+                        })
+                        .collect(),
+                    wakes: woken.map(|service| service.wakes),
+                    sleeping: woken.map_or_else(Vec::new, |service| service.sleeping.clone()),
+                });
             }
         }
 
-        for backend in parties.iter().filter(local).filter(|party| party.serving()) {
+        for backend in parties.iter().filter(local).filter(|party| party.running()) {
             let Some(attachment) = backend.attachment() else {
                 continue;
             };
@@ -782,6 +808,7 @@ impl ControllerStore {
                 };
                 routes.serves.push(ServeRoute {
                     backend: endpoint,
+                    serves: backend.serving(),
                     service: service.id,
                     port: binding.port,
                     callers: callers.iter().map(|caller| caller.endpoint()).collect(),
@@ -957,13 +984,31 @@ impl ControllerStore {
     }
 }
 
+// The address in private networks of an instance that provides a service.
+pub(crate) fn own_address(
+    connection: &Connection,
+    instance: InstanceId,
+    attachment: Option<&Attachment>,
+) -> Result<Option<Ipv4Addr>> {
+    if attachment.is_none_or(|attachment| attachment.provide.is_empty()) {
+        return Ok(None);
+    }
+
+    for address in private_network::of_instance(instance) {
+        if !records::exists(connection, ADDRESS_IS_TAKEN, [address.to_string()])? {
+            return Ok(Some(address));
+        }
+    }
+    Err(StoreError::quota_exceeded(
+        "every address for instances that provide private services is taken",
+    ))
+}
+
 // A service a network imports, as its source network declares it.
 struct Imported {
     source: ServiceSource,
 
     ports: Vec<NonZeroU16>,
-
-    ordinals: usize,
 
     holder: Option<LedgerId>,
 }
@@ -1020,8 +1065,7 @@ fn imported(
                         import: import.clone(),
                     },
                     ports: service.ports.clone(),
-                    ordinals: service.ordinals.len(),
-                    holder: service.holder.map(|holder| holder.ledger),
+                    holder: service.holder,
                 });
             }
             Err(StoreError::missing(
@@ -1032,11 +1076,10 @@ fn imported(
         .collect()
 }
 
-// Gives each declared and imported service its ports, an address, and one
-// for each of its ordinal names and its holder name: the addresses the spec
-// names, then the lowest numbers no other service of the network holds. The
-// numbers are unique only within the network, since a guest reaches only its
-// own network's services.
+// Gives each declared and imported service its ports and an address: the one the
+// spec names, or the first that no other service of the network has. It is
+// unique only within the network, since a guest reaches only its own network's
+// services.
 fn allocate_services(
     spec: &NetworkSpec,
     imported: &[Imported],
@@ -1050,77 +1093,40 @@ fn allocate_services(
             .push(port.port);
     }
 
-    let mut taken: BTreeSet<Ipv4Addr> = spec
-        .addresses
-        .values()
-        .flat_map(|addresses| {
-            iter::once(addresses.address)
-                .chain(addresses.ordinals.clone())
-                .chain(addresses.holder)
-        })
-        .collect();
-    let mut next = 1;
-    let mut allocate = || loop {
-        let address = private_network::service_address(next).ok_or_else(|| {
-            StoreError::quota_exceeded("private service address space is exhausted")
-        })?;
-        next += 1;
-        if taken.insert(address) {
-            return Ok::<_, StoreError>(address);
-        }
-    };
-
+    let taken: BTreeSet<Ipv4Addr> = spec.addresses.values().copied().collect();
+    let mut free = private_network::service_addresses().filter(|address| !taken.contains(address));
     let declared = declared.into_iter().map(|(name, ports)| {
-        let count = usize::from(spec.ordinals.get(&name).copied().unwrap_or(0));
         let holder = holders.get(&name).copied();
-        (name, ports, count, holder, None)
+        (name, ports, holder, None)
     });
     let imported = imported.iter().map(|imported| {
         (
             imported.source.import.service.clone(),
             imported.ports.clone(),
-            imported.ordinals,
             imported.holder,
             Some(imported.source.clone()),
         )
     });
-    let mut services = Vec::new();
-    for (name, mut ports, count, ledger, source) in declared.chain(imported) {
-        let named = spec.addresses.get(&name);
-        let (address, ordinals) = match named {
-            Some(addresses) if addresses.ordinals.len() != count => {
-                return Err(StoreError::conflict(format!(
-                    "service {name} has {count} ordinal names, not {}",
-                    addresses.ordinals.len()
-                )));
-            }
-            Some(addresses) => (addresses.address, addresses.ordinals.clone()),
-            None => {
-                let address = allocate()?;
-                let ordinals = (0..count).map(|_| allocate()).collect::<Result<_>>()?;
-                (address, ordinals)
-            }
-        };
-        let holder = match (ledger, named.and_then(|addresses| addresses.holder)) {
-            (Some(ledger), Some(address)) => Some(ServiceHolder { address, ledger }),
-            (Some(ledger), None) => Some(ServiceHolder {
-                address: allocate()?,
-                ledger,
-            }),
-            (None, _) => None,
-        };
-        ports.sort();
-        services.push(Service {
-            id: ServiceId::new(),
-            name,
-            ports,
-            address,
-            ordinals,
-            holder,
-            source,
-        });
-    }
-    Ok(services)
+    declared
+        .chain(imported)
+        .map(|(name, mut ports, holder, source)| {
+            let address = match spec.addresses.get(&name) {
+                Some(address) => *address,
+                None => free.next().ok_or_else(|| {
+                    StoreError::quota_exceeded("private service address space is exhausted")
+                })?,
+            };
+            ports.sort();
+            Ok(Service {
+                id: ServiceId::new(),
+                name,
+                ports,
+                address,
+                holder,
+                source,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

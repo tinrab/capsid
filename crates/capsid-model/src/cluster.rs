@@ -20,6 +20,9 @@ const MAX_LABEL_KEY_BYTES: usize = 63;
 
 const MAX_LABEL_VALUE_BYTES: usize = 127;
 
+// The labels that say where a node is, which programs may see too.
+const SHOWN_LABELS: [&str; 2] = [REGION_LABEL, ZONE_LABEL];
+
 // A controller's epoch counts generations in its low bits, within the era in the
 // high ones, which a restore and a rebuild begin. Every epoch of a new era is
 // above any that a worker saw before.
@@ -119,6 +122,9 @@ pub fn majority(replicas: usize) -> usize {
 // The label whose value says which workers are near each other.
 pub const REGION_LABEL: &str = "region";
 
+// The label whose value says which workers can fail together.
+pub const ZONE_LABEL: &str = "zone";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(
@@ -176,6 +182,16 @@ impl Labels {
                     .map(|(key, value)| (key.to_owned(), Some(value.to_owned()))),
             )
             .collect()
+    }
+
+    // Those that programs may see of the node they run on, and of the others
+    // that provide a service they call.
+    pub fn shown(&self) -> Self {
+        let shown = self
+            .iter()
+            .filter(|(key, _)| SHOWN_LABELS.contains(key))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        Self(shown.collect())
     }
 
     // The pairs both carry.

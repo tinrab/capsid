@@ -7,7 +7,8 @@ use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     Streams,
     faults::CallFaults,
-    gateway::{Gateway, Peers},
+    gateway::{self, Gateway},
+    labels::NodeLabels,
 };
 use capsid_host::{StateRoot, boot_id, net::bind_owned_socket};
 use capsid_ledger_storage::Ledgers;
@@ -65,6 +66,8 @@ pub(crate) struct Worker {
 
     faults: CallFaults,
 
+    labels: NodeLabels,
+
     // None if the sandboxes are only sockets.
     programs: Option<Shared>,
 
@@ -88,17 +91,18 @@ impl Worker {
             Arc::<InProcess>::clone(&leader),
         )?;
         links.add(node, ledgers.clone());
-        let faults = CallFaults::default();
+        let (faults, labels) = (CallFaults::default(), NodeLabels::default());
         let gateway = Gateway::new(
             root.clone(),
             Arc::<InProcess>::clone(&leader),
             Streams::default(),
             Shards::new(root.clone(), Arc::new(link.clone())),
-            faults.clone(),
-            Peers {
+            gateway::Shared {
                 owners: Arc::new(link.clone()),
                 ledgers: ledgers.clone(),
                 holders: Arc::new(link),
+                faults: faults.clone(),
+                labels: labels.clone(),
             },
         );
         Ok(Self {
@@ -109,6 +113,7 @@ impl Worker {
             ledgers,
             gateway: Arc::new(gateway),
             faults,
+            labels,
             programs,
             changed: Notify::new(),
         })
@@ -176,6 +181,7 @@ impl Worker {
             if let Some(mut routes) = news.routes {
                 self.ledgers.route(self.node, &routes)?;
                 self.faults.replace(mem::take(&mut routes.faults));
+                self.labels.replace(mem::take(&mut routes.labels));
                 calls.route(routes);
             }
 

@@ -1,5 +1,6 @@
 use capsid_attempt::private_network::Context;
 use capsid_egress::dns::Zone;
+use capsid_model::private_network::{of_first_replica, of_holder};
 
 // A service that the instance may not call has no address, and its name
 // doesn't leave the host either. Service names are labels, so `ORDINAL.SERVICE`
@@ -24,25 +25,14 @@ pub fn zone(context: Option<&Context>) -> Zone {
         }
 
         zone.add_address(name, service.address);
-        for (ordinal, address) in service.ordinals.iter().enumerate() {
-            zone.add_address(&format!("{ordinal}.{name}"), *address);
+        zone.add_numbered(name, of_first_replica(service.address));
+        if service.holder.is_some() {
+            zone.add_address(&format!("holder.{name}"), of_holder(service.address));
         }
 
-        if let Some(holder) = &service.holder {
-            zone.add_address(&format!("holder.{name}"), holder.address);
-        }
-
-        // `_SERVICE._tcp.SERVICE` lists each allowed port, at the service name
-        // or at each ordinal name.
         let record = format!("_{name}._tcp.{name}");
         for port in ports {
-            if service.ordinals.is_empty() {
-                zone.add_port(&record, name, port);
-            }
-
-            for ordinal in 0..service.ordinals.len() {
-                zone.add_port(&record, &format!("{ordinal}.{name}"), port);
-            }
+            zone.add_port(&record, name, port);
         }
     }
     zone

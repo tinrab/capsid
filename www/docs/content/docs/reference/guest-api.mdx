@@ -73,6 +73,8 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 | `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                         |
 | `name`                           | The instance's name                                                                           |
 | `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload |
+| `address`                        | Its own address on its private network, if it provides a service                              |
+| `labels`                         | The `region` and `zone` labels of its node, if they're set                                    |
 | `resources`, `egress`            | What the sandbox was started with                                                             |
 | `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
 | `children`                       | Its budget for child sandboxes, or `null`                                                     |
@@ -188,11 +190,24 @@ To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`, `address` | The service's name and its private address                                                                                                                                                         |
 | `ports`           | The ports that the sandbox may call                                                                                                                                                                |
-| `ready`           | How many backends are ready                                                                                                                                                                        |
-| `wakes`           | True if no backend is ready, but a call would wait for one to wake or start                                                                                                                        |
-| `ordinals`        | The replicas of a service with [ordinal names](/docs/reference/private-network#reach-one-replica), each with its `ordinal`, `address`, and `ready`                                                 |
-| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): its `address`, whether a `ready` backend holds the ledger's claim, and that backend's `ordinal` |
+| `ready`           | How many replicas take calls to the service's name                                                                                                                                                 |
+| `wakes`           | True if no replica is ready, but a call would wait for one to wake or start                                                                                                                        |
+| `replicas`        | Every replica that runs, in the fields below                                                                                                                                                       |
+| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): the name's `address`, and as `replica` the own address of the one that holds the ledger's claim |
 | `version`         | Changes when any other field does                                                                                                                                                                  |
+
+Each of the `replicas` has:
+
+| Field     | Meaning                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ordinal` | Its number in the workload; absent for a sandbox outside a workload                                                                                           |
+| `address` | Its [own address](/docs/reference/private-network#reach-one-replica)                                                                                          |
+| `state`   | `serving`, `starting` for the new instance of an update that doesn't serve, or `stopping` for one that's about to stop, such as the old instance of an update |
+| `ready`   | Whether it passes its readiness check                                                                                                                         |
+| `labels`  | The `region` and `zone` labels of its node, if they're set                                                                                                    |
+
+The list can be seconds old and is a hint.
+Don't use it to decide who may write: only a ledger's [claim](/docs/concepts/ledgers) does that.
 
 ## KMS keys
 

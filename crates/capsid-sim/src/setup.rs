@@ -156,15 +156,13 @@ fn service(options: &Options) -> Result<workload::Spec> {
     Ok(serde_json::from_value(spec)?)
 }
 
-// Every replica has a name of its own, and so has the holder of the first
-// ledger.
+// The holder of the first ledger has a name of its own.
 fn network(options: &Options, service: ServicePort) -> Result<NetworkSpec> {
     let name = service.service.clone();
     let holder = options.ledgers.first().cloned();
     Ok(NetworkSpec {
         name: NETWORK.parse()?,
         services: vec![service],
-        ordinals: BTreeMap::from([(name.clone(), options.replicas.get())]),
         holders: holder
             .into_iter()
             .map(|ledger| (name.clone(), ledger))

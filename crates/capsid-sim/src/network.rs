@@ -16,7 +16,7 @@ use capsid_host::{net, with_deadline};
 use capsid_model::{
     AttemptId,
     fault::Party,
-    private_network::{CallRoute, ConnectRequest, Endpoint, Routes},
+    private_network::{ConnectRequest, Endpoint, Routes, Way},
     publication,
 };
 use capsid_protocol::forwarding::{self, CONNECT_TIMEOUT};
@@ -144,10 +144,10 @@ impl Calls {
     async fn carry(&self, mut stream: UnixStream) -> Result<()> {
         let source: ConnectRequest = net::read_frame(&mut stream).await?;
         let routes = Arc::clone(&lock(&self.routes));
-        let route = routes
+        let way = routes
             .call(&source)
             .ok_or_else(|| Error::denied("the caller has no route to that service"))?;
-        let (mut remote, backend) = self.reach(route, &source).await?;
+        let (mut remote, backend) = self.reach(&way, &source).await?;
         net::write_frame(
             &mut stream,
             &forwarding::Response::new(source.attempt, true),
@@ -167,11 +167,11 @@ impl Calls {
     // Tries the backends from a random one onward.
     async fn reach(
         &self,
-        route: &CallRoute,
+        way: &Way<'_>,
         source: &ConnectRequest,
     ) -> Result<(UnixStream, Endpoint)> {
         let backends = publication::ordered(
-            route.backends.clone(),
+            way.backends.clone(),
             publication::random_turn(),
             None,
             |_| false,

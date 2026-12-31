@@ -1,11 +1,11 @@
 // The network of a simulated sandbox. The program has a namespace to itself, so
 // that it can listen at any port, and the other end of its link is in another
-// one, which has the addresses of its network's services.
+// one, which takes every address of a private network for its own.
 
 use std::{
     collections::BTreeSet,
     fs::File,
-    io, iter,
+    io,
     net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, UdpSocket as StdUdpSocket},
     os::{fd::AsFd as _, unix::net::UnixListener as StdUnixListener},
     path::PathBuf,
@@ -23,7 +23,7 @@ use capsid_model::AttemptId;
 use capsid_protocol::{
     forwarding,
     guest::LOOPBACK,
-    network::{DNS_ADDRESS, GUEST_ADDRESS, HOST_ADDRESS},
+    network::{DNS_ADDRESS, GUEST_ADDRESS, HOST_ADDRESS, PRIVATE_SERVICES_PREFIX},
 };
 use nix::sched::{CloneFlags, unshare};
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
@@ -40,8 +40,8 @@ const OUTSIDE: &str = "sandbox";
 
 const LINK_PREFIX: u8 = 30;
 
-// Of one address.
-const FULL_PREFIX: u8 = 32;
+// Of every address of a private network.
+const SERVICES_PREFIX: u8 = 16;
 
 // How many connections one listener carries at a time.
 const MAX_CONNECTIONS: usize = 4096;
@@ -146,16 +146,9 @@ fn serve_names(context: Context, gateway: Ipv4Addr, listening: &mpsc::Sender<()>
     let links = Links::open()?;
     links.set_up("lo")?;
     links.add_address(OUTSIDE, gateway, LINK_PREFIX)?;
-    for service in &context.network.services {
-        let addresses = iter::once(service.address)
-            .chain(service.ordinals.iter().copied())
-            .chain(service.holder.map(|holder| holder.address));
-        for address in addresses {
-            links.add_address(OUTSIDE, address, FULL_PREFIX)?;
-        }
-    }
-
     links.set_up(OUTSIDE)?;
+    let [first, second] = PRIVATE_SERVICES_PREFIX;
+    links.add_local_network(OUTSIDE, Ipv4Addr::new(first, second, 0, 0), SERVICES_PREFIX)?;
     let ports: BTreeSet<_> = context
         .attachment
         .allow

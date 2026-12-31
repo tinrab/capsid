@@ -7,7 +7,7 @@ use std::{
 use capsid_artifact::payload;
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
-use capsid_cluster_registry::placement::placement_candidates;
+use capsid_cluster_registry::placement::{placement_candidates, shown_labels, worker_inventory};
 use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
@@ -253,7 +253,12 @@ fn dispatch(
         }
         GuestOperation::Events(query) => GuestReply::Events(events(store, caller, query, now)?),
         GuestOperation::Service { name, .. } => {
-            GuestReply::Service(store.private_service_view(instance.id, name)?)
+            let nodes = worker_inventory(root, store)?.map_or_else(Vec::new, |(_, nodes)| nodes);
+            GuestReply::Service(store.private_service_view(
+                instance.id,
+                name,
+                &shown_labels(&nodes),
+            )?)
         }
         GuestOperation::Durable { class, key } => {
             GuestReply::Durable(durable(root, store, instance, class, key, now)?)

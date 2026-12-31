@@ -18,8 +18,8 @@ fn server(upstream: Option<SocketAddrV4>) -> Server<Nobody> {
     let mut zone = Zone::default();
     zone.own("db");
     zone.add_address("db", Ipv4Addr::new(198, 19, 0, 1));
-    zone.add_address("0.db", Ipv4Addr::new(198, 19, 0, 2));
-    zone.add_port("_db._tcp.db", "0.db", 5432);
+    zone.add_numbered("db", Ipv4Addr::new(198, 19, 33, 0));
+    zone.add_port("_db._tcp.db", "db", 5432);
     // Not allowed to this sandbox.
     zone.own("vault");
     Server {
@@ -39,10 +39,8 @@ fn question(name: &str, kind: RecordType) -> Result<Message> {
 #[tokio::test]
 async fn test_an_answer_that_is_too_long_for_a_datagram_says_so() -> Result {
     let mut server = server(None);
-    for ordinal in 0..64 {
-        server
-            .zone
-            .add_port("_db._tcp.db", &format!("{ordinal}.db"), 5432);
+    for port in 1..64 {
+        server.zone.add_port("_db._tcp.db", "db", port);
     }
 
     let query = question("_db._tcp.db.", RecordType::SRV)?.to_vec()?;
@@ -63,8 +61,10 @@ fn test_names_of_the_private_network_never_leave_the_host() -> Result {
         ("DB.", RecordType::A, ResponseCode::NoError, 1),
         ("db.", RecordType::AAAA, ResponseCode::NoError, 0),
         ("0.db.", RecordType::A, ResponseCode::NoError, 1),
+        ("255.db.", RecordType::A, ResponseCode::NoError, 1),
         ("_db._tcp.db.", RecordType::SRV, ResponseCode::NoError, 1),
-        ("7.db.", RecordType::A, ResponseCode::NXDomain, 0),
+        ("256.db.", RecordType::A, ResponseCode::NXDomain, 0),
+        ("0.0.db.", RecordType::A, ResponseCode::NXDomain, 0),
         ("vault.", RecordType::A, ResponseCode::NXDomain, 0),
         ("0.vault.", RecordType::TXT, ResponseCode::NXDomain, 0),
     ] {

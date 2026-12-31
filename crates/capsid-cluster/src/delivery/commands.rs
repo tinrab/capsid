@@ -99,6 +99,7 @@ impl Commands {
         let Handles {
             root,
             calls,
+            labels,
             shares,
             shards,
             ledgers,
@@ -126,6 +127,7 @@ impl Commands {
             routes.store(root)?;
             images.expect(routes.images.clone());
             calls.faults().replace(routes.routes.faults.clone());
+            labels.replace(routes.routes.labels.clone());
             calls.routes_changed();
             shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;
