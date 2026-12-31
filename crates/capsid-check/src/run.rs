@@ -7,7 +7,7 @@ use std::{
 
 use capsid_client::Client;
 use capsid_core::millis;
-use capsid_history::{Call, History, Stage};
+use capsid_history::{Answer, Call, History, Stage};
 use tokio::time;
 
 use crate::{
@@ -194,17 +194,7 @@ async fn offered(replicas: &[Replica]) -> Result<Vec<Extra>> {
         .address;
     let prefix = prefix();
     let key = format!("{prefix}-1");
-    let ask = async |call: Call| {
-        answered(
-            address,
-            Asked {
-                call,
-                version: None,
-                list: false,
-            },
-        )
-        .await
-    };
+    let ask = async |call: Call| answered(address, call.into()).await;
     let written = ask(Call::Write {
         key: key.clone(),
         value: "1".to_owned(),
@@ -258,7 +248,30 @@ async fn offered(replicas: &[Replica]) -> Result<Vec<Extra>> {
     if split(address, &format!("{prefix}-1")).await? != Split::Unsupported {
         offered.push(Extra::Split);
     }
+
+    if once(address, format!("{prefix}-3")).await? {
+        offered.push(Extra::Retry);
+    }
     Ok(offered)
+}
+
+// Whether a write that is sent again with its ID is still done once.
+async fn once(address: &Address, key: String) -> Result<bool> {
+    let write = |value: &str, id: &str| Asked {
+        id: Some(format!("{key}-{id}")),
+        ..Asked::from(Call::Write {
+            key: key.clone(),
+            value: value.to_owned(),
+        })
+    };
+    for asked in [write("1", "a"), write("2", "b"), write("1", "a")] {
+        if answered(address, asked).await?.stage != Stage::Ok {
+            return Ok(false);
+        }
+    }
+
+    let read = answered(address, Asked::read(key.clone(), false)).await?;
+    Ok(read.answer == Some(Answer::Value(Some("2".to_owned()))))
 }
 
 // Asks until the database takes the operation or refuses it, and not only

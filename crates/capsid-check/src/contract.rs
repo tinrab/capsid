@@ -4,7 +4,7 @@ use capsid_core::{ErrorReport as _, named_enum, truncate};
 use capsid_history::{Answer, Call, Item, Page, Stage};
 use http::{
     Method, Request, StatusCode,
-    header::{ETAG, IF_MATCH, IF_NONE_MATCH},
+    header::{ETAG, HeaderName, IF_MATCH, IF_NONE_MATCH},
 };
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -32,8 +32,12 @@ named_enum! {
         Add = "add",
         Range = "range",
         Split = "split",
+        Retry = "retry",
     }
 }
+
+// Names a write, so that the database does it once however often it is sent.
+const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 
 // One operation as a client asks for it.
 pub(crate) struct Asked {
@@ -45,6 +49,9 @@ pub(crate) struct Asked {
 
     // The key holds a list.
     pub(crate) list: bool,
+
+    // What a write is recognized by if it is sent again.
+    pub(crate) id: Option<String>,
 }
 
 pub(crate) struct Outcome {
@@ -131,12 +138,22 @@ impl Answered {
     }
 }
 
+impl From<Call> for Asked {
+    fn from(call: Call) -> Self {
+        Self {
+            call,
+            version: None,
+            list: false,
+            id: None,
+        }
+    }
+}
+
 impl Asked {
     pub(crate) fn read(key: String, list: bool) -> Self {
         Self {
-            call: Call::Read { key },
-            version: None,
             list,
+            ..Self::from(Call::Read { key })
         }
     }
 
@@ -160,6 +177,10 @@ impl Asked {
             (Call::Swap { .. }, Some(version)) => builder.header(IF_MATCH, version),
             (Call::Swap { .. }, None) => builder.header(IF_NONE_MATCH, "*"),
             _ => builder,
+        };
+        let builder = match &self.id {
+            Some(id) => builder.header(IDEMPOTENCY_KEY, id),
+            None => builder,
         };
         builder
             .body(Full::from(Bytes::copy_from_slice(body.as_bytes())))

@@ -41,7 +41,7 @@ struct Key {
 // The keys that the clients use. Each goes after a while, so that its history
 // stays short, and new ones appear in every part of the database.
 pub(crate) struct Keys {
-    // New for every run, so that no key was used before.
+    // New for every run, so that no key and no ID of a write was used before.
     prefix: String,
 
     used: Vec<Key>,
@@ -83,6 +83,11 @@ impl Keys {
         self.extras.contains(&extra)
     }
 
+    // The database may still have what a run with the same seed gave it.
+    fn unused(&self, random: &mut Rng) -> String {
+        format!("{}-{}", self.prefix, text(random))
+    }
+
     fn fresh(&mut self, index: usize) -> Key {
         let shape = if self.offers(Extra::Add) && self.random.chance(30) {
             Shape::List
@@ -91,7 +96,8 @@ impl Keys {
         } else {
             Shape::Value
         };
-        let name = format!("{}-{}", self.prefix, text(&mut self.random));
+        let text = text(&mut self.random);
+        let name = format!("{}-{text}", self.prefix);
         self.known.insert(name.clone(), shape == Shape::List);
         Key {
             name,
@@ -122,37 +128,39 @@ impl Keys {
         }
 
         let draw = random.below(100);
-        let write = |key, value| Asked {
-            call: Call::Write { key, value },
-            version: None,
-            list: false,
-        };
+        // Half of the writes, since a database that needs these IDs is wrong too.
+        let id = (self.offers(Extra::Retry) && random.chance(50)).then(|| self.unused(random));
         match shape {
             Shape::List if draw < 45 => Asked {
-                call: Call::Add {
+                list: true,
+                id,
+                ..Asked::from(Call::Add {
                     key: name,
                     element: text(random),
-                },
-                version: None,
-                list: true,
+                })
             },
             Shape::List => Asked::read(name, true),
             Shape::Passing if draw < 15 => Asked {
-                call: Call::Delete { key: name },
-                version: None,
-                list: false,
+                id,
+                ..Asked::from(Call::Delete { key: name })
             },
-            _ if draw < 40 => write(name, text(random)),
+            _ if draw < 40 => Asked {
+                id,
+                ..Asked::from(Call::Write {
+                    key: name,
+                    value: text(random),
+                })
+            },
             _ if draw < 65 && self.offers(Extra::Swap) => {
                 let (from, version) = seen.0.get(&name).cloned().flatten().unzip();
                 Asked {
-                    call: Call::Swap {
+                    version,
+                    id,
+                    ..Asked::from(Call::Swap {
                         key: name,
                         from,
                         to: text(random),
-                    },
-                    version,
-                    list: false,
+                    })
                 }
             }
             _ => Asked::read(name, false),
@@ -166,19 +174,14 @@ impl Keys {
         let place = names.partition_point(|name| *name < used);
         let start = place.saturating_sub(random.index(RANGE_KEYS));
         let end = start + 2 + random.index(RANGE_KEYS - 1);
-        Asked {
-            call: Call::Range {
-                from: names[start].clone(),
-                // The keys are digits behind the prefix, which a letter
-                // follows.
-                to: names
-                    .get(end)
-                    .map_or_else(|| format!("{}-z", self.prefix), |name| (*name).clone()),
-                limit: 1 + random.index(usize::try_from(MAX_LIMIT).unwrap_or(1)),
-            },
-            version: None,
-            list: false,
-        }
+        Asked::from(Call::Range {
+            from: names[start].clone(),
+            // The keys are digits behind the prefix, which a letter follows.
+            to: names
+                .get(end)
+                .map_or_else(|| format!("{}-z", self.prefix), |name| (*name).clone()),
+            limit: 1 + random.index(usize::try_from(MAX_LIMIT).unwrap_or(1)),
+        })
     }
 
     // Keeps what an answer said about versions, and returns the value that

@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -24,6 +25,15 @@ const MAX_IDLE_MS: u64 = 100;
 const READERS: usize = 8;
 
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+
+// How often a client sends a write again of which nobody knows whether it was
+// done.
+const RETRIES: usize = 3;
+
+// How many writes that were done are sent again, in percent, and how long after.
+const REPEATED: u64 = 20;
+
+const MAX_REPEAT_MS: u64 = 20_000;
 
 // How long the database may refuse to split a shard, such as while one moves.
 const SPLIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -126,14 +136,51 @@ impl<'d> Database<'d> {
     async fn client(&self, mut random: Rng) -> Result<()> {
         let mut seen = Seen::default();
         let mut process = self.recorder.process();
+        let mut repeats: BTreeMap<Instant, Asked> = BTreeMap::new();
         while !self.stopped.get() {
             time::sleep(random.millis(0, MAX_IDLE_MS)).await;
-            let asked = lock(&self.keys).next(&seen, &mut random);
             let replica = random.index(self.replicas.len());
-            self.perform(&mut process, replica, &asked, &mut seen)
+            if let Some(due) = repeats.first_entry()
+                && *due.key() <= Instant::now()
+            {
+                // It was done, so this changes nothing, and the history has
+                // nothing of it.
+                due.remove().ask(&self.replicas[replica].address).await;
+                continue;
+            }
+
+            let asked = lock(&self.keys).next(&seen, &mut random);
+            let outcome = self
+                .perform(&mut process, replica, &asked, &mut seen)
                 .await?;
+            if asked.id.is_some() && outcome.stage == Stage::Ok && random.chance(REPEATED) {
+                repeats.insert(Instant::now() + random.millis(0, MAX_REPEAT_MS), asked);
+            }
         }
         Ok(())
+    }
+
+    // Asks the replica, and other ones after it while nobody knows whether a
+    // write that can be sent again was done.
+    async fn ask(&self, index: usize, asked: &Asked) -> Outcome {
+        let mut replicas = self.replicas.iter().cycle().skip(index + 1);
+        let mut outcome = asked.ask(&self.replicas[index].address).await;
+        for _ in 0..RETRIES {
+            if asked.id.is_none() || outcome.stage != Stage::Info {
+                break;
+            }
+
+            time::sleep(RETRY_INTERVAL).await;
+            let Some(replica) = replicas.next() else {
+                break;
+            };
+            let again = asked.ask(&replica.address).await;
+            // The first one can still be done after a refusal.
+            if again.stage == Stage::Ok {
+                outcome = again;
+            }
+        }
+        outcome
     }
 
     async fn perform(
@@ -145,7 +192,7 @@ impl<'d> Database<'d> {
     ) -> Result<Outcome> {
         let replica = &self.replicas[index];
         let began = self.recorder.ask(*process, &replica.name, &asked.call)?;
-        let outcome = asked.ask(&replica.address).await;
+        let outcome = self.ask(index, asked).await;
         let current = lock(&self.keys).learn(seen, asked, &outcome);
         self.recorder.answer(
             *process,
@@ -222,7 +269,8 @@ impl<'d> Database<'d> {
 }
 
 // What a client does follows from the seed and its number, as far as it
-// doesn't depend on answers.
+// doesn't depend on answers. The clients of two seeds have nothing in common.
 fn client_random(seed: u64, number: u16) -> Rng {
-    Rng::new(Rng::new(seed.wrapping_add(u64::from(number) + 1)).below(u64::MAX))
+    let first = Rng::new(seed).below(u64::MAX);
+    Rng::new(first.wrapping_add(number.into()))
 }

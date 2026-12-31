@@ -38,6 +38,13 @@ The first two are required.
 A database that doesn't offer one of the others answers it with 404, 405, or 501.
 For the conditions, `GET` and `PUT` answer the key's version in `ETag`.
 
+If the database does a write only once for each `Idempotency-Key`, half of the writes have that header.
+A client sends such a write again with the same key, up to three times and to other replicas, while it doesn't know whether the write was done.
+It also repeats one in five of those that were done, up to 20 seconds later.
+A repeat has to change nothing and get a success, and isn't in the history.
+The database has to remember a key for at least a minute.
+The check finds out at the start whether the database can do this.
+
 A range is JSON, where `next` is the first key that this answer left out:
 
 ```json
