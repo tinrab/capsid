@@ -4,11 +4,12 @@
 // A child needs the entries of its parent until it has a snapshot of its own. A
 // child that no end can name any more is of a split that never happened. Neither
 // changes back, so rows that a restore brought back delay a removal and never
-// cause one.
+// cause one. A named reader of the ledger may need a shard for longer, and one
+// that stands still doesn't keep it for ever.
 
 use std::collections::BTreeMap;
 
-use capsid_core::units::HOUR_MS;
+use capsid_core::units::{DAY_MS, HOUR_MS};
 use capsid_database::{Result, records};
 use capsid_model::{
     LedgerId,
@@ -20,7 +21,7 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore,
     ledgers::{
-        assignment, objects,
+        assignment, objects, readers,
         shards::{count_past, delete_position, get_numbered, update_shard},
     },
     offsite,
@@ -49,6 +50,14 @@ const INFERRED_END: u64 = 0;
 // How long a shard that nobody needs is still there to read.
 const UNNEEDED_TTL_MS: u64 = HOUR_MS;
 
+// How long it waits for the ledger's readers.
+const UNREAD_TTL_MS: u64 = DAY_MS;
+
+// The end of a shard by the word of its sequencer.
+pub(crate) fn known_end(shard: &Shard) -> Option<&End> {
+    shard.ended.as_ref().filter(|end| end.index != INFERRED_END)
+}
+
 // What decides whether a shard may go.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place<'a> {
@@ -73,11 +82,7 @@ impl<'a> Place<'a> {
             parent: shard.parent,
             opened: shard.opened,
             epoch: shard.epoch,
-            successors: shard
-                .ended
-                .as_ref()
-                .filter(|end| end.index != INFERRED_END)
-                .map(|end| end.successors.as_slice()),
+            successors: known_end(shard).map(|end| end.successors.as_slice()),
             saved: served && !shard.snapshots.is_empty(),
         }
     }
@@ -179,6 +184,7 @@ pub(crate) fn is_named(
 fn remove(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result<()> {
     objects::release(connection, shard.id)?;
     delete_position(connection, shard.id)?;
+    readers::forget_shard(connection, shard.id)?;
     assignment::delete(connection, shard.id)?;
     shard.state = ShardState::Removed;
     shard.holder = None;
@@ -225,6 +231,8 @@ impl ControllerStore {
                     Fate::Unneeded
                         if let Some(since) = since
                             && since.after(UNNEEDED_TTL_MS).reached_by(now)
+                            && (since.after(UNREAD_TTL_MS).reached_by(now)
+                                || readers::have_all(&tx, shard)?)
                             && offsite::covers(&tx, since)? =>
                     {
                         remove(&tx, shard, now)?;

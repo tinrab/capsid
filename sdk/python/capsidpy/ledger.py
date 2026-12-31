@@ -52,6 +52,9 @@ RETRY_INTERVAL = 0.5
 # The longest a read waits for entries.
 MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000
 
+# How many shards one report has.
+MAX_POSITIONS = 1000
+
 OCTET_STREAM = "application/octet-stream"
 ENTRIES = "application/x-capsid-entries"
 
@@ -609,6 +612,16 @@ class Ledger:
             )
             for found in reply
         ]
+
+    def report(self, positions: Mapping[int, int]) -> None:
+        """Say how far this sandbox is, whose binding of the ledger has a
+        `reader`: for each shard, the index of the last entry that it needs no
+        more. The ledger keeps those after it, within its `hold_mib`."""
+        rows = [{"shard": shard, "index": index} for shard, index in positions.items()]
+        # An empty report says that this is the reader.
+        for first in range(0, len(rows) or 1, MAX_POSITIONS):
+            body = {"positions": rows[first : first + MAX_POSITIONS]}
+            self.client.call("PUT", self._path("/reader"), body=body)
 
     def append_all(self, appends: Iterable[AppendTo]) -> list[ShardAppend]:
         """Append up to 1,000 entries, of 4 MiB in all, to one shard or many.

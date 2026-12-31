@@ -272,6 +272,11 @@ pub struct LedgerTerms {
 
     pub keep_snapshots: u16,
 
+    // What a trim leaves of a shard for named readers that are behind; unset if
+    // the ledger has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_bytes: Option<u64>,
+
     // The ledgers of the project, or of a level above it, hold as much as
     // that level's `ledger_mib` quota, so appends are refused.
     #[serde(default, skip_serializing_if = "is_default")]

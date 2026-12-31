@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, events,
-        ledgers::{assignment, get, routes::callers, update},
+        ledgers::{assignment, get, readers, routes::callers, update},
         projects::quota,
     },
     conversion::to_u32,
@@ -305,6 +305,7 @@ pub(crate) fn update_shard(
 // Takes the shards of a ledger that is being removed, whose workers delete their
 // entries once no route names them.
 pub(crate) fn delete_shards(connection: &Connection, ledger: LedgerId) -> Result<()> {
+    readers::forget_ledger(connection, ledger)?;
     records::execute(connection, DELETE_POSITIONS, [ledger])?;
     records::execute(connection, DELETE_SHARDS, [ledger])?;
     Ok(())
@@ -462,7 +463,8 @@ impl ControllerStore {
             .map(|shard| {
                 Ok(ShardStatus {
                     position: position(&self.connection, shard.id)?,
-                    assignment: assignment::get(&self.connection, shard.id)?,
+                    assignment: assignment::get(&self.connection, shard.id, None)?,
+                    readers: readers::of_shard(&self.connection, &shard)?,
                     shard,
                 })
             })

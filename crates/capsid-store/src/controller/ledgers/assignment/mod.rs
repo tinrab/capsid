@@ -1,5 +1,9 @@
 // The shards of ledgers that Capsid divides among the replicas of a service.
 // The list only advises: who may write is decided by the claim of each shard.
+//
+// A named reader has no claims, so whoever should have a shard has it. It gets a
+// shard once it has read the one that this follows, and so meets the entries in
+// their order.
 
 mod balance;
 
@@ -12,7 +16,7 @@ use capsid_authority::Loads;
 use capsid_core::millis;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LedgerId, ProjectId, ShardId, WorkloadId,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, Name, ProjectId, ShardId, WorkloadId,
     cluster::ZONE_LABEL,
     event::Detail,
     ledger::{
@@ -30,6 +34,7 @@ use crate::{
     controller::{
         ControllerStore, WorkerContact, events, instances, leaving,
         ledgers::{
+            readers,
             segments::{PATIENCE, settled},
             shards::active_shards,
         },
@@ -45,21 +50,26 @@ const LIST_ASSIGNED: &str = "
     JOIN workload_revisions r ON r.id = w.revision, json_each(r.record, '$.spec.ledgers') b
     WHERE w.name IS NOT NULL AND json_extract(b.value, '$.assign')";
 
-const OTHER_ASSIGNED: &str = "
+// Another workload that has the shards of a ledger as its writer, or that is its
+// reader `?4`.
+const OTHER: &str = "
     SELECT w.name FROM workloads w
     JOIN workload_revisions r ON r.id = w.revision, json_each(r.record, '$.spec.ledgers') b
     WHERE w.name IS NOT NULL AND w.project = ?1 AND w.id <> ?2
-        AND json_extract(b.value, '$.assign') AND json_extract(b.value, '$.name') = ?3
+        AND json_extract(b.value, '$.name') = ?3
+        AND json_extract(b.value, '$.reader') IS ?4
+        AND (?4 IS NOT NULL OR json_extract(b.value, '$.assign'))
     LIMIT 1";
 
-const LIST_ASSIGNMENTS: &str = "SELECT shard, record FROM shard_assignments";
+const LIST_ASSIGNMENTS: &str = "SELECT shard, reader, record FROM shard_assignments";
 
-const ASSIGNMENT: &str = "SELECT record FROM shard_assignments WHERE shard = ?1";
+const ASSIGNMENT: &str =
+    "SELECT record FROM shard_assignments WHERE shard = ?1 AND reader = COALESCE(?2, '')";
 
 const LIST_ASSIGNMENTS_OF_LEDGER: &str = "
     SELECT s.number, a.record FROM shard_assignments a
     JOIN ledger_shards s ON s.id = a.shard
-    WHERE a.ledger = ?1
+    WHERE a.ledger = ?1 AND a.reader = COALESCE(?2, '')
     ORDER BY s.number";
 
 const COUNT_HELD: &str = "
@@ -76,17 +86,28 @@ const HAS_SHARD: &str = "
     )";
 
 const PUT_ASSIGNMENT: &str = "
-    INSERT INTO shard_assignments (shard, ledger, record) VALUES (?1, ?2, ?3)
-    ON CONFLICT(shard) DO UPDATE SET record = excluded.record";
+    INSERT INTO shard_assignments (shard, reader, ledger, record)
+    VALUES (?1, COALESCE(?2, ''), ?3, ?4)
+    ON CONFLICT(shard, reader) DO UPDATE SET record = excluded.record";
 
-const DELETE_ASSIGNMENT: &str = "DELETE FROM shard_assignments WHERE shard = ?1";
+const DELETE_ASSIGNMENT: &str =
+    "DELETE FROM shard_assignments WHERE shard = ?1 AND reader = COALESCE(?2, '')";
 
-pub(crate) fn get(connection: &Connection, shard: ShardId) -> Result<Option<Assignment>> {
-    records::get(connection, ASSIGNMENT, [shard])
+const DELETE_ASSIGNMENTS: &str = "DELETE FROM shard_assignments WHERE shard = ?1";
+
+// Whose assignments: those of the ledger's writer, or those of a reader.
+type Division = (ShardId, Option<Name>);
+
+pub(crate) fn get(
+    connection: &Connection,
+    shard: ShardId,
+    reader: Option<&Name>,
+) -> Result<Option<Assignment>> {
+    records::get(connection, ASSIGNMENT, params![shard, reader])
 }
 
 pub(crate) fn delete(connection: &Connection, shard: ShardId) -> Result<()> {
-    records::execute(connection, DELETE_ASSIGNMENT, [shard])?;
+    records::execute(connection, DELETE_ASSIGNMENTS, [shard])?;
     Ok(())
 }
 
@@ -100,26 +121,34 @@ pub(crate) fn held(connection: &Connection, instance: InstanceId) -> Result<u64>
 }
 
 // Refuses a workload that asks for the shards of a ledger that Capsid divides
-// among the replicas of another.
+// among the replicas of another, or that is a reader which another is already.
 pub(crate) fn check_alone(
     connection: &Connection,
     project: ProjectId,
     workload: WorkloadId,
     bindings: &[Binding],
 ) -> Result<()> {
-    for binding in bindings.iter().filter(|binding| binding.assign) {
+    let alone = |binding: &&Binding| binding.assign || binding.reader.is_some();
+    for binding in bindings.iter().filter(alone) {
         let other: Vec<String> = records::rows(
             connection,
-            OTHER_ASSIGNED,
-            params![project, workload, binding.name],
+            OTHER,
+            params![project, workload, binding.name, binding.reader],
             |row| row.get(0),
         )?;
-        if let Some(other) = other.first() {
-            return Err(StoreError::conflict(format!(
+        let Some(other) = other.first() else {
+            continue;
+        };
+        return Err(StoreError::conflict(match &binding.reader {
+            Some(reader) => format!(
+                "workload {other} is reader {reader} of ledger {} already",
+                binding.name
+            ),
+            None => format!(
                 "the shards of ledger {} are assigned to workload {other} already",
                 binding.name
-            )));
-        }
+            ),
+        }));
     }
     Ok(())
 }
@@ -224,32 +253,52 @@ impl Assigner<'_> {
     fn assign(
         &self,
         workload: &Workload,
-        followers: u16,
+        binding: &Binding,
         ledger: LedgerId,
         shards: &[Shard],
-        before: &mut BTreeMap<ShardId, Assignment>,
+        before: &mut BTreeMap<Division, Assignment>,
         now: UnixMillis,
     ) -> Result<()> {
+        let reader = binding.reader.as_ref();
         let before: Vec<Assignment> = shards
             .iter()
-            .map(|shard| before.remove(&shard.id).unwrap_or_default())
+            .map(|shard| {
+                before
+                    .remove(&(shard.id, reader.cloned()))
+                    .unwrap_or_default()
+            })
             .collect();
         let assigned = before
             .iter()
             .flat_map(|assignment| assignment.holder.iter().chain(&assignment.followers))
             .copied()
             .collect();
-        let (group, attempts) = self.group(workload, ledger, followers, &assigned)?;
+        let (group, attempts) = self.group(workload, ledger, binding.followers(), &assigned)?;
+        let places: Option<Places<'_>> = reader
+            .map(|reader| Places::create(self.connection, ledger, reader, shards))
+            .transpose()?;
         let mut slots: Slots = shards
             .iter()
             .zip(&before)
+            .filter(|(shard, _)| places.as_ref().is_none_or(|places| places.follows(shard)))
             .map(|(shard, assignment)| {
-                let slot = Slot {
-                    parent: shard.parent.map(|parent| parent.shard),
-                    current: shard.is_current(),
-                    claimant: claimant(shard, &attempts),
-                    claimable: settled(shard) && shard.waiting.is_none() && !shard.restoring,
-                    assignment: assignment.clone(),
+                let parent = shard.parent.map(|parent| parent.shard);
+                let assignment = assignment.clone();
+                let slot = match &places {
+                    Some(places) => Slot {
+                        parent,
+                        current: !places.has_all(shard),
+                        claimant: assignment.holder,
+                        claimable: true,
+                        assignment,
+                    },
+                    None => Slot {
+                        parent,
+                        current: shard.is_current(),
+                        claimant: claimant(shard, &attempts),
+                        claimable: settled(shard) && shard.waiting.is_none() && !shard.restoring,
+                        assignment,
+                    },
                 };
                 (shard.number, slot)
             })
@@ -259,7 +308,7 @@ impl Assigner<'_> {
             let after = slots
                 .remove(&shard.number)
                 .map_or_default(|slot| slot.assignment);
-            self.write(shard, &before, &after, now)?;
+            self.write(shard, reader, &before, &after, now)?;
         }
         Ok(())
     }
@@ -267,6 +316,7 @@ impl Assigner<'_> {
     fn write(
         &self,
         shard: &Shard,
+        reader: Option<&Name>,
         before: &Assignment,
         after: &Assignment,
         now: UnixMillis,
@@ -276,16 +326,20 @@ impl Assigner<'_> {
         }
 
         if *after == Assignment::default() {
-            delete(self.connection, shard.id)?;
+            records::execute(
+                self.connection,
+                DELETE_ASSIGNMENT,
+                params![shard.id, reader],
+            )?;
         } else {
             records::execute(
                 self.connection,
                 PUT_ASSIGNMENT,
-                params![shard.id, shard.ledger, records::encode(after)?],
+                params![shard.id, reader, shard.ledger, records::encode(after)?],
             )?;
         }
 
-        if after.holder != before.holder && shard.is_current() {
+        if reader.is_none() && after.holder != before.holder && shard.is_current() {
             let detail = Detail::ShardAssigned {
                 from: before.holder,
                 to: after.holder,
@@ -293,6 +347,41 @@ impl Assigner<'_> {
             events::noted(self.connection, shard, detail, now)?;
         }
         Ok(())
+    }
+}
+
+// Where one reader is in the shards of a ledger.
+struct Places<'a> {
+    shards: BTreeMap<u32, &'a Shard>,
+
+    read: BTreeMap<ShardId, u64>,
+}
+
+impl<'a> Places<'a> {
+    fn create(
+        connection: &Connection,
+        ledger: LedgerId,
+        reader: &Name,
+        shards: &'a [Shard],
+    ) -> Result<Self> {
+        Ok(Self {
+            shards: shards.iter().map(|shard| (shard.number, shard)).collect(),
+            read: readers::positions(connection, ledger, reader)?,
+        })
+    }
+
+    fn has_all(&self, shard: &Shard) -> bool {
+        let read = self.read.get(&shard.id).copied().unwrap_or_default();
+        readers::has_all(shard, read)
+    }
+
+    // Whether the reader needs nothing before a shard: it has the one that this
+    // follows, or that one is gone.
+    fn follows(&self, shard: &Shard) -> bool {
+        let parent = shard
+            .parent
+            .and_then(|parent| self.shards.get(&parent.shard));
+        shard.is_open() && parent.is_none_or(|parent| self.has_all(parent))
     }
 }
 
@@ -321,12 +410,17 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let bound: Vec<(WorkloadId, String)> =
             records::rows(&tx, LIST_ASSIGNED, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let mut before: BTreeMap<ShardId, Assignment> =
+        let mut before: BTreeMap<Division, Assignment> =
             records::rows(&tx, LIST_ASSIGNMENTS, [], |row| {
-                Ok((row.get(0)?, row.get::<_, String>(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .into_iter()
-            .map(|(shard, record)| Ok((shard, records::decode(&record)?)))
+            .map(|(shard, reader, record): (_, String, String)| {
+                let reader = (!reader.is_empty())
+                    .then(|| Name::create(reader))
+                    .transpose()?;
+                Ok(((shard, reader), records::decode(&record)?))
+            })
             .collect::<Result<_>>()?;
         if bound.is_empty() && before.is_empty() {
             return Ok(());
@@ -354,19 +448,12 @@ impl ControllerStore {
                 .filter(|shard| shard.ledger == ledger.id)
                 .cloned()
                 .collect();
-            assigner.assign(
-                &workload,
-                binding.followers(),
-                ledger.id,
-                &shards,
-                &mut before,
-                now,
-            )?;
+            assigner.assign(&workload, &binding, ledger.id, &shards, &mut before, now)?;
         }
 
         // What is left belongs to ledgers that nobody divides any more.
-        for shard in before.keys() {
-            delete(&tx, *shard)?;
+        for (shard, reader) in before.keys() {
+            records::execute(&tx, DELETE_ASSIGNMENT, params![shard, reader])?;
         }
         tx.commit()
     }
@@ -376,7 +463,7 @@ impl ControllerStore {
     pub fn assigned_shards(
         &self,
         instance: &Instance,
-        ledger: LedgerId,
+        (ledger, reader): (LedgerId, Option<&Name>),
         ready: &BTreeSet<u32>,
         asked_ms: u64,
         now: UnixMillis,
@@ -391,7 +478,7 @@ impl ControllerStore {
         let rows: Vec<(u32, String)> = records::rows(
             &self.connection,
             LIST_ASSIGNMENTS_OF_LEDGER,
-            [ledger],
+            params![ledger, reader],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let mut shards = Vec::new();

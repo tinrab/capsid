@@ -16,7 +16,7 @@ use capsid_identity::{
     CERT_TTL, Certificate, CertificateAuthority, ControlTransport, Identity, PeerDigest,
     SigningRequest,
 };
-use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
+use capsid_ledger_storage::{Ledgers, NoLedgerAuthority};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
@@ -108,7 +108,7 @@ pub(crate) fn serving(root: &StateRoot) -> Result<Serving> {
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
             Arc::new(SequencerPeers::new(root.clone())),
-            Arc::new(NoLedgerKeys),
+            Arc::new(NoLedgerAuthority),
         )?,
         holders: BlobHolders::new(root.clone()),
     })

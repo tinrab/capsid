@@ -37,7 +37,7 @@ use capsid_segment_log::{
 use tokio::{sync::Notify, time};
 
 use crate::{
-    clock, followed::FollowedLedgers, keys::LedgerKeys, protocol::Sequencers,
+    authority::LedgerAuthority, clock, followed::FollowedLedgers, protocol::Sequencers,
     sequencing::Sequencing,
 };
 
@@ -118,7 +118,7 @@ struct Inner {
 
     sequencers: Arc<dyn Sequencers>,
 
-    keys: Arc<dyn LedgerKeys>,
+    authority: Arc<dyn LedgerAuthority>,
 
     followed: FollowedLedgers,
 
@@ -203,14 +203,14 @@ impl Ledgers {
         root: StateRoot,
         peers: Arc<dyn Peers<Request, Reply>>,
         sequencers: Arc<dyn Sequencers>,
-        keys: Arc<dyn LedgerKeys>,
+        authority: Arc<dyn LedgerAuthority>,
     ) -> Result<Self> {
         Ok(Self(Arc::new(Inner {
             followed: FollowedLedgers::open(root.clone())?,
             root,
             peers,
             sequencers,
-            keys,
+            authority,
             state: Mutex::default(),
             slots: Slots::default(),
             claims: Arc::default(),
@@ -362,7 +362,7 @@ impl Ledgers {
             return Ok(store);
         }
 
-        let cipher = LedgerCipher::create(&self.0.keys.key(shard).await?)?;
+        let cipher = LedgerCipher::create(&self.0.authority.key(shard).await?)?;
         let directory = self.0.root.ledger_shard(shard);
         let store = offload(move || {
             slot.with(
@@ -462,8 +462,13 @@ impl Ledgers {
             Started::Serving(sequencer) => sequencer,
             Started::Damaged(reason) => return Ok(Tried::Stopped(reason)),
         };
-        let claims = Arc::clone(&self.0.claims);
-        let opened = Sequencing::open(sequencer.clone(), kept.clone(), claims, clock::now());
+        let opened = Sequencing::open(
+            sequencer.clone(),
+            kept.clone(),
+            Arc::clone(&self.0.authority),
+            Arc::clone(&self.0.claims),
+            clock::now(),
+        );
         match opened.await {
             Ok(sequencing) => Ok(Tried::Serving(Arc::new(sequencing))),
             Err(error) => {

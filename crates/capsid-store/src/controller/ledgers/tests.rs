@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
 
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_database::records;
@@ -8,8 +11,9 @@ use capsid_model::{
     drain::{Blocker, DrainRequest},
     execution::{HeldShard, Inventory},
     ledger::{
-        Access, Claimant, End, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, Recovering,
-        ShardRole, ShardSettled, ShardState, ShardStopped, ShardUse, SnapshotRef, Writer,
+        Access, Claimant, End, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, ReaderPosition,
+        ReaderReport, Recovering, ShardRole, ShardSettled, ShardState, ShardStopped, ShardUse,
+        SnapshotRef, Writer,
     },
     private_network::ShardRoute,
     time::UnixMillis,
@@ -102,9 +106,9 @@ fn asks(
     at: u64,
 ) -> Result<Vec<ShardRole>> {
     let ready = ready.iter().copied().collect();
-    store.assigned_shards(instance, ledger, &ready, at, now())?;
+    store.assigned_shards(instance, (ledger, None), &ready, at, now())?;
     store.assign_shards(now(), Instant::now(), &online(&[testing::node()]))?;
-    let list = store.assigned_shards(instance, ledger, &ready, at, now())?;
+    let list = store.assigned_shards(instance, (ledger, None), &ready, at, now())?;
     Ok(list.shards.iter().map(|row| row.role).collect())
 }
 
@@ -429,6 +433,70 @@ fn test_a_shard_that_was_split_goes_once_its_successors_have_snapshots() -> Resu
         .map(|route| route.number)
         .collect();
     assert_eq!(kept, [2, 3]);
+    Ok(())
+}
+
+// A reader needs a shard that ended until it has read the end, and nothing of the
+// shards after it before that.
+#[test]
+fn test_a_reader_goes_through_a_split_in_order() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?;
+    let child = NewShard {
+        note: None,
+        parent: Some(Parent { shard: 0, epoch: 1 }),
+    };
+    store.create_shards(ledger, RequestId::new(), &[child], now())?;
+    store.assign_ledgers(now(), &online(&workers(1)))?;
+    let spec = serde_json::from_value(serde_json::json!({
+        "name": "search", "kind": "service", "image": "mutable", "egress": "none", "replicas": 1,
+        "ledgers": [{"name": "tasks", "access": "read", "reader": "index", "assign": true}],
+    }))?;
+    let (_, instance) = sleepers::service(&mut store, spec)?;
+    let reader = valid_name("index");
+
+    let first = store.find_shard(ledger, 0)?;
+    let sequencer = first.sequencer.ok_or("no sequencer")?;
+    let ended = ShardUse {
+        epoch: 2,
+        ended: Some(End {
+            index: 7,
+            successors: vec![1],
+        }),
+        ..stands(&first, 8)
+    };
+    report(&mut store, &first, 1, ended)?;
+    let second = store.find_shard(ledger, 1)?;
+    let saved = ShardUse {
+        snapshots: vec![SnapshotRef {
+            index: 1,
+            size_bytes: 10,
+            digest: ContentDigest::of(b"state"),
+            epoch: 1,
+            holder: None,
+            objects: false,
+        }],
+        ..stands(&second, 2)
+    };
+    report(&mut store, &second, 2, saved)?;
+
+    let later = now().after(2 * HOUR_MS);
+    for (index, shards) in [(6, vec![0]), (7, vec![1])] {
+        let positions = vec![ReaderPosition { shard: 0, index }];
+        store.report_reader(ledger, &reader, &ReaderReport { positions })?;
+        assert_eq!(store.reader_floor(sequencer, first.id)?, Some(index));
+
+        let asked = (ledger, Some(&reader));
+        store.assigned_shards(&instance, asked, &BTreeSet::new(), index, now())?;
+        store.assign_shards(now(), Instant::now(), &online(&[testing::node()]))?;
+        let list = store.assigned_shards(&instance, asked, &BTreeSet::new(), index, now())?;
+        let given: Vec<u32> = list.shards.iter().map(|row| row.shard).collect();
+        assert_eq!(given, shards);
+
+        store.remove_unneeded_shards(now())?;
+        store.remove_unneeded_shards(later)?;
+        assert_eq!(store.find_shard(ledger, 0).is_ok(), index < 7);
+    }
     Ok(())
 }
 

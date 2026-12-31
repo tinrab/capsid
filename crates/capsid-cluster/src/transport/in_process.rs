@@ -22,7 +22,7 @@ use capsid_guest_gateway::{
 };
 use capsid_host::{StateRoot, net, secret::SealingKey};
 use capsid_identity::{PeerDigest, SigningRequest};
-use capsid_ledger_storage::{Asking, FollowedLedgers, LedgerKeys, Ledgers};
+use capsid_ledger_storage::{Asking, FollowedLedgers, LedgerAuthority, Ledgers};
 use capsid_model::{
     AttemptId, NodeId, ShardId,
     cluster::{Role, WorkerSession},
@@ -39,8 +39,7 @@ use crate::{
     attachments::worker::serve_ledger,
     delivery::{accept_commands, acknowledge, batch},
     dispatch::{Changes, WorkerPoll, WorkerReport, networks_digest},
-    keys::LedgerKeyRequest,
-    ledgers::ShardsRequest,
+    ledgers::{FloorRequest, KeyRequest, ShardsRequest},
     transport::{
         Connection,
         routes::{self, attachments, polls, project_api, submit},
@@ -320,15 +319,23 @@ impl Leader for InProcess {
     }
 }
 
-impl LedgerKeys for InProcess {
-    fn key(&self, shard: ShardId) -> Asking<'_> {
+impl LedgerAuthority for InProcess {
+    fn key(&self, shard: ShardId) -> Asking<'_, SealingKey> {
         Box::pin(async move {
-            let request = LedgerKeyRequest {
+            let request = KeyRequest {
                 session: self.session,
                 shard,
             };
             let key = submit(&self.connection, self.peer.clone(), request).await?;
             Ok(SealingKey::from_bytes(&key)?)
         })
+    }
+
+    fn floor(&self, shard: ShardId) -> Asking<'_, Option<u64>> {
+        let request = FloorRequest {
+            session: self.session,
+            shard,
+        };
+        Box::pin(submit(&self.connection, self.peer.clone(), request))
     }
 }

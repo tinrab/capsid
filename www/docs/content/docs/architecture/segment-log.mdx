@@ -202,6 +202,8 @@ The segment log stores bytes, and the ledger layer on the sequencer reads and wr
   Only then does it count as one of the ledger's `keep_snapshots`, and only then do replicas delete older ones.
   A trim drops the entries through an index on each replica, but never past the oldest snapshot that replica keeps, so a reader can start from any kept snapshot.
   A replica that lacks entries which the sequencer has trimmed gets the sequencer's oldest snapshot, and starts its log after the trim point.
+  If the ledger has [named readers](/docs/concepts/ledgers#follow-a-ledger), the sequencer first asks the leader for the lowest of their positions and trims no further, except that they hold at most the newest `hold_mib`.
+  While there is no leader, such a trim is refused, and the holder tries again later.
   A snapshot can name bucket objects.
   The controller keeps those unchanged until no kept snapshot names them, which it learns from the sequencer's reports.
 - **Many entries at once.**
@@ -236,7 +238,7 @@ The sequencers check three rules:
 - A successor doesn't end before it has a snapshot of its own.
 
 The leader removes a shard that ended once nobody needs it: when each successor has a snapshot of its own, which includes what the parent had.
-It waits an hour more, and with [backups of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) until one has those snapshots.
+It waits an hour more, for a named reader that hasn't read the shard up to a day, and with [backups of the cluster](/docs/architecture/storage#backups-of-the-whole-cluster) until one has those snapshots.
 It also removes shards that were created to follow another one that then ended without them, or that got a later epoch.
 After a restore of the controllers, it removes nothing until you accept the restored state.
 
@@ -259,6 +261,10 @@ A paused VM or a program that hangs doesn't ask, and an open request doesn't cou
 
 Followers are on other workers than the holder and in other zones, by the label `zone` of their nodes, as far as there are some.
 A new holder waits up to 5 seconds for the release of the old one, and then claims without it.
+
+A named reader can have `assign` too.
+It has a list of its own and no claims, so whoever should have a shard has it at once.
+A successor joins the list once the reader's position is past the end of the shard before it.
 
 A worker counts as silent after 6 seconds, the same time after which its sequencers move.
 A stop waits until the replica has no shards left, for up to `handover_ms`, or 30 seconds if that is 0.

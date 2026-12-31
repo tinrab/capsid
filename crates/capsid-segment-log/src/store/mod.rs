@@ -294,6 +294,20 @@ impl SegmentStore {
         self.entry_bytes + snapshots
     }
 
+    // The index after which the entries through `through` take at most `bytes`.
+    pub fn before_newest(&self, through: u64, bytes: u64) -> u64 {
+        let mut left = bytes;
+        let mut index = through;
+        while index >= self.first()
+            && let Some(location) = self.location(index)
+            && let Some(rest) = left.checked_sub(location.stored())
+        {
+            left = rest;
+            index -= 1;
+        }
+        index
+    }
+
     // Raises the accepted generation, as a claim does.
     pub(crate) fn accept(&mut self, generation: u64) -> Result<()> {
         if generation > self.state.accepted {

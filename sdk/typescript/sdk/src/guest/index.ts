@@ -33,6 +33,7 @@ export {
   type ReconcileContext,
   type Reconciled,
 } from './operator.ts';
+export { Reader, type View } from './reader.ts';
 export {
   type Holder,
   type MakeState,

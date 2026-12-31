@@ -62,6 +62,13 @@ pub(crate) enum Command {
 
         #[arg(
             long,
+            value_parser = parse_mib,
+            help = "What each shard keeps, of the entries that a trim would drop, for readers that are behind; a quarter of --max-size when unset"
+        )]
+        hold: Option<u64>,
+
+        #[arg(
+            long,
             help = "A worker label key whose values the replicas of a shard spread over"
         )]
         spread: Option<String>,
@@ -109,6 +116,13 @@ pub(crate) enum Command {
             help = "What each shard may store, snapshots included, such as 1GiB"
         )]
         max_size: Option<u64>,
+
+        #[arg(
+            long,
+            value_parser = parse_mib,
+            help = "What each shard keeps, of the entries that a trim would drop, for readers that are behind; a quarter of --max-size when unset"
+        )]
+        hold: Option<u64>,
 
         #[arg(
             long,
@@ -309,6 +323,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             shards,
             max_shards,
             max_size,
+            hold,
             spread,
             keep_snapshots,
             request,
@@ -318,6 +333,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 shards,
                 max_shards,
                 max_mib: max_size.map(u32::try_from).transpose()?,
+                hold_mib: hold.map(u32::try_from).transpose()?,
                 spread,
                 keep_snapshots,
             };
@@ -353,11 +369,13 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             target,
             max_shards,
             max_size,
+            hold,
             keep_snapshots,
         } => {
             let change = SetRequest {
                 max_shards,
                 max_mib: max_size.map(u32::try_from).transpose()?,
+                hold_mib: hold.map(u32::try_from).transpose()?,
                 keep_snapshots,
             };
             change.validate()?;

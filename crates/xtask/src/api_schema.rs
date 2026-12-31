@@ -249,6 +249,7 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<access::Whoami>(generator);
     root::<usage::Total>(generator);
     root::<ledger::AppendTo>(generator);
+    root::<ledger::ReaderReport>(generator);
     root::<ledger::Appended>(generator);
     root::<ledger::Claimed>(generator);
     root::<ledger::CreateShardsRequest>(generator);

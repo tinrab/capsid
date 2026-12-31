@@ -22,7 +22,7 @@ use capsid_model::{
     function::Next,
     kind::Reconciler,
     kms,
-    ledger::{self, ListedShard},
+    ledger::{self, Binding, ListedShard},
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -171,7 +171,7 @@ impl Caller<'_> {
         }
     }
 
-    fn script_ledger(&self, name: &str) -> Result<ledger::Binding> {
+    fn script_ledger(&self, name: &str) -> Result<Binding> {
         let Some((script, spec)) = &self.script else {
             return Err(Error::denied(
                 "only a script binds ledgers by its own names",
@@ -182,9 +182,14 @@ impl Caller<'_> {
         })
     }
 
-    // The ledger whose shards Capsid divides among the replicas of the caller's
-    // service.
-    fn assigned_ledger(&self, store: &ControllerStore, name: &Name) -> Result<LedgerId> {
+    // The ledger that a replica binds as `name`, and as which reader.
+    fn replica_ledger(
+        &self,
+        store: &ControllerStore,
+        name: &Name,
+        allows: impl FnOnce(&Binding) -> bool,
+        refusal: &str,
+    ) -> Result<(LedgerId, Option<&Name>)> {
         let binding = self
             .instance
             .spec
@@ -192,14 +197,37 @@ impl Caller<'_> {
             .iter()
             .find(|binding| self.script.is_none() && binding.name == *name)
             .ok_or_else(|| Error::not_found(format!("the sandbox binds no ledger {name}")))?;
-        if !binding.assign || store.replica_workload(self.instance.id)?.is_none() {
-            return Err(Error::denied(format!(
-                "the shards of ledger {name} are assigned only to replicas of a service that binds it with assign = true"
-            )));
+        if !allows(binding) || store.replica_workload(self.instance.id)?.is_none() {
+            return Err(Error::denied(format!("ledger {name}: {refusal}")));
         }
-        binding
+
+        let ledger = binding
             .ledger
-            .ok_or_else(|| Error::internal("ledger binding was not pinned"))
+            .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
+        Ok((ledger, binding.reader.as_ref()))
+    }
+
+    // The ledger whose shards Capsid divides among the replicas of the caller's
+    // service.
+    fn assigned_ledger(
+        &self,
+        store: &ControllerStore,
+        name: &Name,
+    ) -> Result<(LedgerId, Option<&Name>)> {
+        let refusal =
+            "shards are assigned only to replicas of a service that binds it with assign = true";
+        self.replica_ledger(store, name, |binding| binding.assign, refusal)
+    }
+
+    // The ledger that the caller's service reads under a name of its own.
+    fn read_ledger(&self, store: &ControllerStore, name: &Name) -> Result<(LedgerId, &Name)> {
+        let refusal = "only replicas of a service that binds it with a reader say how far it is";
+        let bound =
+            self.replica_ledger(store, name, |binding| binding.reader.is_some(), refusal)?;
+        let (ledger, Some(reader)) = bound else {
+            return Err(Error::denied(refusal));
+        };
+        Ok((ledger, reader))
     }
 
     // Refuses unless the caller binds `ledger` to append.
@@ -307,6 +335,11 @@ fn dispatch(
             *asked_ms,
             now,
         )?),
+        GuestOperation::ReportReader { ledger, report } => {
+            let (ledger, reader) = caller.read_ledger(store, ledger)?;
+            store.report_reader(ledger, reader, report)?;
+            GuestReply::Done
+        }
         GuestOperation::CreateLedgerShards { ledger, request } => {
             caller.appends_to(*ledger)?;
             let shards = store.create_shards(*ledger, request.request_id, &request.shards, now)?;

@@ -12,7 +12,8 @@
 // acknowledged before. And what a split promises: that nothing comes after an
 // end, that a shard takes entries only once its parent ended and named it, that an
 // end names only shards that were made for it, and that one which followed another
-// ends only once it no longer needs it. Each rule that `crate::mutation` weakens
+// ends only once it no longer needs it. And that a named reader finds every entry
+// that it hasn't read. Each rule that `crate::mutation` weakens
 // must make it fail.
 
 use std::{mem, path::Path};
@@ -186,6 +187,9 @@ struct World {
     version: u64,
 
     requests: u128,
+
+    // How far the named reader said that it is in each shard.
+    read: BTreeMap<ShardId, u64>,
 
     // The writes that were said not to be done.
     denied: BTreeMap<RequestId, String>,
@@ -482,6 +486,24 @@ impl Peers<Request, Reply> for Net {
                 return Err(Error::busy("the reply was lost"));
             }
             Ok(reply)
+        })
+    }
+}
+
+impl LedgerAuthority for Net {
+    fn key(&self, shard: ShardId) -> Asking<'_, SealingKey> {
+        key(shard)
+    }
+
+    fn floor(&self, shard: ShardId) -> Asking<'_, Option<u64>> {
+        Box::pin(async move {
+            let delay = lock(&self.world).rng.millis(0, 20);
+            time::sleep(delay).await;
+            let mut world = lock(&self.world);
+            if world.lost() || !world.alive(self.from, self.life) {
+                return Err(Error::busy("the leader didn't answer"));
+            }
+            Ok(Some(world.read.get(&shard).copied().unwrap_or_default()))
         })
     }
 }
@@ -1050,7 +1072,7 @@ fn add_children(world: &Shared, shard: u32, epoch: u64) -> Vec<u32> {
 }
 
 // Reads all shards with one request at a time, until their ends were seen or
-// `until` is over.
+// `until` is over, and says at times how far it is.
 async fn read_loop(world: Shared, until: Instant) {
     let mut places: BTreeMap<u32, u64> = BTreeMap::new();
     loop {
@@ -1094,7 +1116,16 @@ async fn read_loop(world: Shared, until: Instant) {
                 continue;
             };
             let mut world = lock(&world);
+            let id = world.shard(read.shard).route.id;
             if let Some(snapshot) = page.trimmed {
+                let place = places[&read.shard];
+                if world.read.get(&id).is_none_or(|read| place > *read) {
+                    world.violation(format!(
+                        "the reader needs shard {} from index {place}, and it was trimmed",
+                        read.shard
+                    ));
+                }
+
                 world.shard(read.shard).first = snapshot.index + 1;
                 places.insert(read.shard, snapshot.index + 1);
                 continue;
@@ -1113,9 +1144,29 @@ async fn read_loop(world: Shared, until: Instant) {
             time::sleep(Duration::from_millis(100)).await;
         }
 
-        let asks = lock(&world).rng.chance(10);
+        {
+            let mut world = lock(&world);
+            for (number, next) in &places {
+                if world.rng.chance(20) {
+                    let id = world.shard(*number).route.id;
+                    let read = world.read.entry(id).or_default();
+                    *read = (*read).max(next - 1);
+                }
+            }
+        }
+
+        let (asks, rests) = {
+            let mut world = lock(&world);
+            (world.rng.chance(10), !calm && world.rng.chance(1))
+        };
         if asks {
             tails(&world).await;
+        }
+
+        // Long enough for a trim to drop what it hasn't read, if one may.
+        if rests {
+            let rest = lock(&world).rng.millis(60_000, 100_000);
+            time::sleep(rest).await;
         }
     }
 }
@@ -1236,8 +1287,8 @@ async fn bring_up(world: &Shared, node: NodeId) {
         let opened = Ledgers::open(
             worker.root.clone(),
             Arc::new(net.clone()),
+            Arc::new(net.clone()),
             Arc::new(net),
-            Arc::new(Keys),
         );
         match opened {
             Ok(ledgers) => worker.ledgers = Some(ledgers),
@@ -1409,6 +1460,7 @@ fn create(seed: u64, memory: &Path) -> Result<Shared> {
         mut terms, route, ..
     } = Fixture::create(3)?;
     terms.clients = nodes;
+    terms.hold_bytes = Some(terms.max_bytes);
     Ok(Arc::new(Mutex::new(World {
         rng: Rng::new(seed),
         faults: true,
@@ -1419,6 +1471,7 @@ fn create(seed: u64, memory: &Path) -> Result<Shared> {
         fixture: route,
         version: 0,
         requests: 0,
+        read: BTreeMap::new(),
         denied: BTreeMap::new(),
         violations: Vec::new(),
         stats: Stats::default(),
@@ -1553,6 +1606,7 @@ fn test_every_weakened_rule_breaks_a_promise_in_some_schedule() {
         Mutation::SkipClaim,
         Mutation::FailAsNotDone,
         Mutation::TrimWindow,
+        Mutation::TrimUnread,
         Mutation::ForgetEnd,
         Mutation::OpenEarly,
         Mutation::NameAny,

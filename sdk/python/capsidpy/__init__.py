@@ -68,6 +68,7 @@ from capsidpy.ledger import (
 )
 from capsidpy.objects import Objects, objects
 from capsidpy.operator import operator
+from capsidpy.reader import Reader, View
 from capsidpy.remote import RemoteError
 from capsidpy.replica import NotHolder, Replica, ReplicaShard, ReplicaWriter, State
 from capsidpy.sandbox import Checkpoint, ExecError, Link, Process, Sandbox, SandboxError
@@ -122,6 +123,7 @@ __all__ = [
     "PreconditionFailed",
     "Process",
     "QuotaExceeded",
+    "Reader",
     "RemoteError",
     "Replica",
     "ReplicaShard",
@@ -145,6 +147,7 @@ __all__ = [
     "Unauthenticated",
     "UnknownOutcome",
     "Unsupported",
+    "View",
     "alarm",
     "buckets",
     "certificate",

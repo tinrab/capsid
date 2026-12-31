@@ -53,8 +53,7 @@ use crate::{
         passes::EnterRequest,
     },
     egress_authority::{self, EgressCall},
-    keys::LedgerKeyRequest,
-    ledgers::ShardsRequest,
+    ledgers::{FloorRequest, KeyRequest, ShardsRequest},
     log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
     published_ports::Openers,
@@ -713,7 +712,7 @@ impl WorkerCall for LostRequest {
     }
 }
 
-impl WorkerCall for LedgerKeyRequest {
+impl WorkerCall for KeyRequest {
     type Reply = Vec<u8>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
@@ -722,6 +721,17 @@ impl WorkerCall for LedgerKeyRequest {
                 .ledger_shard_key(keyring, self.session.node, self.shard)?
                 .expose()
                 .to_vec())
+        })
+    }
+}
+
+impl WorkerCall for FloorRequest {
+    type Reply = Option<u64>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<u64>> {
+        let node = self.session.node;
+        worker.execute(self.session, |store, _| {
+            Ok(store.reader_floor(node, self.shard)?)
         })
     }
 }

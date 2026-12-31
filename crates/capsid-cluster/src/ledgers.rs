@@ -1,7 +1,7 @@
 // Ledgers between workers: the segment log's requests from a sequencer to
 // the workers that keep its replicas, what a worker asks the sequencers of the
-// shards that its sandboxes and its own shards depend on, and the pages in which
-// the leader tells a worker of the shards.
+// shards that its sandboxes and its own shards depend on, and what it asks the
+// leader about them.
 
 use std::time::Duration;
 
@@ -9,10 +9,13 @@ use capsid_client::Stream;
 use capsid_cluster_protocol::{self as protocol, Route, WorkerProtocol};
 use capsid_core::units::SECOND_MS;
 use capsid_error::Result;
-use capsid_host::StateRoot;
-use capsid_ledger_storage::{Ask, Bodies, Ledgers, Sequencers, Telling, Told};
+use capsid_host::{StateRoot, secret::SealingKey};
+use capsid_ledger_storage::{
+    Ask, Asking, Bodies, LedgerAuthority, Ledgers, Sequencers, Telling, Told,
+};
+use capsid_membership::MemberLink;
 use capsid_model::{
-    LedgerId, NodeId,
+    LedgerId, NodeId, ShardId,
     cluster::WorkerSession,
     ledger::{Call, MAX_MESSAGE_BYTES, MAX_WAIT_MS, ShardPage},
 };
@@ -20,11 +23,13 @@ use capsid_protocol::entries;
 use capsid_quorum::{Peers, Sending};
 use capsid_segment_log::{Reply, Request};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tokio_rustls::server::TlsStream;
 
 use crate::{
     ingress_server::Ends,
     peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
+    polling::current_session,
 };
 
 // The sequencer gives up on a replica sooner, and sends the entries again.
@@ -32,6 +37,8 @@ const SEGMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 // A read may wait `MAX_WAIT_MS` for new entries, and an append for a majority.
 const CALL_TIMEOUT: Duration = Duration::from_millis(MAX_WAIT_MS + 15 * SECOND_MS);
+
+const LEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Asks the leader for the shards of a ledger that changed after a version.
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,6 +56,83 @@ impl protocol::Call for ShardsRequest {
 
     fn route(&self) -> Route {
         Route::LedgerShards
+    }
+}
+
+// Asks for the data key of a shard that the worker keeps.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KeyRequest {
+    pub session: WorkerSession,
+
+    pub shard: ShardId,
+}
+
+impl protocol::Call for KeyRequest {
+    type Reply = Vec<u8>;
+
+    fn route(&self) -> Route {
+        Route::LedgerKey
+    }
+}
+
+// Asks how far the named readers of a shard are that the worker sequences.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FloorRequest {
+    pub session: WorkerSession,
+
+    pub shard: ShardId,
+}
+
+impl protocol::Call for FloorRequest {
+    type Reply = Option<u64>;
+
+    fn route(&self) -> Route {
+        Route::LedgerFloor
+    }
+}
+
+// The leader, over the member's connection to it. An open replica keeps its
+// key, and nobody keeps where the readers are.
+pub(crate) struct LeaderLedgers {
+    link: MemberLink,
+
+    session: watch::Receiver<Option<WorkerSession>>,
+}
+
+impl LeaderLedgers {
+    pub(crate) fn new(link: MemberLink, session: watch::Receiver<Option<WorkerSession>>) -> Self {
+        Self { link, session }
+    }
+
+    async fn ask<C: protocol::Call>(
+        &self,
+        what: &str,
+        call: impl FnOnce(WorkerSession) -> C,
+    ) -> Result<C::Reply> {
+        let call = call(current_session(&self.session)?);
+        capsid_host::with_deadline(LEADER_TIMEOUT, what, self.link.call(&call)).await?
+    }
+}
+
+impl LedgerAuthority for LeaderLedgers {
+    fn key(&self, shard: ShardId) -> Asking<'_, SealingKey> {
+        Box::pin(async move {
+            let key = self
+                .ask("ledger key", |session| KeyRequest { session, shard })
+                .await?;
+            Ok(SealingKey::from_bytes(&key)?)
+        })
+    }
+
+    fn floor(&self, shard: ShardId) -> Asking<'_, Option<u64>> {
+        Box::pin(
+            self.ask("position of the readers", move |session| FloorRequest {
+                session,
+                shard,
+            }),
+        )
     }
 }
 

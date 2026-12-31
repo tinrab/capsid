@@ -16,7 +16,7 @@ use crate::{
     controller::{
         faults, instances,
         ledgers::{
-            get,
+            get, readers,
             segments::settled,
             shards::{active_shards, position},
             stored_mib,
@@ -102,6 +102,7 @@ fn terms(connection: &Connection, ledger: &Ledger, clients: Vec<NodeId>) -> Resu
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
         keep_snapshots: ledger.keep_snapshots,
+        hold_bytes: readers::has_any(connection, ledger)?.then(|| ledger.hold_bytes()),
         storage_full: quota::storage_full(
             connection,
             ledger.project,

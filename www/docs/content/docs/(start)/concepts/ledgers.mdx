@@ -129,6 +129,28 @@ The list is advice, and the claim decides.
 If a replica holds on to a shard that belongs to another, the other's claim ends its writes.
 `capsid ledger shards orders` shows who has what.
 
+## Follow a ledger
+
+A ledger is also a list of all changes, which other services can follow: a search index beside a store, a cache, or a table with totals.
+Such a service is a **named reader**:
+
+```toml
+[[ledgers]]
+name = "orders"
+access = "read"
+reader = "search"
+```
+
+It tells the ledger which entries it has read, and trims leave the others.
+So it can stop for an update or crash, and then read on where it was.
+
+A reader that never comes back can't fill the ledger.
+The entries that wait for readers take at most a quarter of each shard, or what `capsid ledger set --hold` says.
+A reader that is further behind gets the snapshot, as any new reader does.
+
+`Reader` in the [Python](/docs/reference/python-in-a-sandbox#readers) and [TypeScript](/docs/reference/typescript-in-a-sandbox#readers) SDKs follows all shards of a ledger, those of a split in the right order.
+[Add search to a database](/docs/guides/add-search-to-a-database) builds an index with it.
+
 ## Forks
 
 A **fork** is a new ledger with what another held up to an index:

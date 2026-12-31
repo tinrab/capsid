@@ -1,6 +1,7 @@
 mod assignment;
 mod call;
 mod many;
+mod reader;
 mod shard;
 
 use std::str::FromStr;
@@ -25,6 +26,7 @@ pub use self::{
         AppendOutcome, AppendTo, MAX_REQUEST_SHARDS, ReadFrom, ReadOutcome, ReadRequest,
         ShardAppend, ShardFailure, ShardRead, ShardTail, TailOutcome, TailRequest, check_appends,
     },
+    reader::{Reader, ReaderPosition, ReaderReport, ShardReader},
     shard::{
         CreateShardsRequest, FollowedLedger, FollowedShard, LedgerReport, ListedShard,
         MAX_NEW_SHARDS, NewShard, Parent, Position, Recovering, Segment, SegmentReason, Shard,
@@ -60,6 +62,10 @@ pub const REPLICAS: usize = 3;
 pub const DEFAULT_MAX_MIB: u32 = 1024;
 
 pub(crate) const MAX_MAX_MIB: u32 = 16 * MIB_PER_GIB;
+
+// The part of what a shard may store that its named readers keep from being
+// trimmed, unless its ledger says otherwise.
+const HOLD_DIVISOR: u32 = 4;
 
 pub(crate) const DEFAULT_ENTRY_KIB: u32 = 1024;
 
@@ -143,6 +149,11 @@ pub struct Binding {
 
     pub access: Access,
 
+    // The name of the service that binds it as a reader. Trims wait until the
+    // reader has said that it doesn't need the entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<Name>,
+
     // Capsid says which replica of the service holds each shard, and which
     // follow it.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -170,6 +181,7 @@ impl Binding {
         Self {
             name,
             access,
+            reader: None,
             assign: false,
             followers: None,
             ledger: None,
@@ -180,12 +192,18 @@ impl Binding {
         self.followers.unwrap_or(assignment::DEFAULT_FOLLOWERS)
     }
 
-    // Refuses `assign` for what isn't a replica of a service.
-    pub fn check_unassigned<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
-        if bindings.into_iter().any(|binding| binding.assign) {
-            return Err(Error::invalid(
-                "the shards of a ledger are assigned only to the replicas of a service",
-            ));
+    // Refuses what only the replicas of a service can have.
+    pub fn check_outside_service<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        for binding in bindings {
+            if binding.assign {
+                return Err(Error::invalid(
+                    "the shards of a ledger are assigned only to the replicas of a service",
+                ));
+            }
+
+            if binding.reader.is_some() {
+                return Err(Error::invalid("only a service is a ledger's named reader"));
+            }
         }
         Ok(())
     }
@@ -194,9 +212,16 @@ impl Binding {
         let bindings: Vec<_> = bindings.into_iter().collect();
         check_bindings("ledger", bindings.iter().map(|binding| &binding.name))?;
         for binding in bindings {
-            if binding.assign && binding.access != Access::Append {
+            if binding.reader.is_some() && binding.access != Access::Read {
                 return Err(Error::invalid(format!(
-                    "ledger {} is assigned to replicas that can't append to it",
+                    "a named reader of ledger {} binds it with access = \"read\"",
+                    binding.name
+                )));
+            }
+
+            if binding.assign && binding.access == Access::Read && binding.reader.is_none() {
+                return Err(Error::invalid(format!(
+                    "ledger {} is assigned to replicas that neither append to it nor are its named reader",
                     binding.name
                 )));
             }
@@ -233,6 +258,11 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_mib: Option<u32>,
 
+    // What named readers keep from being trimmed of each shard; a quarter of
+    // what it may store when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_mib: Option<u32>,
+
     // A worker label key, such as `zone`: the replicas of a shard go to
     // distinct values of it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +275,7 @@ pub struct Spec {
 fn check_limits(
     max_shards: Option<u32>,
     max_mib: Option<u32>,
+    hold_mib: Option<u32>,
     keep_snapshots: Option<u16>,
 ) -> Result<()> {
     if let Some(shards) = max_shards {
@@ -258,6 +289,10 @@ fn check_limits(
     if let Some(mib) = max_mib {
         range::check("max_mib", mib, 1..=MAX_MAX_MIB)?;
     }
+
+    if let Some(mib) = hold_mib {
+        range::check("hold_mib", mib, 1..=MAX_MAX_MIB)?;
+    }
     Ok(())
 }
 
@@ -269,6 +304,7 @@ impl Spec {
             shards: None,
             max_shards: None,
             max_mib: None,
+            hold_mib: None,
             spread: None,
             keep_snapshots: None,
         }
@@ -285,7 +321,12 @@ impl Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        check_limits(self.max_shards, self.max_mib, self.keep_snapshots)?;
+        check_limits(
+            self.max_shards,
+            self.max_mib,
+            self.hold_mib,
+            self.keep_snapshots,
+        )?;
         range::check("shards", self.shards(), 1..=self.max_shards())?;
         if self.spread.as_deref().is_some_and(|key| !valid_key(key)) {
             return Err(Error::invalid("a ledger's spread names a label key"));
@@ -321,6 +362,9 @@ pub struct Ledger {
     pub max_mib: u32,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_mib: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<String>,
 
     pub keep_snapshots: u16,
@@ -345,6 +389,24 @@ impl Ledger {
     pub fn max_bytes(&self) -> u64 {
         u64::from(self.max_mib) * MIB
     }
+
+    // A slow reader mustn't be able to fill a shard, or the writer waits for it.
+    pub fn check_hold(&self) -> Result<()> {
+        if self.hold_mib.is_some_and(|hold| hold >= self.max_mib) {
+            return Err(Error::invalid(
+                "what a shard keeps for readers is less than what it may store",
+            ));
+        }
+        Ok(())
+    }
+
+    // What a shard keeps for the named readers that are behind.
+    pub fn hold_bytes(&self) -> u64 {
+        self.hold_mib.map_or_else(
+            || self.max_bytes() / u64::from(HOLD_DIVISOR),
+            |mib| u64::from(mib) * MIB,
+        )
+    }
 }
 
 // A ledger with what its shards add up to.
@@ -360,6 +422,9 @@ pub struct LedgerStatus {
     pub waiting: u32,
 
     pub stored_bytes: u64,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<Reader>,
 }
 
 // A new ledger named `name` with what the ledger named in the route held, each
@@ -398,6 +463,9 @@ pub struct SetRequest {
     pub max_mib: Option<u32>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_mib: Option<u32>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_snapshots: Option<u16>,
 }
 
@@ -406,6 +474,11 @@ impl Validate for SetRequest {
         if self == &Self::default() {
             return Err(Error::invalid("nothing to change"));
         }
-        check_limits(self.max_shards, self.max_mib, self.keep_snapshots)
+        check_limits(
+            self.max_shards,
+            self.max_mib,
+            self.hold_mib,
+            self.keep_snapshots,
+        )
     }
 }

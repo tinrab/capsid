@@ -4,18 +4,18 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_host::boot_time;
 use capsid_model::{
-    Valid,
+    Name, Valid,
     guest_api::BoundLedger,
     ledger::{
         Access, AssignedShards, AssignmentRequest, Binding, CreateShardsRequest, ListedShard,
-        MAX_ASSIGNMENT_WAIT_MS, MAX_NEW_SHARDS, MAX_WAIT_MS, ShardList, Writer,
+        MAX_ASSIGNMENT_WAIT_MS, MAX_NEW_SHARDS, MAX_WAIT_MS, ReaderReport, ShardList, Writer,
     },
 };
 use serde::Deserialize;
@@ -157,6 +157,18 @@ pub(crate) async fn assigned_shards(
     Ok(Json(list))
 }
 
+pub(crate) async fn report_reader(
+    State(context): State<Arc<Context>>,
+    Path(ledger): Path<Name>,
+    body: Body,
+) -> Result<StatusCode> {
+    let report: ReaderReport =
+        json_body(body, MAX_SHARDS_BODY, "invalid positions of a reader").await?;
+    let report = Valid::create(report)?.into_inner();
+    ask::<()>(&context, GuestOperation::ReportReader { ledger, report }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(crate) async fn create_shards(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
@@ -291,6 +303,7 @@ pub(crate) fn bindings(context: &Context) -> Vec<BoundLedger> {
         .map(|binding| BoundLedger {
             name: binding.name.as_str().to_owned(),
             access: binding.access,
+            reader: binding.reader.as_ref().map(ToString::to_string),
             assign: binding.assign,
         })
         .collect()

@@ -495,7 +495,7 @@ impl Validate for Template {
         }
 
         if self.kind != Kind::Service {
-            ledger::Binding::check_unassigned(&launch.ledgers)?;
+            ledger::Binding::check_outside_service(&launch.ledgers)?;
         }
 
         if launch.placement.avoid.contains(&self.name) {

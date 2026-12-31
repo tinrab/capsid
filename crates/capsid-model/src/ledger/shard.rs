@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LedgerId, Name, NodeId, ProjectId, RequestId, ShardId,
     error::{Error, Result},
-    ledger::{Assignment, Claimant, End},
+    ledger::{Assignment, Claimant, End, ShardReader},
     time::UnixMillis,
 };
 
@@ -372,6 +372,9 @@ pub struct ShardStatus {
     // Unset unless a service binds the ledger with `assign`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<Assignment>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub readers: Vec<ShardReader>,
 }
 
 // A shard as programs see it in the list of their ledger.

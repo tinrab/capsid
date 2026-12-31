@@ -24,6 +24,7 @@ import type {
   LedgerAssignmentRequest,
   LedgerEnd,
   LedgerReadRequest,
+  LedgerReaderReport,
   LedgerShardAppend,
   LedgerShardList,
   LedgerShardRead,
@@ -54,6 +55,9 @@ import { type Retried, requestHeaders } from './request.ts';
 const RETRY_TIMEOUT = 30;
 
 const RETRY_INTERVAL = 0.5;
+
+// How many shards one report has.
+const MAX_POSITIONS = 1000;
 
 const ENTRIES = 'application/x-capsid-entries';
 
@@ -426,6 +430,18 @@ export class Ledger {
         ? { shard: each.shard, tail: each.tail }
         : { shard: each.shard, failure: fromFields({ ...each.failure }) },
     );
+  }
+
+  // Says how far this sandbox is, whose binding of the ledger has a `reader`: for
+  // each shard, the index of the last entry that it needs no more. The ledger
+  // keeps those after it, within its `hold_mib`.
+  async report(positions: ReadonlyMap<number, number>): Promise<void> {
+    const rows = Array.from(positions, ([shard, index]) => ({ shard, index }));
+    // An empty report says that this is the reader.
+    for (let first = 0; first < Math.max(rows.length, 1); first += MAX_POSITIONS) {
+      const body: LedgerReaderReport = { positions: rows.slice(first, first + MAX_POSITIONS) };
+      await this.transport.call('PUT', this.route('/reader'), { body });
+    }
   }
 
   // Appends up to 1,000 entries, of 4 MiB in all, to one shard or many. Those

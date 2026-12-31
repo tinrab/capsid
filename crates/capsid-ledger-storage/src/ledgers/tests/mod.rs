@@ -2,13 +2,13 @@ mod simulation;
 
 use std::{collections::BTreeMap, error, fmt::Debug, fs, pin::pin, slice, sync::Mutex};
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::KIB};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     AttemptId, InstanceId, LedgerId, ProjectId, RequestId,
     ledger::{
-        Answer, Append, AppendOutcome, Appended, Call, Claimant, Claimed, DEFAULT_APPEND_RATE,
-        EntryHeader, EntryKind, PageHeader, Writer,
+        Answer, Append, AppendOutcome, Appended, Call, Claimant, Claimed, DEDUPE_WINDOW_MS,
+        DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Writer,
     },
     private_network::LedgerRoute,
     time::UnixMillis,
@@ -17,7 +17,7 @@ use tokio::{task, time::Instant};
 
 use super::*;
 use crate::{
-    keys::{Asking, LedgerKeys},
+    authority::{Asking, LedgerAuthority},
     protocol::{Ask, Bodies, Sequencers, Telling},
 };
 
@@ -30,6 +30,9 @@ struct Network {
     workers: Mutex<BTreeMap<NodeId, Ledgers>>,
 
     down: Mutex<BTreeSet<NodeId>>,
+
+    // How far the leader says that the named readers are.
+    read: Mutex<u64>,
 }
 
 #[derive(Clone)]
@@ -72,16 +75,22 @@ impl Sequencers for Link {
     }
 }
 
-// The leader's keys as every worker gets them: one per shard.
-struct Keys;
+// The leader's key for each shard, as every worker gets it.
+fn key(shard: ShardId) -> Asking<'static, SealingKey> {
+    Box::pin(async move {
+        Ok(SealingKey::from_bytes(
+            shard.as_uuid().as_bytes().repeat(2).as_slice(),
+        )?)
+    })
+}
 
-impl LedgerKeys for Keys {
-    fn key(&self, shard: ShardId) -> Asking<'_> {
-        Box::pin(async move {
-            Ok(SealingKey::from_bytes(
-                shard.as_uuid().as_bytes().repeat(2).as_slice(),
-            )?)
-        })
+impl LedgerAuthority for Link {
+    fn key(&self, shard: ShardId) -> Asking<'_, SealingKey> {
+        key(shard)
+    }
+
+    fn floor(&self, _shard: ShardId) -> Asking<'_, Option<u64>> {
+        Box::pin(async { Ok(Some(*lock(&self.network.read))) })
     }
 }
 
@@ -115,8 +124,8 @@ impl Fixture {
             let ledgers = Ledgers::open(
                 root.clone(),
                 Arc::new(link.clone()),
+                Arc::new(link.clone()),
                 Arc::new(link),
-                Arc::new(Keys),
             )?;
             lock(&network.workers).insert(*node, ledgers);
             roots.push(root);
@@ -131,6 +140,7 @@ impl Fixture {
             append_rate: DEFAULT_APPEND_RATE,
             snapshot_bytes: 1 << 28,
             keep_snapshots: 2,
+            hold_bytes: None,
             storage_full: false,
             spent: None,
         };
@@ -333,6 +343,47 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
     Ok(())
 }
 
+// A reader that stands still would otherwise fill the shard of its database.
+#[tokio::test(start_paused = true)]
+async fn test_a_slow_reader_holds_back_a_trim_only_so_far() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.terms.hold_bytes = Some(40 * KIB);
+    fixture.settle(fixture.route.clone()).await?;
+    for _ in 0..10 {
+        fixture.append(&"x".repeat(10 << 10)).await?;
+    }
+
+    let put = Call::PutSnapshot {
+        writer: Writer::Operator,
+        request_id: RequestId::new(),
+        epoch: None,
+        index: 10,
+        offset: 0,
+        last: true,
+        objects: false,
+    };
+    fixture.call(put, vec![b"state".to_vec()]).await?;
+    // Nobody retries an append so late.
+    time::sleep(Duration::from_millis(2 * DEDUPE_WINDOW_MS)).await;
+    let trim = async || {
+        let trim = Call::Trim {
+            writer: Writer::Operator,
+            epoch: None,
+            through: 10,
+        };
+        match fixture.call(trim, Vec::new()).await? {
+            (Answer::Trimmed(trimmed), _) => Ok(trimmed.first),
+            (other, _) => Err(format!("unexpected answer {other:?}").into()),
+        }
+    };
+    let first: Result<u64> = trim().await;
+    assert_eq!(first?, 8);
+    *lock(&fixture.network.read) = 9;
+    let first: Result<u64> = trim().await;
+    assert_eq!(first?, 10);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     let mut fixture = Fixture::create(3)?;
@@ -348,8 +399,8 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     let restarted = Ledgers::open(
         fixture.roots[0].clone(),
         Arc::new(link.clone()),
+        Arc::new(link.clone()),
         Arc::new(link),
-        Arc::new(Keys),
     )?;
     lock(&fixture.network.workers).insert(node, restarted);
     let mut again = fixture.route.clone();

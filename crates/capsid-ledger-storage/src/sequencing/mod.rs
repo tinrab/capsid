@@ -18,6 +18,10 @@
 // else is checked, and one with other content is refused. A new sequencer
 // reads the window back from the entries of that time, so a trim keeps them.
 //
+// Readers. A trim also keeps what a named reader hasn't read, by the word of
+// the leader at the time of the trim, but no more than the ledger holds for its
+// readers. The rest waits for the next trim.
+//
 // Answers. A write that fails before its entry was written says that it
 // wasn't done. After that, nobody knows until a majority has the entry or a
 // later sequencer went without it, so any failure is a timeout.
@@ -65,6 +69,7 @@ pub(crate) use self::{
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
 use crate::{
+    authority::LedgerAuthority,
     entry::{self, Stamp},
     ledgers::Kept,
     sequencing::{
@@ -90,6 +95,8 @@ pub(crate) struct Sequencing {
     pub shard: ShardId,
 
     pub sequencer: Sequencer,
+
+    authority: Arc<dyn LedgerAuthority>,
 
     kept: Mutex<Kept>,
 
@@ -152,6 +159,7 @@ impl Sequencing {
     pub(crate) async fn open(
         sequencer: Sequencer,
         kept: Kept,
+        authority: Arc<dyn LedgerAuthority>,
         claims: Arc<Notify>,
         now: UnixMillis,
     ) -> Result<Self> {
@@ -169,6 +177,7 @@ impl Sequencing {
         Ok(Self {
             shard: kept.route.id,
             sequencer,
+            authority,
             kept: Mutex::new(kept),
             window: Mutex::new(window),
             head: Mutex::new(head),
@@ -382,6 +391,7 @@ impl Sequencing {
             .into());
         }
 
+        let through = self.unheld(through).await?;
         self.trimmable.fetch_max(through, Ordering::Relaxed);
         let first = self
             .blocking(move |sequencing| {
@@ -394,6 +404,26 @@ impl Sequencing {
             first,
             generation: self.generation(),
         }))
+    }
+
+    // How far a trim through `through` goes: named readers keep what they haven't
+    // read, up to what the ledger holds for them.
+    async fn unheld(&self, through: u64) -> Result<u64> {
+        let Some(hold) = self.kept().terms.hold_bytes else {
+            return Ok(through);
+        };
+        #[cfg(test)]
+        if mutated(Mutation::TrimUnread) {
+            return Ok(through);
+        }
+
+        let read = self.authority.floor(self.shard).await?.unwrap_or(through);
+        if read >= through {
+            return Ok(through);
+        }
+
+        let store = lock(self.sequencer.store());
+        Ok(read.max(store.before_newest(through, hold)))
     }
 
     // Drops what the last trim asked for, but for the entries that a retry may

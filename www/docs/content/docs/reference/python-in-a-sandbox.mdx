@@ -195,6 +195,7 @@ for shard in orders.shards().shards:
 | `end(successors=(), expect_next=None)`    | Ends this shard, and returns a `Claimed`. `successors` are numbers                                                     |
 | `read_shards(starts, limit=None, wait=0)` | Returns a `ShardRead` for each shard with something new. `starts` maps numbers to the first index to read              |
 | `tails(shards)`                           | Returns a `ShardTail` for each number                                                                                  |
+| `report(positions)`                       | Says how far a [named reader](#readers) is, from a dictionary of shards and indexes                                    |
 | `append_all(appends)`                     | Appends each `AppendTo` of a list, and returns a `ShardAppend` for each                                                |
 
 | Class         | Attributes                                                                                                                   |
@@ -369,6 +370,51 @@ with capsidpy.Replica(capsidpy.Ledger("app"), make) as replica:
 - The state's index is in the file `PATH.applied`.
 - While the file has only a part of some entry's pages, such as after a crash, reads raise `Busy`.
 
+### Readers
+
+A `Reader` follows all shards of a ledger, to keep something else up to date with it, such as a search index.
+The sandbox binds the ledger with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside), so the ledger keeps the entries that it hasn't read.
+
+```python
+import capsidpy
+
+
+class Totals:
+    def __init__(self):
+        self.position, self.count = {}, 0
+
+    def positions(self):
+        return self.position
+
+    def apply(self, shard, entries, index):
+        self.count += len(entries)
+        self.position[shard.shard] = index
+
+    def restore(self, shard, snapshot):
+        self.position[shard.shard] = snapshot.index
+
+
+with capsidpy.Reader(capsidpy.Ledger("orders"), Totals()) as reader:
+    print(reader.view.count)
+```
+
+`Reader(ledger, view)` calls these methods of the view, all from one thread:
+
+| Method                         | Meaning                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `positions()`                  | Returns, for each shard by its number, the index of the last entry that the view has. A new view returns nothing                |
+| `apply(shard, entries, index)` | Applies the entries of a shard, and records `index` as its position in the same step                                            |
+| `restore(shard, snapshot)`     | Puts a `Snapshot` in the place of all that the view has of the shard, and records its `index` as the position, in the same step |
+
+`shard` is a `ListedShard`, whose `note` says which data belongs to it.
+`apply` gets only the entries that the program appended, and the list can be empty.
+
+- If the view keeps its positions in the same transaction as its data, it has every entry once, whenever it stops.
+- The successors of a shard come after all entries of that shard, so the view already has what they start with.
+- `restore` comes when the entries that the view needs were trimmed.
+  Remove what the view has of the shard first, since the snapshot doesn't say what was deleted.
+- A failure, such as one that the view raises, is printed to standard error, and the reader starts again from `positions()` a second later.
+
 ### Test with a simulated cluster
 
 The module `capsidpy.testing` starts the [simulator](/docs/reference/simulator), which runs a controller and workers in one process, without sandboxes.
@@ -385,15 +431,17 @@ with Simulator(ledgers=["orders"], replicas=2) as sim:
     print(second.read().entries[0].data)
 ```
 
-`Simulator(ledgers=(), replicas=1, name="app", workers=3, handover=10.0, binary=None)` returns once the cluster answers.
+`Simulator(ledgers=(), replicas=1, name="app", workers=3, handover=10.0, binary=None, program=(), port=None)` returns once the cluster answers.
 `handover` is how many seconds a replica that has to stop gets for its [handover](/docs/reference/manifest#disruption).
 `binary` is the `capsid` to run, by default the one in `CAPSID` or on the path.
+`program` is a command that each replica runs as a [process of your machine](/docs/reference/simulator#programs), and `port` the port it listens at.
 
 | Name               | Meaning                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------------------------- |
 | `guest(replica=0)` | Returns the `Client` of the replica's sandbox as it runs now, for `Ledger` and `Replica`           |
 | `kill(replica=0)`  | Ends the replica's sandbox as a crash does, and returns once Capsid has started it again           |
 | `cli`              | A [`Cli`](/docs/reference/python-sdk#connection) of the operator, for faults, scaling, and ledgers |
+| `ports`            | Where the port of each replica is on your machine, as `127.0.0.1:41873`                            |
 | `close()`          | Ends the cluster. A `with` block calls it                                                          |
 
 ## Buckets

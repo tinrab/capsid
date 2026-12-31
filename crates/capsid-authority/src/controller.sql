@@ -928,12 +928,22 @@ CREATE TABLE IF NOT EXISTS ledger_positions (
     shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
     record TEXT NOT NULL
 );
+-- The last entry that each named reader of a ledger has read of a shard.
+CREATE TABLE IF NOT EXISTS ledger_readers (
+    shard TEXT NOT NULL REFERENCES ledger_shards(id),
+    reader TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(shard, reader)
+);
 -- Which replicas of a service hold and follow each shard, where Capsid divides
--- them.
+-- them: those of the service that writes, whose reader is empty, and those of
+-- each named reader.
 CREATE TABLE IF NOT EXISTS shard_assignments (
-    shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
+    shard TEXT NOT NULL REFERENCES ledger_shards(id),
+    reader TEXT NOT NULL,
     ledger TEXT NOT NULL,
-    record TEXT NOT NULL
+    record TEXT NOT NULL,
+    PRIMARY KEY(shard, reader)
 );
 CREATE INDEX IF NOT EXISTS shard_assignments_ledger ON shard_assignments(ledger);
 CREATE TABLE IF NOT EXISTS faults (

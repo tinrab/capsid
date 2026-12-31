@@ -22,6 +22,9 @@ pub(crate) enum Mutation {
     // A trim drops entries that a retry may still ask for.
     TrimWindow,
 
+    // A trim drops entries that a named reader hasn't read.
+    TrimUnread,
+
     // A new sequencer doesn't know that its shard ended.
     ForgetEnd,
 

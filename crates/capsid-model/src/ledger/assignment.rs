@@ -16,7 +16,8 @@ named_enum! {
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     #[cfg_attr(feature = "schema", schemars(rename = "LedgerShardRole"))]
     pub enum ShardRole {
-        // Claims the shard whenever it doesn't have the claim.
+        // Claims the shard whenever it doesn't have the claim. For a named
+        // reader, which has no claims, it does the work with the entries.
         Hold = "hold",
         // Reads its entries, to take over soon.
         Follow = "follow",

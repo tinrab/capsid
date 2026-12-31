@@ -194,6 +194,7 @@ routes! {
         EdgeApi = leader("/worker/v1/edge-api").bulk();
         LogSinks = leader("/worker/v1/log-sinks").replies(MAX_EXECUTION_BODY_BYTES);
         LedgerKey = leader("/worker/v1/ledger-key");
+        LedgerFloor = leader("/worker/v1/ledger-floor");
         LedgerShards = leader("/worker/v1/ledger-shards").replies(MAX_EXECUTION_BODY_BYTES);
         DirectAttachment = leader("/worker/v1/direct-attachment");
         Attachments = leader("/worker/v1/attachments").replies(MAX_EXECUTION_BODY_BYTES);

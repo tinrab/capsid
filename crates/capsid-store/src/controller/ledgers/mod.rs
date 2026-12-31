@@ -3,6 +3,7 @@ mod forks;
 pub(crate) mod keys;
 mod lineage;
 mod objects;
+mod readers;
 mod reports;
 mod restoring;
 mod routes;
@@ -215,13 +216,15 @@ fn remove(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Resu
     update(connection, ledger, now)
 }
 
-// A ledger with what its shards add up to.
+// A ledger with what its shards add up to, and its readers.
 pub(crate) fn status(connection: &Connection, ledger: Ledger) -> Result<LedgerStatus> {
+    let readers = readers::status(connection, &ledger)?;
     records::one_row(connection, LEDGER_SUMS, [ledger.id], |row| {
         Ok(LedgerStatus {
             shards: row.get(0)?,
             waiting: row.get(1)?,
             stored_bytes: row.get(2)?,
+            readers,
             ledger,
         })
     })
@@ -275,6 +278,7 @@ impl ControllerStore {
             name: spec.name.clone(),
             max_shards: spec.max_shards(),
             max_mib: admitted.max_mib.unwrap_or(DEFAULT_MAX_MIB),
+            hold_mib: spec.hold_mib,
             spread: spec.spread.clone(),
             keep_snapshots: spec.keep_snapshots.unwrap_or(DEFAULT_KEEP_SNAPSHOTS),
             state: State::Active,
@@ -282,6 +286,7 @@ impl ControllerStore {
             forgotten: 0,
             source: None,
         };
+        ledger.check_hold()?;
         insert(&tx, &ledger, now)?;
         for number in 0..count {
             shards::insert_shard(&tx, &mut shards::new_shard(&ledger, number))?;
@@ -318,10 +323,15 @@ impl ControllerStore {
             ledger.max_shards = shards;
         }
 
+        if change.hold_mib.is_some() {
+            ledger.hold_mib = change.hold_mib;
+        }
+
         if let Some(keep) = change.keep_snapshots {
             ledger.keep_snapshots = keep;
         }
 
+        ledger.check_hold()?;
         update(&tx, &ledger, now)?;
         tx.commit()?;
         Ok(ledger)

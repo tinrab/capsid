@@ -173,6 +173,7 @@ export type BoundLedger = {
   access: LedgerAccess;
   assign: boolean;
   name: string;
+  reader?: string | null;
 };
 
 export type BucketAccess = "read" | "write";
@@ -1628,6 +1629,7 @@ export type LedgerBinding = {
   followers?: number | null;
   ledger?: LedgerId | null;
   name: string;
+  reader?: string | null;
 };
 
 export type LedgerCause = "expect_next" | "epoch" | "not_holder" | "released" | "ended" | "parent" | "successor" | "snapshot" | "request_id" | "trimmed";
@@ -1652,7 +1654,17 @@ export type LedgerReadRequest = {
   wait_ms?: number;
 };
 
+export type LedgerReaderPosition = {
+  index: number;
+  shard: number;
+};
+
+export type LedgerReaderReport = {
+  positions: LedgerReaderPosition[];
+};
+
 export type LedgerSetRequest = {
+  hold_mib?: number | null;
   keep_snapshots?: number | null;
   max_mib?: number | null;
   max_shards?: number | null;

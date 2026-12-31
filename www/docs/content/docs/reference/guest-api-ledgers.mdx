@@ -54,6 +54,7 @@ These routes are for ledgers with several shards:
 | `POST /v1/ledgers/NAME/tail`   | `shards`, a list of numbers                                                | A list with the `shard` and the `tail` of each, or the `failure` of one that didn't answer            |
 | `POST /v1/ledgers/NAME/append` | Up to 1,000 entries, each with its shard                                   | [What came of each entry](#many-shards-in-one-request), in a line of JSON as soon as that one is done |
 | `POST /v1/self/shards`         | `ledger`; optionally `after`, `ready`, and `wait_ms`                       | [The shards that this replica should have](#the-shards-of-each-replica)                               |
+| `PUT /v1/ledgers/NAME/reader`  | `positions`, a list of up to 1,000 with `shard` and `index`                | Nothing. This says how far a [named reader](#named-readers) is                                        |
 
 A ledger that the sandbox doesn't bind gets 404, and a write through a `read` binding gets 403.
 
@@ -155,7 +156,8 @@ The bytes come with the headers `x-capsid-snapshot-index` and `x-capsid-snapshot
 A trim deletes the entries through `through`, except those that a reader may still need:
 
 - the entries after the oldest snapshot that the ledger keeps;
-- the entries of the last 60 seconds, from which it recognizes [retries](#retries).
+- the entries of the last 60 seconds, from which it recognizes [retries](#retries);
+- the entries that a [named reader](#named-readers) hasn't read, up to a limit.
 
 The ledger deletes the entries of the last minute with your next trim, or earlier if an append needs the room.
 A `through` past the latest snapshot gets 400.
@@ -260,6 +262,7 @@ A successor starts without entries.
 What it takes over from its parent comes from the parent's snapshot and entries, which stay until every successor has a snapshot of its own.
 A successor needs that snapshot before it can end.
 Capsid removes an ended shard an hour after its successors have their snapshots, and in a cluster with backups once one of them has these too.
+If a [named reader](#named-readers) hasn't read the shard to its end, it stays for up to a day more.
 
 ### The shards of each replica
 
@@ -305,6 +308,40 @@ The answer always has the whole list, so drop what isn't in it.
   Who may write is decided by the shard's claim, as [above](#claims), so two replicas with different lists do no harm.
 
 A sandbox that isn't a replica of such a service gets 403.
+
+A [named reader](#named-readers) with `assign = true` asks in the same way.
+It claims nothing, so `hold` means that this replica does the work for the shard, and `follow` that it can take over.
+It gets the successors of a shard only after it has read that shard to its end, so entries of a split are never applied before older ones.
+
+### Named readers
+
+A service that follows a ledger without writing to it, such as a search index, binds it with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside).
+It says how far it is, so that no trim deletes what it hasn't read:
+
+```sh
+curl -s -X PUT http://127.0.0.1:7377/v1/ledgers/orders/reader -d '{"positions": [{"shard": 0, "index": 41}]}'
+```
+
+`index` is the last entry that the reader doesn't need any more.
+A shard that isn't in the list keeps its position, and one that never was has position 0, also a shard that was created a moment ago.
+
+- Store the position with what you made of the entries, in one transaction, and report it after that.
+  After a crash, read on from your own position and not from the one you reported.
+- The last report counts, even if its index is lower than before.
+- The entries that readers hold back take at most the ledger's `hold_mib` in each shard, a quarter of its `max_mib` by default.
+  Beyond that, a trim deletes them, and the reader's next page has `trimmed`.
+- A snapshot doesn't say which data was deleted.
+  When a page has `trimmed`, replace all that you have of the shard with the snapshot.
+- Before you read a shard with a `parent`, read the parent to its end.
+  If the parent is gone and you haven't, start from the shard's snapshot.
+- After a shard came back from a [backup](/docs/guides/back-up-a-cluster), its `next` can be lower than your position.
+  Start again from the snapshot then, since the entries that you had are gone.
+
+A reader exists while a workload binds its name, and each name is for one workload.
+Without the workload, nothing is held back.
+[`capsid ledger inspect`](/docs/reference/cli/durables-and-ledgers) shows how many entries each reader has left.
+
+`Reader` in the [Python](/docs/reference/python-in-a-sandbox#readers) and [TypeScript](/docs/reference/typescript-in-a-sandbox#readers) SDKs does all of this.
 
 ### Many shards in one request
 

@@ -739,6 +739,12 @@
         },
         "name": {
           "type": "string"
+        },
+        "reader": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8020,6 +8026,12 @@
         },
         "name": {
           "type": "string"
+        },
+        "reader": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8126,9 +8138,52 @@
       ],
       "type": "object"
     },
+    "LedgerReaderPosition": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard",
+        "index"
+      ],
+      "type": "object"
+    },
+    "LedgerReaderReport": {
+      "additionalProperties": false,
+      "properties": {
+        "positions": {
+          "items": {
+            "$ref": "#/$defs/LedgerReaderPosition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "positions"
+      ],
+      "type": "object"
+    },
     "LedgerSetRequest": {
       "additionalProperties": false,
       "properties": {
+        "hold_mib": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "keep_snapshots": {
           "format": "uint16",
           "maximum": 65535,

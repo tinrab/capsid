@@ -5,18 +5,11 @@ use std::{
 };
 
 use capsid_attempt::keys::{KeyRequest, Keys, Lookup, Sealed};
-use capsid_cluster_protocol::{Call, Route};
 use capsid_core::{ErrorReport, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, leader::Leader};
 use capsid_host::secret::SealingKey;
-use capsid_ledger_storage::{Asking, LedgerKeys};
-use capsid_membership::MemberLink;
-use capsid_model::{ShardId, cluster::WorkerSession};
-use serde::{Deserialize, Serialize};
-use tokio::{runtime::Handle, sync::watch};
-
-use crate::polling::current_session;
+use tokio::runtime::Handle;
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -97,48 +90,4 @@ async fn ask(leader: &dyn Leader, request: KeyRequest) -> Result<SealingKey> {
         return Err(Error::unexpected_reply("the leader"));
     };
     Ok(SealingKey::from_bytes(&key)?)
-}
-
-// Asks for the data key of a ledger's shard that the worker keeps.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LedgerKeyRequest {
-    pub session: WorkerSession,
-
-    pub shard: ShardId,
-}
-
-impl Call for LedgerKeyRequest {
-    type Reply = Vec<u8>;
-
-    fn route(&self) -> Route {
-        Route::LedgerKey
-    }
-}
-
-// Asks the leader for the key of a shard each time the worker opens its
-// replica; the open replica keeps the key.
-pub(crate) struct LeaderLedgerKeys {
-    link: MemberLink,
-
-    session: watch::Receiver<Option<WorkerSession>>,
-}
-
-impl LeaderLedgerKeys {
-    pub(crate) fn new(link: MemberLink, session: watch::Receiver<Option<WorkerSession>>) -> Self {
-        Self { link, session }
-    }
-}
-
-impl LedgerKeys for LeaderLedgerKeys {
-    fn key(&self, shard: ShardId) -> Asking<'_> {
-        Box::pin(async move {
-            let session = current_session(&self.session)?;
-            let request = LedgerKeyRequest { session, shard };
-            let key =
-                capsid_host::with_deadline(ASK_TIMEOUT, "ledger key", self.link.call(&request))
-                    .await??;
-            Ok(SealingKey::from_bytes(&key)?)
-        })
-    }
 }

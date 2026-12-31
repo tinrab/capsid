@@ -15,6 +15,7 @@ import { Bucket } from './bucket.ts';
 import { Child, type ChildDefinition } from './child.ts';
 import { Ledger } from './ledger.ts';
 import { type OperatorOptions, type Reconcile, operator } from './operator.ts';
+import { Reader, type View } from './reader.ts';
 import { type MakeState, Replica, type ReplicaOptions, type State } from './replica.ts';
 import { type Retried, requestHeaders } from './request.ts';
 
@@ -176,6 +177,11 @@ export class Guest {
   // state from `make`, once `start` runs.
   replica<S extends State>(name: string, make: MakeState<S>, options?: ReplicaOptions): Replica<S> {
     return new Replica(this.ledger(name), make, options);
+  }
+
+  // Keeps `view` up to date with the ledger `name`, once `start` runs.
+  reader<V extends View>(name: string, view: V): Reader<V> {
+    return new Reader(this.ledger(name), view);
   }
 
   // A bucket that the sandbox's launch binds.

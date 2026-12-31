@@ -51,6 +51,10 @@ pub struct BoundLedger {
 
     pub access: Access,
 
+    // The reader whose position `PUT /v1/ledgers/NAME/reader` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader: Option<String>,
+
     // `POST /v1/self/shards` says which of its shards the replica should have.
     #[serde(skip_serializing_if = "is_default")]
     pub assign: bool,

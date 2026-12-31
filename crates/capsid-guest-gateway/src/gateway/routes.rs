@@ -156,6 +156,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
             "/ledgers/{name}/shards",
             get(ledgers::shards).post(ledgers::create_shards),
         )
+        .route("/ledgers/{name}/reader", put(ledgers::report_reader))
         .route("/ledgers/{name}/read", post(many_shards::read))
         .route("/ledgers/{name}/append", post(many_shards::append))
         .route(

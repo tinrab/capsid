@@ -149,14 +149,15 @@ Create a ledger.
 capsid ledger create [OPTIONS] <NAME>
 ```
 
-| Option                            | Meaning                                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--shards SHARDS`                 | The shards it starts with, each a log of its own; 1 when unset                                   |
-| `--max-shards MAX_SHARDS`         | The most shards it may have at a time, 256 when unset                                            |
-| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                                      |
-| `--spread SPREAD`                 | A worker label key whose values the replicas of a shard spread over                              |
-| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them; 1 when unset |
-| `--request-id REQUEST_ID`         | Give the request this ID, which a retry repeats to have it done once                             |
+| Option                            | Meaning                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--shards SHARDS`                 | The shards it starts with, each a log of its own; 1 when unset                                                                  |
+| `--max-shards MAX_SHARDS`         | The most shards it may have at a time, 256 when unset                                                                           |
+| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                                                                     |
+| `--hold HOLD`                     | What each shard keeps, of the entries that a trim would drop, for readers that are behind; a quarter of `--max-size` when unset |
+| `--spread SPREAD`                 | A worker label key whose values the replicas of a shard spread over                                                             |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them; 1 when unset                                |
+| `--request-id REQUEST_ID`         | Give the request this ID, which a retry repeats to have it done once                                                            |
 
 ### capsid ledger ls
 
@@ -203,11 +204,12 @@ Change the limits of a ledger's shards.
 capsid ledger set [OPTIONS] <TARGET>
 ```
 
-| Option                            | Meaning                                                                            |
-| --------------------------------- | ---------------------------------------------------------------------------------- |
-| `--max-shards MAX_SHARDS`         | The most shards it may have at a time                                              |
-| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                        |
-| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them |
+| Option                            | Meaning                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--max-shards MAX_SHARDS`         | The most shards it may have at a time                                                                                           |
+| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                                                                     |
+| `--hold HOLD`                     | What each shard keeps, of the entries that a trim would drop, for readers that are behind; a quarter of `--max-size` when unset |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them                                              |
 
 ### capsid ledger reopen
 

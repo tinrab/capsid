@@ -743,12 +743,13 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 | `[[ca]]`      | `"issue"`           | `issue`, `trust` |
 | `[[kms]]`     | `"all"`             | `all`, `encrypt` |
 
-An entry of `[[ledgers]]` has two more fields:
+An entry of `[[ledgers]]` has three more fields:
 
 | Field       | Default | Range           | Meaning                                                                                                             |
 | ----------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `assign`    | `false` | `true`, `false` | [Divide the ledger's shards](/docs/concepts/ledgers#divide-the-shards-among-replicas) among the workload's replicas |
 | `followers` | 1       | 0 to 256        | How many other replicas follow each shard, to take over from its holder                                             |
+| `reader`    | none    | a name          | Keep the entries that the workload hasn't read, as a [named reader](/docs/concepts/ledgers#follow-a-ledger)         |
 
 `[children]` is a budget for all [child sandboxes](/docs/reference/guest-api#child-sandboxes) together:
 
@@ -762,7 +763,8 @@ An entry of `[[ledgers]]` has two more fields:
 **Rules**
 
 - Each of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` can name the same record only once.
-- `assign` is only for a service, with `access = "append"`, and only one workload can have it for a ledger.
+- `assign` is only for a service, with `access = "append"` or a `reader`, and only one workload can have it for a ledger, or for a reader.
+- `reader` is only for a service, with `access = "read"`, and each name is for one workload.
 - `followers` needs `assign = true`.
 - `[children]` needs all four of its fields.
 

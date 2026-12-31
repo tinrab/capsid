@@ -12,7 +12,7 @@ use capsid_model::{
     },
     kind::{PutFinalizerRequest, PutStatusRequest, WorkClaim},
     kms,
-    ledger::{CreateShardsRequest, SnapshotObject},
+    ledger::{CreateShardsRequest, ReaderReport, SnapshotObject},
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -139,6 +139,13 @@ pub enum GuestOperation {
         asked_ms: u64,
 
         wait_ms: u64,
+    },
+
+    // How far the replica's service is in a ledger that it binds as its reader.
+    ReportReader {
+        ledger: Name,
+
+        report: ReaderReport,
     },
 
     // New shards of a ledger that the caller binds to append.

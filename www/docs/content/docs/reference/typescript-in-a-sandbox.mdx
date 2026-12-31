@@ -194,6 +194,7 @@ for (const { shard, note, writable } of (await orders.shards()).shards) {
 | `end({ successors, expectNext })`     | Ends this shard, and returns a `Claimed`. `successors` are numbers                                                           |
 | `readShards(starts, { limit, wait })` | Returns a `ShardRead` for each shard with something new. `starts` is a `Map` from numbers to the first index to read         |
 | `tails(shards)`                       | Returns a `ShardTail` for each number                                                                                        |
+| `report(positions)`                   | Says how far a [named reader](#readers) is, from a `Map` of shards and indexes                                               |
 | `appendAll(appends)`                  | Appends each `AppendTo` of an array, and returns a `ShardAppend` for each, in the same order                                 |
 
 | Type                | Fields                                                                                                                     |
@@ -344,6 +345,60 @@ Each can return a promise.
 The array is empty when only claims and releases came, and `index` moves past them.
 
 [`Simulator`](/docs/reference/typescript-testing#simulator) runs a replica in a test without sandboxes.
+
+### Readers
+
+A `Reader` follows all shards of a ledger, to keep something else up to date with it, such as a search index.
+The sandbox binds the ledger with `access = "read"` and a name in [`reader`](/docs/reference/manifest#access-to-capsid-from-inside), so the ledger keeps the entries that it hasn't read.
+
+```ts
+import {
+  guest,
+  type Entry,
+  type ListedLedgerShard,
+  type Snapshot,
+  type View,
+} from '@capsidjs/sdk/guest';
+
+class Totals implements View {
+  count = 0;
+  private readonly position = new Map<number, number>();
+
+  positions() {
+    return this.position;
+  }
+
+  apply({ shard }: ListedLedgerShard, entries: Entry[], index: number) {
+    this.count += entries.length;
+    this.position.set(shard, index);
+  }
+
+  restore({ shard }: ListedLedgerShard, snapshot: Snapshot) {
+    this.position.set(shard, snapshot.index);
+  }
+}
+
+const reader = await guest().reader('orders', new Totals()).start();
+console.log(reader.view.count);
+await reader.close();
+```
+
+The reader calls these methods of the view one after another, and each can return a promise:
+
+| Method                         | Meaning                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `positions()`                  | Returns a `Map` from the number of each shard to the index of the last entry that the view has. It is empty for a new view      |
+| `apply(shard, entries, index)` | Applies the entries of a shard, and records `index` as its position in the same step                                            |
+| `restore(shard, snapshot)`     | Puts a `Snapshot` in the place of all that the view has of the shard, and records its `index` as the position, in the same step |
+
+`shard` is a `ListedLedgerShard`, whose `note` says which data belongs to it.
+`apply` gets only the entries that the program appended, and the array can be empty.
+
+- If the view keeps its positions in the same transaction as its data, it has every entry once, whenever it stops.
+- The successors of a shard come after all entries of that shard, so the view already has what they start with.
+- `restore` comes when the entries that the view needs were trimmed.
+  Remove what the view has of the shard first, since the snapshot doesn't say what was deleted.
+- A failure, such as one that the view throws, is printed to standard error, and the reader starts again from `positions()` a second later.
 
 ## Buckets
 
