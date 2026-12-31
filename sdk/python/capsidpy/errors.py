@@ -163,6 +163,15 @@ def failure(
     return CLASSES.get(category, Internal)(reason, status=status, details=details)
 
 
+def from_fields(body: dict[str, Any], status: int | None = None) -> CapsidError:
+    """The exception that a failure's fields describe."""
+    details = {
+        key: value for key, value in body.items() if key not in ("failure", "reason")
+    }
+    reason = str(body.get("reason") or "Capsid request failed")
+    return failure(body["failure"], reason, status=status, details=details)
+
+
 def from_body(data: bytes, status: int | None = None) -> CapsidError:
     """The exception a failure body describes.
 
@@ -174,12 +183,6 @@ def from_body(data: bytes, status: int | None = None) -> CapsidError:
     except ValueError:
         body = None
     if isinstance(body, dict) and isinstance(body.get("failure"), str):
-        details = {
-            key: value
-            for key, value in body.items()
-            if key not in ("failure", "reason")
-        }
-        reason = str(body.get("reason") or "Capsid request failed")
-        return failure(body["failure"], reason, status=status, details=details)
+        return from_fields(body, status)
     reason = data.decode(errors="replace").strip() or f"HTTP status {status}"
     return failure(STATUSES.get(status or 0, "internal"), reason, status=status)

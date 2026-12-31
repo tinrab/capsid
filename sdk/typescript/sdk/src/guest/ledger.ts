@@ -6,12 +6,29 @@
 // A refused write throws `Conflict`, whose `details` say why in `cause`, such
 // as `expect_next` or `not_holder`, with the ledger's `next`, `epoch`, and
 // `holder` at that moment.
+//
+// A ledger can have several shards, each a log with its own claim and
+// snapshots. Everything here is about shard 0 unless `shard` chose another.
 
-import { Busy, CapsidError, InvalidInput, TimedOut } from '../errors.ts';
-import { decodeFrames } from '../frame.ts';
+import { randomUUID } from 'node:crypto';
+
+import { Busy, CapsidError, fromFields, InvalidInput, TimedOut } from '../errors.ts';
+import { decodeFrames, encodeFrame } from '../frame.ts';
 import type {
   Appended,
   Claimed,
+  CreateShardsRequest,
+  LedgerAppendTo,
+  LedgerEnd,
+  LedgerReadRequest,
+  LedgerShardAppend,
+  LedgerShardList,
+  LedgerShardRead,
+  LedgerShardTail,
+  LedgerTailRequest,
+  ListedLedgerShard,
+  NewLedgerShard,
+  PageHeader,
   SnapshotObject,
   SnapshotRef,
   Tail,
@@ -35,10 +52,23 @@ const RETRY_TIMEOUT = 30;
 
 const RETRY_INTERVAL = 0.5;
 
+const ENTRIES = 'application/x-capsid-entries';
+
 // The sandbox has no guest API, or ended.
 const NO_GUEST_API = new Set(['ENOENT', 'ECONNREFUSED']);
 
-export type { Appended, Claimed, SnapshotObject, SnapshotRef, Tail, Trimmed, Writer };
+export type {
+  Appended,
+  Claimed,
+  LedgerEnd,
+  LedgerShardList,
+  ListedLedgerShard,
+  SnapshotObject,
+  SnapshotRef,
+  Tail,
+  Trimmed,
+  Writer,
+};
 
 // The longest a read waits for entries.
 export const MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000;
@@ -52,17 +82,7 @@ function reached(failure: CapsidError): boolean {
   return !NO_GUEST_API.has(cause?.code ?? '');
 }
 
-export interface Entry {
-  index: number;
-  generation: number;
-  epoch: number;
-  kind: 'data' | 'claim' | 'release';
-  writer: Writer;
-  request_id: string;
-  committed_at: number;
-  size_bytes: number;
-  data: Buffer;
-}
+export type Entry = PageHeader['entries'][number] & { data: Buffer };
 
 export interface Page {
   next: number;
@@ -71,6 +91,8 @@ export interface Page {
   // Set when the first entry asked for is gone: the snapshot that has what it
   // did. The page then has no entries.
   trimmed: SnapshotRef | null;
+  // Set once the shard ended: nothing comes after that index.
+  ended: LedgerEnd | null;
   entries: Entry[];
 }
 
@@ -81,18 +103,71 @@ export interface Snapshot {
   data: Buffer;
 }
 
-// A ledger bound to this sandbox, by its binding name. After `claim`, it
-// keeps the epoch and sends it with every write.
+// What `readShards` says of one shard: a page, or why it didn't answer.
+export interface ShardRead {
+  shard: number;
+  page?: Page;
+  failure?: CapsidError;
+}
+
+export interface ShardTail {
+  shard: number;
+  tail?: Tail;
+  failure?: CapsidError;
+}
+
+// One entry of `appendAll`. The same `requestId` asks again for one whose
+// outcome isn't known.
+export interface AppendTo {
+  shard: number;
+  data: Uint8Array | string;
+  epoch?: number;
+  expectNext?: number;
+  requestId?: string;
+}
+
+// What came of one entry of `appendAll`: it was appended, or refused with a
+// failure, or not written since the one at the position `after`, for the same
+// shard, wasn't.
+export interface ShardAppend {
+  requestId: string;
+  appended?: Appended;
+  failure?: CapsidError;
+  after?: number;
+}
+
+function pageOf(header: PageHeader, bodies: Iterator<Buffer>): Page {
+  return {
+    next: header.next,
+    tail: header.tail,
+    generation: header.generation,
+    trimmed: header.trimmed ?? null,
+    ended: header.ended ?? null,
+    entries: header.entries.map((entry) => ({ ...entry, data: bodies.next().value as Buffer })),
+  };
+}
+
+// A shard of a ledger bound to this sandbox, by its binding name: the first
+// one, which is the only one of most ledgers, unless `shard` chose another.
+// After `claim`, it keeps the epoch and sends it with every write.
 export class Ledger {
   private readonly transport: Transport;
 
   readonly name: string;
 
+  readonly number: number;
+
   epoch: number | undefined;
 
-  constructor(transport: Transport, name: string) {
+  constructor(transport: Transport, name: string, number = 0) {
     this.transport = transport;
     this.name = name;
+    this.number = number;
+  }
+
+  // Another shard of this ledger, with a claim of its own.
+  shard(number: number): Ledger {
+    return new Ledger(this.transport, this.name, number);
   }
 
   private route(suffix: string): string {
@@ -107,7 +182,7 @@ export class Ledger {
     options: Retried & { query?: Query; raw?: Uint8Array; contentType?: string },
   ): Promise<T> {
     const request = {
-      query: options.query,
+      query: { shard: this.number, ...options.query },
       raw: options.raw ?? new Uint8Array(),
       headers: {
         ...requestHeaders(options),
@@ -166,28 +241,19 @@ export class Ledger {
   async read(options: { from?: number; limit?: number; wait?: number } = {}): Promise<Page> {
     const reply = await this.transport.read('GET', this.route('/entries'), {
       query: {
+        shard: this.number,
         from: options.from ?? 1,
         limit: options.limit,
         wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
       },
     });
     const [head, ...bodies] = decodeFrames(reply.body);
-    const page = JSON.parse(head.toString()) as Omit<Page, 'entries' | 'trimmed'> & {
-      trimmed?: SnapshotRef;
-      entries: Omit<Entry, 'data'>[];
-    };
-    return {
-      next: page.next,
-      tail: page.tail,
-      generation: page.generation,
-      trimmed: page.trimmed ?? null,
-      entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
-    };
+    return pageOf(JSON.parse(head.toString()) as PageHeader, bodies.values());
   }
 
-  // Every entry from `from` on, forever. When the next one was trimmed, the
-  // snapshot that has what it did comes in its place, and then the entries
-  // after the snapshot.
+  // Every entry from `from` on, until the shard ends. When the next one was
+  // trimmed, the snapshot that has what it did comes in its place, and then
+  // the entries after the snapshot.
   async *follow(options: { from?: number } = {}): AsyncGenerator<Entry | { trimmed: SnapshotRef }> {
     let next = options.from ?? 1;
     for (;;) {
@@ -199,22 +265,27 @@ export class Ledger {
       }
       yield* page.entries;
       next = page.next;
+      if (page.ended !== null && next > page.ended.index) {
+        return;
+      }
     }
   }
 
   // Where the ledger ends, which a majority of its replicas confirm: every
   // entry acknowledged before the call is below `next`.
   tail(): Promise<Tail> {
-    return this.transport.call('GET', this.route('/tail'));
+    return this.transport.call('GET', this.route('/tail'), { query: { shard: this.number } });
   }
 
   // Becomes the ledger's only writer, in a new epoch. With `expectNext`, the
   // claim succeeds only at that index, so of several candidates that read the
-  // same tail one wins.
-  async claim(options: { expectNext?: number } & Retried = {}): Promise<Claimed> {
+  // same tail one wins. Whoever asks for the holder gets `data`, at most 1 KiB,
+  // such as this program's address.
+  async claim(options: { expectNext?: number; data?: string } & Retried = {}): Promise<Claimed> {
     const claimed = await this.write<Claimed>('POST', '/claim', {
       ...options,
       query: { expect_next: options.expectNext },
+      raw: Buffer.from(options.data ?? ''),
     });
     this.epoch = claimed.epoch;
     return claimed;
@@ -222,15 +293,140 @@ export class Ledger {
 
   // Gives up the claim; until the next claim the ledger takes no writes.
   async release(options: Retried = {}): Promise<Claimed> {
-    if (this.epoch === undefined) {
-      throw new InvalidInput('this sandbox has not claimed the ledger');
-    }
     const released = await this.write<Claimed>('POST', '/release', {
       ...options,
-      query: { epoch: this.epoch },
+      query: { epoch: this.held() },
     });
     this.epoch = undefined;
     return released;
+  }
+
+  // Closes this shard for good, and has `successors` take over from it, which
+  // come from `createSuccessors` under the claim that this program holds. A
+  // shard that follows another one ends only once it has a snapshot of its own.
+  async end(
+    options: { successors?: number[]; expectNext?: number } & Retried = {},
+  ): Promise<Claimed> {
+    const ended = await this.write<Claimed>('POST', '/end', {
+      ...options,
+      query: { epoch: this.held(), expect_next: options.expectNext },
+      raw: Buffer.from(JSON.stringify({ successors: options.successors ?? [] })),
+      contentType: 'application/json',
+    });
+    this.epoch = undefined;
+    return ended;
+  }
+
+  // The shards of the ledger that changed after version `after`, or all of
+  // them; with `wait`, waits that many seconds for a change.
+  shards(options: { after?: number; wait?: number } = {}): Promise<LedgerShardList> {
+    return this.transport.call('GET', this.route('/shards'), {
+      query: {
+        after: options.after ?? 0,
+        wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
+      },
+    });
+  }
+
+  // Creates a shard for each of `notes`, all or none. A note is up to 1 KiB of
+  // text that says what the shard is for, such as its range of keys. The same
+  // `requestId` returns the same shards.
+  createShards(notes: (string | undefined)[], options: Retried = {}): Promise<ListedLedgerShard[]> {
+    return this.create(
+      notes.map((note) => ({ note })),
+      options,
+    );
+  }
+
+  // Creates shards that are to take over from this one, which this program
+  // holds. They can be claimed at once, and take entries after `end`.
+  async createSuccessors(
+    notes: (string | undefined)[],
+    options: Retried = {},
+  ): Promise<ListedLedgerShard[]> {
+    const parent = { shard: this.number, epoch: this.held() };
+    return this.create(
+      notes.map((note) => ({ note, parent })),
+      options,
+    );
+  }
+
+  private create(shards: NewLedgerShard[], options: Retried): Promise<ListedLedgerShard[]> {
+    const body: CreateShardsRequest = { request_id: options.requestId ?? randomUUID(), shards };
+    return this.transport.call('POST', this.route('/shards'), { body });
+  }
+
+  private held(): number {
+    if (this.epoch === undefined) {
+      throw new InvalidInput('this sandbox has not claimed the ledger');
+    }
+    return this.epoch;
+  }
+
+  // The entries of many shards, up to 1,000, each from its own index; with
+  // `wait`, waits that many seconds until one of them has some. Only the shards
+  // that have entries, were trimmed, ended, or didn't answer are in the reply.
+  async readShards(
+    starts: Map<number, number>,
+    options: { limit?: number; wait?: number } = {},
+  ): Promise<ShardRead[]> {
+    const body: LedgerReadRequest = {
+      shards: Array.from(starts, ([shard, from]) => ({ shard, from })),
+      wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
+      limit: options.limit,
+    };
+    const reply = await this.transport.read('POST', this.route('/read'), { body });
+    const [head, ...frames] = decodeFrames(reply.body);
+    const bodies = frames.values();
+    return (JSON.parse(head.toString()) as LedgerShardRead[]).map((read) =>
+      'page' in read
+        ? { shard: read.shard, page: pageOf(read.page, bodies) }
+        : { shard: read.shard, failure: fromFields({ ...read.failure }) },
+    );
+  }
+
+  // The `tail` of many shards, up to 1,000.
+  async tails(shards: number[]): Promise<ShardTail[]> {
+    const body: LedgerTailRequest = { shards };
+    const found = await this.transport.call<LedgerShardTail[]>('POST', this.route('/tail'), {
+      body,
+    });
+    return found.map((each) =>
+      'tail' in each
+        ? { shard: each.shard, tail: each.tail }
+        : { shard: each.shard, failure: fromFields({ ...each.failure }) },
+    );
+  }
+
+  // Appends up to 1,000 entries, of 4 MiB in all, to one shard or many. Those
+  // for one shard are written in their order, up to the first that is refused,
+  // and nothing is promised between shards. Nothing is sent again: what came of
+  // each entry is in the reply, in the order of `appends`, and never thrown.
+  async appendAll(appends: AppendTo[]): Promise<ShardAppend[]> {
+    const ids = appends.map((append) => append.requestId ?? randomUUID());
+    const head: LedgerAppendTo[] = appends.map((append, index) => ({
+      shard: append.shard,
+      request_id: ids[index],
+      epoch: append.epoch,
+      expect_next: append.expectNext,
+    }));
+    const frames = [JSON.stringify(head), ...appends.map((append) => append.data)];
+    const reply = await this.transport.read('POST', this.route('/append'), {
+      raw: Buffer.concat(frames.map((frame) => encodeFrame(Buffer.from(frame)))),
+      headers: { 'content-type': ENTRIES },
+    });
+    const lines = reply.body.toString().split('\n').filter(Boolean);
+    const outcomes = lines.map((line) => JSON.parse(line) as LedgerShardAppend);
+    outcomes.sort((one, other) => one.append - other.append);
+    return outcomes.map((outcome) => {
+      const requestId = ids[outcome.append];
+      if ('appended' in outcome) {
+        return { requestId, appended: outcome.appended };
+      }
+      return 'failed' in outcome
+        ? { requestId, failure: fromFields({ ...outcome.failed }) }
+        : { requestId, after: outcome.skipped.after };
+    });
   }
 
   // Stores the application's state after every entry through `index`; the
@@ -265,12 +461,16 @@ export class Ledger {
 
   // The snapshots the ledger keeps, oldest first.
   snapshots(): Promise<SnapshotRef[]> {
-    return this.transport.call('GET', this.route('/snapshots'));
+    return this.transport.call('GET', this.route('/snapshots'), {
+      query: { shard: this.number },
+    });
   }
 
   // The bytes of the snapshot at `index`, or the latest.
   async snapshot(index: number | 'latest' = 'latest'): Promise<Snapshot> {
-    const { headers, body } = await this.transport.read('GET', this.route(`/snapshots/${index}`));
+    const { headers, body } = await this.transport.read('GET', this.route(`/snapshots/${index}`), {
+      query: { shard: this.number },
+    });
     return {
       index: Number(headers[SNAPSHOT_INDEX_HEADER]),
       digest: String(headers[SNAPSHOT_DIGEST_HEADER]),

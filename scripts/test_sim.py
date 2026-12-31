@@ -2,7 +2,8 @@
 """Drive the SDKs against `capsid sim`, which needs no VM.
 
 Two replicas of a service share a ledger. The suite makes and refuses writes,
-takes claims away, kills a holder, and stops one with a handover, through
+splits a shard, takes claims away, kills a holder, and stops one with a
+handover, through
 `capsidpy.Ledger`, `Replica`, and `SQLiteState`. A Node program does a part of it
 with `@capsidjs/sdk/guest`, on a simulator of its own.
 """
@@ -61,12 +62,41 @@ async function until(what) {
   }
 }
 
+async function split(ledger) {
+  await ledger.claim();
+  const shards = await ledger.createSuccessors(['a-m', 'n-z']);
+  const [left, right] = shards.map(({ shard }) => shard);
+  const { epoch } = await ledger.shard(left).claim();
+  await ledger.shard(right).claim();
+  const early = await ledger.appendAll([{ shard: left, data: 'early', epoch }]);
+  await ledger.end({ successors: [left, right] });
+  const [first, second, third] = await ledger.appendAll([
+    { shard: left, data: 'one', expectNext: 2, epoch },
+    { shard: right, data: 'two', expectNext: 9, epoch },
+    { shard: right, data: 'three', epoch },
+  ]);
+  const reads = await ledger.readShards(new Map([[0, 1], [left, 1], [right, 1]]));
+  const entries = reads.flatMap(({ page }) => page?.entries ?? []);
+  return [
+    early[0].failure.details.cause,
+    first.appended.index,
+    second.failure.details.cause,
+    third.after,
+    entries.filter(({ kind }) => kind === 'data').map(({ data }) => String(data)),
+    reads.find(({ shard }) => shard === 0).page.ended.successors.length,
+    (await ledger.shards()).shards.map(({ note }) => note ?? null),
+  ];
+}
+
 const seen = {};
-const sim = await Simulator.start({ ledgers: ['total'], replicas: 2 });
+const sim = await Simulator.start({ ledgers: ['total', 'split'], replicas: 2 });
 const options = { interval: 0.05, snapshotEvery: 5 };
 const replicas = [];
 for (const ordinal of [0, 1]) {
   const guest = await sim.guest(ordinal);
+  if (ordinal === 0) {
+    seen.split = await split(guest.ledger('split'));
+  }
   replicas.push(await guest.replica('total', new Total(), options).start());
 }
 const holder = await until(() => replicas.find((replica) => replica.holding));
@@ -160,6 +190,71 @@ def check_ledger(report, sim):
         [details["cause"] for details in causes]
         == ["not_holder", "expect_next", "not_holder", "released"]
         and all(details["done"] == "no" for details in causes),
+    )
+
+
+def check_shards(report, sim):
+    """Splits a shard in two, and reads and writes both at once."""
+    first = capsidpy.Ledger("split", client=sim.guest(0))
+    other = capsidpy.Ledger("split", client=sim.guest(1))
+    before = other.shards()
+    first.claim(data="10.0.0.1:7000")
+    first.append(b"before")
+    holder = other.tail().holder
+
+    created = first.create_successors(["a-m", "n-z"])
+    left, right = (first.shard(shard.shard) for shard in created)
+    left.claim()
+    early = refused(lambda: left.append(b"early"))
+    first.end([left.number, right.number])
+    late = refused(lambda: first.append(b"late"))
+    left.append(b"a")
+
+    path = [entry.data for entry in other.follow() if entry.kind == "data"]
+    end = other.read().ended
+    writes = first.append_all(
+        [
+            capsidpy.AppendTo(left.number, b"b", epoch=left.epoch),
+            capsidpy.AppendTo(right.number, b"n", expect_next=9),
+            capsidpy.AppendTo(right.number, b"o"),
+        ]
+    )
+    reads = other.read_shards({shard: 1 for shard in end.successors})
+    tails = other.tails([0, *end.successors, 99])
+    changed = other.shards(after=before.version, wait=5)
+    report["shards"] = {
+        "refused": [early, late],
+        "writes": repr(writes),
+        "tails": repr(tails),
+        "changed": repr(changed),
+    }
+    report.check(
+        "a holder says where it listens", holder and holder["data"] == "10.0.0.1:7000"
+    )
+    report.check(
+        "a shard takes entries once its parent ended, which takes no more",
+        [early["cause"], late["cause"]] == ["parent", "ended"] and path == [b"before"],
+    )
+    report.check(
+        "entries for several shards are written in each one's order",
+        writes[0].appended is not None
+        and writes[1].failure.details["cause"] == "expect_next"
+        and writes[2].after == writes[1].append,
+    )
+    report.check(
+        "one request reads several shards",
+        [
+            entry.data
+            for read in reads
+            for entry in read.page.entries
+            if entry.kind == "data"
+        ]
+        == [b"a", b"b"]
+        and [tail.tail is not None for tail in tails] == [True, True, True, False],
+    )
+    report.check(
+        "the list has what changed",
+        {shard.note for shard in changed.shards} >= {"a-m", "n-z"},
     )
 
 
@@ -310,6 +405,11 @@ def check_typescript(report, args):
     seen = json.loads(ran.stdout.splitlines()[-1])
     report["typescript"] = seen
     report.check(
+        "a program in TypeScript splits a shard",
+        seen.pop("split")
+        == ["parent", 2, "expect_next", 1, ["one"], 2, [None, "a-m", "n-z"]],
+    )
+    report.check(
         "replicas in TypeScript follow, store a snapshot, and take a claim over",
         seen == {"total": 55, "refused": True, "snapshot": True, "after": 100},
     )
@@ -320,13 +420,14 @@ def main():
     with suite(args, requires=lambda: tools("node", "pnpm")) as report:
         started = time.monotonic()
         sim = Simulator(
-            ledgers=["log", "cut", "total", "sql"],
+            ledgers=["log", "split", "cut", "total", "sql"],
             replicas=2,
             binary=str(args.capsid),
         )
         report.defer(sim.close)
         report["started_s"] = round(time.monotonic() - started, 2)
         check_ledger(report, sim)
+        check_shards(report, sim)
         check_faults(report, sim)
         check_sqlite(report, sim)
         check_replica(report, sim)

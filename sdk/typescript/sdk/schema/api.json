@@ -1985,6 +1985,30 @@
       ],
       "type": "object"
     },
+    "Claimant": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "writer": {
+          "$ref": "#/$defs/Writer"
+        }
+      },
+      "required": [
+        "index",
+        "writer"
+      ],
+      "type": "object"
+    },
     "Claimed": {
       "additionalProperties": false,
       "properties": {
@@ -2241,6 +2265,25 @@
       "required": [
         "request_id",
         "spec"
+      ],
+      "type": "object"
+    },
+    "CreateShardsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "shards": {
+          "items": {
+            "$ref": "#/$defs/NewLedgerShard"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "request_id",
+        "shards"
       ],
       "type": "object"
     },
@@ -3774,6 +3817,14 @@
     "EntryHeader": {
       "additionalProperties": false,
       "properties": {
+        "claim": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "committed_at": {
           "format": "uint64",
           "minimum": 0,
@@ -3804,6 +3855,14 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "successors": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         },
         "writer": {
           "$ref": "#/$defs/Writer"
@@ -3902,6 +3961,7 @@
         "durable",
         "durable_shard",
         "ledger",
+        "ledger-shard",
         "job_group",
         "function",
         "script_version",
@@ -6052,6 +6112,12 @@
     "Holder": {
       "additionalProperties": false,
       "properties": {
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "$ref": "#/$defs/HolderState"
         },
@@ -7716,6 +7782,56 @@
       ],
       "type": "string"
     },
+    "LedgerAppendTo": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_base64": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expect_next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shard": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LedgerBinding": {
       "additionalProperties": false,
       "properties": {
@@ -7748,22 +7864,97 @@
         "epoch",
         "not_holder",
         "released",
+        "ended",
+        "parent",
+        "successor",
+        "snapshot",
         "request_id",
         "trimmed"
       ],
       "type": "string"
     },
+    "LedgerEnd": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "successors": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
     "LedgerEntryKind": {
       "enum": [
         "data",
         "claim",
-        "release"
+        "release",
+        "end"
       ],
       "type": "string"
     },
     "LedgerId": {
       "format": "uuid",
       "type": "string"
+    },
+    "LedgerReadFrom": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard",
+        "from"
+      ],
+      "type": "object"
+    },
+    "LedgerReadRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "shards": {
+          "items": {
+            "$ref": "#/$defs/LedgerReadFrom"
+          },
+          "type": "array"
+        },
+        "wait_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shards"
+      ],
+      "type": "object"
     },
     "LedgerSetRequest": {
       "additionalProperties": false,
@@ -7784,8 +7975,240 @@
             "integer",
             "null"
           ]
+        },
+        "max_shards": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
+      "type": "object"
+    },
+    "LedgerShardAppend": {
+      "oneOf": [
+        {
+          "properties": {
+            "appended": {
+              "$ref": "#/$defs/Appended"
+            }
+          },
+          "required": [
+            "appended"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "failed": {
+              "$ref": "#/$defs/LedgerWriteFailure"
+            }
+          },
+          "required": [
+            "failed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "skipped": {
+              "additionalProperties": false,
+              "properties": {
+                "after": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "after"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "skipped"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "append": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "append",
+        "shard"
+      ],
+      "type": "object"
+    },
+    "LedgerShardFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "failure": {
+          "$ref": "#/$defs/Category"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "failure",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "LedgerShardList": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "type": "boolean"
+        },
+        "shards": {
+          "items": {
+            "$ref": "#/$defs/ListedLedgerShard"
+          },
+          "type": "array"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "shards"
+      ],
+      "type": "object"
+    },
+    "LedgerShardParent": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard",
+        "epoch"
+      ],
+      "type": "object"
+    },
+    "LedgerShardRead": {
+      "oneOf": [
+        {
+          "properties": {
+            "page": {
+              "$ref": "#/$defs/PageHeader"
+            }
+          },
+          "required": [
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "failure": {
+              "$ref": "#/$defs/LedgerShardFailure"
+            }
+          },
+          "required": [
+            "failure"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard"
+      ],
+      "type": "object"
+    },
+    "LedgerShardState": {
+      "enum": [
+        "active",
+        "lost",
+        "removed"
+      ],
+      "type": "string"
+    },
+    "LedgerShardTail": {
+      "oneOf": [
+        {
+          "properties": {
+            "tail": {
+              "$ref": "#/$defs/Tail"
+            }
+          },
+          "required": [
+            "tail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "failure": {
+              "$ref": "#/$defs/LedgerShardFailure"
+            }
+          },
+          "required": [
+            "failure"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard"
+      ],
+      "type": "object"
+    },
+    "LedgerTailRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "shards": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "shards"
+      ],
       "type": "object"
     },
     "LedgerWriteFailure": {
@@ -7803,6 +8226,16 @@
         },
         "done": {
           "$ref": "#/$defs/Done"
+        },
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "epoch": {
           "format": "uint64",
@@ -8143,6 +8576,86 @@
       ],
       "type": "string"
     },
+    "ListedLedgerShard": {
+      "additionalProperties": false,
+      "properties": {
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Claimant"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerShardParent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnapshotRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/LedgerShardState"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "writable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "shard",
+        "version",
+        "state",
+        "writable",
+        "epoch"
+      ],
+      "type": "object"
+    },
     "LiveLink": {
       "additionalProperties": false,
       "properties": {
@@ -8466,6 +8979,28 @@
         "id",
         "input"
       ],
+      "type": "object"
+    },
+    "NewLedgerShard": {
+      "additionalProperties": false,
+      "properties": {
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerShardParent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "NodeId": {
@@ -8989,6 +9524,16 @@
     "PageHeader": {
       "additionalProperties": false,
       "properties": {
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "entries": {
           "items": {
             "$ref": "#/$defs/EntryHeader"
@@ -10433,6 +10978,11 @@
               "type": "integer"
             },
             "ledger_mib": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ledger_shards": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -13392,7 +13942,7 @@
         "holder": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Writer"
+              "$ref": "#/$defs/Claimant"
             },
             {
               "type": "null"
@@ -13889,6 +14439,16 @@
     "Tail": {
       "additionalProperties": false,
       "properties": {
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "epoch": {
           "format": "uint64",
           "minimum": 0,

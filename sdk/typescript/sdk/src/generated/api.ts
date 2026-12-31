@@ -417,6 +417,12 @@ export type Claim = {
   uid?: number;
 };
 
+export type Claimant = {
+  data?: string | null;
+  index: number;
+  writer: Writer;
+};
+
 export type Claimed = {
   epoch: number;
   generation: number;
@@ -481,6 +487,11 @@ export type CreateLink = {
 export type CreateRequest = {
   request_id: RequestId;
   spec: InstanceSpec;
+};
+
+export type CreateShardsRequest = {
+  request_id: RequestId;
+  shards: NewLedgerShard[];
 };
 
 export type CreateTokenRequest = {
@@ -787,6 +798,7 @@ export type Entry = {
 };
 
 export type EntryHeader = {
+  claim?: number | null;
   committed_at: number;
   epoch: number;
   generation: number;
@@ -794,6 +806,7 @@ export type EntryHeader = {
   kind: LedgerEntryKind;
   request_id: RequestId;
   size_bytes: number;
+  successors?: number[];
   writer: Writer;
 };
 
@@ -812,7 +825,7 @@ export type Event = {
   state: string;
 };
 
-export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "cluster_backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
+export type EventKind = "instance" | "workload" | "job_run" | "run" | "volume" | "checkpoint" | "backup" | "cluster_backup" | "workspace" | "durable" | "durable_shard" | "ledger" | "ledger-shard" | "job_group" | "function" | "script_version" | "pool" | "route" | "gpu" | "budget" | "admission" | "object" | "fault";
 
 export type EventPhase = "preparing" | "starting" | "switching" | "draining" | "retiring" | "aborting" | "succeeded" | "failed";
 
@@ -1224,6 +1237,7 @@ export type Handover = {
 };
 
 export type Holder = {
+  data?: string | null;
   state: HolderState;
   writer: Writer;
 };
@@ -1567,26 +1581,107 @@ export type Lease = {
 
 export type LedgerAccess = "read" | "append";
 
+export type LedgerAppendTo = {
+  data?: string | null;
+  data_base64?: string | null;
+  epoch?: number | null;
+  expect_next?: number | null;
+  request_id?: RequestId | null;
+  shard?: number;
+};
+
 export type LedgerBinding = {
   access: LedgerAccess;
   ledger?: LedgerId | null;
   name: string;
 };
 
-export type LedgerCause = "expect_next" | "epoch" | "not_holder" | "released" | "request_id" | "trimmed";
+export type LedgerCause = "expect_next" | "epoch" | "not_holder" | "released" | "ended" | "parent" | "successor" | "snapshot" | "request_id" | "trimmed";
 
-export type LedgerEntryKind = "data" | "claim" | "release";
+export type LedgerEnd = {
+  index: number;
+  successors?: number[];
+};
+
+export type LedgerEntryKind = "data" | "claim" | "release" | "end";
 
 export type LedgerId = string;
+
+export type LedgerReadFrom = {
+  from: number;
+  shard: number;
+};
+
+export type LedgerReadRequest = {
+  limit?: number | null;
+  shards: LedgerReadFrom[];
+  wait_ms?: number;
+};
 
 export type LedgerSetRequest = {
   keep_snapshots?: number | null;
   max_mib?: number | null;
+  max_shards?: number | null;
+};
+
+export type LedgerShardAppend = {
+  append: number;
+  shard: number;
+  appended: Appended;
+} | {
+  append: number;
+  shard: number;
+  failed: LedgerWriteFailure;
+} | {
+  append: number;
+  shard: number;
+  skipped: {
+    after: number;
+  };
+};
+
+export type LedgerShardFailure = {
+  failure: Category;
+  reason: string;
+};
+
+export type LedgerShardList = {
+  all?: boolean;
+  shards: ListedLedgerShard[];
+  version: number;
+};
+
+export type LedgerShardParent = {
+  epoch: number;
+  shard: number;
+};
+
+export type LedgerShardRead = {
+  shard: number;
+  page: PageHeader;
+} | {
+  shard: number;
+  failure: LedgerShardFailure;
+};
+
+export type LedgerShardState = "active" | "lost" | "removed";
+
+export type LedgerShardTail = {
+  shard: number;
+  tail: Tail;
+} | {
+  shard: number;
+  failure: LedgerShardFailure;
+};
+
+export type LedgerTailRequest = {
+  shards: number[];
 };
 
 export type LedgerWriteFailure = {
   cause?: LedgerCause | null;
   done: Done;
+  ended?: LedgerEnd | null;
   epoch?: number | null;
   failure: Category;
   holder?: Holder | null;
@@ -1658,6 +1753,19 @@ export type Link = {
 export type LinkId = string;
 
 export type LinkKind = "view" | "control" | "devtools";
+
+export type ListedLedgerShard = {
+  ended?: LedgerEnd | null;
+  epoch: number;
+  holder?: Claimant | null;
+  note?: string | null;
+  parent?: LedgerShardParent | null;
+  shard: number;
+  snapshot?: SnapshotRef | null;
+  state: LedgerShardState;
+  version: number;
+  writable: boolean;
+};
 
 export type LiveLink = {
   created_at: number;
@@ -1733,6 +1841,11 @@ export type NewCall = {
   input: Payload;
   parameters?: Record<string, string>;
   stream?: boolean;
+};
+
+export type NewLedgerShard = {
+  note?: string | null;
+  parent?: LedgerShardParent | null;
 };
 
 export type NodeId = string;
@@ -1841,6 +1954,7 @@ export type Page = {
 export type PageCache = "auto" | "drop" | "keep";
 
 export type PageHeader = {
+  ended?: LedgerEnd | null;
   entries: EntryHeader[];
   generation: number;
   next: number;
@@ -2136,6 +2250,7 @@ export type Quota = {
     instances?: number;
     job_groups?: number;
     ledger_mib?: number;
+    ledger_shards?: number;
     ledgers?: number;
     log_mib?: number;
     memory_mib?: number;
@@ -2752,7 +2867,7 @@ export type SnapshotObject = {
 export type SnapshotRef = {
   digest: string;
   epoch: number;
-  holder?: Writer | null;
+  holder?: Claimant | null;
   index: number;
   objects?: boolean;
   size_bytes: number;
@@ -2856,6 +2971,7 @@ export type Tagged = {
 };
 
 export type Tail = {
+  ended?: LedgerEnd | null;
   epoch: number;
   first: number;
   generation: number;

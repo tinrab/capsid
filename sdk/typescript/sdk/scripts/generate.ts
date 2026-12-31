@@ -163,6 +163,8 @@ function written(names: Set<string>, source: string): string {
 const SCRIPT_TYPES = [
   'Appended',
   'Claimed',
+  'LedgerEnd',
+  'LedgerShardList',
   'SnapshotObject',
   'SnapshotRef',
   'Tail',

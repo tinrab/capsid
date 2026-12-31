@@ -8,6 +8,12 @@ export type Appended = {
 
 export type AttemptId = string;
 
+export type Claimant = {
+  data?: string | null;
+  index: number;
+  writer: Writer;
+};
+
 export type Claimed = {
   epoch: number;
   generation: number;
@@ -15,6 +21,7 @@ export type Claimed = {
 };
 
 export type Holder = {
+  data?: string | null;
   state: HolderState;
   writer: Writer;
 };
@@ -22,6 +29,37 @@ export type Holder = {
 export type HolderState = "running" | "stopped" | "unknown";
 
 export type InstanceId = string;
+
+export type LedgerEnd = {
+  index: number;
+  successors?: number[];
+};
+
+export type LedgerShardList = {
+  all?: boolean;
+  shards: ListedLedgerShard[];
+  version: number;
+};
+
+export type LedgerShardParent = {
+  epoch: number;
+  shard: number;
+};
+
+export type LedgerShardState = "active" | "lost" | "removed";
+
+export type ListedLedgerShard = {
+  ended?: LedgerEnd | null;
+  epoch: number;
+  holder?: Claimant | null;
+  note?: string | null;
+  parent?: LedgerShardParent | null;
+  shard: number;
+  snapshot?: SnapshotRef | null;
+  state: LedgerShardState;
+  version: number;
+  writable: boolean;
+};
 
 export type SnapshotObject = {
   bucket: string;
@@ -32,13 +70,14 @@ export type SnapshotObject = {
 export type SnapshotRef = {
   digest: string;
   epoch: number;
-  holder?: Writer | null;
+  holder?: Claimant | null;
   index: number;
   objects?: boolean;
   size_bytes: number;
 };
 
 export type Tail = {
+  ended?: LedgerEnd | null;
   epoch: number;
   first: number;
   generation: number;

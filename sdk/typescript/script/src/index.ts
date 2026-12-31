@@ -5,6 +5,8 @@
 import type {
   Appended,
   Claimed,
+  LedgerEnd,
+  LedgerShardList,
   SnapshotObject,
   SnapshotRef,
   Tail,
@@ -12,7 +14,17 @@ import type {
   Writer,
 } from './generated/api.ts';
 
-export type { Appended, Claimed, SnapshotObject, SnapshotRef, Tail as LedgerTail, Trimmed, Writer };
+export type {
+  Appended,
+  Claimed,
+  LedgerEnd,
+  LedgerShardList,
+  SnapshotObject,
+  SnapshotRef,
+  Tail as LedgerTail,
+  Trimmed,
+  Writer,
+};
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -179,7 +191,7 @@ export interface LedgerEntry {
   index: number;
   generation: number;
   epoch: number;
-  kind: 'data' | 'claim' | 'release';
+  kind: 'data' | 'claim' | 'release' | 'end';
   writer: Writer;
   request_id: string;
   committed_at: number;
@@ -194,13 +206,19 @@ export interface LedgerPage {
   // Set when the first entry asked for is gone: the snapshot that has what it
   // did. The page then has no entries.
   trimmed: SnapshotRef | null;
+  // Set once the shard ended: nothing comes after that index.
+  ended: LedgerEnd | null;
   entries: LedgerEntry[];
 }
 
-// A ledger that `[ledgers]` binds. The binding keeps no epoch, since every
-// invocation shares it: a write under a claim names the epoch the claim
-// answered.
+// The first shard of a ledger that `[ledgers]` binds, the only one of most
+// ledgers. The binding keeps no epoch, since every invocation shares it: a
+// write under a claim names the epoch the claim answered.
 export interface Ledger {
+  // Another shard of the ledger.
+  shard(number: number): Ledger;
+  // The shards that changed after a version, or all of them.
+  shards(options?: { after?: number; waitMs?: number }): Promise<LedgerShardList>;
   append(
     entry: Data,
     options?: { epoch?: number; expectNext?: number; requestId?: string },
@@ -208,7 +226,7 @@ export interface Ledger {
   read(options?: { from?: number; limit?: number; waitMs?: number }): Promise<LedgerPage>;
   follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { trimmed: SnapshotRef }>;
   tail(): Promise<Tail>;
-  claim(options?: { expectNext?: number; requestId?: string }): Promise<Claimed>;
+  claim(options?: { expectNext?: number; requestId?: string; data?: string }): Promise<Claimed>;
   release(options: { epoch: number; requestId?: string }): Promise<Claimed>;
   trim(through: number, options?: { epoch?: number }): Promise<Trimmed>;
   putSnapshot(

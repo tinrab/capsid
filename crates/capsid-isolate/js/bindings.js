@@ -455,16 +455,17 @@
     return parts;
   };
 
-  // A ledger of the project. The binding keeps no epoch, since every
-  // invocation shares it: a write under a claim names the epoch the claim
-  // answered.
-  const ledgerBinding = (binding) => {
+  // A shard of a ledger of the project, the first one unless `shard` chose
+  // another. The binding keeps no epoch, since every invocation shares it: a
+  // write under a claim names the epoch the claim answered.
+  const ledgerBinding = (binding, shard) => {
     const what = `ledger ${binding}`;
-    const path = (route) => `/ledgers/${encodeURIComponent(binding)}${route}`;
-    const write = async (route, params, options = {}) => {
+    const route = (suffix, params) =>
+      `/ledgers/${encodeURIComponent(binding)}${suffix}${query({ shard, ...params })}`;
+    const write = async (suffix, params, options = {}) => {
       const headers = { [guest.requestHeader]: options.requestId ?? randomUUID() };
       if (options.contentType) headers['content-type'] = options.contentType;
-      const response = await guestCall(options.method ?? 'POST', path(route) + query(params), {
+      const response = await guestCall(options.method ?? 'POST', route(suffix, params), {
         headers,
         body: options.body,
       });
@@ -472,10 +473,7 @@
       return response.json();
     };
     const read = async ({ from = 1, limit, waitMs } = {}) => {
-      const response = await guestCall(
-        'GET',
-        path('/entries') + query({ from, limit, wait_ms: waitMs }),
-      );
+      const response = await guestCall('GET', route('/entries', { from, limit, wait_ms: waitMs }));
       if (!response.ok) throw await failureOf(response, what);
       const [head, ...bodies] = fromFrames(new Uint8Array(await response.arrayBuffer()));
       const page = JSON.parse(ops.decode(head, false));
@@ -484,15 +482,23 @@
         tail: page.tail,
         generation: page.generation,
         trimmed: page.trimmed ?? null,
+        ended: page.ended ?? null,
         entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
       };
     };
     return Object.freeze({
+      shard: (number) => ledgerBinding(binding, number),
+      shards: ({ after = 0, waitMs } = {}) => {
+        const changed = query({ after, wait_ms: waitMs });
+        const list = `/ledgers/${encodeURIComponent(binding)}/shards${changed}`;
+        return guestJson('GET', list, undefined, what);
+      },
       append: (entry, { epoch, expectNext, requestId } = {}) =>
         write('/entries', { epoch, expect_next: expectNext }, { requestId, body: bytesOf(entry) }),
       read,
-      // The entries from `from` on as they are appended; where the next one was
-      // trimmed, the snapshot that has what it did comes in its place.
+      // The entries from `from` on as they are appended, until the shard ends;
+      // where the next one was trimmed, the snapshot that has what it did comes
+      // in its place.
       follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
@@ -504,11 +510,12 @@
           }
           yield* page.entries;
           next = page.next;
+          if (page.ended && next > page.ended.index) return;
         }
       },
-      tail: () => guestJson('GET', path('/tail'), undefined, what),
-      claim: ({ expectNext, requestId } = {}) =>
-        write('/claim', { expect_next: expectNext }, { requestId }),
+      tail: () => guestJson('GET', route('/tail'), undefined, what),
+      claim: ({ expectNext, requestId, data = '' } = {}) =>
+        write('/claim', { expect_next: expectNext }, { requestId, body: data }),
       release: ({ epoch, requestId }) => write('/release', { epoch }, { requestId }),
       trim: (through, { epoch } = {}) => write('/trim', { through, epoch }),
       putSnapshot: (index, data, { epoch, requestId } = {}) =>
@@ -533,7 +540,7 @@
           },
         ),
       snapshot: async (index = 'latest') => {
-        const response = await guestCall('GET', path(`/snapshots/${index}`));
+        const response = await guestCall('GET', route(`/snapshots/${index}`));
         if (!response.ok) throw await failureOf(response, what);
         return {
           index: Number(response.headers.get(guest.snapshotIndexHeader)),
@@ -544,7 +551,7 @@
           data: new Uint8Array(await response.arrayBuffer()),
         };
       },
-      snapshots: () => guestJson('GET', path('/snapshots'), undefined, what),
+      snapshots: () => guestJson('GET', route('/snapshots'), undefined, what),
     });
   };
 
