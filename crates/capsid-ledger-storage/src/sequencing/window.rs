@@ -120,7 +120,7 @@ pub(crate) fn rebuild(store: &SegmentStore, now: UnixMillis) -> Result<(Head, Wi
         for read in entries.iter().rev() {
             let stamp = entry::stamp(read)?;
             if newest {
-                head = Head::after(&stamp);
+                head = Head::after(store, read)?;
                 newest = false;
             }
 

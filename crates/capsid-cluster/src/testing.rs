@@ -98,11 +98,11 @@ pub(crate) fn serving(root: &StateRoot) -> Result<Serving> {
         calls: CallCounter::default(),
         shares: Shares::open(root.clone())?,
         shards: Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone()))),
-        ledgers: Ledgers::new(
+        ledgers: Ledgers::open(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
             Arc::new(NoLedgerKeys),
-        ),
+        )?,
         holders: BlobHolders::new(root.clone()),
     })
 }

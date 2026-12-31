@@ -213,12 +213,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
     store.observe_script_version(version.id, None, UnixMillis::from_ms(10))?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: testing::valid_name("results"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(testing::valid_name("results")))?,
         UnixMillis::now(),
     )?;
     testing::children::parent(&mut store, None)?;

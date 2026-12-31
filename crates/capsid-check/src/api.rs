@@ -6,7 +6,7 @@ use capsid_model::{
     FaultId, IdempotentRequest, Instance, InstanceId, Name,
     api::route,
     fault::{self, Fault},
-    ledger::{Claimed, Ledger, Tail, Writer},
+    ledger::{Claimed, ShardStatus, Tail, Writer},
     workload::Inspection,
 };
 use capsid_protocol::RequestId;
@@ -60,8 +60,9 @@ impl Api<'_> {
             .collect())
     }
 
-    pub(crate) async fn ledger(&self, name: &Name) -> Result<Ledger> {
-        let path = route::ledger(name);
+    // The first page of the ledger's shards.
+    pub(crate) async fn shards(&self, ledger: &Name) -> Result<Vec<ShardStatus>> {
+        let path = route::ledger_shards(ledger);
         self.patiently(async |client| client.get(&path).await).await
     }
 

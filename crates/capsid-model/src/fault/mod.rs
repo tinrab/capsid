@@ -5,13 +5,13 @@ use std::{
 };
 
 use capsid_core::{
-    named_enum, range,
+    is_default, named_enum, range,
     units::{DAY_MS, HOUR_MS},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, FaultId, InstanceId, LedgerId, Name, NodeId, ProjectId, RequestId, Validate,
+    AttemptId, FaultId, InstanceId, Name, NodeId, ProjectId, RequestId, ShardId, Validate,
     error::{Error, Result},
     time::UnixMillis,
 };
@@ -138,16 +138,22 @@ pub enum Kind {
         offset_ms: i64,
     },
 
-    // The ledger gets a new generation with another sequencer, and the fault
+    // The shard gets a new generation with another sequencer, and the fault
     // ends.
     LedgerMove {
         ledger: Name,
+
+        #[serde(default, skip_serializing_if = "is_default")]
+        shard: u32,
     },
 
-    // The ledger's sequencer stops sending to the replica on `node`, or waits
+    // The shard's sequencer stops sending to the replica on `node`, or waits
     // `ms` before each send to it.
     LedgerReplica {
         ledger: Name,
+
+        #[serde(default, skip_serializing_if = "is_default")]
+        shard: u32,
 
         node: NodeId,
 
@@ -297,8 +303,8 @@ pub enum Reach {
         and: BTreeSet<Party>,
     },
 
-    Ledger {
-        ledger: LedgerId,
+    LedgerShard {
+        shard: ShardId,
     },
 }
 
@@ -403,7 +409,7 @@ impl CallFault {
     }
 }
 
-// What a ledger's sequencer does to its replica on `node`: skips it, or with
+// What a shard's sequencer does to its replica on `node`: skips it, or with
 // `delay_ms`, waits that long before each send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

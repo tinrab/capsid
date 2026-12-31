@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, StartupStage,
+    DesiredState, Instance, InstanceId, LedgerId, NodeId, ObservedState, RequestId, StartupStage,
     failure::{self, ForgetPreview, Loss, LostLedger, LostVolume, LostWorker, Phase, WORKER_LOST},
     time::UnixMillis,
     volume::{self, Volume, backup},
@@ -133,20 +135,25 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let instances: Vec<Instance> = records::list(&tx, LIST_INSTANCES_ON_WORKER, [node])?;
         let volumes: Vec<Volume> = records::list(&tx, LIST_VOLUMES_ON_WORKER, [node])?;
-        let ledgers = ledgers::active(&tx)?
-            .into_iter()
-            .filter_map(|ledger| {
-                let left = match reach::remains(&ledger.replicas, &ledger.previous, node) {
-                    Remains::Enough => return None,
-                    Remains::Few { left } => left,
-                    Remains::Nothing => 0,
-                };
-                Some(LostLedger {
-                    name: ledger.name,
-                    left,
-                })
-            })
-            .collect();
+        let mut lost_ledgers: BTreeMap<LedgerId, LostLedger> = BTreeMap::new();
+        for shard in ledgers::active_shards(&tx)? {
+            let remains = reach::remains(&shard.replicas, &shard.previous, node);
+            if remains == Remains::Enough {
+                continue;
+            }
+
+            let ledger = lost_ledgers.entry(shard.ledger).or_insert(LostLedger {
+                name: shard.name,
+                lost: 0,
+                weakened: 0,
+            });
+            if remains == Remains::Nothing {
+                ledger.lost += 1;
+            } else {
+                ledger.weakened += 1;
+            }
+        }
+
         drop(tx);
 
         let mut lost_volumes = Vec::new();
@@ -168,7 +175,7 @@ impl ControllerStore {
                 .map(|instance| instance.spec.name)
                 .collect(),
             volumes: lost_volumes,
-            ledgers,
+            ledgers: lost_ledgers.into_values().collect(),
             shards: durables::shards_at_risk(&self.connection, node)?,
             blobs: buckets::holders::held_alone(&self.connection, node)?,
         })

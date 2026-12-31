@@ -1,4 +1,4 @@
-// The snapshots of a ledger, on their way in and out.
+// The snapshots of a shard, on their way in and out.
 
 use std::sync::Arc;
 
@@ -10,13 +10,10 @@ use capsid_model::{
 };
 use capsid_segment_log::{Received, SnapshotMeta};
 
-use crate::{
-    entry,
-    sequencing::{
-        Sequencing,
-        head::{Failure, Head, Note},
-        unknown,
-    },
+use crate::sequencing::{
+    Sequencing,
+    head::{Failure, Head, Note},
+    unknown,
 };
 
 // A part of a snapshot on its way in.
@@ -101,8 +98,9 @@ impl Sequencing {
         }
 
         let head = self.head();
-        head.admit(writer, epoch)
-            .map_err(|refused| refused.at(&head, self.sequencer.next(), self.route().holder))?;
+        head.admit(writer, epoch).map_err(|refused| {
+            refused.at(&head, self.sequencer.next(), self.kept().route.holder)
+        })?;
         let committed = self.sequencer.committed();
         let newest = lock(self.sequencer.store())
             .snapshot()
@@ -124,12 +122,13 @@ impl Sequencing {
             });
         };
         let meta = self
-            .blocking(move |ledger| {
-                let entries = lock(ledger.sequencer.store()).read(index, index, 1, u64::MAX)?;
+            .blocking(move |sequencing| {
+                let store = lock(sequencing.sequencer.store());
+                let entries = store.read(index, index, 1, u64::MAX)?;
                 let entry = entries.first().ok_or_else(|| {
                     Error::invalid(format!("index {index} is no longer in the log"))
                 })?;
-                let note = Note::new(&Head::after(&entry::stamp(entry)?), part.objects);
+                let note = Note::new(&Head::after(&store, entry)?, part.objects);
                 meta(index, entry.generation, received, note)
             })
             .await?;
@@ -154,7 +153,7 @@ impl Sequencing {
             last,
             objects,
         } = part;
-        let max_bytes = self.route().snapshot_bytes;
+        let max_bytes = self.kept().terms.snapshot_bytes;
         if offset + len_u64(data.len()) > max_bytes {
             return Err(Error::invalid(format!(
                 "a snapshot holds at most {max_bytes} bytes"
@@ -178,8 +177,8 @@ impl Sequencing {
         }
 
         let received = self
-            .blocking(move |ledger| {
-                let mut store = lock(ledger.sequencer.store());
+            .blocking(move |sequencing| {
+                let mut store = lock(sequencing.sequencer.store());
                 store.write_snapshot_part(offset, &data)?;
                 Ok::<_, Error>(store.received())
             })
@@ -211,7 +210,7 @@ impl Sequencing {
 
         if lock(self.sequencer.store()).last_index() > 0 {
             return Err(Error::busy(
-                "another copy filled the ledger with entries meanwhile",
+                "another copy filled the shard with entries meanwhile",
             ));
         }
 
@@ -234,13 +233,13 @@ impl Sequencing {
         index: Option<u64>,
         offset: u64,
     ) -> Result<(Answer, Vec<Vec<u8>>)> {
-        self.blocking(move |ledger| {
-            let store = lock(ledger.sequencer.store());
+        self.blocking(move |sequencing| {
+            let store = lock(sequencing.sequencer.store());
             let snapshot = match index {
                 Some(index) => store.find_snapshot(index),
                 None => store.snapshot(),
             }
-            .ok_or_else(|| Error::not_found("the ledger holds no such snapshot"))?;
+            .ok_or_else(|| Error::not_found("the shard holds no such snapshot"))?;
             let data = store.read_snapshot_part(snapshot.index, offset)?;
             Ok((
                 Answer::SnapshotPart {

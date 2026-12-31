@@ -40,7 +40,11 @@ impl Subject {
         };
         let ledger = plan.ledger.clone().or_else(|| appended(first));
         let movable = match &ledger {
-            Some(ledger) => api.ledger(ledger).await?.replicas.len() > 1,
+            Some(ledger) => api
+                .shards(ledger)
+                .await?
+                .iter()
+                .any(|status| status.shard.replicas.len() > 1),
             None => false,
         };
         let subject = Self {

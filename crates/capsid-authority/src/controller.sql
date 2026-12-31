@@ -560,8 +560,8 @@ CREATE TABLE IF NOT EXISTS volume_keys (
     envelope BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS volume_keys_project ON volume_keys(project, generation);
--- The data key of each ledger, which its replicas encrypt it with on their
--- workers' disks.
+-- The data key of each ledger, from which each of its shards has one that its
+-- replicas encrypt it with on their workers' disks.
 CREATE TABLE IF NOT EXISTS ledger_keys (
     ledger TEXT PRIMARY KEY REFERENCES ledgers(id),
     project TEXT NOT NULL,
@@ -888,13 +888,13 @@ CREATE TABLE IF NOT EXISTS blob_workers (
     takes INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ledger_objects (
-    ledger TEXT NOT NULL,
+    shard TEXT NOT NULL,
     snapshot INTEGER NOT NULL,
     bucket TEXT NOT NULL,
     object_key TEXT NOT NULL,
     etag TEXT NOT NULL,
     kept_at INTEGER NOT NULL,
-    PRIMARY KEY(ledger, snapshot, bucket, object_key)
+    PRIMARY KEY(shard, snapshot, bucket, object_key)
 );
 CREATE INDEX IF NOT EXISTS ledger_objects_object ON ledger_objects(bucket, object_key);
 CREATE TABLE IF NOT EXISTS ledgers (
@@ -906,6 +906,26 @@ CREATE TABLE IF NOT EXISTS ledgers (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS ledgers_removed ON ledgers(removed_at) WHERE removed_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS ledger_shards (
+    id TEXT PRIMARY KEY,
+    ledger TEXT NOT NULL REFERENCES ledgers(id),
+    project TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    record TEXT NOT NULL,
+    removed_at INTEGER,
+    UNIQUE(ledger, number)
+);
+CREATE INDEX IF NOT EXISTS ledger_shards_version ON ledger_shards(ledger, version);
+CREATE INDEX IF NOT EXISTS ledger_shards_removed ON ledger_shards(removed_at)
+    WHERE removed_at IS NOT NULL;
+-- How far the log of each shard goes. It changes with every append, and no
+-- worker's routes come from it.
+CREATE TABLE IF NOT EXISTS ledger_positions (
+    shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
+    record TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS faults (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

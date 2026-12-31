@@ -90,6 +90,11 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::Routes => count_named!("edge_routes"),
         Limit::ApiKeys => count_named!("api_keys"),
         Limit::Ledgers => count_named!("ledgers"),
+        Limit::LedgerShards => concat!(
+            "SELECT COUNT(*) FROM ledger_shards WHERE state <> 'removed' AND (",
+            in_scope!("?1"),
+            ")"
+        ),
         Limit::Buckets => count_named!("buckets"),
         Limit::Secrets => count_named!("managed_secrets"),
         Limit::Datasets => count_named!("datasets"),

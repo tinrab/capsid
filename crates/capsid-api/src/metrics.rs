@@ -393,15 +393,15 @@ fn ledger_families(text: &mut Text, ledgers: &[LedgerMeasures]) {
     );
     text.gauges(
         "capsid_ledger_stored_bytes",
-        "What the ledger stores, snapshots included, as its sequencer last reported.",
+        "What the ledger stores, snapshots included, as its sequencers last reported.",
         ledgers,
         |ledger| of(ledger, ledger.stored_bytes),
     );
     text.gauges(
-        "capsid_ledger_generation",
-        "The ledger's generation, which rises each time its sequencer or replicas change.",
+        "capsid_ledger_shards",
+        "The shards that the ledger has.",
         ledgers,
-        |ledger| of(ledger, ledger.generation),
+        |ledger| of(ledger, ledger.shards.into()),
     );
 }
 

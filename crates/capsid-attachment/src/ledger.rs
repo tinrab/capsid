@@ -14,7 +14,7 @@ use crate::Failure;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 enum Outcome {
-    Answered { answer: Answer },
+    Answered { answer: Box<Answer> },
 
     Failed { failure: Failure },
 }
@@ -28,7 +28,7 @@ pub async fn call<T: AsyncRead + AsyncWrite + Unpin>(
     let answer = read_message(channel, MAX_MESSAGE_BYTES).await?;
     let (outcome, bodies): (Outcome, _) = entries::decode_message(&answer)?;
     match outcome {
-        Outcome::Answered { answer } => Ok((answer, bodies)),
+        Outcome::Answered { answer } => Ok((*answer, bodies)),
         Outcome::Failed { failure } => Err(failure.error()),
     }
 }
@@ -43,7 +43,10 @@ pub async fn answer<T: AsyncWrite + Unpin>(
     answered: Result<(Answer, Vec<Vec<u8>>)>,
 ) -> Result<()> {
     let message = match answered {
-        Ok((answer, bodies)) => entries::encode_message(&Outcome::Answered { answer }, &bodies)?,
+        Ok((answer, bodies)) => {
+            let answer = Box::new(answer);
+            entries::encode_message(&Outcome::Answered { answer }, &bodies)?
+        }
         Err(error) => entries::encode_message(
             &Outcome::Failed {
                 failure: Failure::of(&error),

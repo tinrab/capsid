@@ -62,11 +62,12 @@ impl Peers<Request, Reply> for Link {
 }
 
 impl LedgerCalls for Link {
-    fn call(&self, ledger: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
         Box::pin(async move {
-            let route = self.links.find(self.from)?.find_route(ledger)?;
-            let sequencer = self.links.find(route.sequencer)?;
-            sequencer.call(self.from, ledger, call, bodies).await
+            let ledgers = self.links.find(self.from)?;
+            let (shard, sequencer) = ledgers.followed().sequencer(ledger, shard).await?;
+            let sequencer = self.links.find(sequencer)?;
+            sequencer.call(self.from, shard, call, bodies).await
         })
     }
 }

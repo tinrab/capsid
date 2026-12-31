@@ -28,8 +28,8 @@ use crate::{
 pub use self::{
     http::{CALLER_HEADER, HttpRequest, HttpRule, Identity, normalize_path},
     routes::{
-        CallRoute, Canary, DurableRoute, Endpoint, Fencing, LedgerRoute, Routes, Seat, ServeRoute,
-        Sleeper,
+        CallRoute, Canary, DurableRoute, Endpoint, Fencing, LedgerRoute, LedgerTerms, Routes, Seat,
+        ServeRoute, ShardRoute, Sleeper,
     },
 };
 

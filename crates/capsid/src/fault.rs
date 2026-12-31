@@ -100,19 +100,30 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Give a ledger a new generation with another of its replicas sequencing")]
+    #[command(
+        about = "Give a ledger's shard a new generation with another of its replicas sequencing"
+    )]
     LedgerMove {
         ledger: Name,
+
+        #[arg(long, default_value_t, help = "The number of the shard")]
+        shard: u32,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    #[command(about = "Stop a ledger's sequencer sending to the replica on a worker, or delay it")]
+    #[command(about = "Stop a shard's sequencer sending to the replica on a worker, or delay it")]
     LedgerReplica {
         ledger: Name,
 
-        #[arg(long, help = "The worker of the replica, from `capsid ledger inspect`")]
+        #[arg(long, default_value_t, help = "The number of the shard")]
+        shard: u32,
+
+        #[arg(
+            long,
+            help = "The worker of the replica, from `capsid ledger shards --json`"
+        )]
         node: NodeId,
 
         #[arg(long, value_parser = parse::duration, help = "Delay each send by this much instead")]
@@ -261,18 +272,24 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
-        Command::LedgerMove { ledger, request } => {
-            let kind = Kind::LedgerMove { ledger };
+        Command::LedgerMove {
+            ledger,
+            shard,
+            request,
+        } => {
+            let kind = Kind::LedgerMove { ledger, shard };
             create(client, kind, MOVE_TTL, request, output).await?;
         }
         Command::LedgerReplica {
             ledger,
+            shard,
             node,
             by,
             lasting,
         } => {
             let kind = Kind::LedgerReplica {
                 ledger,
+                shard,
                 node,
                 ms: by.map(ms).transpose()?,
             };

@@ -1,5 +1,5 @@
-// The sequencer of one ledger at one generation, as the ledger sees it: what
-// its last entry left, the window of recent writes that a retry is answered
+// The sequencer of one shard at one generation, as the ledger sees it: what its
+// last entry left, the window of recent writes that a retry is answered
 // from, the append rate, and a snapshot on its way in.
 //
 // Fencing. Until the first claim, any writer with append access appends. A
@@ -7,9 +7,9 @@
 // from then on a data entry, a snapshot, or a trim must come from the
 // holder's attempt and name the current epoch, and a release must too. After
 // a release only a claim is taken. The epoch and the holder after any entry
-// follow from that entry alone (`Stamp::holder`), so a new sequencer reads
-// them from the last entry, or from the snapshot when the log is trimmed to
-// it.
+// follow from that entry and the claim it names (`Head::after`), so a new
+// sequencer reads them from the last entry, or from the snapshot when the log
+// is trimmed to it.
 //
 // Retries. A write is recognized by its writer's instance (or the operator)
 // and its request ID, for `DEDUPE_WINDOW_MS` after it was written, and for as
@@ -41,24 +41,29 @@ use std::{
 use capsid_core::{Category, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    LedgerId, RequestId,
+    RequestId, ShardId,
     ledger::{
-        Answer, Appended, Call, Cause, Claimed, EntryHeader, EntryKind, LedgerUse, MAX_PAGE_BYTES,
-        MAX_PAGE_ENTRIES, MAX_WAIT_MS, PageHeader, Tail, Trimmed, WriteFailure, Writer,
+        Answer, Appended, Call, Cause, Claimed, EntryHeader, EntryKind, MAX_PAGE_BYTES,
+        MAX_PAGE_ENTRIES, MAX_WAIT_MS, PageHeader, ShardUse, Tail, Trimmed, WriteFailure, Writer,
+        check_claim_data,
     },
-    private_network::LedgerRoute,
+    private_network::LedgerTerms,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use capsid_quorum::offload;
 use capsid_segment_log::Sequencer;
-use tokio::{sync::Mutex as AsyncMutex, time::Instant};
+use tokio::{
+    sync::{Mutex as AsyncMutex, Notify},
+    time::Instant,
+};
 
 pub(crate) use self::window::WriteKey;
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
 use crate::{
     entry::{self, Stamp},
+    ledgers::Kept,
     sequencing::{
         head::{Failure, Head, Refused},
         snapshots::{Part, Upload, reference},
@@ -72,8 +77,8 @@ const MAJORITY_TIMEOUT: Duration = Duration::from_secs(30);
 // How long an append rate is counted before it starts over.
 const RATE_INTERVAL: Duration = Duration::from_secs(1);
 
-// An entry on its way in, with what its writer expects of the ledger.
-struct Write {
+// An entry on its way in, with what its writer expects of the shard.
+pub(crate) struct Write {
     writer: Writer,
 
     request_id: RequestId,
@@ -100,11 +105,11 @@ struct Rate {
 }
 
 pub(crate) struct Sequencing {
-    pub ledger: LedgerId,
+    pub shard: ShardId,
 
     pub sequencer: Sequencer,
 
-    route: Mutex<LedgerRoute>,
+    kept: Mutex<Kept>,
 
     window: Mutex<Window>,
 
@@ -121,6 +126,12 @@ pub(crate) struct Sequencing {
     appends: AtomicU64,
 
     append_bytes: AtomicU64,
+
+    // What the leader was last told.
+    reported: Mutex<Option<ShardUse>>,
+
+    // Told of each claim and release, which the leader hears of at once.
+    claims: Arc<Notify>,
 }
 
 // The error of a write that failed after this worker's replica had it.
@@ -145,25 +156,26 @@ fn one_body(bodies: Vec<Vec<u8>>, what: &str) -> Result<Vec<u8>> {
 fn answered(result: Result<Answer, Failure>) -> Result<Answer> {
     match result {
         Ok(answer) => Ok(answer),
-        Err(Failure::Refused(failure)) => Ok(Answer::Failed(*failure)),
+        Err(Failure::Refused(failure)) => Ok(Answer::Failed(failure)),
         Err(Failure::Failed(error)) => Err(error),
     }
 }
 
 impl Sequencing {
-    // The ledger's state after a new sequencer started: the head from the
-    // last entry, and the window from the entries of its time.
+    // The shard's state after a new sequencer started: the head from the last
+    // entry, and the window from the entries of its time.
     pub(crate) async fn open(
         sequencer: Sequencer,
-        route: LedgerRoute,
+        kept: Kept,
+        claims: Arc<Notify>,
         now: UnixMillis,
     ) -> Result<Self> {
         let store = Arc::clone(sequencer.store());
         let (head, window) = offload(move || rebuild(&lock(&store), now)).await??;
         Ok(Self {
-            ledger: route.ledger,
+            shard: kept.route.id,
             sequencer,
-            route: Mutex::new(route),
+            kept: Mutex::new(kept),
             window: Mutex::new(window),
             head: Mutex::new(head),
             rate: Mutex::new(Rate {
@@ -174,6 +186,8 @@ impl Sequencing {
             trimmable: AtomicU64::new(0),
             appends: AtomicU64::new(0),
             append_bytes: AtomicU64::new(0),
+            reported: Mutex::new(None),
+            claims,
         })
     }
 
@@ -181,17 +195,17 @@ impl Sequencing {
         self.sequencer.route().generation
     }
 
-    pub(crate) fn update(&self, route: &LedgerRoute) {
-        self.sequencer.keep_snapshots(route.keep_snapshots);
-        *lock(&self.route) = route.clone();
+    pub(crate) fn update(&self, kept: &Kept) {
+        self.sequencer.keep_snapshots(kept.terms.keep_snapshots);
+        *lock(&self.kept) = kept.clone();
     }
 
-    fn route(&self) -> LedgerRoute {
-        lock(&self.route).clone()
+    fn kept(&self) -> Kept {
+        lock(&self.kept).clone()
     }
 
     fn head(&self) -> Head {
-        *lock(&self.head)
+        lock(&self.head).clone()
     }
 
     // Runs work that reads, writes, or syncs files off the async threads.
@@ -213,17 +227,18 @@ impl Sequencing {
             call,
             Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. }
         );
-        match (self.route().copying, importing) {
+        let kept = self.kept();
+        match (kept.route.copying, importing) {
             (true, false) if call != Call::Tail => {
                 return Err(Error::busy(format!(
-                    "ledger {} is still being filled with its entries",
-                    self.ledger
+                    "{} is still being filled with its entries",
+                    kept.label()
                 )));
             }
             (false, true) => {
                 return Err(Error::conflict(format!(
-                    "ledger {} is not being filled",
-                    self.ledger
+                    "{} is not being filled",
+                    kept.label()
                 )));
             }
             _ => {}
@@ -251,11 +266,16 @@ impl Sequencing {
                 request_id,
                 expect_next,
             } => {
+                let data = one_body(bodies, "a claim")?;
+                let text = str::from_utf8(&data).map_err(|error| {
+                    Error::invalid("what a claim says of its holder is text").with_source(error)
+                })?;
+                check_claim_data(text)?;
                 let write = Write {
                     writer,
                     request_id,
                     kind: EntryKind::Claim,
-                    data: Vec::new(),
+                    data,
                     epoch: None,
                     expect_next,
                 };
@@ -348,7 +368,10 @@ impl Sequencing {
     // Writes an entry, or finds the one of an earlier try, and answers once a
     // majority of the replicas hold it.
     async fn write(self: &Arc<Self>, write: Write, now: UnixMillis) -> Result<Answer> {
-        let written = match self.blocking(move |ledger| ledger.place(write, now)).await {
+        let written = match self
+            .blocking(move |sequencing| sequencing.place(write, now))
+            .await
+        {
             Ok(written) => written,
             Err(failure) => return answered(Err(failure)),
         };
@@ -356,6 +379,10 @@ impl Sequencing {
             .wait(written.index, Instant::now() + MAJORITY_TIMEOUT)
             .await
             .map_err(unknown)?;
+        if written.kind != EntryKind::Data {
+            self.claims.notify_one();
+        }
+
         let Written { index, epoch, .. } = written;
         let generation = self.generation();
         Ok(match written.kind {
@@ -373,12 +400,12 @@ impl Sequencing {
     }
 
     fn place(&self, write: Write, now: UnixMillis) -> Result<Written, Failure> {
-        let route = self.route();
+        let Kept { terms, route } = self.kept();
         let size = len_u64(write.data.len());
-        if size > route.entry_bytes {
+        if size > terms.entry_bytes {
             return Err(Error::invalid(format!(
                 "an entry holds at most {} bytes",
-                route.entry_bytes
+                terms.entry_bytes
             ))
             .into());
         }
@@ -388,33 +415,37 @@ impl Sequencing {
         let mut window = lock(&self.window);
         window.expire(now);
         let earlier = self.earlier(&window, &write, &digest)?.map(|earlier| {
-            earlier.map_err(|refused| refused.at(&self.head(), self.sequencer.next(), route.holder))
+            earlier.map_err(|refused| {
+                refused.at(&self.head(), self.sequencer.next(), route.holder.clone())
+            })
         });
         if let Some(earlier) = earlier {
             return earlier;
         }
 
-        if write.kind == EntryKind::Data && self.is_full(&route, size) {
+        if write.kind == EntryKind::Data && self.is_full(&terms, size) {
             self.trim_expired(&window)?;
         }
 
         let head = self.head();
         let mut tried = false;
         let placed = self.sequencer.append(|index| {
-            let refused = |refused: Refused| refused.at(&head, index, route.holder);
-            let after = head
-                .next(write.kind, write.writer, write.epoch, now)
-                .map_err(refused)?;
+            let refused = |refused: Refused| refused.at(&head, index, route.holder.clone());
+            let after = head.next(&write, index, now).map_err(refused)?;
             if let Some(expected) = write.expect_next.filter(|expected| *expected != index) {
                 return Err(refused(Refused::new(
                     Cause::ExpectNext,
-                    format!("the ledger's next index is {index}, not {expected}"),
+                    format!("the shard's next index is {index}, not {expected}"),
                 )));
             }
 
-            self.admit(&route, write.kind, size)?;
+            self.admit(&terms, write.kind, size)?;
+            let holder = after.holder.as_ref();
             let stamp = Stamp {
                 epoch: after.epoch,
+                claim: holder
+                    .filter(|_| write.kind == EntryKind::Data)
+                    .map(|holder| holder.index),
                 kind: write.kind,
                 writer: write.writer,
                 request_id: write.request_id,
@@ -489,20 +520,20 @@ impl Sequencing {
         Ok(Some(answer.map(|()| written)))
     }
 
-    fn is_full(&self, route: &LedgerRoute, size: u64) -> bool {
-        lock(self.sequencer.store()).stored_bytes() + size > route.max_bytes
+    fn is_full(&self, terms: &LedgerTerms, size: u64) -> bool {
+        lock(self.sequencer.store()).stored_bytes() + size > terms.max_bytes
     }
 
-    // The limits on what is written: room in the ledger and the project, the
+    // The limits on what is written: room in the shard and the project, the
     // budget, and the rate. A claim passes all but the rate, since whoever
     // makes room needs it first.
-    fn admit(&self, route: &LedgerRoute, kind: EntryKind, size: u64) -> Result<(), Failure> {
+    fn admit(&self, terms: &LedgerTerms, kind: EntryKind, size: u64) -> Result<(), Failure> {
         if kind == EntryKind::Release {
             return Ok(());
         }
 
         if kind == EntryKind::Data {
-            self.admit_data(route, size)?;
+            self.admit_data(terms, size)?;
         }
 
         let mut rate = lock(&self.rate);
@@ -512,10 +543,10 @@ impl Sequencing {
             rate.count = 0;
         }
 
-        if rate.count >= route.append_rate {
+        if rate.count >= terms.append_rate {
             let reason = format!(
-                "the ledger takes at most {} appends a second",
-                route.append_rate
+                "the shard takes at most {} appends a second",
+                terms.append_rate
             );
             let wait = RATE_INTERVAL.saturating_sub(passed);
             return Err(Failure::Refused(Box::new(WriteFailure {
@@ -528,22 +559,22 @@ impl Sequencing {
         Ok(())
     }
 
-    fn admit_data(&self, route: &LedgerRoute, size: u64) -> Result<()> {
-        if let Some(reason) = &route.spent {
+    fn admit_data(&self, terms: &LedgerTerms, size: u64) -> Result<()> {
+        if let Some(reason) = &terms.spent {
             return Err(Error::quota_exceeded(reason.clone()));
         }
 
-        if route.storage_full {
+        if terms.storage_full {
             return Err(Error::storage_full(
                 "the project's ledgers hold their ledger_mib quota; snapshot and trim to make room",
             ));
         }
 
-        if self.is_full(route, size) {
+        if self.is_full(terms, size) {
             return Err(Error::storage_full(format!(
-                "the ledger holds {} of its {} bytes; snapshot and trim to make room",
+                "the shard holds {} of its {} bytes; snapshot and trim to make room",
                 lock(self.sequencer.store()).stored_bytes(),
-                route.max_bytes
+                terms.max_bytes
             )));
         }
         Ok(())
@@ -557,8 +588,9 @@ impl Sequencing {
         now: UnixMillis,
     ) -> Result<Answer, Failure> {
         let head = self.head();
-        head.admit(writer, epoch)
-            .map_err(|refused| refused.at(&head, self.sequencer.next(), self.route().holder))?;
+        head.admit(writer, epoch).map_err(|refused| {
+            refused.at(&head, self.sequencer.next(), self.kept().route.holder)
+        })?;
         let newest = lock(self.sequencer.store())
             .snapshot()
             .map_or(0, |snapshot| snapshot.index);
@@ -571,10 +603,10 @@ impl Sequencing {
 
         self.trimmable.fetch_max(through, Ordering::Relaxed);
         let first = self
-            .blocking(move |ledger| {
-                let mut window = lock(&ledger.window);
+            .blocking(move |sequencing| {
+                let mut window = lock(&sequencing.window);
                 window.expire(now);
-                ledger.trim_expired(&window)
+                sequencing.trim_expired(&window)
             })
             .await?;
         Ok(Answer::Trimmed(Trimmed {
@@ -605,7 +637,7 @@ impl Sequencing {
         self.sequencer.reaches(from, deadline).await?;
         let limit = limit.clamp(1, MAX_PAGE_ENTRIES);
         let (header, bodies) = self
-            .blocking(move |ledger| ledger.page(from, limit))
+            .blocking(move |sequencing| sequencing.page(from, limit))
             .await?;
         Ok((Answer::Page(header), bodies))
     }
@@ -623,7 +655,7 @@ impl Sequencing {
         if from < store.first() {
             let snapshot = store
                 .snapshot()
-                .ok_or_else(|| Error::corrupt("a trimmed ledger has no snapshot"))?;
+                .ok_or_else(|| Error::corrupt("a trimmed shard has no snapshot"))?;
             page.trimmed = Some(reference(snapshot));
             return Ok((page, Vec::new()));
         }
@@ -644,21 +676,21 @@ impl Sequencing {
         Ok((page, bodies))
     }
 
-    // The ledger after the last entry written by now, once that entry is
+    // The shard after the last entry written by now, once that entry is
     // committed: so after every write that was answered, and with the claim
     // that `next` follows.
     async fn tail(self: &Arc<Self>) -> Result<Tail> {
         let (head, next) = self
-            .blocking(|ledger| {
-                let _window = lock(&ledger.window);
-                Ok::<_, Error>((ledger.head(), ledger.sequencer.next()))
+            .blocking(|sequencing| {
+                let _window = lock(&sequencing.window);
+                Ok::<_, Error>((sequencing.head(), sequencing.sequencer.next()))
             })
             .await?;
         self.sequencer.confirm().await?;
         self.sequencer
             .wait(next - 1, Instant::now() + MAJORITY_TIMEOUT)
             .await?;
-        let route = self.route();
+        let Kept { terms, route } = self.kept();
         let store = lock(self.sequencer.store());
         Ok(Tail {
             first: store.first(),
@@ -668,7 +700,7 @@ impl Sequencing {
             holder: head.holder(route.holder),
             snapshot: store.snapshot().map(reference),
             stored_bytes: store.stored_bytes(),
-            max_bytes: route.max_bytes,
+            max_bytes: terms.max_bytes,
         })
     }
 
@@ -698,13 +730,12 @@ impl Sequencing {
         }
 
         let size = bodies.iter().map(|body| len_u64(body.len())).sum();
-        self.admit_data(&self.route(), size)?;
-        let after = Head::after(&Stamp::of(newest));
-        let first = first.index;
+        self.admit_data(&self.kept().terms, size)?;
+        let (first, newest) = (first.index, newest.index);
         let last = self
-            .blocking(move |ledger| {
-                let _window = lock(&ledger.window);
-                let placed = ledger.sequencer.append(|next| {
+            .blocking(move |sequencing| {
+                let _window = lock(&sequencing.window);
+                let placed = sequencing.sequencer.append(|next| {
                     if next != first {
                         return Err(Error::busy(format!(
                             "another copy is at index {next}, not at {first}"
@@ -718,7 +749,11 @@ impl Sequencing {
                         .collect::<Result<Vec<_>>>()?;
                     Ok(((), entries))
                 })?;
-                *lock(&ledger.head) = after;
+                let store = lock(sequencing.sequencer.store());
+                let entries = store.read(newest, newest, 1, u64::MAX)?;
+                if let Some(entry) = entries.first() {
+                    *lock(&sequencing.head) = Head::after(&store, entry)?;
+                }
                 Ok::<_, Error>(placed.last)
             })
             .await?;
@@ -736,9 +771,9 @@ impl Sequencing {
         now: UnixMillis,
     ) -> Result<Answer> {
         let (index, epoch) = self
-            .blocking(move |ledger| {
-                let _window = lock(&ledger.window);
-                let mut head = lock(&ledger.head);
+            .blocking(move |sequencing| {
+                let _window = lock(&sequencing.window);
+                let mut head = lock(&sequencing.head);
                 let released = Head {
                     epoch: head.epoch + 1,
                     holder: None,
@@ -746,16 +781,17 @@ impl Sequencing {
                 };
                 let stamp = Stamp {
                     epoch: released.epoch,
+                    claim: None,
                     kind: EntryKind::Release,
                     writer: Writer::Operator,
                     request_id,
                     committed_at: released.at,
                 };
-                let placed = ledger
+                let placed = sequencing
                     .sequencer
                     .append(|_| Ok::<_, Error>(((), vec![entry::encode(&stamp, &[])?])))?;
                 *head = released;
-                Ok::<_, Error>((placed.last, released.epoch))
+                Ok::<_, Error>((placed.last, stamp.epoch))
             })
             .await?;
         self.sequencer
@@ -768,17 +804,17 @@ impl Sequencing {
         }))
     }
 
-    // Where the ledger stands for the leader, with the appends since the
-    // last report.
-    pub(crate) fn report(&self) -> LedgerUse {
+    // Where the shard stands for the leader, with the appends since the last
+    // report, unless the leader knows it already.
+    pub(crate) fn report(&self) -> Option<ShardUse> {
         // Not under the store's lock: an append holds the log's progress while
         // it writes to the store.
         let next = self.sequencer.committed() + 1;
         let damaged = self.sequencer.take_damaged().into_iter().collect();
         let head = self.head();
         let store = lock(self.sequencer.store());
-        LedgerUse {
-            ledger: self.ledger,
+        let stands = ShardUse {
+            shard: self.shard,
             generation: self.generation(),
             first: store.first(),
             next,
@@ -786,9 +822,23 @@ impl Sequencing {
             holder: head.holder,
             stored_bytes: store.stored_bytes(),
             snapshots: store.snapshots().iter().map(reference).collect(),
+            damaged: Vec::new(),
+            appends: 0,
+            append_bytes: 0,
+        };
+        drop(store);
+        let used = ShardUse {
             damaged,
             appends: self.appends.swap(0, Ordering::Relaxed),
             append_bytes: self.append_bytes.swap(0, Ordering::Relaxed),
+            ..stands.clone()
+        };
+        let mut reported = lock(&self.reported);
+        if reported.as_ref() == Some(&used) {
+            return None;
         }
+
+        *reported = Some(stands);
+        Some(used)
     }
 }

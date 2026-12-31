@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_durable_storage::Object;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DurableClassId, LedgerId,
+    DurableClassId, ShardId,
     ledger::{EntryHeader, SnapshotRef},
 };
 use capsid_offsite::{Files, Index, Repository, Space};
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
-    pub(crate) ledgers: BTreeMap<LedgerId, LedgerCopy>,
+    // By shard.
+    pub(crate) ledgers: BTreeMap<ShardId, LedgerCopy>,
 
     // The files of the cluster with the `ShardCopy` of each shard of each durable class.
     pub(crate) shards: BTreeMap<DurableClassId, BTreeMap<u16, ContentDigest>>,
@@ -53,8 +54,8 @@ impl Catalog {
     }
 }
 
-// The newest snapshot of a ledger, whose digest names its file, and the entries
-// after it.
+// The newest snapshot of a ledger's shard, whose digest names its file, and the
+// entries after it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LedgerCopy {
@@ -67,7 +68,7 @@ pub(crate) struct LedgerCopy {
 }
 
 // The entries from the index `first` through `last`, as pages that the ledger
-// answered. A ledger that has the same `last` has all before it too, and one
+// answered. A shard that has the same `last` has all before it too, and one
 // that lost entries since doesn't.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

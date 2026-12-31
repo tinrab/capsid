@@ -27,6 +27,7 @@ capsid-durable-storage.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
+capsid-ledger-storage.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true

@@ -5,14 +5,15 @@ use capsid_protocol::{ContentDigest, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, VolumeId,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ShardId, VolumeId,
     checkpoint::{Checkpoint, RestoreSource},
     cluster::WorkerSession,
     error::Result,
+    ledger::{ListedShard, Parent},
     logs::RetainedLog,
     management::{self, Intent},
     pool::{Arm, Lease},
-    private_network::LedgerRoute,
+    private_network::ShardRoute,
     usage::Span,
     volume::Volume,
     worker::WorkerRecord,
@@ -106,19 +107,30 @@ pub struct Inventory {
     pub volumes: Vec<Volume>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<HeldLedger>,
+    pub ledger_shards: Vec<HeldShard>,
 }
 
-// A ledger that a worker keeps a replica of, by the newest route it got.
+// A ledger's shard that a worker keeps a replica of, by the newest route it got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct HeldLedger {
+pub struct HeldShard {
+    pub id: ShardId,
+
     pub ledger: LedgerId,
+
+    pub number: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
 
     pub generation: u64,
 
-    pub sequencer: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<NodeId>,
 
     pub replicas: Vec<NodeId>,
 
@@ -128,10 +140,15 @@ pub struct HeldLedger {
     pub previous: Vec<NodeId>,
 }
 
-impl HeldLedger {
-    pub fn of(route: &LedgerRoute) -> Self {
+impl HeldShard {
+    // `listed` is the shard as the worker knows it from its ledger's list.
+    pub fn of(ledger: LedgerId, route: &ShardRoute, listed: Option<&ListedShard>) -> Self {
         Self {
-            ledger: route.ledger,
+            id: route.id,
+            ledger,
+            number: route.number,
+            note: listed.and_then(|listed| listed.note.clone()),
+            parent: listed.and_then(|listed| listed.parent),
             generation: route.generation,
             sequencer: route.sequencer,
             replicas: route.replicas.clone(),

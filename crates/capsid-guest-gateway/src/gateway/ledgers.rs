@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -7,23 +7,38 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_model::{
     guest_api::BoundLedger,
-    ledger::{Access, Binding, Writer},
+    ledger::{Access, Binding, CreateShardsRequest, ListedShard, MAX_WAIT_MS, ShardList, Writer},
 };
+use serde::Deserialize;
 
 use crate::{
     GuestOperation,
     gateway::{
         Context, ask,
-        request::{Parameters, parameters},
+        request::{Parameters, json_body, parameters},
     },
     ledgers::{
-        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, TrimQuery, Unwritten,
+        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, ShardQuery, TrimQuery, Unwritten,
         snapshot_index, snapshot_objects,
     },
 };
+
+// Room for the notes of as many shards as one request creates.
+const MAX_SHARDS_BODY: usize = bytes_usize(128 * KIB);
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ShardsQuery {
+    #[serde(default)]
+    after: u64,
+
+    #[serde(default)]
+    wait_ms: u64,
+}
 
 pub(crate) async fn list(State(context): State<Arc<Context>>) -> Json<Vec<BoundLedger>> {
     Json(bindings(&context))
@@ -83,8 +98,44 @@ pub(crate) async fn read(
 pub(crate) async fn tail(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
+    query: Parameters<ShardQuery>,
 ) -> Result<Response> {
-    ledger(&context, &name, Access::Read).await?.tail().await
+    ledger(&context, &name, Access::Read)
+        .await?
+        .tail(parameters(query)?)
+        .await
+}
+
+// What changed in the list of a ledger's shards after a version.
+pub(crate) async fn shards(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<ShardsQuery>,
+) -> Result<Json<ShardList>> {
+    let query = parameters(query)?;
+    let ledger = ledger(&context, &name, Access::Read).await?;
+    let limit = Duration::from_millis(query.wait_ms.min(MAX_WAIT_MS));
+    let followed = &context.gateway.followed;
+    Ok(Json(
+        followed.list(ledger.ledger, query.after, limit).await?,
+    ))
+}
+
+pub(crate) async fn create_shards(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Result<Json<Vec<ListedShard>>> {
+    let ledger = ledger(&context, &name, Access::Append).await?.ledger;
+    let request: CreateShardsRequest =
+        json_body(body, MAX_SHARDS_BODY, "invalid request for shards").await?;
+    let operation = GuestOperation::CreateLedgerShards { ledger, request };
+    let shards: Vec<ListedShard> = ask(&context, operation).await?;
+    // The caller may use them at once.
+    if let Some(version) = shards.iter().map(|shard| shard.version).max() {
+        context.gateway.followed.reach(ledger, version).await?;
+    }
+    Ok(Json(shards))
 }
 
 pub(crate) async fn claim(
@@ -92,9 +143,10 @@ pub(crate) async fn claim(
     Path(name): Path<String>,
     query: Parameters<ClaimQuery>,
     headers: HeaderMap,
+    body: Body,
 ) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
-    ledger.claim(parameters(query)?, &headers).await
+    ledger.claim(parameters(query)?, &headers, body).await
 }
 
 pub(crate) async fn release(
@@ -123,12 +175,14 @@ pub(crate) async fn put_snapshot(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, Unwritten> {
+    let query = parameters(query)?;
     let ledger = ledger(&context, &name, Access::Append).await?;
     let (body, objects) = snapshot_objects(&headers, body).await?;
     let kept = objects.is_some();
     if let Some(objects) = objects {
         let operation = GuestOperation::KeepSnapshotObjects {
             ledger: ledger.ledger,
+            shard: query.shard,
             index,
             objects,
         };
@@ -136,28 +190,30 @@ pub(crate) async fn put_snapshot(
     }
 
     ledger
-        .put_snapshot(index, parameters(query)?, kept, &headers, body)
+        .put_snapshot(index, query, kept, &headers, body)
         .await
 }
 
 pub(crate) async fn snapshots(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
+    query: Parameters<ShardQuery>,
 ) -> Result<Response> {
     ledger(&context, &name, Access::Read)
         .await?
-        .snapshots()
+        .snapshots(parameters(query)?)
         .await
 }
 
 pub(crate) async fn get_snapshot(
     State(context): State<Arc<Context>>,
     Path((name, index)): Path<(String, String)>,
+    query: Parameters<ShardQuery>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
     ledger(&context, &name, Access::Read)
         .await?
-        .get_snapshot(index)
+        .get_snapshot(parameters(query)?, index)
         .await
 }
 

@@ -1,16 +1,11 @@
 use capsid_database::{Result, StoreError};
 use capsid_host::secret::{Context, Keyring, SealingKey};
-use capsid_model::{
-    LedgerId, NodeId,
-    ledger::{Ledger, State},
-};
+use capsid_model::{LedgerId, NodeId, ShardId, ledger::ShardState};
 
-use crate::{
-    controller::{
-        ControllerStore,
-        keyring::{SealedKeys, Slot, sealed_keys},
-    },
-    named,
+use crate::controller::{
+    ControllerStore,
+    keyring::{SealedKeys, Slot, sealed_keys},
+    ledgers::get_shard,
 };
 
 pub(crate) const LEDGER_KEYS: SealedKeys<LedgerId> =
@@ -19,28 +14,25 @@ pub(crate) const LEDGER_KEYS: SealedKeys<LedgerId> =
     });
 
 impl ControllerStore {
-    // The data key that a ledger's replicas encrypt its entries and
-    // snapshots with on their workers' disks, for a worker that keeps one.
-    // The first ask makes it.
-    pub fn ledger_key(
+    // The data key that a shard's replicas encrypt its entries and snapshots
+    // with on their workers' disks, for a worker that keeps one. The first ask
+    // for a shard of a ledger makes the ledger's.
+    pub fn ledger_shard_key(
         &mut self,
         keyring: &Keyring,
         node: NodeId,
-        ledger: LedgerId,
+        shard: ShardId,
     ) -> Result<SealingKey> {
-        let record: Ledger = named::find_id(&self.connection, &ledger)?;
-        if record.state == State::Removed || !record.keeps(node) {
-            return Err(StoreError::denied(
-                "the worker keeps no replica of the ledger",
-            ));
-        }
+        let record = get_shard(&self.connection, shard)?
+            .filter(|shard| shard.state != ShardState::Removed && shard.keeps(node))
+            .ok_or_else(|| StoreError::denied("the worker keeps no replica of the shard"))?;
 
         let authority = self.authority_epoch();
         let root = keyring.root().ok();
         if let Some((_, key)) =
-            LEDGER_KEYS.get(&self.connection, root.as_ref(), authority, ledger, 0)?
+            LEDGER_KEYS.get(&self.connection, root.as_ref(), authority, record.ledger, 0)?
         {
-            return Ok(SealingKey::from_bytes(key.expose())?);
+            return Ok(SealingKey::from_bytes(key.expose())?.of_ledger_shard(shard)?);
         }
 
         let tx = self.connection.write()?;
@@ -49,10 +41,10 @@ impl ControllerStore {
             &tx,
             root.as_ref(),
             authority,
-            Slot::only(ledger, record.project),
+            Slot::only(record.ledger, record.project),
             key.expose(),
         )?;
         tx.commit()?;
-        Ok(key)
+        Ok(key.of_ledger_shard(shard)?)
     }
 }

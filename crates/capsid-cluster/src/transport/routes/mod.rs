@@ -48,6 +48,7 @@ use crate::{
     },
     egress_authority::{self, EgressCall, SecretBody},
     keys::LedgerKeyRequest,
+    ledgers::ShardsRequest,
     log_export::LogSinksRequest,
     transport::Connection,
 };
@@ -207,6 +208,7 @@ async fn respond(
         Route::EdgeApi => edge_api::serve(received).await,
         Route::EdgePass => worker_call::<EnterRequest>(received).await,
         Route::LedgerKey => worker_call::<LedgerKeyRequest>(received).await,
+        Route::LedgerShards => worker_call::<ShardsRequest>(received).await,
         Route::LogSinks => worker_call::<LogSinksRequest>(received).await,
         Route::WorkspaceData => workspaces::open(received).await,
         Route::Attachments => {

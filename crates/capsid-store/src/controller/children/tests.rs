@@ -36,12 +36,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     let mut store = testing::store()?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: valid_name("results"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(valid_name("results")))?,
         UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -146,12 +141,7 @@ fn test_children_draw_on_their_parents_budget_not_the_project_quota() -> Result 
     store.set_scope(Scope::Project(team.id));
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: valid_name("results"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(valid_name("results")))?,
         UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;
@@ -188,12 +178,7 @@ fn test_a_scripts_sandboxes_belong_to_the_script_on_every_host_until_it_is_remov
     )?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: valid_name("results"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(valid_name("results")))?,
         UnixMillis::now(),
     )?;
     // Two replicas of the script host act for the same script.

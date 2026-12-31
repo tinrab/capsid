@@ -1,15 +1,17 @@
+use std::collections::BTreeMap;
+
 use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Valid,
+    InstanceSpec, LedgerId, NodeId, RequestId, ShardId, Valid,
     drain::{Blocker, DrainRequest},
-    execution::{HeldLedger, Inventory},
+    execution::{HeldShard, Inventory},
     ledger::{
-        Access, LEDGER_GONE_MS, LedgerReport, LedgerSettled, LedgerStopped, LedgerUse, Recovering,
-        Writer,
+        Access, Claimant, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, Recovering, ShardSettled,
+        ShardState, ShardStopped, ShardUse, Writer,
     },
-    private_network::LedgerRoute,
+    private_network::ShardRoute,
     time::UnixMillis,
 };
 
@@ -18,15 +20,6 @@ use crate::{
     controller::ledgers::*,
     testing::{self, contact, new_instance, online, silent, valid_name},
 };
-
-fn spec(name: &str) -> Spec {
-    Spec {
-        name: valid_name(name),
-        max_mib: None,
-        spread: None,
-        keep_snapshots: None,
-    }
-}
 
 fn now() -> UnixMillis {
     UnixMillis::from_ms(1_000)
@@ -38,49 +31,64 @@ fn workers(count: usize) -> Vec<NodeId> {
     nodes
 }
 
-fn create(store: &mut ControllerStore, name: &str) -> Result<Ledger> {
-    Ok(store.create_ledger(RequestId::new(), Valid::create(spec(name))?, now())?)
+fn create(store: &mut ControllerStore, name: &str) -> Result<LedgerId> {
+    let spec = Valid::create(Spec::new(valid_name(name)))?;
+    Ok(store.create_ledger(RequestId::new(), spec, now())?.id)
 }
 
-fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Ledger> {
-    let current = store.find_ledger(ledger.to_string())?;
+fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Shard> {
+    let current = store.find_shard(ledger, 0)?;
     let sequencer = current.sequencer.ok_or("no sequencer")?;
     store.settle_ledgers(
         sequencer,
-        &[LedgerSettled {
-            ledger,
+        &[ShardSettled {
+            shard: current.id,
             generation: current.generation,
             end,
         }],
         now(),
     )?;
-    Ok(store.find_ledger(ledger.to_string())?)
+    Ok(store.find_shard(ledger, 0)?)
 }
 
-fn report(store: &mut ControllerStore, sequencer: NodeId, ledger: &Ledger, next: u64) -> Result {
+// Where `shard` stands with its last entry at `next - 1` and nobody's claim.
+fn stands(shard: &Shard, next: u64) -> ShardUse {
+    ShardUse {
+        shard: shard.id,
+        generation: shard.generation,
+        first: 1,
+        next,
+        epoch: 0,
+        holder: None,
+        stored_bytes: 100,
+        snapshots: Vec::new(),
+        damaged: Vec::new(),
+        appends: 3,
+        append_bytes: 30,
+    }
+}
+
+fn report(store: &mut ControllerStore, shard: &Shard, sequence: u64, used: ShardUse) -> Result {
     let report = LedgerReport {
-        sequence: 1,
-        ledgers: vec![LedgerUse {
-            ledger: ledger.id,
-            generation: ledger.generation,
-            first: 1,
-            next,
-            epoch: 0,
-            holder: None,
-            stored_bytes: 0,
-            snapshots: Vec::new(),
-            damaged: Vec::new(),
-            appends: 0,
-            append_bytes: 0,
-        }],
+        sequence,
+        shards: vec![used],
     };
+    let sequencer = shard.sequencer.ok_or("no sequencer")?;
     Ok(store.report_ledgers(sequencer, &report, now())?)
+}
+
+fn routes(store: &mut ControllerStore, node: NodeId) -> Result<Vec<ShardRoute>> {
+    let tx = store.connection.write()?;
+    Ok(ledger_routes(&tx, node)?
+        .into_iter()
+        .flat_map(|route| route.shards)
+        .collect())
 }
 
 #[test]
 fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(4);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let first = settle(&mut store, ledger, 0)?;
@@ -92,7 +100,7 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
         .collect();
     contacts.push(silent(sequencer, LEDGER_GONE_MS - 1));
     store.assign_ledgers(now(), &contacts)?;
-    let held = store.find_ledger("tasks")?;
+    let held = store.find_shard(ledger, 0)?;
     assert_eq!(held.generation, 1);
     assert!(
         held.waiting
@@ -102,7 +110,7 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
     contacts.pop();
     contacts.push(silent(sequencer, LEDGER_GONE_MS));
     store.assign_ledgers(now(), &contacts)?;
-    let moved = store.find_ledger("tasks")?;
+    let moved = store.find_shard(ledger, 0)?;
     assert_eq!(moved.generation, 2);
     assert_ne!(moved.sequencer, Some(sequencer));
     assert!(!moved.replicas.contains(&sequencer));
@@ -112,14 +120,14 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
     // A settle for the old generation changes nothing.
     store.settle_ledgers(
         sequencer,
-        &[LedgerSettled {
-            ledger,
+        &[ShardSettled {
+            shard: moved.id,
             generation: 1,
             end: 9,
         }],
         now(),
     )?;
-    assert_eq!(store.find_ledger("tasks")?, moved);
+    assert_eq!(store.find_shard(ledger, 0)?, moved);
 
     let settled = settle(&mut store, ledger, 7)?;
     assert_eq!(settled.previous, Vec::<NodeId>::new());
@@ -131,9 +139,9 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
 }
 
 #[test]
-fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
+fn test_a_shard_waits_without_a_majority_of_its_replicas() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(4);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let first = settle(&mut store, ledger, 0)?;
@@ -141,9 +149,10 @@ fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
     for node in &first.replicas[1..] {
         contacts.push(silent(*node, LEDGER_GONE_MS));
     }
+
     contacts.push(contact(first.replicas[0]));
     store.assign_ledgers(now(), &contacts)?;
-    let waiting = store.find_ledger("tasks")?;
+    let waiting = store.find_shard(ledger, 0)?;
     assert_eq!(waiting.generation, 1);
     assert!(
         waiting
@@ -154,41 +163,39 @@ fn test_a_ledger_waits_without_a_majority_of_its_replicas() -> Result {
 }
 
 #[test]
-fn test_a_ledger_that_misses_entries_stays_stopped_until_it_is_reopened() -> Result {
+fn test_a_shard_that_misses_entries_stays_stopped_until_it_is_reopened() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(4);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let first = settle(&mut store, ledger, 0)?;
     let sequencer = first.sequencer.ok_or("no sequencer")?;
-    report(&mut store, sequencer, &first, 8)?;
+    report(&mut store, &first, 1, stands(&first, 8))?;
 
     // The next sequencer has to find what this one reported.
     let mut contacts = online(&nodes);
     contacts.retain(|contact| contact.node != sequencer);
     contacts.push(silent(sequencer, LEDGER_GONE_MS));
     store.assign_ledgers(now(), &contacts)?;
-    let moved = store.find_ledger("tasks")?;
+    let moved = store.find_shard(ledger, 0)?;
     let next = moved.sequencer.ok_or("no sequencer")?;
-    let route = |store: &mut ControllerStore| -> Result<LedgerRoute> {
-        let tx = store.connection.write()?;
-        Ok(ledger_routes(&tx, next)?.routes.remove(0))
-    };
+    let route =
+        |store: &mut ControllerStore| -> Result<ShardRoute> { Ok(routes(store, next)?.remove(0)) };
     let asked = route(&mut store)?;
     assert_eq!((asked.reached, asked.reopen), (7, false));
 
-    let stopped = [LedgerStopped {
-        ledger,
+    let stopped = [ShardStopped {
+        shard: moved.id,
         generation: moved.generation,
         reason: "entries 6 and 7 are missing".to_owned(),
     }];
     store.stop_ledgers(next, &stopped, now())?;
     store.assign_ledgers(now(), &contacts)?;
-    let found = store.find_ledger("tasks")?;
+    let found = store.find_shard(ledger, 0)?;
     assert_eq!(found.generation, moved.generation);
     assert_eq!(route(&mut store)?.stopped, Some(stopped[0].reason.clone()));
 
-    let reopened = store.reopen_ledger("tasks", now())?;
+    let reopened = store.reopen_shard(ledger, 0, now())?;
     assert_eq!(reopened.generation, moved.generation + 1);
     assert!(route(&mut store)?.reopen);
     let settled = settle(&mut store, ledger, 5)?;
@@ -199,17 +206,17 @@ fn test_a_ledger_that_misses_entries_stays_stopped_until_it_is_reopened() -> Res
 }
 
 // The replicas moved from the first three workers to the others after the state
-// that is restored. The first three have nothing left, and would start the
-// ledger empty.
+// that is restored, and a program split the shard. The first three have nothing
+// left, and would start the shard empty.
 #[test]
-fn test_a_restored_leader_waits_for_the_workers_that_have_the_newest_replicas() -> Result {
+fn test_a_restored_leader_waits_for_the_newest_replicas_and_adopts_new_shards() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(6);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let known = settle(&mut store, ledger, 0)?;
     let tx = store.connection.write()?;
-    let restored = Ledger {
+    let mut restored = Shard {
         generation: known.generation + 1_000,
         recovering: Some(Recovering {
             generation: known.generation,
@@ -217,76 +224,105 @@ fn test_a_restored_leader_waits_for_the_workers_that_have_the_newest_replicas() 
         }),
         ..known.clone()
     };
-    update(&tx, &restored, now())?;
+    update_shard(&tx, &mut restored, now())?;
     tx.commit()?;
     let contacts = online(&nodes);
-    let answer =
-        |store: &mut ControllerStore, node: NodeId, ledgers: Vec<HeldLedger>| -> Result<Ledger> {
-            let inventory = Inventory {
-                ledgers,
-                ..Inventory::default()
-            };
-            assert!(store.worker_unadopted(node, None)?.is_some());
-            store.adopt_worker(node, None, &inventory, now())?;
-            store.assign_ledgers(now(), &contacts)?;
-            Ok(store.find_ledger("tasks")?)
+    let answer = |store: &mut ControllerStore, node: NodeId, held: Vec<HeldShard>| -> Result {
+        let inventory = Inventory {
+            ledger_shards: held,
+            ..Inventory::default()
         };
+        assert!(store.worker_unadopted(node, None)?.is_some());
+        store.adopt_worker(node, None, &inventory, now())?;
+        store.assign_ledgers(now(), &contacts)?;
+        Ok(())
+    };
     for node in &nodes[..3] {
-        let waiting = answer(&mut store, *node, Vec::new())?;
+        answer(&mut store, *node, Vec::new())?;
+        let waiting = store.find_shard(ledger, 0)?;
         assert_eq!(waiting.recovering, restored.recovering);
     }
 
-    let held = HeldLedger {
+    let held = HeldShard {
+        id: known.id,
         ledger,
+        number: 0,
+        note: None,
+        parent: None,
         generation: known.generation + 2,
-        sequencer: nodes[4],
+        sequencer: Some(nodes[4]),
         replicas: nodes[3..].to_vec(),
         previous: Vec::new(),
     };
-    let one = answer(&mut store, nodes[3], vec![held.clone()])?;
-    assert!(one.recovering.is_some() && one.waiting.is_some());
-    let found = answer(&mut store, nodes[4], vec![held.clone()])?;
+    let split = HeldShard {
+        id: ShardId::new(),
+        number: 4,
+        note: Some("m-z".to_owned()),
+        parent: Some(Parent { shard: 0, epoch: 9 }),
+        generation: 3,
+        ..held.clone()
+    };
+    answer(&mut store, nodes[3], vec![held.clone(), split.clone()])?;
+    for number in [0, 4] {
+        let one = store.find_shard(ledger, number)?;
+        assert!(one.recovering.is_some() && one.waiting.is_some());
+    }
+
+    answer(&mut store, nodes[4], vec![held.clone(), split.clone()])?;
+    let found = store.find_shard(ledger, 0)?;
     assert_eq!(found.recovering, None);
-    assert_eq!(found.sequencer, Some(held.sequencer));
+    assert_eq!(found.sequencer, held.sequencer);
     assert_eq!(found.replicas, held.replicas);
     assert_eq!(found.generation, restored.generation);
+    let adopted = store.find_shard(ledger, 4)?;
+    assert_eq!(
+        (adopted.id, &adopted.note, adopted.parent),
+        (split.id, &split.note, split.parent)
+    );
+    assert_eq!(adopted.replicas, split.replicas);
+    assert!(adopted.generation > split.generation);
+
+    // The numbers count on after it.
+    let made = store.create_shards(ledger, RequestId::new(), &[NewShard::default()], now())?;
+    assert_eq!(made[0].number, 5);
     Ok(())
 }
 
 #[test]
-fn test_forget_drops_a_worker_from_every_ledger() -> Result {
+fn test_forget_drops_a_worker_from_every_shard() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(3);
     store.assign_ledgers(now(), &online(&nodes))?;
     let tx = store.connection.write()?;
     forget(&tx, nodes[1], now())?;
     tx.commit()?;
-    let forgotten = store.find_ledger(ledger.to_string())?;
+    let forgotten = store.find_shard(ledger, 0)?;
     assert!(!forgotten.replicas.contains(&nodes[1]));
 
-    // Forgetting the sequencer's worker leaves the ledger without a route
-    // until the next pass, and its replicas hold on to their entries.
+    // Forgetting the sequencer's worker leaves the shard without one until the
+    // next pass, and its replicas hold on to their entries.
     let sequencer = forgotten.sequencer.ok_or("no sequencer")?;
     let tx = store.connection.write()?;
     forget(&tx, sequencer, now())?;
+    tx.commit()?;
     let keeper = forgotten
         .replicas
         .iter()
         .copied()
         .find(|node| *node != sequencer)
         .ok_or("no other replica")?;
-    let kept = ledger_routes(&tx, keeper)?;
-    assert_eq!(kept.routes, []);
-    assert_eq!(kept.held, [ledger]);
+    let kept = routes(&mut store, keeper)?;
+    assert_eq!((kept[0].id, kept[0].sequencer), (forgotten.id, None));
 
-    // Nobody has the entries once the last one is forgotten, so the ledger
+    // Nobody has the entries once the last one is forgotten, so the shard
     // doesn't start again empty on workers that are there.
+    let tx = store.connection.write()?;
     forget(&tx, keeper, now())?;
     tx.commit()?;
-    assert_eq!(store.find_ledger("tasks")?.state, State::Lost);
+    assert_eq!(store.find_shard(ledger, 0)?.state, ShardState::Lost);
     store.assign_ledgers(now(), &online(&workers(6)[3..]))?;
-    assert_eq!(store.find_ledger("tasks")?.replicas, []);
+    assert_eq!(store.find_shard(ledger, 0)?.replicas, []);
     Ok(())
 }
 
@@ -328,12 +364,11 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
 }
 
 #[test]
-fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
+fn test_routes_name_what_a_worker_keeps_and_who_calls() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let client = testing::node();
-    let mut nodes = workers(3);
-    nodes.retain(|node| *node != client);
+    let nodes = workers(3);
     store.assign_ledgers(now(), &online(&nodes))?;
     let assigned = settle(&mut store, ledger, 0)?;
     let instance = store
@@ -343,60 +378,142 @@ fn test_routes_name_keepers_and_the_workers_of_bound_sandboxes() -> Result {
         ))?
         .instance;
     assert_eq!(instance.worker, client);
+    let holder = Claimant {
+        index: 1,
+        writer: Writer::Attempt {
+            instance: instance.id,
+            attempt: instance.attempt,
+        },
+        data: Some("10.0.0.7:7000".to_owned()),
+    };
+    let used = ShardUse {
+        epoch: 1,
+        holder: Some(holder.clone()),
+        ..stands(&assigned, 4)
+    };
+    report(&mut store, &assigned, 1, used.clone())?;
+    let reported = store.find_shard(ledger, 0)?;
+    assert_eq!(store.ledger_status(ledger)?.stored_bytes, 100);
+    // Another worker's word, or the same report again, is not taken.
+    let stale = ShardUse { epoch: 7, ..used };
+    report(&mut store, &assigned, 1, stale.clone())?;
+    let stranger = LedgerReport {
+        sequence: 1,
+        shards: vec![stale],
+    };
+    store.report_ledgers(assigned.replicas[1], &stranger, now())?;
+    assert_eq!(store.find_shard(ledger, 0)?, reported);
 
     let tx = store.connection.write()?;
-    let keeper = ledger_routes(&tx, assigned.replicas[0])?.routes;
-    assert_eq!(keeper.len(), 1);
-    assert!(!keeper[0].call_only);
-    assert!(keeper[0].settled);
-    assert_eq!(keeper[0].clients, vec![client]);
-    let caller = ledger_routes(&tx, client)?.routes;
-    assert_eq!(caller.len(), 1);
-    assert!(caller[0].call_only);
-    let stranger = ledger_routes(&tx, NodeId::new())?;
-    assert_eq!(stranger.routes, []);
-    assert_eq!(stranger.held, []);
+    let kept = ledger_routes(&tx, assigned.replicas[0])?;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].terms.clients, vec![client]);
+    assert!(kept[0].shards[0].settled);
+    let known = kept[0].shards[0].holder.clone().ok_or("no holder")?;
+    assert_eq!((known.writer, known.data), (holder.writer, holder.data));
+    assert_eq!(ledger_routes(&tx, client)?, []);
     drop(tx);
 
-    // A report from the sequencer names the holder, which routes carry.
-    let sequencer = assigned.sequencer.ok_or("no sequencer")?;
-    let holder = Writer::Attempt {
-        instance: instance.id,
-        attempt: instance.attempt,
-    };
-    let report = LedgerReport {
-        sequence: 1,
-        ledgers: vec![LedgerUse {
-            ledger,
-            generation: assigned.generation,
-            first: 1,
-            next: 4,
-            epoch: 1,
-            holder: Some(holder),
-            stored_bytes: 100,
-            snapshots: Vec::new(),
-            damaged: Vec::new(),
-            appends: 3,
-            append_bytes: 30,
-        }],
-    };
-    store.report_ledgers(sequencer, &report, now())?;
-    let reported = store.find_ledger("tasks")?;
-    assert_eq!(reported.stored_bytes(), 100);
-    // Another worker's word, or the same report again, is not taken.
-    store.report_ledgers(nodes[2], &report, now())?;
-    assert_eq!(store.find_ledger("tasks")?, reported);
-    let tx = store.connection.write()?;
-    let routes = ledger_routes(&tx, client)?.routes;
-    assert_eq!(routes[0].holder.map(|holder| holder.writer), Some(holder));
+    // The caller follows the ledger in place of a route.
+    let newest = BTreeMap::from([(ledger, reported.version)]);
+    assert_eq!(store.followed_ledgers(client)?, newest);
+    assert_eq!(store.followed_ledgers(assigned.replicas[1])?, newest);
+    assert_eq!(store.followed_ledgers(NodeId::new())?, BTreeMap::new());
+    assert!(store.shards_after(NodeId::new(), ledger, 0).is_err());
     Ok(())
 }
 
-// A drain moves a ledger off the worker and holds the drain until it has.
+// Appends reach the leader with every report, and no worker waits for them.
+#[test]
+fn test_an_append_wakes_no_worker_and_a_claim_wakes_them() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?;
+    store.assign_ledgers(now(), &online(&workers(3)))?;
+    let shard = settle(&mut store, ledger, 0)?;
+    let routes = store.commits().routes();
+    let version = shard.version;
+    let before = *routes.borrow();
+    for sequence in 1..=5 {
+        let used = stands(&shard, 1 + sequence * 10);
+        report(&mut store, &shard, sequence, used)?;
+    }
+    assert_eq!(*routes.borrow(), before);
+    assert_eq!(store.find_shard(ledger, 0)?.version, version);
+
+    let claimed = ShardUse {
+        epoch: 1,
+        holder: Some(Claimant {
+            index: 1,
+            writer: Writer::Operator,
+            data: None,
+        }),
+        ..stands(&shard, 52)
+    };
+    report(&mut store, &shard, 6, claimed)?;
+    assert_ne!(*routes.borrow(), before);
+    assert!(store.find_shard(ledger, 0)?.version > version);
+    Ok(())
+}
+
+// A program asks again after a lost answer, and must not split twice.
+#[test]
+fn test_shards_are_created_once_for_each_request_and_within_the_limit() -> Result {
+    let mut store = testing::store()?;
+    let spec = Spec {
+        shards: Some(2),
+        max_shards: Some(4),
+        ..Spec::new(valid_name("kv"))
+    };
+    let ledger = store
+        .create_ledger(RequestId::new(), Valid::create(spec)?, now())?
+        .id;
+    let request = RequestId::new();
+    let new = [
+        NewShard {
+            note: Some("a-m".to_owned()),
+            parent: Some(Parent { shard: 1, epoch: 3 }),
+        },
+        NewShard {
+            note: Some("m-z".to_owned()),
+            parent: Some(Parent { shard: 1, epoch: 3 }),
+        },
+    ];
+    let nodes = workers(3);
+    store.assign_ledgers(now(), &online(&nodes))?;
+    let start = store.shards_after(nodes[0], ledger, 0)?;
+    assert_eq!(start.shards.len(), 2);
+    let made = store.create_shards(ledger, request, &new, now())?;
+    assert_eq!(
+        made.iter().map(|shard| shard.number).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(store.create_shards(ledger, request, &new, now())?, made);
+    assert!(
+        store
+            .create_shards(ledger, request, &new[..1], now())
+            .is_err()
+    );
+    assert!(
+        store
+            .create_shards(ledger, RequestId::new(), &new[..1], now())
+            .is_err()
+    );
+
+    // A worker gets only what it doesn't have.
+    let last = start.shards[1].listed.version;
+    let page = store.shards_after(nodes[0], ledger, last)?;
+    assert_eq!(
+        page.shards.iter().map(|shard| shard.id).collect::<Vec<_>>(),
+        made.iter().map(|shard| shard.id).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+// A drain moves a shard off the worker and holds the drain until it has.
 #[test]
 fn test_a_drain_waits_for_the_move() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let ledger = create(&mut store, "tasks")?;
     let nodes = workers(4);
     store.assign_ledgers(now(), &online(&nodes[..3]))?;
     let first = settle(&mut store, ledger, 0)?;
@@ -418,7 +535,7 @@ fn test_a_drain_waits_for_the_move() -> Result {
     );
 
     store.assign_ledgers(now(), &online(&nodes))?;
-    let moved = store.find_ledger("tasks")?;
+    let moved = store.find_shard(ledger, 0)?;
     assert_ne!(moved.sequencer, Some(sequencer));
     assert!(!moved.replicas.contains(&sequencer));
     // The drain still waits for the new sequencer to settle.
@@ -439,30 +556,33 @@ fn test_a_drain_waits_for_the_move() -> Result {
 }
 
 #[test]
-fn test_a_ledger_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exists() -> Result {
+fn test_a_shard_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exists() -> Result {
     let mut store = testing::store()?;
-    let ledger = create(&mut store, "tasks")?.id;
+    let spec = Spec {
+        shards: Some(2),
+        ..Spec::new(valid_name("tasks"))
+    };
+    let ledger = store
+        .create_ledger(RequestId::new(), Valid::create(spec)?, now())?
+        .id;
     let nodes = workers(4);
-    store.assign_ledgers(now(), &online(&nodes))?;
-    let keeper = store.find_ledger("tasks")?.replicas[0];
-    let stranger = nodes
-        .iter()
-        .copied()
-        .find(|node| {
-            !store
-                .find_ledger("tasks")
-                .is_ok_and(|found| found.keeps(*node))
-        })
-        .ok_or("every worker keeps the ledger")?;
+    store.assign_ledgers(now(), &online(&nodes[..1]))?;
+    let (keeper, stranger) = (nodes[0], nodes[1]);
+    let shard = store.find_shard(ledger, 0)?.id;
+    let other = store.find_shard(ledger, 1)?.id;
 
     let none = Keyring::default();
-    let key = store.ledger_key(&none, keeper, ledger)?;
+    let key = store.ledger_shard_key(&none, keeper, shard)?;
     assert_eq!(
-        store.ledger_key(&none, keeper, ledger)?.expose(),
+        store.ledger_shard_key(&none, keeper, shard)?.expose(),
+        key.expose()
+    );
+    assert_ne!(
+        store.ledger_shard_key(&none, keeper, other)?.expose(),
         key.expose()
     );
     assert!(matches!(
-        store.ledger_key(&none, stranger, ledger),
+        store.ledger_shard_key(&none, stranger, shard),
         Err(ref error) if error.category() == Category::PermissionDenied
     ));
     // Without a keyring it is kept plain until one exists.
@@ -472,17 +592,17 @@ fn test_a_ledger_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exist
     store.rewrap_keyring(&unsealed.root()?)?;
     assert_eq!(store.keyring_status(&unsealed)?.ledger_keys_to_rewrap, 0);
     assert_eq!(
-        store.ledger_key(&unsealed, keeper, ledger)?.expose(),
+        store.ledger_shard_key(&unsealed, keeper, shard)?.expose(),
         key.expose()
     );
     assert!(
         store
-            .ledger_key(&Keyring::default(), keeper, ledger)
+            .ledger_shard_key(&Keyring::default(), keeper, shard)
             .is_err()
     );
 
     store.remove_ledger("tasks", RequestId::new(), now())?;
-    assert!(store.ledger_key(&unsealed, keeper, ledger).is_err());
+    assert!(store.ledger_shard_key(&unsealed, keeper, shard).is_err());
     let left: u64 = records::count(&store.connection, "SELECT COUNT(*) FROM ledger_keys", [])?;
     assert_eq!(left, 0);
     Ok(())

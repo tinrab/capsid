@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
     IdempotentRequest, LedgerId, RequestId, Valid,
-    ledger::{self, Ledger, SnapshotObject},
+    ledger::{self, Ledger, LedgerStatus, Shard, ShardStatus, SnapshotObject},
 };
 
 pub(crate) struct Create {
@@ -27,9 +29,9 @@ impl Request for Create {
 pub(crate) struct List;
 
 impl Request for List {
-    type Reply = Vec<Ledger>;
+    type Reply = Vec<LedgerStatus>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Ledger>> {
+    fn run(self, context: Context<'_>) -> Result<Vec<LedgerStatus>> {
         Ok(context.store.list_ledgers()?)
     }
 }
@@ -43,6 +45,47 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
         Ok(context.store.find_ledger(&self.target)?)
+    }
+}
+
+pub(crate) struct Status {
+    pub target: String,
+}
+
+impl Request for Status {
+    type Reply = LedgerStatus;
+
+    fn run(self, context: Context<'_>) -> Result<LedgerStatus> {
+        Ok(context.store.ledger_status(&self.target)?)
+    }
+}
+
+pub(crate) struct ListShards {
+    pub ledger: LedgerId,
+
+    // The number of the last shard of the page before.
+    pub after: Option<u32>,
+}
+
+impl Request for ListShards {
+    type Reply = Vec<ShardStatus>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<ShardStatus>> {
+        Ok(context.store.list_shards(self.ledger, self.after)?)
+    }
+}
+
+pub(crate) struct FindShard {
+    pub ledger: LedgerId,
+
+    pub number: u32,
+}
+
+impl Request for FindShard {
+    type Reply = Shard;
+
+    fn run(self, context: Context<'_>) -> Result<Shard> {
+        Ok(context.store.find_shard(self.ledger, self.number)?)
     }
 }
 
@@ -85,18 +128,24 @@ impl Request for Set {
 
 pub(crate) struct Reopen {
     pub target: String,
+
+    pub shard: u32,
 }
 
 impl Request for Reopen {
-    type Reply = Ledger;
+    type Reply = Shard;
 
-    fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context.store.reopen_ledger(&self.target, context.wall)?)
+    fn run(self, context: Context<'_>) -> Result<Shard> {
+        Ok(context
+            .store
+            .reopen_shard(&self.target, self.shard, context.wall)?)
     }
 }
 
 pub(crate) struct KeepObjects {
     pub ledger: LedgerId,
+
+    pub shard: u32,
 
     pub index: u64,
 
@@ -109,6 +158,7 @@ impl Request for KeepObjects {
     fn run(self, context: Context<'_>) -> Result<()> {
         Ok(context.store.keep_snapshot_objects(
             self.ledger,
+            self.shard,
             self.index,
             &self.objects,
             context.wall,
@@ -142,8 +192,8 @@ pub(crate) struct Fork {
 
     pub request: ledger::ForkRequest,
 
-    // The last index that it copies.
-    pub through: u64,
+    // The last index that it copies of each shard.
+    pub through: BTreeMap<u32, u64>,
 }
 
 impl Request for Fork {
@@ -160,7 +210,7 @@ impl Request for Fork {
             self.source,
             &request.name,
             request.at,
-            self.through,
+            &self.through,
             context.wall,
         )?)
     }

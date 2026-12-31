@@ -26,6 +26,7 @@ use capsid_core::{
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
+use capsid_ledger_storage::FollowedLedgers;
 use capsid_model::{Runtime, RuntimeMode};
 use capsid_protocol::{guest, ports};
 use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
@@ -82,11 +83,14 @@ const GVISOR_PROCESS_DEPTH: usize = 5;
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
 // The other workers that a guest's calls reach: the owners of durable shards,
-// the replicas of ledgers, and the holders of blobs.
+// the sequencers of ledgers, which are in the lists of their shards, and the
+// holders of blobs.
 pub struct Peers {
     pub owners: Arc<dyn Owners>,
 
     pub ledgers: Arc<dyn LedgerCalls>,
+
+    pub followed: FollowedLedgers,
 
     pub holders: Arc<dyn Holders>,
 }
@@ -121,6 +125,8 @@ pub struct Gateway {
 
     ledgers: Arc<dyn LedgerCalls>,
 
+    followed: FollowedLedgers,
+
     // The workers that hold the bytes of buckets' objects.
     holders: Arc<dyn Holders>,
 
@@ -140,6 +146,7 @@ impl Gateway {
         let Peers {
             owners,
             ledgers,
+            followed,
             holders,
         } = peers;
         Self {
@@ -150,6 +157,7 @@ impl Gateway {
             faults,
             owners,
             ledgers,
+            followed,
             holders,
             multiparts: Multiparts::default(),
         }

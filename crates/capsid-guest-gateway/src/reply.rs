@@ -116,6 +116,8 @@ pub enum GuestReply {
     // A ledger the acting script binds.
     Ledger(ledger::Binding),
 
+    LedgerShards(Vec<ledger::ListedShard>),
+
     Handover(Handover),
 
     Done,
@@ -209,6 +211,7 @@ replies! {
     Bundle(bundle) => ca::Bundle = bundle;
     Signed(signed) => ca::Signed = signed;
     Ledger(binding) => ledger::Binding = binding;
+    LedgerShards(shards) => Vec<ledger::ListedShard> = shards;
     Handover(handover) => Handover = handover;
 }
 

@@ -7,7 +7,7 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, CallId, Instance, InstanceId, LedgerId, NodeId, ProjectId, RequestId, TicketId,
+    AttemptId, CallId, Instance, InstanceId, NodeId, ProjectId, RequestId, ShardId, TicketId,
     WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
 };
 use capsid_placement::node::Capability;
@@ -36,7 +36,7 @@ pub struct Ticket {
 }
 
 // Where a ticket leads: an attempt on a worker, or the worker itself, for
-// what a worker serves on its own, such as a ledger it sequences.
+// what a worker serves on its own, such as a ledger's shard it sequences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Destination {
@@ -152,9 +152,10 @@ pub enum Operation {
         exec_id: String,
         offset: u64,
     },
-    // One call to a ledger the worker sequences, as the operator makes it.
+    // One call to a ledger's shard that the worker sequences, as the operator
+    // makes it.
     Ledger {
-        ledger: LedgerId,
+        shard: ShardId,
     },
     // What the leader has a worker send to the bucket of the cluster's backups,
     // or fetch from it.
@@ -189,7 +190,7 @@ impl Operation {
             Self::Tcp { .. } => Access::Tcp,
             Self::Logs { .. } | Self::Result { .. } | Self::Stream { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
-            Self::Ledger { ledger } => Access::Ledger(*ledger),
+            Self::Ledger { shard } => Access::Ledger(*shard),
             Self::Offsite => Access::Offsite,
             _ => Access::Application,
         }
@@ -208,7 +209,7 @@ pub enum Access {
     Application,
     Logs,
     Management,
-    Ledger(LedgerId),
+    Ledger(ShardId),
     Offsite,
 }
 

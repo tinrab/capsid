@@ -151,6 +151,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
             "/ledgers/{name}/entries",
             post(ledgers::append).get(ledgers::read),
         )
+        .route(
+            "/ledgers/{name}/shards",
+            get(ledgers::shards).post(ledgers::create_shards),
+        )
         .route("/ledgers/{name}/tail", get(ledgers::tail))
         .route("/ledgers/{name}/claim", post(ledgers::claim))
         .route("/ledgers/{name}/release", post(ledgers::release))

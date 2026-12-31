@@ -160,6 +160,7 @@ named_enum! {
         Workload = "workload",
         Action = "workload action",
         Ledger = "ledger",
+        LedgerShard = "ledger shard",
         Fault = "fault",
         Bucket = "bucket",
         Object = "object",

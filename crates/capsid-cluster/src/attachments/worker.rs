@@ -25,8 +25,8 @@ use capsid_host::{
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
-    AttemptId, CallId, DesiredState, Instance, LedgerId, NodeId, ObservedState, ProjectId,
-    RequestId, TicketId, Validate,
+    AttemptId, CallId, DesiredState, Instance, NodeId, ObservedState, ProjectId, RequestId,
+    ShardId, TicketId, Validate,
     cluster::{Role, WorkerSession},
     logs::RetainedLog,
     management as remote,
@@ -222,7 +222,7 @@ pub(crate) enum Prepared {
     Ledger {
         project: ProjectId,
         from: NodeId,
-        ledger: LedgerId,
+        shard: ShardId,
     },
     Offsite,
 }
@@ -269,11 +269,11 @@ pub(crate) fn prepare(
     }
 
     let target = match (&ticket.target, &ticket.operation) {
-        (Destination::Worker { project, node }, Operation::Ledger { ledger }) => {
+        (Destination::Worker { project, node }, Operation::Ledger { shard }) => {
             return Ok(Prepared::Ledger {
                 project: *project,
                 from: *node,
-                ledger: *ledger,
+                shard: *shard,
             });
         }
         (Destination::Worker { .. }, Operation::Offsite) => return Ok(Prepared::Offsite),
@@ -620,8 +620,8 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         Prepared::Ledger {
             project,
             from,
-            ledger,
-        } => serve_ledger(&handles.ledgers, project, from, ledger, &mut channel).await?,
+            shard,
+        } => serve_ledger(&handles.ledgers, project, from, shard, &mut channel).await?,
         Prepared::WorkspaceData(socket) => {
             let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_until_eof(&mut channel, &mut guest).await?;
@@ -673,25 +673,25 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     Ok(())
 }
 
-// Serves an operator's call to a ledger that this worker sequences.
+// Serves an operator's call to a ledger's shard that this worker sequences.
 pub(crate) async fn serve_ledger<T: io::AsyncRead + io::AsyncWrite + Unpin>(
     ledgers: &Ledgers,
     project: ProjectId,
     from: NodeId,
-    ledger: LedgerId,
+    shard: ShardId,
     channel: &mut T,
 ) -> Result<()> {
     let (call, bodies) = ledger::read_call(channel).await?;
     // A worker that has no route yet answers busy from `call`.
     let answered = if ledgers
-        .route_of(ledger)
-        .is_some_and(|route| route.project != project)
+        .project_of(shard)
+        .is_some_and(|owner| owner != project)
     {
         Err(Error::not_found(format!(
-            "ledger {ledger} is not in this project"
+            "ledger shard {shard} is not in this project"
         )))
     } else {
-        ledgers.call(from, ledger, call, bodies).await
+        ledgers.call(from, shard, call, bodies).await
     };
     ledger::answer(channel, answered).await
 }
@@ -823,10 +823,10 @@ mod tests {
             },
             operation,
         };
-        let ledger = LedgerId::new();
+        let shard = ShardId::new();
         assert!(matches!(
-            prepare(root, session, &worker(Operation::Ledger { ledger }))?,
-            Prepared::Ledger { ledger: prepared, .. } if prepared == ledger
+            prepare(root, session, &worker(Operation::Ledger { shard }))?,
+            Prepared::Ledger { shard: prepared, .. } if prepared == shard
         ));
         let refused = prepare(root, session, &worker(Operation::Result { offset: 0 }))
             .err()

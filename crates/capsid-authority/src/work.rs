@@ -70,11 +70,12 @@ const OWNED: [(&str, &str); 6] = [
 
 // The tables that routes to services, between private networks, to durable
 // shards, to ledgers, and to the holders of checkpoints come from.
-const ROUTED: [&str; 25] = [
+const ROUTED: [&str; 26] = [
     "checkpoints",
     "durable_classes",
     "durable_shards",
     "ledgers",
+    "ledger_shards",
     "edge_routes",
     "edge_nodes",
     "shared_addresses",

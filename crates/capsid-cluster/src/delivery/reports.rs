@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     time::{Duration, Instant},
 };
 
@@ -54,9 +55,9 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 // once a minute.
 const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 
-// Where the ledgers sequenced here stand, and their appends, are told this
-// often. Routes show the holder of a ledger's claim from these reports, so
-// another sandbox that waits for the holder to stop sees it within this.
+// Where the shards of ledgers sequenced here stand, and their appends, are told
+// this often. A claim or a release is told at once, since the lists of shards
+// that sandboxes watch name the holders.
 const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
 
 // How full the volumes here are is told this late.
@@ -126,6 +127,9 @@ pub(crate) struct Reports {
 
     ledgers: Every,
 
+    // Somebody claimed or released a shard that this worker sequences.
+    claimed: bool,
+
     volume_usage: Every,
 }
 
@@ -142,6 +146,7 @@ impl Reports {
             activity: Every::new(ACTIVITY_INTERVAL),
             shards: Every::new(SHARDS_INTERVAL),
             ledgers: Every::new(LEDGERS_INTERVAL),
+            claimed: false,
             volume_usage: Every::new(VOLUMES_INTERVAL),
         }
     }
@@ -228,7 +233,7 @@ impl Reports {
             changes.shards = shards.report().await?;
         }
 
-        if self.ledgers.due() {
+        if self.ledgers.due() || mem::take(&mut self.claimed) {
             changes.ledgers = ledgers.report();
             changes.faults = faults.report();
         }
@@ -382,6 +387,7 @@ impl SessionWork<WorkerSession> for Reports {
                     _ = calls.changed() => time::sleep(SETTLE_INTERVAL).await,
                     _ = held.changed() => {}
                     _ = shortage.changed() => {}
+                    () = self.handles.ledgers.claimed() => self.claimed = true,
                 }
             }
             Err(_) => time::sleep(RETRY_INTERVAL).await,

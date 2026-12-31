@@ -10,8 +10,8 @@ use capsid_host::with_deadline;
 use capsid_model::{
     RequestId,
     ledger::{
-        Answer, Call, EntryHeader, Ledger, MAX_PAGE_ENTRIES, PageHeader, SNAPSHOT_PART_BYTES,
-        SnapshotObject, SnapshotRef, State, Tail,
+        Answer, Call, EntryHeader, MAX_PAGE_ENTRIES, PageHeader, SNAPSHOT_PART_BYTES, Shard,
+        ShardState, SnapshotObject, SnapshotRef, Tail,
     },
     time::UnixMillis,
 };
@@ -33,7 +33,7 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(1);
 // again with what came after it until then.
 const PART_BYTES: u64 = 4 * MIB;
 
-// How often a copy starts again because the ledger was trimmed under it.
+// How often a copy starts again because the shard was trimmed under it.
 const COPY_TRIES: usize = 3;
 
 struct Copied {
@@ -42,55 +42,53 @@ struct Copied {
     files: Vec<File>,
 }
 
-// The leader reads the ledgers itself, as the operator does. One that can't be
-// read keeps the copy of the backup before.
+// The leader reads the shards of ledgers itself, as the operator does. One that
+// can't be read keeps the copy of the backup before.
 pub(crate) async fn send(
     sending: &Sending<'_>,
     sent: &mut Sent,
     catalog: &mut Catalog,
 ) -> Result<()> {
-    let mut ledgers = with_store(sending.authority, |store| Ok(store.list_ledgers()?)).await?;
-    // The API still fills a fork.
-    ledgers.retain(|ledger| ledger.fork.is_none());
+    let shards = with_store(sending.authority, |store| Ok(store.copied_ledger_shards()?)).await?;
     let mut copying = Vec::new();
-    for ledger in &ledgers {
+    for shard in &shards {
         copying.push(async move {
-            let gone = ledger.state == State::Lost || ledger.restoring;
+            let gone = shard.state == ShardState::Lost || shard.restoring;
             let copied = if gone {
                 None
             } else {
-                copy(sending, ledger).await
+                copy(sending, shard).await
             };
-            (ledger, gone, copied)
+            (shard, gone, copied)
         });
     }
 
     let mut copying = stream::iter(copying).buffer_unordered(CONCURRENT_FILES);
-    while let Some((ledger, gone, copied)) = copying.next().await {
+    while let Some((shard, gone, copied)) = copying.next().await {
         let fresh = copied.is_some();
-        let copied = copied.or_else(|| before(sending, ledger));
+        let copied = copied.or_else(|| before(sending, shard));
         if copied.is_none() || !fresh && !gone {
-            sent.lack(format!("ledger {}", ledger.name));
+            sent.lack(format!("ledger {}", shard.label()));
         }
 
         if let Some(Copied { copy, files }) = copied {
-            catalog.ledgers.insert(ledger.id, copy);
+            catalog.ledgers.insert(shard.id, copy);
             sent.extend(files);
         }
     }
     Ok(())
 }
 
-fn space(ledger: &Ledger) -> Space {
-    Space::Project(ledger.project)
+fn space(shard: &Shard) -> Space {
+    Space::Project(shard.project)
 }
 
-// What the backup before has of a ledger, if the bucket still has all of it.
-fn before(sending: &Sending<'_>, ledger: &Ledger) -> Option<Copied> {
-    let copy = sending.known.catalog.ledgers.get(&ledger.id)?;
+// What the backup before has of a shard, if the bucket still has all of it.
+fn before(sending: &Sending<'_>, shard: &Shard) -> Option<Copied> {
+    let copy = sending.known.catalog.ledgers.get(&shard.id)?;
     let files = copy
         .files()
-        .map(|file| sending.there(space(ledger), file))
+        .map(|file| sending.there(space(shard), file))
         .collect::<Option<_>>()?;
     Some(Copied {
         copy: copy.clone(),
@@ -98,13 +96,13 @@ fn before(sending: &Sending<'_>, ledger: &Ledger) -> Option<Copied> {
     })
 }
 
-async fn copy(sending: &Sending<'_>, ledger: &Ledger) -> Option<Copied> {
+async fn copy(sending: &Sending<'_>, shard: &Shard) -> Option<Copied> {
     let reading = Reading {
         sending,
-        ledger,
+        shard,
         sequencer: Sequencer {
             broker: sending.broker,
-            ledger,
+            shard,
         },
     };
     let failure = match reading.run().await {
@@ -113,30 +111,30 @@ async fn copy(sending: &Sending<'_>, ledger: &Ledger) -> Option<Copied> {
     };
     diagnostic::warning!(
         "ledger {} could not be read for the backup: {}",
-        ledger.id,
+        shard.label(),
         failure.report()
     );
     None
 }
 
-// Calls to the worker that sequences a ledger, as the operator.
+// Calls to the worker that sequences a shard, as the operator.
 struct Sequencer<'a> {
     broker: &'a Arc<Broker>,
 
-    ledger: &'a Ledger,
+    shard: &'a Shard,
 }
 
 impl Sequencer<'_> {
     async fn call(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let ledger = self.ledger;
-        let node = ledger
+        let shard = self.shard;
+        let node = shard
             .sequencer
-            .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", ledger.name)))?;
+            .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", shard.label())))?;
         let answered = with_deadline(CALL_TIMEOUT, "a ledger's answer", async {
-            let operation = Operation::Ledger { ledger: ledger.id };
+            let operation = Operation::Ledger { shard: shard.id };
             let mut channel = self
                 .broker
-                .open_worker(ledger.project, node, operation)
+                .open_worker(shard.project, node, operation)
                 .await?;
             attachment::call(&mut channel, &call, &bodies).await
         });
@@ -144,7 +142,10 @@ impl Sequencer<'_> {
     }
 
     fn unexpected(&self) -> Error {
-        Error::unexpected_reply(format_args!("the sequencer of ledger {}", self.ledger.name))
+        Error::unexpected_reply(format_args!(
+            "the sequencer of ledger {}",
+            self.shard.label()
+        ))
     }
 
     async fn tail(&self) -> Result<Tail> {
@@ -188,7 +189,7 @@ impl Sequencer<'_> {
 struct Reading<'a> {
     sending: &'a Sending<'a>,
 
-    ledger: &'a Ledger,
+    shard: &'a Shard,
 
     sequencer: Sequencer<'a>,
 }
@@ -205,7 +206,7 @@ impl Reading<'_> {
         ))
     }
 
-    // Nothing if the ledger was trimmed past what is read.
+    // Nothing if the shard was trimmed past what is read.
     async fn copy(&self) -> Result<Option<Copied>> {
         let end = self.sequencer.tail().await?.next;
         let snapshot = self.sequencer.snapshots().await?.pop();
@@ -244,16 +245,16 @@ impl Reading<'_> {
 
     fn there(&self, snapshot: &SnapshotRef) -> Option<File> {
         self.sending
-            .there(space(self.ledger), &snapshot.digest)
+            .there(space(self.shard), &snapshot.digest)
             .filter(|file| file.bytes == snapshot.size_bytes)
     }
 
     // Takes the parts of the backup before that can't grow and whose entries the
-    // ledger still has. Answers whether it still had those it was asked for.
+    // shard still has. Answers whether it still had those it was asked for.
     async fn keep_parts(&self, copied: &mut Copied, end: u64) -> Result<bool> {
         let first = copied.copy.first();
         let known = &self.sending.known.catalog.ledgers;
-        let Some(before) = known.get(&self.ledger.id) else {
+        let Some(before) = known.get(&self.shard.id) else {
             return Ok(true);
         };
         let snapshot = copied.files.len();
@@ -264,7 +265,7 @@ impl Reading<'_> {
 
             let file = self
                 .sending
-                .there(space(self.ledger), &part.file)
+                .there(space(self.shard), &part.file)
                 .filter(|file| file.bytes >= PART_BYTES);
             let fits = part.first <= copied.copy.next() && part.last.index < end;
             let Some(file) = file.filter(|_| fits) else {
@@ -294,7 +295,7 @@ impl Reading<'_> {
         let sending = self.sending;
         let mut outgoing = sending
             .repository
-            .outgoing(&sending.known.uploads, space(self.ledger));
+            .outgoing(&sending.known.uploads, space(self.shard));
         let mut offset = 0;
         while offset < snapshot.size_bytes {
             let data = self.sequencer.snapshot_part(snapshot.index, offset).await?;
@@ -350,7 +351,7 @@ impl Reading<'_> {
         let sending = self.sending;
         let file = sending
             .repository
-            .send_bytes(&sending.known.uploads, space(self.ledger), &content)
+            .send_bytes(&sending.known.uploads, space(self.shard), &content)
             .await?;
         let part = Part {
             first,
@@ -361,16 +362,16 @@ impl Reading<'_> {
     }
 }
 
-// Fills a ledger that no worker has any more; not yet if it still waits for new
+// Fills a shard that no worker has any more; not yet if it still waits for new
 // workers.
-pub(crate) async fn restore(filling: &Filling<'_>, ledger: &Ledger) -> Result<bool> {
-    let Some(copy) = filling.catalog.ledgers.get(&ledger.id) else {
+pub(crate) async fn restore(filling: &Filling<'_>, shard: &Shard) -> Result<bool> {
+    let Some(copy) = filling.catalog.ledgers.get(&shard.id) else {
         return Ok(false);
     };
-    let id = ledger.id;
-    if ledger.state == State::Lost {
+    let id = shard.id;
+    if shard.state == ShardState::Lost {
         with_store(filling.authority, move |store| {
-            Ok(store.restore_ledger(id, UnixMillis::now())?)
+            Ok(store.restore_ledger_shard(id, UnixMillis::now())?)
         })
         .await?;
         return Ok(false);
@@ -378,10 +379,10 @@ pub(crate) async fn restore(filling: &Filling<'_>, ledger: &Ledger) -> Result<bo
 
     let writing = Writing {
         filling,
-        ledger,
+        shard,
         sequencer: Sequencer {
             broker: filling.broker,
-            ledger,
+            shard,
         },
         copy,
     };
@@ -391,12 +392,12 @@ pub(crate) async fn restore(filling: &Filling<'_>, ledger: &Ledger) -> Result<bo
     }
 
     with_store(filling.authority, move |store| {
-        Ok(store.ledger_restored(id, UnixMillis::now())?)
+        Ok(store.ledger_shard_restored(id, UnixMillis::now())?)
     })
     .await?;
     diagnostic::info!(
         "ledger {} came back from backup {}",
-        ledger.name,
+        shard.label(),
         filling.backup
     );
     Ok(true)
@@ -405,7 +406,7 @@ pub(crate) async fn restore(filling: &Filling<'_>, ledger: &Ledger) -> Result<bo
 struct Writing<'a> {
     filling: &'a Filling<'a>,
 
-    ledger: &'a Ledger,
+    shard: &'a Shard,
 
     sequencer: Sequencer<'a>,
 
@@ -435,7 +436,7 @@ impl Writing<'_> {
         }
 
         // A writer that outlived the workers may have written what the backup
-        // doesn't have, so it has to claim the ledger again and see where it ends.
+        // doesn't have, so it has to claim the shard again and see where it ends.
         if self.sequencer.tail().await?.holder.is_some() {
             let finish = Call::FinishImport {
                 request_id: RequestId::new(),
@@ -447,7 +448,7 @@ impl Writing<'_> {
 
     async fn write_snapshot(&self, snapshot: &SnapshotRef) -> Result<()> {
         let reader = self.filling.reader;
-        let space = space(self.ledger);
+        let space = space(self.shard);
         if snapshot.objects {
             self.keep_objects(snapshot).await?;
         }
@@ -463,7 +464,7 @@ impl Writing<'_> {
                 offset: offset - len_u64(data.len()),
                 last,
                 epoch: snapshot.epoch,
-                holder: snapshot.holder,
+                holder: snapshot.holder.clone(),
                 objects: snapshot.objects,
             };
             match self.sequencer.call(import, vec![data]).await? {
@@ -479,19 +480,19 @@ impl Writing<'_> {
     async fn keep_objects(&self, snapshot: &SnapshotRef) -> Result<()> {
         let list = self
             .filling
-            .read(space(self.ledger), &snapshot.digest)
+            .read(space(self.shard), &snapshot.digest)
             .await?;
         let objects = SnapshotObject::parse_list(&list)?;
-        let (ledger, index) = (self.ledger.id, snapshot.index);
+        let (ledger, number, index) = (self.shard.ledger, self.shard.number, snapshot.index);
         with_store(self.filling.authority, move |store| {
-            Ok(store.keep_snapshot_objects(ledger, index, &objects, UnixMillis::now())?)
+            Ok(store.keep_snapshot_objects(ledger, number, index, &objects, UnixMillis::now())?)
         })
         .await
     }
 
     // Writes the entries of a part from `next` on, and answers the index after.
     async fn write_part(&self, part: &Part, mut next: u64) -> Result<u64> {
-        let content = self.filling.read(space(self.ledger), &part.file).await?;
+        let content = self.filling.read(space(self.shard), &part.file).await?;
         for page in entries::decode(&content, usize::MAX, u64::MAX)? {
             let (mut entries, mut bodies): (Vec<EntryHeader>, _) = entries::decode_message(&page)?;
             let known = entries.partition_point(|entry| entry.index < next);

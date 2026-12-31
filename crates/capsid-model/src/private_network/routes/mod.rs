@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, DurableClassId, InstanceId, LedgerId, NodeId, ProjectId, PublishedPort, ServiceId,
-    durable,
+    ShardId, durable,
     fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
@@ -172,31 +172,17 @@ impl DurableRoute {
     }
 }
 
-// One ledger that a worker sequences, keeps a replica of, or calls for a
-// sandbox that binds it: who sequences it at which generation, and the
-// limits its sequencer checks.
+// What the sequencers of a ledger's shards check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct LedgerRoute {
+pub struct LedgerTerms {
     pub ledger: LedgerId,
 
     pub project: ProjectId,
 
-    pub generation: u64,
-
-    pub sequencer: NodeId,
-
-    // The workers that keep the ledger's entries, the sequencer's first.
-    pub replicas: Vec<NodeId>,
-
-    // The replicas before the newest generation, until its sequencer has
-    // aligned the new ones.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previous: Vec<NodeId>,
-
-    // The workers with a sandbox that binds the ledger, which the sequencer
-    // takes calls from.
+    // The workers with a sandbox that binds the ledger, which the sequencers
+    // take calls from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clients: Vec<NodeId>,
 
@@ -218,8 +204,34 @@ pub struct LedgerRoute {
     // Why a budget that appends draw on is used up, so appends are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<String>,
+}
 
-    // The holder of the ledger's claim, as the controller last saw it.
+// A shard of a ledger that a worker keeps a replica of: who sequences it at
+// which generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShardRoute {
+    pub id: ShardId,
+
+    pub number: u32,
+
+    pub generation: u64,
+
+    // None after its worker was forgotten; the others keep the entries until
+    // there is a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<NodeId>,
+
+    // The workers that keep the shard's entries, the sequencer's first.
+    pub replicas: Vec<NodeId>,
+
+    // The replicas before the newest generation, until its sequencer has
+    // aligned the new ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+
+    // The holder of the shard's claim, as the controller last saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<ledger::Holder>,
 
@@ -232,7 +244,7 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
 
-    // Until it is settled, the last index that the controller knows the ledger
+    // Until it is settled, the last index that the controller knows the shard
     // had, 0 for none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub reached: u64,
@@ -241,12 +253,8 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "is_default")]
     pub reopen: bool,
 
-    // The worker keeps none of the ledger's entries, and has the route only
-    // to send its sandboxes' calls to the sequencer.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub call_only: bool,
-
-    // The ledger is a fork that the API still copies, or comes back from a backup.
+    // The API still copies it from another ledger, or it comes back from a
+    // backup.
     #[serde(default, skip_serializing_if = "is_default")]
     pub copying: bool,
 
@@ -255,10 +263,20 @@ pub struct LedgerRoute {
     pub faults: Vec<ReplicaFault>,
 }
 
-impl LedgerRoute {
+impl ShardRoute {
     pub fn keeps(&self, node: NodeId) -> bool {
         self.replicas.contains(&node) || self.previous.contains(&node)
     }
+}
+
+// The shards of one ledger that a worker keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LedgerRoute {
+    pub terms: LedgerTerms,
+
+    pub shards: Vec<ShardRoute>,
 }
 
 // The sandbox of a durable key that runs on the worker, at the key's
@@ -324,15 +342,6 @@ pub struct Routes {
     pub seats: Vec<Seat>,
 
     pub ledgers: Vec<LedgerRoute>,
-
-    // The ledgers the worker keeps a replica of that have no sequencer, such
-    // as after their sequencer's worker was forgotten. They have no route,
-    // and the worker keeps their entries until they get one.
-    pub held_ledgers: Vec<LedgerId>,
-
-    // The ledgers that the worker's sandboxes bind and whose entries are gone
-    // with every worker that kept them.
-    pub lost_ledgers: Vec<LedgerId>,
 
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.

@@ -157,11 +157,11 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         }
     }
 
-    for ledger in ledgers::active(connection)? {
-        let bytes = ledger.stored_bytes();
+    for ledger in ledgers::in_scope(connection, Scope::All)? {
+        let bytes = ledgers::status(connection, ledger.clone())?.stored_bytes;
         if bytes > 0 {
             stored.push((
-                ledgers::owner(&ledger),
+                ledgers::owner(ledger.project, ledger.id, &ledger.name),
                 Meter::LedgerMibSeconds,
                 bytes.div_ceil(MIB),
             ));

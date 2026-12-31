@@ -1,6 +1,6 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ProjectId, ledger::State,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, ProjectId, ShardId, ledger::ShardState,
     management::Desired, time::UnixMillis, workspace::client_ready,
 };
 use capsid_store::ControllerStore;
@@ -14,8 +14,8 @@ pub fn ready(
     now: UnixMillis,
 ) -> Result<bool> {
     match (destination, access) {
-        (Destination::Worker { project, node }, Access::Ledger(ledger)) => {
-            check_ledger(store, *project, *node, ledger)?;
+        (Destination::Worker { project, node }, Access::Ledger(shard)) => {
+            check_ledger(store, *project, *node, shard)?;
             Ok(true)
         }
         (Destination::Worker { .. }, Access::Offsite) => Ok(true),
@@ -70,20 +70,20 @@ fn accepted(ready: bool) -> Result<()> {
     Ok(())
 }
 
-// An operator's ledger calls go to the worker that sequences the ledger now.
+// An operator's ledger calls go to the worker that sequences the shard now.
 fn check_ledger(
     store: &ControllerStore,
     project: ProjectId,
     node: NodeId,
-    ledger: LedgerId,
+    shard: ShardId,
 ) -> Result<()> {
-    let ledger = store.find_ledger(ledger)?;
-    if ledger.project != project || ledger.state != State::Active {
-        return Err(Error::denied("the ledger was removed"));
+    let shard = store.ledger_shard(shard)?;
+    if shard.project != project || shard.state != ShardState::Active {
+        return Err(Error::denied("the ledger's shard was removed"));
     }
 
-    if ledger.sequencer != Some(node) {
-        return Err(Error::busy("the ledger moved to another worker"));
+    if shard.sequencer != Some(node) {
+        return Err(Error::busy("the ledger's shard moved to another worker"));
     }
     Ok(())
 }

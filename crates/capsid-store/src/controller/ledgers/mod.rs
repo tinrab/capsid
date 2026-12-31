@@ -1,9 +1,11 @@
+mod forks;
 pub(crate) mod keys;
 mod objects;
 mod reports;
 mod restoring;
 mod routes;
 mod segments;
+mod shards;
 
 use std::collections::BTreeMap;
 
@@ -12,8 +14,8 @@ use capsid_model::{
     LedgerId, Name, ProjectId, RequestId, Valid,
     event::{Detail, Kind as EventKind},
     ledger::{
-        Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Fork, Ledger, SetRequest, Spec, State,
-        Writer,
+        Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Ledger, LedgerStatus, SetRequest, Shard,
+        Spec, State, Writer,
     },
     project::Limit,
     time::UnixMillis,
@@ -22,10 +24,11 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::{
-    objects::{check_bucket_unkept, check_unkept},
+    objects::{check_bucket_unkept, check_unkept, sweep_overdue},
     reports::owner,
     routes::ledger_routes,
     segments::{confirm, forget, recovering, settled},
+    shards::{active_shards, find_numbered, get_numbered, get_shard, update_shard},
 };
 use crate::{
     controller::{
@@ -56,29 +59,35 @@ const LIST_LEDGERS: &str = concat!(
     ORDER BY name"
 );
 
-const LIST_ACTIVE_LEDGERS: &str = "
-    SELECT record FROM ledgers
-    WHERE json_extract(record, '$.state') = 'active'
-    ORDER BY rowid";
-
 const LEDGER_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
 
-// What the active ledgers of the projects in `?1` store, as their sequencers
-// last reported.
+// What the shards of the projects in `?1` store, as their sequencers last
+// reported.
 const STORED_BYTES: &str = concat!(
     "
-    SELECT COALESCE(SUM(json_extract(record, '$.reported.stored_bytes')), 0) FROM ledgers
-    WHERE json_extract(record, '$.state') = 'active'
-        AND (",
+    SELECT COALESCE(SUM(json_extract(p.record, '$.stored_bytes')), 0)
+    FROM ledger_positions p
+    JOIN ledger_shards s ON s.id = p.shard
+    WHERE ",
     in_scope!("?1"),
-    ")"
 );
 
-// What events say of a ledger that comes back from a backup, and of one whose
-// sequencer doesn't start.
-const RESTORING: &str = "restoring";
+// How many shards a ledger has, how many of them take no calls, and what they
+// store.
+const LEDGER_SUMS: &str = "
+    SELECT
+        COUNT(*),
+        COALESCE(SUM(s.state = 'lost' OR json_extract(s.record, '$.waiting') IS NOT NULL
+            OR json_extract(s.record, '$.stopped') IS NOT NULL), 0),
+        COALESCE(SUM(json_extract(p.record, '$.stored_bytes')), 0)
+    FROM ledger_shards s
+    LEFT JOIN ledger_positions p ON p.shard = s.id
+    WHERE s.ledger = ?1 AND s.state <> 'removed'";
 
-const STOPPED: &str = "stopped";
+// The writer holding the first shard's claim of each ledger.
+const LIST_HOLDERS: &str = "
+    SELECT ledger, json_extract(record, '$.holder.writer') FROM ledger_shards
+    WHERE number = 0 AND state = 'active' AND json_extract(record, '$.holder') IS NOT NULL";
 
 const UPDATE_LEDGER: &str = "UPDATE ledgers SET name = ?2, record = ?3 WHERE id = ?1";
 
@@ -133,63 +142,17 @@ impl events::Evented for Ledger {
     }
 
     fn state(&self) -> String {
-        if self.restoring {
-            RESTORING.to_owned()
-        } else if self.stopped.is_some() {
-            STOPPED.to_owned()
-        } else {
-            self.state.to_string()
-        }
+        self.state.to_string()
     }
 
-    // A move is noted where its reason is known.
-    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
-        let known = before.and_then(|before| before.stopped.as_ref());
-        after
-            .stopped
-            .iter()
-            .filter(|reason| known != Some(reason))
-            .map(|reason| Detail::Reason {
-                reason: reason.clone(),
-            })
-            .collect()
-    }
-}
-
-// A ledger with the default limits, which waits for its workers.
-fn new_ledger(project: ProjectId, name: Name) -> Ledger {
-    Ledger {
-        id: LedgerId::new(),
-        project,
-        name,
-        max_mib: DEFAULT_MAX_MIB,
-        spread: None,
-        keep_snapshots: DEFAULT_KEEP_SNAPSHOTS,
-        state: State::Active,
-        generation: 0,
-        sequencer: None,
-        replicas: Vec::new(),
-        previous: Vec::new(),
-        segments: Vec::new(),
-        snapshots: Vec::new(),
-        fork: None,
-        restoring: false,
-        stopped: None,
-        reopening: false,
-        recovering: None,
-        reported: None,
-        waiting: Some("the leader has not yet chosen its workers".to_owned()),
-        moved_at: UnixMillis::from_ms(0),
+    fn details(_: Option<&Self>, _: &Self) -> Vec<Detail> {
+        Vec::new()
     }
 }
 
 // The named ledgers of the projects in `scope`.
 pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Ledger>> {
     records::list(connection, LIST_LEDGERS, [scope.glob()])
-}
-
-pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
-    records::list(connection, LIST_ACTIVE_LEDGERS, [])
 }
 
 // What the ledgers of the projects in `scope` store. Sizes come from the
@@ -238,20 +201,27 @@ pub(crate) fn update(connection: &Connection, ledger: &Ledger, now: UnixMillis) 
     events::record(connection, before.as_ref(), ledger, now)
 }
 
-// Takes everything of a ledger but its record, whose workers delete its entries
-// once their routes no longer name it.
+// Takes everything of a ledger but its record.
 fn remove(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Result<()> {
     objects::forget(connection, ledger.id)?;
+    shards::delete_shards(connection, ledger.id)?;
     LEDGER_KEYS.delete(connection, ledger.id)?;
     measures::forget(connection, &ledger.id.to_string())?;
     ledger.state = State::Removed;
-    ledger.sequencer = None;
-    ledger.replicas.clear();
-    ledger.previous.clear();
-    ledger.stopped = None;
-    ledger.recovering = None;
-    ledger.waiting = None;
+    ledger.source = None;
     update(connection, ledger, now)
+}
+
+// A ledger with what its shards add up to.
+pub(crate) fn status(connection: &Connection, ledger: Ledger) -> Result<LedgerStatus> {
+    records::one_row(connection, LEDGER_SUMS, [ledger.id], |row| {
+        Ok(LedgerStatus {
+            shards: row.get(0)?,
+            waiting: row.get(1)?,
+            stored_bytes: row.get(2)?,
+            ledger,
+        })
+    })
 }
 
 // The ledger that an earlier attempt of the request made or removed.
@@ -288,13 +258,32 @@ impl ControllerStore {
         projects::terms_for(&tx, project, self.home)?.admit_ledger(&mut admitted)?;
         named::ensure_free::<Ledger>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::Ledgers)?;
+        let count = spec.shards();
+        quota::admit_records(
+            &tx,
+            self.home,
+            project,
+            Limit::LedgerShards,
+            u64::from(count),
+        )?;
         let ledger = Ledger {
+            id: LedgerId::new(),
+            project,
+            name: spec.name.clone(),
+            max_shards: spec.max_shards(),
             max_mib: admitted.max_mib.unwrap_or(DEFAULT_MAX_MIB),
             spread: spec.spread.clone(),
             keep_snapshots: spec.keep_snapshots.unwrap_or(DEFAULT_KEEP_SNAPSHOTS),
-            ..new_ledger(project, spec.name.clone())
+            state: State::Active,
+            next_shard: count,
+            forgotten: 0,
+            source: None,
         };
         insert(&tx, &ledger, now)?;
+        for number in 0..count {
+            shards::insert_shard(&tx, &mut shards::new_shard(&ledger, number))?;
+        }
+
         let receipt = Receipt::Create {
             spec,
             ledger: ledger.id,
@@ -304,112 +293,7 @@ impl ControllerStore {
         Ok(ledger)
     }
 
-    // The ledger that an earlier attempt of the fork made: the same request's,
-    // or an unfinished copy of the same source, which then goes on.
-    pub fn find_ledger_fork(
-        &self,
-        request: RequestId,
-        source: LedgerId,
-        name: &Name,
-        at: Option<u64>,
-    ) -> Result<Option<Ledger>> {
-        let replayed = replayed(
-            &self.connection,
-            self.scope,
-            request,
-            |receipt| match receipt {
-                Receipt::Fork {
-                    source: old_source,
-                    name: old_name,
-                    at: old_at,
-                    ledger,
-                } if (old_source, &old_name, old_at) == (source, name, at) => Some(ledger),
-                _ => None,
-            },
-        )?;
-        if let Some(ledger) = replayed {
-            if ledger.state == State::Removed {
-                return Err(StoreError::conflict(format!(
-                    "the copy to ledger {name} failed, or the ledger was removed since"
-                )));
-            }
-            return Ok(Some(ledger));
-        }
-
-        let source: Ledger = named::find_named(&self.connection, self.scope, source)?;
-        let named: Option<Ledger> = named::get_in(&self.connection, source.project, name)?;
-        Ok(named.filter(|ledger| {
-            ledger.fork.is_some_and(|fork| {
-                fork.source == source.id && at.is_none_or(|index| index == fork.at)
-            })
-        }))
-    }
-
-    // A new ledger named `name` that the API fills with what `source` held
-    // through `through`, which is `at` if the request had it; it has the
-    // source's limits, and refuses every call but the copy's until
-    // `finish_fork`.
-    pub fn fork_ledger(
-        &mut self,
-        request: RequestId,
-        source: LedgerId,
-        name: &Name,
-        at: Option<u64>,
-        through: u64,
-        now: UnixMillis,
-    ) -> Result<Ledger> {
-        if let Some(ledger) = self.find_ledger_fork(request, source, name, at)? {
-            return Ok(ledger);
-        }
-
-        let tx = self.connection.write()?;
-        let source: Ledger = named::find_named(&tx, self.scope, source)?;
-        named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
-        quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
-        let ledger = Ledger {
-            max_mib: source.max_mib,
-            spread: source.spread.clone(),
-            keep_snapshots: source.keep_snapshots,
-            fork: Some(Fork {
-                source: source.id,
-                at: through,
-            }),
-            ..new_ledger(source.project, name.clone())
-        };
-        insert(&tx, &ledger, now)?;
-        let receipt = Receipt::Fork {
-            source: source.id,
-            name: name.clone(),
-            at,
-            ledger: ledger.id,
-        };
-        receipts::insert(&tx, self.scope, RequestKind::Ledger, request, &receipt, now)?;
-        tx.commit()?;
-        Ok(ledger)
-    }
-
-    // Ends a fork's copy, so the ledger takes every call.
-    pub fn finish_fork(&mut self, ledger: LedgerId, now: UnixMillis) -> Result<Ledger> {
-        let tx = self.connection.write()?;
-        let mut ledger: Ledger = named::find_named(&tx, self.scope, ledger)?;
-        if ledger.fork.take().is_some() {
-            update(&tx, &ledger, now)?;
-            tx.commit()?;
-        }
-        Ok(ledger)
-    }
-
-    // Removes a fork whose copy can't be finished.
-    pub fn cancel_fork(&mut self, ledger: LedgerId, now: UnixMillis) -> Result<()> {
-        let tx = self.connection.write()?;
-        if let Some(mut ledger) = get(&tx, ledger)?.filter(|ledger| ledger.fork.is_some()) {
-            remove(&tx, &mut ledger, now)?;
-        }
-        tx.commit()
-    }
-
-    // Changes what a ledger may store and how many snapshots it keeps, as far
-    // as the project's profile allows.
+    // Changes the limits of a ledger, as far as the project's profile allows.
     pub fn set_ledger(
         &mut self,
         target: impl Into<Target<LedgerId>>,
@@ -420,13 +304,15 @@ impl ControllerStore {
         let mut ledger: Ledger = named::find_named(&tx, self.scope, target)?;
         if let Some(mib) = change.max_mib {
             let mut spec = Spec {
-                name: ledger.name.clone(),
                 max_mib: Some(mib),
-                spread: None,
-                keep_snapshots: None,
+                ..Spec::new(ledger.name.clone())
             };
             projects::terms_for(&tx, ledger.project, self.home)?.admit_ledger(&mut spec)?;
             ledger.max_mib = mib;
+        }
+
+        if let Some(shards) = change.max_shards {
+            ledger.max_shards = shards;
         }
 
         if let Some(keep) = change.keep_snapshots {
@@ -438,36 +324,45 @@ impl ControllerStore {
         Ok(ledger)
     }
 
-    // Has a ledger that is stopped, or that waits for its workers after a
-    // restore, go on from the best copy that is left, without the acknowledged
-    // entries that are missing from it.
-    pub fn reopen_ledger(
+    // Has a shard that is stopped, or that waits for its workers after a restore,
+    // go on from the best copy that is left, without the acknowledged entries
+    // that are missing from it.
+    pub fn reopen_shard(
         &mut self,
         target: impl Into<Target<LedgerId>>,
+        number: u32,
         now: UnixMillis,
-    ) -> Result<Ledger> {
+    ) -> Result<Shard> {
         let tx = self.connection.write()?;
-        let mut ledger: Ledger = named::find_named(&tx, self.scope, target)?;
-        if ledger.stopped.take().is_none() && ledger.recovering.take().is_none() {
-            if ledger.reopening {
-                return Ok(ledger);
+        let ledger: Ledger = named::find_named(&tx, self.scope, target)?;
+        let mut shard = find_numbered(&tx, &ledger, number)?;
+        if shard.stopped.take().is_none() && shard.recovering.take().is_none() {
+            if shard.reopening {
+                return Ok(shard);
             }
             return Err(StoreError::conflict(format!(
-                "ledger {} is not stopped",
-                ledger.name
+                "shard {} is not stopped",
+                shard.label()
             )));
         }
 
-        ledger.reopening = true;
-        ledger.generation += 1;
-        ledger.waiting = Some("its sequencer starts with what is left of its entries".to_owned());
-        update(&tx, &ledger, now)?;
+        shard.reopening = true;
+        shard.generation += 1;
+        shard.waiting = Some("its sequencer starts with what is left of its entries".to_owned());
+        update_shard(&tx, &mut shard, now)?;
         tx.commit()?;
-        Ok(ledger)
+        Ok(shard)
     }
 
-    pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
-        in_scope(&self.connection, self.scope)
+    pub fn list_ledgers(&self) -> Result<Vec<LedgerStatus>> {
+        in_scope(&self.connection, self.scope)?
+            .into_iter()
+            .map(|ledger| status(&self.connection, ledger))
+            .collect()
+    }
+
+    pub fn ledger_status(&self, target: impl Into<Target<LedgerId>>) -> Result<LedgerStatus> {
+        status(&self.connection, self.find_ledger(target)?)
     }
 
     pub fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger> {
@@ -534,13 +429,15 @@ pub(crate) fn pin(
     Ok(())
 }
 
-// The writer holding each active ledger's claim, as its sequencer last
+// The writer holding the claim of each ledger's shard 0, as its sequencer last
 // reported.
 pub(crate) fn holders(connection: &Connection) -> Result<BTreeMap<LedgerId, Writer>> {
-    Ok(active(connection)?
-        .into_iter()
-        .filter_map(|ledger| Some((ledger.id, ledger.reported?.holder?)))
-        .collect())
+    records::rows(connection, LIST_HOLDERS, [], |row| {
+        Ok((row.get(0)?, row.get::<_, String>(1)?))
+    })?
+    .into_iter()
+    .map(|(ledger, writer)| Ok((ledger, records::decode(&writer)?)))
+    .collect()
 }
 
 pub(crate) fn check(

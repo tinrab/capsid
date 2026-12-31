@@ -81,11 +81,11 @@ impl Worker {
         let leader = Arc::new(cluster.join_in_process(&root).await?);
         let node = leader.node();
         let link = links.from(node);
-        let ledgers = Ledgers::new(
+        let ledgers = Ledgers::open(
             root.clone(),
             Arc::new(link.clone()),
             Arc::<InProcess>::clone(&leader),
-        );
+        )?;
         links.add(node, ledgers.clone());
         let faults = CallFaults::default();
         let gateway = Gateway::new(
@@ -97,6 +97,7 @@ impl Worker {
             Peers {
                 owners: Arc::new(link.clone()),
                 ledgers: Arc::new(link.clone()),
+                followed: ledgers.followed().clone(),
                 holders: Arc::new(link),
             },
         );
@@ -161,7 +162,8 @@ impl Worker {
             .as_ref()
             .map_or_default(|programs| Arc::clone(&programs.changed));
         loop {
-            let mut receiving = pin!(self.leader.receive(&mut inbox));
+            let followed = self.ledgers.followed();
+            let mut receiving = pin!(self.leader.receive(&mut inbox, followed));
             let news = loop {
                 tokio::select! {
                     news = &mut receiving => break news?,
@@ -191,9 +193,11 @@ impl Worker {
     async fn tell(&self) -> Result<Infallible> {
         let mut journal = WorkerJournal::open(&self.root.worker_db())?;
         let mut positions = Every::new(LEDGERS_INTERVAL);
+        let mut claimed = false;
         let mut refused = Repeated::default();
         loop {
-            let ledgers = positions.due().then(|| self.ledgers.report()).flatten();
+            let due = positions.due() || mem::take(&mut claimed);
+            let ledgers = due.then(|| self.ledgers.report()).flatten();
             let told = ledgers.as_ref().map(|report| report.sequence);
             let faults = self.faults.report();
             let changes = Changes {
@@ -216,8 +220,11 @@ impl Worker {
                 self.ledgers.reported(sequence);
             }
 
-            // It waits no longer, and looks at the ledgers again.
-            let _ = time::timeout(REPORT_INTERVAL, self.changed.notified()).await;
+            tokio::select! {
+                () = time::sleep(REPORT_INTERVAL) => {}
+                () = self.changed.notified() => {}
+                () = self.ledgers.claimed() => claimed = true,
+            }
         }
     }
 

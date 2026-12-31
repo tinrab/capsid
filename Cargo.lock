@@ -1477,6 +1477,7 @@ dependencies = [
  "capsid-error",
  "capsid-host",
  "capsid-identity",
+ "capsid-ledger-storage",
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",

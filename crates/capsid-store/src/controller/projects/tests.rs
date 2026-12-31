@@ -415,12 +415,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
     )?;
     let ledger = store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: testing::valid_name("tasks"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(testing::valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     store.create_private_network(
@@ -493,12 +488,7 @@ fn test_a_purge_waits_until_what_holds_it_up_is_removed() -> Result {
     store.set_scope(Scope::Project(team.id));
     let ledger = store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: testing::valid_name("tasks"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(testing::valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     let bound = InstanceSpec {

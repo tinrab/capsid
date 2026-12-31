@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, NodeId, ObservedState, RequestId, Valid, WorkloadId,
+    DesiredState, Instance, LedgerId, NodeId, ObservedState, RequestId, Valid, WorkloadId,
     drain::{self, Blocker, DrainRequest, Mode, Policy},
     function::RunnerState,
     job::State,
+    ledger::Shard,
     pool::MemberState,
     time::UnixMillis,
     volume::Volume,
@@ -262,16 +265,21 @@ impl ControllerStore {
 
         // A drain waits until the worker keeps no ledger's entries, which the
         // ledger pass moves off draining workers.
-        for ledger in ledgers::active(&self.connection)? {
-            if ledger.keeps(drain.node) {
-                blockers.push(Blocker::Ledger {
-                    ledger: ledger.id,
-                    name: ledger.name.to_string(),
-                    reason: ledger
-                        .waiting
-                        .unwrap_or_else(|| "its entries move to another worker".to_owned()),
-                });
+        let mut kept: BTreeMap<LedgerId, Vec<Shard>> = BTreeMap::new();
+        for shard in ledgers::active_shards(&self.connection)? {
+            if shard.keeps(drain.node) {
+                kept.entry(shard.ledger).or_default().push(shard);
             }
+        }
+
+        for (ledger, shards) in kept {
+            let waiting = shards.iter().find_map(|shard| shard.waiting.clone());
+            blockers.push(Blocker::Ledger {
+                ledger,
+                name: shards[0].name.clone(),
+                shards: shards.len(),
+                reason: waiting.unwrap_or_else(|| "its entries move to another worker".to_owned()),
+            });
         }
 
         // The leader's pass over the blobs of buckets copies them to others.

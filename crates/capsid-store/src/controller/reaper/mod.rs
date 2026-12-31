@@ -7,6 +7,7 @@ use crate::{
     controller::{
         ControllerStore, access,
         bindings::{self, Bound},
+        ledgers,
         volumes::keys as volume_keys,
     },
     receipts,
@@ -27,7 +28,7 @@ const REVISIONS_KEPT: u32 = 16;
 
 // Marks when each record's removal finished. The reaper sees a removal within
 // one pass of it, so the time is that close.
-const STAMPS: [&str; 18] = [
+const STAMPS: [&str; 19] = [
     "UPDATE instances SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE workloads SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE volumes SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
@@ -40,6 +41,7 @@ const STAMPS: [&str; 18] = [
     "UPDATE scripts SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE job_groups SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE ledgers SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
+    "UPDATE ledger_shards SET removed_at = ?1 WHERE removed_at IS NULL AND state = 'removed'",
     "UPDATE private_networks SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     "UPDATE egress_catalog SET removed_at = ?1 WHERE removed_at IS NULL AND name IS NULL",
     // A run keeps its name only while it is pending.
@@ -99,7 +101,7 @@ const EGRESS: Rows = Rows {
 // sandbox before its class, a job group before its member workloads, a
 // workspace before its storage instance and volume, a checkpoint before its
 // source instance.
-const KINDS: [Kind; 19] = [
+const KINDS: [Kind; 20] = [
     Kind {
         expired: "SELECT id FROM forks WHERE removed_at <= ?1 LIMIT ?2",
         rows: Rows {
@@ -305,6 +307,24 @@ const KINDS: [Kind; 19] = [
             parent: "DELETE FROM operations WHERE id = ?1",
         },
     },
+    // Whoever knows an older version of the ledger's shards gets all of them, and
+    // finds out that this one is gone.
+    Kind {
+        expired: "
+            SELECT id FROM ledger_shards WHERE removed_at <= ?1 ORDER BY version LIMIT ?2",
+        rows: Rows {
+            children: &[
+                "
+                UPDATE ledgers
+                SET record = json_set(ledgers.record, '$.forgotten', s.version)
+                FROM ledger_shards s
+                WHERE s.id = ?1 AND ledgers.id = s.ledger
+                    AND s.version > COALESCE(json_extract(ledgers.record, '$.forgotten'), 0)",
+                "DELETE FROM ledger_positions WHERE shard = ?1",
+            ],
+            parent: "DELETE FROM ledger_shards WHERE id = ?1",
+        },
+    },
     Kind {
         expired: "SELECT id FROM ledgers WHERE removed_at <= ?1 LIMIT ?2",
         rows: Rows {
@@ -358,6 +378,7 @@ impl ControllerStore {
 
         reaped += delete(&tx, &EGRESS, &expired_egress(&tx, horizon)?)?;
         reaped += len_u64(records::execute(&tx, volume_keys::DELETE_UNUSED_KEYS, [])?);
+        ledgers::sweep_overdue(&tx, now)?;
 
         receipts::prune(&tx, now)?;
         access::prune(&tx, now)?;

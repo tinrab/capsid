@@ -15,13 +15,14 @@ use capsid_model::{
     IdempotentRequest, Name, RequestId, Validate,
     api::route,
     ledger::{
-        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, MAX_ENTRY_KIB,
-        MAX_WAIT_MS, PageHeader, SetRequest, SnapshotRef, Spec, Tail, Target, Trimmed,
+        Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, LedgerStatus,
+        MAX_ENTRY_KIB, MAX_WAIT_MS, PageHeader, SetRequest, Shard, ShardState, ShardStatus,
+        SnapshotRef, Spec, Tail, Target, Trimmed, check_claim_data,
     },
     project::parse_mib,
 };
 use capsid_protocol::entries;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{io as async_io, time};
 
@@ -31,7 +32,7 @@ use crate::{
     output::{self, Output, Table, or_dash},
 };
 
-// How long a request that found its ledger busy, such as while its sequencer
+// How long a request that found its shard busy, such as while its sequencer
 // moves, is sent again, a write under the same request ID.
 const RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -45,20 +46,29 @@ pub(crate) enum Command {
 
         #[arg(
             long,
+            help = "The shards it starts with, each a log of its own; 1 when unset"
+        )]
+        shards: Option<u32>,
+
+        #[arg(long, help = "The most shards it may have at a time, 256 when unset")]
+        max_shards: Option<u32>,
+
+        #[arg(
+            long,
             value_parser = parse_mib,
-            help = "What the ledger may store, snapshots included, such as 1GiB"
+            help = "What each shard may store, snapshots included, such as 1GiB"
         )]
         max_size: Option<u64>,
 
         #[arg(
             long,
-            help = "A worker label key whose values the replicas spread over"
+            help = "A worker label key whose values the replicas of a shard spread over"
         )]
         spread: Option<String>,
 
         #[arg(
             long,
-            help = "The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them; 1 when unset"
+            help = "The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them; 1 when unset"
         )]
         keep_snapshots: Option<u16>,
 
@@ -69,8 +79,11 @@ pub(crate) enum Command {
     #[command(about = "List the ledgers")]
     Ls,
 
-    #[command(about = "Show a ledger with its replicas")]
+    #[command(about = "Show a ledger with its limits")]
     Inspect(TargetArgs),
+
+    #[command(about = "List a ledger's shards, each with its claim's epoch and its workers")]
+    Shards { target: Target },
 
     #[command(about = "Remove a ledger with its entries and snapshots, which needs --yes")]
     Rm {
@@ -83,29 +96,33 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(about = "Change what a ledger may store, or how many snapshots it keeps")]
+    #[command(about = "Change the limits of a ledger's shards")]
     Set {
         target: Target,
+
+        #[arg(long, help = "The most shards it may have at a time")]
+        max_shards: Option<u32>,
 
         #[arg(
             long,
             value_parser = parse_mib,
-            help = "What the ledger may store, snapshots included, such as 1GiB"
+            help = "What each shard may store, snapshots included, such as 1GiB"
         )]
         max_size: Option<u64>,
 
         #[arg(
             long,
-            help = "The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them"
+            help = "The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them"
         )]
         keep_snapshots: Option<u16>,
     },
 
     #[command(
-        about = "Continue a stopped ledger without the acknowledged entries that are missing, which needs --yes"
+        about = "Continue a stopped shard without the acknowledged entries that are missing, which needs --yes"
     )]
     Reopen {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[command(flatten)]
         confirm: ConfirmArgs,
@@ -115,7 +132,8 @@ pub(crate) enum Command {
         about = "Append the data, or standard input, as one entry; with --lines, each line as an entry, one after another"
     )]
     Append {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         data: Option<String>,
 
@@ -138,7 +156,8 @@ pub(crate) enum Command {
 
     #[command(about = "Print each entry's data on a line, or with --json its header too")]
     Read {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, default_value_t = 1, help = "The index to start at")]
         from: u64,
@@ -150,23 +169,31 @@ pub(crate) enum Command {
         follow: bool,
     },
 
-    #[command(about = "Show where the ledger ends and who holds its claim")]
-    Tail { target: Target },
+    #[command(about = "Show where a shard ends and who holds its claim")]
+    Tail(ShardArgs),
 
-    #[command(about = "Become the only writer, at the next epoch")]
+    #[command(about = "Become a shard's only writer, at the next epoch")]
     Claim {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, help = "Claim only if the next entry gets this index")]
         expect_next: Option<u64>,
+
+        #[arg(
+            long,
+            help = "What the claim's holder says of itself, such as its address, at most 1 KiB"
+        )]
+        data: Option<String>,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    #[command(about = "Give up the claim; until the next claim the ledger takes no writes")]
+    #[command(about = "Give up the claim; until the next claim the shard takes no writes")]
     Release {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, help = "The epoch of your claim")]
         epoch: u64,
@@ -177,7 +204,8 @@ pub(crate) enum Command {
 
     #[command(about = "Drop the entries through an index that a snapshot holds")]
     Trim {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, help = "The last index to drop")]
         through: u64,
@@ -187,14 +215,17 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes, then a release, so its first writer claims it"
+        about = "Make a new ledger with what each shard of a ledger holds, at the same indexes, then a release, so its first writer claims it"
     )]
     Fork {
         source: Target,
 
         name: Name,
 
-        #[arg(long, help = "The last index the new ledger takes")]
+        #[arg(
+            long,
+            help = "The last index the new ledger takes, of a ledger with one shard; its tail when unset"
+        )]
         at: Option<u64>,
 
         #[command(flatten)]
@@ -203,16 +234,37 @@ pub(crate) enum Command {
 
     #[command(
         subcommand,
-        about = "Snapshots, which let a ledger drop the entries before them"
+        about = "Snapshots, which let a shard drop the entries before them"
     )]
     Snapshot(SnapshotCommand),
+}
+
+// A ledger and the number of one of its shards.
+#[derive(Args)]
+pub(crate) struct ShardArgs {
+    target: Target,
+
+    #[arg(
+        long,
+        default_value_t,
+        help = "The number of the shard, from `capsid ledger shards`"
+    )]
+    shard: u32,
+}
+
+impl ShardArgs {
+    // The request to `path` for this shard.
+    fn query(&self, path: impl Fn(&Target) -> String) -> Query {
+        Query::new(path(&self.target)).with("shard", self.shard)
+    }
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SnapshotCommand {
     #[command(about = "Store a file as the snapshot at an index")]
     Put {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, help = "The last index the snapshot covers")]
         index: u64,
@@ -224,7 +276,7 @@ pub(crate) enum SnapshotCommand {
 
         #[arg(
             long,
-            help = "The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the ledger keeps from being overwritten or deleted while it keeps the snapshot"
+            help = "The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the shard keeps from being overwritten or deleted while it keeps the snapshot"
         )]
         objects: bool,
 
@@ -232,14 +284,15 @@ pub(crate) enum SnapshotCommand {
         request: RequestArgs,
     },
 
-    #[command(about = "List the snapshots the ledger keeps, oldest first")]
-    Ls { target: Target },
+    #[command(about = "List the snapshots a shard keeps, oldest first")]
+    Ls(ShardArgs),
 
     #[command(
         about = "Write the latest snapshot, or the one at --index, to a file or standard output"
     )]
     Get {
-        target: Target,
+        #[command(flatten)]
+        shard: ShardArgs,
 
         #[arg(long, help = "The snapshot at this index; the latest by default")]
         index: Option<u64>,
@@ -253,6 +306,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Create {
             name,
+            shards,
+            max_shards,
             max_size,
             spread,
             keep_snapshots,
@@ -260,6 +315,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => {
             let spec = Spec {
                 name,
+                shards,
+                max_shards,
                 max_mib: max_size.map(u32::try_from).transpose()?,
                 spread,
                 keep_snapshots,
@@ -274,9 +331,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
-            let ledger: Ledger = client.get(&route::ledger(&args.target)).await?;
+            let ledger: LedgerStatus = client.get(&route::ledger(&args.target)).await?;
             output.describe(&ledger)?;
         }
+        Command::Shards { target } => list_shards(client, &target, output).await?,
         Command::Rm {
             target,
             confirm,
@@ -293,10 +351,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Set {
             target,
+            max_shards,
             max_size,
             keep_snapshots,
         } => {
             let change = SetRequest {
+                max_shards,
                 max_mib: max_size.map(u32::try_from).transpose()?,
                 keep_snapshots,
             };
@@ -304,20 +364,24 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let ledger: Ledger = client.post(&route::ledger_set(&target), &change).await?;
             output.line(&ledger, &ledger.name)?;
         }
-        Command::Reopen { target, confirm } => {
-            confirm.require("the ledger without the entries that are missing")?;
-            let ledger: Ledger = client.post_empty(&route::ledger_reopen(&target)).await?;
-            output.line(&ledger, &ledger.name)?;
+        Command::Reopen { shard, confirm } => {
+            confirm.require("the shard without the entries that are missing")?;
+            let path = shard
+                .query(|target| route::ledger_reopen(target))
+                .into_path();
+            let shard: Shard = client.post_empty(&path).await?;
+            output.line(&shard, shard.label())?;
         }
         Command::Append {
-            target,
+            shard,
             data,
             lines,
             expect_next,
             epoch,
             request,
         } => {
-            let path = Query::new(route::ledger_entries(&target))
+            let path = shard
+                .query(|target| route::ledger_entries(target))
                 .with_some("expect_next", expect_next)
                 .with_some("epoch", epoch)
                 .into_path();
@@ -336,34 +400,39 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             }
         }
         Command::Read {
-            target,
+            shard,
             from,
             limit,
             follow,
-        } => read(client, &target, from, limit, follow, output).await?,
-        Command::Tail { target } => {
-            let path = route::ledger_tail(&target);
+        } => read(client, &shard, from, limit, follow, output).await?,
+        Command::Tail(shard) => {
+            let path = shard.query(|target| route::ledger_tail(target)).into_path();
             let tail: Tail = retried(|| client.get(&path)).await?;
             output.describe(&tail)?;
         }
         Command::Claim {
-            target,
+            shard,
             expect_next,
+            data,
             request,
         } => {
-            let path = Query::new(route::ledger_claim(&target))
+            let data = data.unwrap_or_default();
+            check_claim_data(&data)?;
+            let path = shard
+                .query(|target| route::ledger_claim(target))
                 .with_some("expect_next", expect_next)
                 .into_path();
             let id = request.announce("ledger claim", output);
-            let claimed: Claimed = write(client, &path, id, Vec::new()).await?;
+            let claimed: Claimed = write(client, &path, id, data.into_bytes()).await?;
             output.line(&claimed, format_args!("epoch {}", claimed.epoch))?;
         }
         Command::Release {
-            target,
+            shard,
             epoch,
             request,
         } => {
-            let path = Query::new(route::ledger_release(&target))
+            let path = shard
+                .query(|target| route::ledger_release(target))
                 .with("epoch", epoch)
                 .into_path();
             let id = request.announce("ledger release", output);
@@ -371,11 +440,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.line(&released, format_args!("epoch {}", released.epoch))?;
         }
         Command::Trim {
-            target,
+            shard,
             through,
             epoch,
         } => {
-            let path = Query::new(route::ledger_trim(&target))
+            let path = shard
+                .query(|target| route::ledger_trim(target))
                 .with("through", through)
                 .with_some("epoch", epoch)
                 .into_path();
@@ -402,18 +472,18 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
-    let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
-    let mut table = Table::listing(client, "NAME\tNEXT\tBYTES\tSEQUENCER\tID").await?;
-    for ledger in &ledgers {
-        let next = ledger.reported.as_ref().map_or(1, |reported| reported.next);
+    let ledgers: Vec<LedgerStatus> = client.get(route::LEDGERS).await?;
+    let mut table = Table::listing(client, "NAME\tSHARDS\tWAITING\tBYTES\tID").await?;
+    for status in &ledgers {
         table.project_row(
-            ledger.project,
+            status.ledger.project,
             format_args!(
-                "{}\t{next}\t{}\t{}\t{}",
-                ledger.name,
-                ledger.stored_bytes(),
-                or_dash(ledger.sequencer),
-                ledger.id
+                "{}\t{}\t{}\t{}\t{}",
+                status.ledger.name,
+                status.shards,
+                status.waiting,
+                status.stored_bytes,
+                status.ledger.id
             ),
         );
     }
@@ -422,8 +492,55 @@ async fn list(client: &Client, output: Output) -> Result<()> {
     Ok(())
 }
 
-// Sends again what found the ledger busy or timed out, under the same
-// request ID, so the ledger applies it once.
+// Why a shard takes no calls, if it takes none.
+fn standing(shard: &Shard) -> &str {
+    if shard.state != ShardState::Active {
+        shard.state.as_str()
+    } else if shard.stopped.is_some() {
+        "stopped"
+    } else if shard.restoring {
+        "restoring"
+    } else if shard.sequencer.is_none() || shard.recovering.is_some() {
+        "waiting"
+    } else {
+        "active"
+    }
+}
+
+async fn list_shards(client: &Client, target: &Target, output: Output) -> Result<()> {
+    let mut shards: Vec<ShardStatus> = Vec::new();
+    loop {
+        let path = Query::new(route::ledger_shards(target))
+            .with_some("after", shards.last().map(|status| status.shard.number))
+            .into_path();
+        let page: Vec<ShardStatus> = client.get(&path).await?;
+        if page.is_empty() {
+            break;
+        }
+
+        shards.extend(page);
+    }
+
+    let mut table = Table::new("SHARD\tSTATE\tEPOCH\tNEXT\tBYTES\tSEQUENCER\tNOTE");
+    for ShardStatus { shard, position } in &shards {
+        table.row(format_args!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            shard.number,
+            standing(shard),
+            shard.epoch,
+            position.map_or(1, |position| position.next),
+            position.map_or(0, |position| position.stored_bytes),
+            or_dash(shard.sequencer),
+            or_dash(shard.note.as_ref())
+        ));
+    }
+
+    output.table(&shards, table)?;
+    Ok(())
+}
+
+// Sends again what found the shard busy or timed out, under the same request
+// ID, so the shard applies it once.
 async fn retried<T, F>(mut send: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = capsid_client::Result<T>>,
@@ -498,16 +615,16 @@ struct Skipped<'a> {
 
 async fn read(
     client: &Client,
-    target: &Target,
+    shard: &ShardArgs,
     mut from: u64,
     limit: Option<usize>,
     follow: bool,
     output: Output,
 ) -> Result<()> {
-    let base = route::ledger_entries(target);
     let wait_ms = if follow { MAX_WAIT_MS } else { 0 };
     loop {
-        let path = Query::new(base.as_str())
+        let path = shard
+            .query(|target| route::ledger_entries(target))
             .with("from", from)
             .with("wait_ms", wait_ms)
             .with_some("limit", limit)
@@ -556,14 +673,15 @@ async fn read(
 async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> Result<()> {
     match command {
         SnapshotCommand::Put {
-            target,
+            shard,
             index,
             file,
             epoch,
             objects,
             request,
         } => {
-            let path = Query::new(route::ledger_snapshot(&target, index.to_string()))
+            let path = shard
+                .query(|target| route::ledger_snapshot(target, index))
                 .with_some("epoch", epoch)
                 .into_path();
             let id = request.announce("ledger snapshot", output);
@@ -574,8 +692,10 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                 format_args!("{}\t{}", snapshot.index, snapshot.digest),
             )?;
         }
-        SnapshotCommand::Ls { target } => {
-            let path = route::ledger_snapshots(&target);
+        SnapshotCommand::Ls(shard) => {
+            let path = shard
+                .query(|target| route::ledger_snapshots(target))
+                .into_path();
             let snapshots: Vec<SnapshotRef> = retried(|| client.get(&path)).await?;
             let mut table = Table::new("INDEX\tBYTES\tEPOCH\tOBJECTS\tDIGEST");
             for snapshot in &snapshots {
@@ -592,12 +712,14 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
             output.table(&snapshots, table)?;
         }
         SnapshotCommand::Get {
-            target,
+            shard,
             index,
             output: destination,
         } => {
             let index = index.map_or_else(|| "latest".to_owned(), |index| index.to_string());
-            let path = route::ledger_snapshot(&target, &index);
+            let path = shard
+                .query(|target| route::ledger_snapshot(target, &index))
+                .into_path();
             let snapshot = match &destination {
                 Some(file) => {
                     download::into_file(file, async |sink| {

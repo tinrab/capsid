@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use capsid_core::units::{KIB, MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
     DesiredState, LedgerId, NodeId, ObservedStateKind,
-    ledger::{Holder, HolderState, Ledger, State, Writer},
-    private_network::LedgerRoute,
+    ledger::{Claimant, Holder, HolderState, Ledger, Shard, Writer},
+    private_network::{LedgerRoute, LedgerTerms, ShardRoute},
     profile::{Ceiling, Terms},
     project::{Limit, Overrun},
     usage::{Meter, hour_of},
@@ -13,117 +15,88 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         faults, instances,
-        ledgers::{active, get, segments::settled, stored_mib},
+        ledgers::{
+            get,
+            segments::settled,
+            shards::{active_shards, position},
+            stored_mib,
+        },
         metering::{self, prices},
         projects::{self, quota},
     },
     conversion::to_u32,
 };
 
-// The ledgers the sandboxes on a worker bind, and those its project's
-// scripts bind for a script host there.
-const LIST_LEDGERS_BOUND_ON_WORKER: &str = "
-    SELECT json_extract(json_each.value, '$.ledger')
-    FROM instances, json_each(instances.record, '$.spec.ledgers')
-    WHERE instances.state <> 'removed'
-        AND json_extract(instances.record, '$.worker') = ?1
-        AND json_extract(json_each.value, '$.ledger') IS NOT NULL
+// Each ledger that a sandbox binds, or one of a project's scripts that has a
+// script host, with the workers where these run.
+const LIST_BOUND: &str = "
+    SELECT json_extract(bound.value, '$.ledger'), json_extract(i.record, '$.worker')
+    FROM instances i, json_each(i.record, '$.spec.ledgers') bound
+    WHERE i.state <> 'removed'
+        AND json_extract(bound.value, '$.ledger') IS NOT NULL
+        AND json_extract(i.record, '$.worker') IS NOT NULL
     UNION
-    SELECT json_extract(json_each.value, '$.ledger')
-    FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
+    SELECT json_extract(bound.value, '$.ledger'), json_extract(i.record, '$.worker')
+    FROM instances i
+    JOIN scripts s ON s.project = i.project AND s.state <> 'removed'
     JOIN script_versions v ON v.script = s.id,
-    json_each(v.record, '$.spec.ledgers')
-    WHERE instances.state <> 'removed'
-        AND json_extract(instances.record, '$.script_host') = 1
-        AND json_extract(instances.record, '$.worker') = ?1
-        AND json_extract(json_each.value, '$.ledger') IS NOT NULL";
+    json_each(v.record, '$.spec.ledgers') bound
+    WHERE i.state <> 'removed'
+        AND json_extract(i.record, '$.script_host') = 1
+        AND json_extract(bound.value, '$.ledger') IS NOT NULL
+        AND json_extract(i.record, '$.worker') IS NOT NULL
+    ORDER BY 1, 2";
 
-// The workers whose sandboxes, or whose script hosts' scripts, bind a ledger.
-const LIST_WORKERS_BINDING_LEDGER: &str = "
-    SELECT json_extract(instances.record, '$.worker')
-    FROM instances, json_each(instances.record, '$.spec.ledgers')
-    WHERE instances.state <> 'removed'
-        AND json_extract(json_each.value, '$.ledger') = ?1
-        AND json_extract(instances.record, '$.worker') IS NOT NULL
-    UNION
-    SELECT json_extract(instances.record, '$.worker')
-    FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
-    JOIN script_versions v ON v.script = s.id,
-    json_each(v.record, '$.spec.ledgers')
-    WHERE instances.state <> 'removed'
-        AND json_extract(instances.record, '$.script_host') = 1
-        AND json_extract(json_each.value, '$.ledger') = ?1
-        AND json_extract(instances.record, '$.worker') IS NOT NULL
-    ORDER BY 1";
-
-// What a worker learns of ledgers.
-#[derive(Default)]
-pub(crate) struct NodeLedgers {
-    // Those it sequences or keeps; marked as only for calling, those its
-    // sandboxes bind.
-    pub(crate) routes: Vec<LedgerRoute>,
-
-    // Those it keeps that have no sequencer, and so no route.
-    pub(crate) held: Vec<LedgerId>,
-
-    // Those its sandboxes bind that are lost.
-    pub(crate) lost: Vec<LedgerId>,
+// The workers with a sandbox that calls each ledger.
+pub(crate) fn callers(connection: &Connection) -> Result<BTreeMap<LedgerId, Vec<NodeId>>> {
+    let mut callers: BTreeMap<LedgerId, Vec<NodeId>> = BTreeMap::new();
+    let bound: Vec<(LedgerId, NodeId)> = records::rows(connection, LIST_BOUND, [], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    for (ledger, node) in bound {
+        callers.entry(ledger).or_default().push(node);
+    }
+    Ok(callers)
 }
 
-pub(crate) fn ledger_routes(connection: &Connection, node: NodeId) -> Result<NodeLedgers> {
-    let bound: Vec<LedgerId> = records::values(connection, LIST_LEDGERS_BOUND_ON_WORKER, [node])?;
-    let mut ledgers = NodeLedgers::default();
-    for ledger in active(connection)? {
-        let keeps = ledger.keeps(node);
-        match ledger.sequencer {
-            Some(sequencer) if keeps || bound.contains(&ledger.id) => {
-                ledgers
-                    .routes
-                    .push(route(connection, &ledger, sequencer, !keeps)?);
-            }
-            None if keeps => ledgers.held.push(ledger.id),
-            _ => {}
+// The shards of ledgers that a worker keeps.
+pub(crate) fn ledger_routes(connection: &Connection, node: NodeId) -> Result<Vec<LedgerRoute>> {
+    let mut kept: BTreeMap<LedgerId, Vec<Shard>> = BTreeMap::new();
+    for shard in active_shards(connection)? {
+        if shard.keeps(node) {
+            kept.entry(shard.ledger).or_default().push(shard);
         }
     }
 
-    for id in bound {
-        if get(connection, id)?.is_some_and(|ledger| ledger.state == State::Lost) {
-            ledgers.lost.push(id);
-        }
+    if kept.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(ledgers)
+
+    let mut callers = callers(connection)?;
+    let mut routes = Vec::new();
+    for (id, shards) in kept {
+        let Some(ledger) = get(connection, id)? else {
+            continue;
+        };
+        let copying = ledger.source.is_some();
+        routes.push(LedgerRoute {
+            terms: terms(connection, &ledger, callers.remove(&id).unwrap_or_default())?,
+            shards: shards
+                .iter()
+                .map(|shard| route(connection, shard, copying))
+                .collect::<Result<_>>()?,
+        });
+    }
+    Ok(routes)
 }
 
-fn route(
-    connection: &Connection,
-    ledger: &Ledger,
-    sequencer: NodeId,
-    call_only: bool,
-) -> Result<LedgerRoute> {
+fn terms(connection: &Connection, ledger: &Ledger, clients: Vec<NodeId>) -> Result<LedgerTerms> {
     let terms = projects::terms(connection, ledger.project)?;
     let limit = |ceiling| terms.ledger_limit(ceiling);
-    let spent = spent(connection, &terms)?;
-    let settled = settled(ledger);
-    let reached = ledger
-        .reported
-        .as_ref()
-        .filter(|_| !settled)
-        .map_or(0, |reported| reported.next - 1);
-    Ok(LedgerRoute {
+    Ok(LedgerTerms {
         ledger: ledger.id,
         project: ledger.project,
-        // The replicas are still those of the generation before, so a worker
-        // that is asked again after another restore says so.
-        generation: ledger
-            .recovering
-            .as_ref()
-            .map_or(ledger.generation, |recovering| recovering.generation),
-        sequencer,
-        replicas: ledger.replicas.clone(),
-        previous: ledger.previous.clone(),
-        clients: records::values(connection, LIST_WORKERS_BINDING_LEDGER, [ledger.id])?,
+        clients,
         max_bytes: ledger.max_bytes(),
         entry_bytes: limit(Ceiling::LedgerEntryKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
@@ -135,15 +108,40 @@ fn route(
             Limit::LedgerMib,
             stored_mib,
         )?,
-        spent,
-        holder: holder(connection, ledger)?,
+        spent: spent(connection, &terms)?,
+    })
+}
+
+fn route(connection: &Connection, shard: &Shard, copying: bool) -> Result<ShardRoute> {
+    let settled = settled(shard);
+    let reached = if settled {
+        None
+    } else {
+        position(connection, shard.id)?
+    };
+    Ok(ShardRoute {
+        id: shard.id,
+        number: shard.number,
+        // The replicas are still those of the generation before, so a worker
+        // that is asked again after another restore says so.
+        generation: shard
+            .recovering
+            .as_ref()
+            .map_or(shard.generation, |recovering| recovering.generation),
+        sequencer: shard.sequencer,
+        replicas: shard.replicas.clone(),
+        previous: shard.previous.clone(),
+        holder: shard
+            .holder
+            .as_ref()
+            .map(|claimant| holder(connection, claimant))
+            .transpose()?,
         settled,
-        stopped: ledger.stopped.clone(),
-        reached,
-        reopen: ledger.reopening,
-        call_only,
-        copying: ledger.fork.is_some() || ledger.restoring,
-        faults: faults::replica_faults(connection, ledger.id)?,
+        stopped: shard.stopped.clone(),
+        reached: reached.map_or(0, |position| position.next - 1),
+        reopen: shard.reopening,
+        copying: copying || shard.restoring,
+        faults: faults::replica_faults(connection, shard.id)?,
     })
 }
 
@@ -178,17 +176,10 @@ fn spent(connection: &Connection, terms: &Terms) -> Result<Option<String>> {
     Ok(spent.map(|spent| spent.reason))
 }
 
-// The holder of the ledger's claim as the sequencer last reported it, and
-// whether its attempt still runs.
-fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
-    let Some(writer) = ledger
-        .reported
-        .as_ref()
-        .and_then(|reported| reported.holder)
-    else {
-        return Ok(None);
-    };
-    let state = match writer {
+// The holder of a shard's claim as the sequencer last reported it, and whether
+// its attempt still runs.
+fn holder(connection: &Connection, claimant: &Claimant) -> Result<Holder> {
+    let state = match claimant.writer {
         Writer::Operator => HolderState::Running,
         Writer::Attempt { instance, attempt } => match instances::find(connection, instance) {
             Ok(found) if found.attempt == attempt && found.desired == DesiredState::Running => {
@@ -203,5 +194,9 @@ fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
             Err(error) => return Err(error),
         },
     };
-    Ok(Some(Holder { writer, state }))
+    Ok(Holder {
+        writer: claimant.writer,
+        state,
+        data: claimant.data.clone(),
+    })
 }

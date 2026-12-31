@@ -339,6 +339,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[
             route::LEDGER,
+            route::LEDGER_SHARDS,
             route::LEDGER_ENTRIES,
             route::LEDGER_TAIL,
             route::LEDGER_CLAIM,

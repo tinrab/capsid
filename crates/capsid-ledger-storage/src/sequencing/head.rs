@@ -1,34 +1,46 @@
 use capsid_core::{Category, is_default};
-use capsid_error::Error;
+use capsid_error::{Error, Result};
 use capsid_model::{
-    ledger::{Cause, Done, EntryKind, Holder, HolderState, WriteFailure, Writer},
+    ledger::{Cause, Claimant, Done, EntryKind, Holder, HolderState, WriteFailure, Writer},
     time::UnixMillis,
 };
-use capsid_segment_log::SnapshotMeta;
+use capsid_segment_log::{Entry, SegmentStore, SnapshotMeta};
 use serde::{Deserialize, Serialize};
 
-use crate::entry::Stamp;
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
+use crate::{entry, sequencing::Write};
 
 // What the last entry leaves: the claim, and the time that no later entry
 // goes below.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Head {
     pub epoch: u64,
 
-    pub holder: Option<Writer>,
+    pub holder: Option<Claimant>,
 
     pub at: UnixMillis,
 }
 
 impl Head {
-    pub(crate) fn after(stamp: &Stamp) -> Self {
-        Self {
-            epoch: stamp.epoch,
-            holder: stamp.holder(),
-            at: stamp.committed_at,
-        }
+    // What `entry` leaves, whose claim is in `store` or in the note of a snapshot
+    // that is as new as the claim.
+    pub(crate) fn after(store: &SegmentStore, entry: &Entry) -> Result<Self> {
+        let (header, data) = entry::decode(entry)?;
+        let holder = match (header.kind, header.claim) {
+            (EntryKind::Claim, _) => Some(Claimant {
+                index: header.index,
+                writer: header.writer,
+                data: entry::claim_data(&data),
+            }),
+            (EntryKind::Data, Some(index)) => Some(claimant(store, index)?),
+            _ => None,
+        };
+        Ok(Self {
+            epoch: header.epoch,
+            holder,
+            at: header.committed_at,
+        })
     }
 
     pub(crate) fn at_snapshot(snapshot: &SnapshotMeta) -> Self {
@@ -40,24 +52,22 @@ impl Head {
         }
     }
 
-    // What an entry of `kind` by `writer` leaves, if this head lets it in.
-    pub(crate) fn next(
-        &self,
-        kind: EntryKind,
-        writer: Writer,
-        epoch: Option<u64>,
-        now: UnixMillis,
-    ) -> Result<Self, Refused> {
-        if kind != EntryKind::Claim {
-            self.admit(writer, epoch)?;
+    // What `write`, as the entry at `index`, leaves, if this head lets it in.
+    pub(crate) fn next(&self, write: &Write, index: u64, now: UnixMillis) -> Result<Self, Refused> {
+        if write.kind != EntryKind::Claim {
+            self.admit(write.writer, write.epoch)?;
         }
 
         let at = self.at.max(now);
-        Ok(match kind {
-            EntryKind::Data => Self { at, ..*self },
+        Ok(match write.kind {
+            EntryKind::Data => Self { at, ..self.clone() },
             EntryKind::Claim => Self {
                 epoch: self.epoch + 1,
-                holder: Some(writer),
+                holder: Some(Claimant {
+                    index,
+                    writer: write.writer,
+                    data: entry::claim_data(&write.data),
+                }),
                 at,
             },
             EntryKind::Release => Self {
@@ -75,7 +85,7 @@ impl Head {
                 None | Some(0) => Ok(()),
                 Some(epoch) => Err(Refused::new(
                     Cause::Epoch,
-                    format!("the ledger was never claimed, so epoch {epoch} is not current"),
+                    format!("the shard was never claimed, so epoch {epoch} is not current"),
                 )),
             };
         }
@@ -85,20 +95,20 @@ impl Head {
             return Ok(());
         }
 
-        let Some(holder) = self.holder else {
+        let Some(holder) = &self.holder else {
             return Err(Refused::new(
                 Cause::Released,
                 format!(
-                    "the ledger was released at epoch {}; claim it first",
+                    "the shard was released at epoch {}; claim it first",
                     self.epoch
                 ),
             ));
         };
-        if holder != writer {
+        if holder.writer != writer {
             return Err(Refused::new(
                 Cause::NotHolder,
                 format!(
-                    "the ledger's claim at epoch {} is held by another writer",
+                    "the shard's claim at epoch {} is held by another writer",
                     self.epoch
                 ),
             ));
@@ -109,14 +119,14 @@ impl Head {
             Some(epoch) => Err(Refused::new(
                 Cause::Epoch,
                 format!(
-                    "epoch {epoch} is stale; the ledger's epoch is {}",
+                    "epoch {epoch} is stale; the shard's epoch is {}",
                     self.epoch
                 ),
             )),
             None => Err(Refused::new(
                 Cause::Epoch,
                 format!(
-                    "the ledger is claimed; a write names its epoch {}",
+                    "the shard is claimed; a write names its epoch {}",
                     self.epoch
                 ),
             )),
@@ -126,24 +136,50 @@ impl Head {
     // The holder with what the leader last said of it. One that the leader
     // hasn't heard of yet claimed a moment ago.
     pub(crate) fn holder(&self, known: Option<Holder>) -> Option<Holder> {
-        self.holder.map(|writer| Holder {
-            writer,
+        self.holder.as_ref().map(|holder| Holder {
+            writer: holder.writer,
             state: known
-                .filter(|known| known.writer == writer)
+                .filter(|known| known.writer == holder.writer)
                 .map_or(HolderState::Running, |known| known.state),
+            data: holder.data.clone(),
         })
     }
 }
 
+// Who wrote the claim at `index`.
+fn claimant(store: &SegmentStore, index: u64) -> Result<Claimant> {
+    if index >= store.first()
+        && let Some(claim) = store.read(index, index, 1, u64::MAX)?.first()
+    {
+        let (header, data) = entry::decode(claim)?;
+        return Ok(Claimant {
+            index,
+            writer: header.writer,
+            data: entry::claim_data(&data),
+        });
+    }
+
+    store
+        .snapshots()
+        .iter()
+        .filter_map(|snapshot| Note::of(snapshot).holder)
+        .find(|holder| holder.index == index)
+        .ok_or_else(|| {
+            Error::corrupt(format!(
+                "the claim at index {index} is neither in the log nor in a snapshot"
+            ))
+        })
+}
+
 // What the sequencer records with a snapshot: the head at its index, and
 // whether it is a list of bucket objects.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Note {
     pub epoch: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<Writer>,
+    pub holder: Option<Claimant>,
 
     pub at: UnixMillis,
 
@@ -155,7 +191,7 @@ impl Note {
     pub(crate) fn new(head: &Head, objects: bool) -> Self {
         Self {
             epoch: head.epoch,
-            holder: head.holder,
+            holder: head.holder.clone(),
             at: head.at,
             objects,
         }
@@ -168,7 +204,7 @@ impl Note {
     }
 }
 
-// What about the ledger speaks against a write.
+// What about the shard speaks against a write.
 #[derive(Debug)]
 pub(crate) struct Refused {
     cause: Cause,
@@ -181,7 +217,7 @@ impl Refused {
         Self { cause, reason }
     }
 
-    // The refusal of a write when the ledger stood at `head`, with the index
+    // The refusal of a write when the shard stood at `head`, with the index
     // of the next entry, and the holder as the leader `known` it.
     pub(crate) fn at(self, head: &Head, next: u64, known: Option<Holder>) -> Failure {
         // Only an earlier try can be in what was trimmed.

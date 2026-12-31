@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     AttemptId, InstanceId, InstanceSpec, OperationKind, StartupStage,
-    ledger::{self, LedgerReport, LedgerUse},
+    ledger::{self, Claimant, LedgerReport, ShardUse},
     private_network::ConnectRequest,
     time::UnixMillis,
 };
@@ -476,26 +476,31 @@ fn test_a_network_below_reaches_a_shared_service_at_its_own_address() -> Result 
     Ok(())
 }
 
-// Reports `holder` as the writer holding `ledger`'s claim, from its sequencer.
+// Reports `holder` as the writer holding the claim of `ledger`'s shard 0, from
+// its sequencer.
 fn report_holder(
     store: &mut ControllerStore,
     ledger: LedgerId,
     holder: &Instance,
     sequence: u64,
 ) -> Result {
-    let found = store.find_ledger(ledger.to_string())?;
+    let found = store.find_shard(ledger, 0)?;
     let sequencer = found.sequencer.ok_or("no sequencer")?;
     let report = LedgerReport {
         sequence,
-        ledgers: vec![LedgerUse {
-            ledger,
+        shards: vec![ShardUse {
+            shard: found.id,
             generation: found.generation,
             first: 1,
             next: 2,
             epoch: sequence,
-            holder: Some(Writer::Attempt {
-                instance: holder.id,
-                attempt: holder.attempt,
+            holder: Some(Claimant {
+                index: 1,
+                writer: Writer::Attempt {
+                    instance: holder.id,
+                    attempt: holder.attempt,
+                },
+                data: None,
             }),
             stored_bytes: 0,
             snapshots: Vec::new(),
@@ -514,12 +519,7 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
     let ledger = store
         .create_ledger(
             RequestId::new(),
-            Valid::create(ledger::Spec {
-                name: valid_name("orders"),
-                max_mib: None,
-                spread: None,
-                keep_snapshots: None,
-            })?,
+            Valid::create(ledger::Spec::new(valid_name("orders")))?,
             UnixMillis::now(),
         )?
         .id;

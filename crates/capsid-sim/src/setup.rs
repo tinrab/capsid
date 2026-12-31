@@ -81,12 +81,7 @@ pub(crate) async fn deploy(api: &Path, options: &Options) -> Result<()> {
     for name in &options.ledgers {
         let request = ledger::CreateRequest {
             request_id: RequestId::new(),
-            spec: ledger::Spec {
-                name: name.clone(),
-                max_mib: None,
-                spread: None,
-                keep_snapshots: None,
-            },
+            spec: ledger::Spec::new(name.clone()),
         };
         while started(client.post::<_, Ledger>(route::LEDGERS, &request).await)?.is_none() {
             time::sleep(RETRY_INTERVAL).await;

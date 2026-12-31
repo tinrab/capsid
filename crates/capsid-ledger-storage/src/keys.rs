@@ -4,14 +4,14 @@ use std::{future::Future, pin::Pin};
 use capsid_error::Error;
 use capsid_error::Result;
 use capsid_host::secret::SealingKey;
-use capsid_model::LedgerId;
+use capsid_model::ShardId;
 
 pub type Asking<'a> = Pin<Box<dyn Future<Output = Result<SealingKey>> + Send + 'a>>;
 
-// Where a worker gets the data key of a ledger it keeps, which only the
-// leader holds.
+// Where a worker gets the data key of a shard it keeps, which only the leader
+// holds.
 pub trait LedgerKeys: Send + Sync {
-    fn key(&self, ledger: LedgerId) -> Asking<'_>;
+    fn key(&self, shard: ShardId) -> Asking<'_>;
 }
 
 // A worker that reaches no leader.
@@ -20,7 +20,7 @@ pub struct NoLedgerKeys;
 
 #[cfg(feature = "testing")]
 impl LedgerKeys for NoLedgerKeys {
-    fn key(&self, _ledger: LedgerId) -> Asking<'_> {
+    fn key(&self, _shard: ShardId) -> Asking<'_> {
         Box::pin(async { Err(Error::busy("this worker has no controller to give keys")) })
     }
 }

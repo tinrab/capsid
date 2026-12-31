@@ -11,7 +11,7 @@ use capsid_core::{
     lock_file::{FileLock, try_lock_file},
 };
 use capsid_model::{
-    AttemptId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, LedgerId, ProjectId,
+    AttemptId, CheckpointId, DiskStagingId, DurableClassId, InstanceId, ProjectId, ShardId,
     VolumeId, WorkloadId, logs::LogStream,
 };
 use capsid_protocol::ContentDigest;
@@ -141,8 +141,10 @@ directory! {
         // The storage of durables: a directory for each class, with one for
         // each shard this worker keeps.
         durables = "durables";
-        // The entries of the ledgers this worker keeps, a directory each.
+        // The entries of the ledgers' shards this worker keeps, a directory each.
         ledgers = "ledgers";
+        // The shards of each ledger that this worker follows, a file each.
+        followed_ledgers = "followed-ledgers";
         // The attempts that run on only while the leader hears from this worker.
         attempt_leases = "attempt-leases.json";
         // Until when what runs here may fall asleep before the host goes down, and
@@ -448,8 +450,8 @@ impl StateRoot {
         CheckpointDir(self.checkpoints().join(id.to_string()))
     }
 
-    pub fn ledger(&self, ledger: LedgerId) -> PathBuf {
-        self.ledgers().join(ledger.to_string())
+    pub fn ledger_shard(&self, shard: ShardId) -> PathBuf {
+        self.ledgers().join(shard.to_string())
     }
 
     pub fn durable_class(&self, class: DurableClassId) -> PathBuf {

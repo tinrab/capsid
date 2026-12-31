@@ -462,12 +462,7 @@ impl World {
         )?;
         let ledger = core.store.create_ledger(
             RequestId::new(),
-            Valid::create(ledger::Spec {
-                name: valid_name("tasks"),
-                max_mib: None,
-                spread: None,
-                keep_snapshots: None,
-            })?,
+            Valid::create(ledger::Spec::new(valid_name("tasks")))?,
             UnixMillis::now(),
         )?;
         let entry = core.store.put_egress(

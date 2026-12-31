@@ -12,7 +12,7 @@ use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, leader::Leader
 use capsid_host::secret::SealingKey;
 use capsid_ledger_storage::{Asking, LedgerKeys};
 use capsid_membership::MemberLink;
-use capsid_model::{LedgerId, cluster::WorkerSession};
+use capsid_model::{ShardId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio::{runtime::Handle, sync::watch};
 
@@ -99,13 +99,13 @@ async fn ask(leader: &dyn Leader, request: KeyRequest) -> Result<SealingKey> {
     Ok(SealingKey::from_bytes(&key)?)
 }
 
-// Asks for the data key of a ledger the worker keeps.
+// Asks for the data key of a ledger's shard that the worker keeps.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LedgerKeyRequest {
     pub session: WorkerSession,
 
-    pub ledger: LedgerId,
+    pub shard: ShardId,
 }
 
 impl Call for LedgerKeyRequest {
@@ -116,7 +116,7 @@ impl Call for LedgerKeyRequest {
     }
 }
 
-// Asks the leader for the key of a ledger each time the worker opens its
+// Asks the leader for the key of a shard each time the worker opens its
 // replica; the open replica keeps the key.
 pub(crate) struct LeaderLedgerKeys {
     link: MemberLink,
@@ -131,10 +131,10 @@ impl LeaderLedgerKeys {
 }
 
 impl LedgerKeys for LeaderLedgerKeys {
-    fn key(&self, ledger: LedgerId) -> Asking<'_> {
+    fn key(&self, shard: ShardId) -> Asking<'_> {
         Box::pin(async move {
             let session = current_session(&self.session)?;
-            let request = LedgerKeyRequest { session, ledger };
+            let request = LedgerKeyRequest { session, shard };
             let key =
                 capsid_host::with_deadline(ASK_TIMEOUT, "ledger key", self.link.call(&request))
                     .await??;

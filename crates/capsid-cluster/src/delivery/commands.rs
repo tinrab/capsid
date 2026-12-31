@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_ledger_storage::FollowedLedgers;
 use capsid_model::{
     InstanceId,
     cluster::WorkerSession,
-    execution::{Delivery, HeldLedger},
-    private_network::Network,
+    execution::{Delivery, HeldShard},
+    private_network::{LedgerRoute, Network, Routes},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -17,6 +18,7 @@ use crate::{
     delivery::{Handles, Loop, RETRY_INTERVAL, Status},
     dispatch::{Polled, WorkerPoll, networks_digest},
     edge::Share,
+    ledgers::ShardsRequest,
     polling::SessionWork,
     private_services::RouteTable,
 };
@@ -54,13 +56,7 @@ impl Commands {
             .map(|created| journal.inventory(created))
             .transpose()?;
         if let (Some(inventory), Some(table)) = (&mut inventory, &table) {
-            inventory.ledgers = table
-                .routes
-                .ledgers
-                .iter()
-                .filter(|route| route.keeps(session.node))
-                .map(HeldLedger::of)
-                .collect();
+            inventory.ledger_shards = held_shards(self.handles.ledgers.followed(), &table.routes);
         }
 
         let request = WorkerPoll {
@@ -73,6 +69,7 @@ impl Commands {
                 .unwrap_or_default(),
             private_routes: table.map(|table| table.digest()).transpose()?,
             edge: Share::load(root)?.map(|share| share.digest()).transpose()?,
+            ledgers: self.handles.ledgers.followed().versions(),
         };
         let polled = self.handles.link.call(&request).await?;
         if polled.session != session {
@@ -82,6 +79,19 @@ impl Commands {
         }
 
         self.accept(&mut journal, &polled)?;
+        if let Some(newest) = &polled.ledgers {
+            let link = &self.handles.link;
+            let followed = self.handles.ledgers.followed();
+            let fetch = |ledger, after| async move {
+                let request = ShardsRequest {
+                    session,
+                    ledger,
+                    after,
+                };
+                link.call(&request).await
+            };
+            followed.follow(newest, fetch).await?;
+        }
         Ok(polled)
     }
 
@@ -151,6 +161,23 @@ pub(crate) fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> R
         }
     }
     Ok(())
+}
+
+// The shards of ledgers that the worker keeps, with what the lists of their
+// ledgers say of them.
+fn held_shards(followed: &FollowedLedgers, routes: &Routes) -> Vec<HeldShard> {
+    let mut held = Vec::new();
+    for LedgerRoute { terms, shards } in &routes.ledgers {
+        let known = followed.get(terms.ledger);
+        held.extend(shards.iter().map(|route| {
+            let listed = known
+                .as_ref()
+                .and_then(|known| known.shards.get(&route.number))
+                .map(|shard| &shard.listed);
+            HeldShard::of(terms.ledger, route, listed)
+        }));
+    }
+    held
 }
 
 fn networks_held(root: &StateRoot) -> Result<Option<ContentDigest>> {

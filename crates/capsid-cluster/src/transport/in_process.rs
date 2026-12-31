@@ -22,9 +22,9 @@ use capsid_guest_gateway::{
 };
 use capsid_host::{StateRoot, net, secret::SealingKey};
 use capsid_identity::{PeerDigest, SigningRequest};
-use capsid_ledger_storage::{Asking, LedgerKeys, Ledgers};
+use capsid_ledger_storage::{Asking, FollowedLedgers, LedgerKeys, Ledgers};
 use capsid_model::{
-    AttemptId, LedgerId, NodeId,
+    AttemptId, NodeId, ShardId,
     cluster::{Role, WorkerSession},
     private_network::{Network, Routes},
     time::UnixMillis,
@@ -40,6 +40,7 @@ use crate::{
     delivery::{accept_commands, acknowledge, batch},
     dispatch::{Changes, WorkerPoll, WorkerReport, networks_digest},
     keys::LedgerKeyRequest,
+    ledgers::ShardsRequest,
     transport::{
         Connection,
         routes::{self, attachments, polls, project_api, submit},
@@ -146,8 +147,13 @@ impl InProcess {
         Ok(())
     }
 
-    // Waits for news from the leader, of which commands go into the journal.
-    pub async fn receive(&self, journal: &mut WorkerJournal) -> Result<News> {
+    // Waits for news from the leader, of which commands go into the journal, and
+    // the shards of ledgers into `followed`.
+    pub async fn receive(
+        &self,
+        journal: &mut WorkerJournal,
+        followed: &FollowedLedgers,
+    ) -> Result<News> {
         let request = {
             let sent = lock(&self.sent);
             WorkerPoll {
@@ -159,10 +165,23 @@ impl InProcess {
                 withdrawn_gpus: BTreeMap::new(),
                 private_routes: sent.routes.clone(),
                 edge: sent.edge.clone(),
+                ledgers: followed.versions(),
             }
         };
         let polled = polls::execution(&self.connection, self.peer.clone(), request).await?;
         accept_commands(journal, &polled)?;
+        if let Some(newest) = &polled.ledgers {
+            let fetch = |ledger, after| {
+                let request = ShardsRequest {
+                    session: self.session,
+                    ledger,
+                    after,
+                };
+                submit(&self.connection, self.peer.clone(), request)
+            };
+            followed.follow(newest, fetch).await?;
+        }
+
         let mut sent = lock(&self.sent);
         if let Some(share) = &polled.edge {
             sent.edge = Some(share.digest()?);
@@ -230,16 +249,16 @@ async fn serve(ledgers: Ledgers, ports: Arc<dyn OpenPort>, ticket: Ticket, claim
     } = claimed;
     let (channel, mut served) = io::duplex(net::RELAY_BUFFER_BYTES);
     match (ticket.target, ticket.operation) {
-        (Destination::Worker { project, node }, Operation::Ledger { ledger }) => {
+        (Destination::Worker { project, node }, Operation::Ledger { shard }) => {
             if response.send(Ok(channel)).is_err() {
                 return;
             }
 
             tokio::select! {
                 () = cancel.cancelled() => {}
-                result = serve_ledger(&ledgers, project, node, ledger, &mut served) => {
+                result = serve_ledger(&ledgers, project, node, shard, &mut served) => {
                     if let Err(error) = result {
-                        diagnostic::error!("operator's call to ledger {ledger}: {}", error.report());
+                        diagnostic::error!("operator's call to ledger shard {shard}: {}", error.report());
                     }
                 }
             }
@@ -297,11 +316,11 @@ impl Leader for InProcess {
 }
 
 impl LedgerKeys for InProcess {
-    fn key(&self, ledger: LedgerId) -> Asking<'_> {
+    fn key(&self, shard: ShardId) -> Asking<'_> {
         Box::pin(async move {
             let request = LedgerKeyRequest {
                 session: self.session,
-                ledger,
+                shard,
             };
             let key = submit(&self.connection, self.peer.clone(), request).await?;
             Ok(SealingKey::from_bytes(&key)?)

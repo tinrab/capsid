@@ -12,7 +12,7 @@ use capsid_model::{
     },
     kind::{PutFinalizerRequest, PutStatusRequest, WorkClaim},
     kms,
-    ledger::SnapshotObject,
+    ledger::{CreateShardsRequest, SnapshotObject},
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -125,10 +125,19 @@ pub enum GuestOperation {
         name: String,
     },
 
-    // Keeps the bucket objects that the snapshot of a ledger the caller binds
-    // to append names, before the snapshot goes to the sequencer.
+    // New shards of a ledger that the caller binds to append.
+    CreateLedgerShards {
+        ledger: LedgerId,
+
+        request: CreateShardsRequest,
+    },
+
+    // Keeps the bucket objects that the snapshot of a shard names, whose ledger
+    // the caller binds to append, before the snapshot goes to the sequencer.
     KeepSnapshotObjects {
         ledger: LedgerId,
+
+        shard: u32,
 
         index: u64,
 

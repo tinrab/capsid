@@ -90,16 +90,19 @@ pub struct LostVolume {
     pub backed_up_at: Option<UnixMillis>,
 }
 
-// A ledger that wouldn't have a majority of its replicas without the worker.
+// A ledger with shards that wouldn't have a majority of their replicas without
+// the worker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LostLedger {
     pub name: Name,
 
-    // How many replicas the others have. They may lack the newest entries, and
-    // with none of them the ledger is lost.
-    pub left: usize,
+    // How many of its shards have their last replica there.
+    pub lost: usize,
+
+    // How many others may lose their newest entries.
+    pub weakened: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

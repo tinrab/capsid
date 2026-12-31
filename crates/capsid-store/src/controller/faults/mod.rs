@@ -11,14 +11,14 @@ use std::{
 use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    FaultId, Instance, InstanceId, LedgerId, NodeId, ObservedState, ProjectId, RequestId, Runtime,
-    Valid,
+    FaultId, Instance, InstanceId, Name, NodeId, ObservedState, ProjectId, RequestId, Runtime,
+    ShardId, Valid,
     event::{Detail, Kind as EventKind},
     fault::{
         CallEffect, CallFault, EndReason, Fault, InstanceAction, InstanceFault, Kind, Party, Reach,
         ReplicaFault, Spec, State, Target as FaultTarget,
     },
-    ledger::{Ledger, SegmentReason, State as LedgerState},
+    ledger::{Ledger, SegmentReason, Shard, ShardState},
     time::UnixMillis,
     workload::{State as ReplicaState, Workload},
 };
@@ -134,17 +134,19 @@ fn describe(kind: &Kind) -> String {
             instance,
             offset_ms,
         } => format!("clock {offset_ms:+} ms {instance}"),
-        Kind::LedgerMove { ledger } => format!("ledger-move {ledger}"),
+        Kind::LedgerMove { ledger, shard } => format!("ledger-move {ledger}/{shard}"),
         Kind::LedgerReplica {
             ledger,
+            shard,
             node,
             ms: Some(ms),
-        } => format!("ledger-replica {ledger} {node} delay {ms} ms"),
+        } => format!("ledger-replica {ledger}/{shard} {node} delay {ms} ms"),
         Kind::LedgerReplica {
             ledger,
+            shard,
             node,
             ms: None,
-        } => format!("ledger-replica {ledger} {node}"),
+        } => format!("ledger-replica {ledger}/{shard} {node}"),
     }
 }
 
@@ -288,46 +290,52 @@ fn firecracker(instance: &Instance, target: &FaultTarget) -> Result<()> {
     Ok(())
 }
 
-fn find_ledger(connection: &Connection, project: ProjectId, name: &str) -> Result<Ledger> {
-    named::find_named(connection, Scope::Project(project), name)
+fn find_shard(
+    connection: &Connection,
+    project: ProjectId,
+    name: &Name,
+    number: u32,
+) -> Result<Shard> {
+    let ledger: Ledger = named::find_named(connection, Scope::Project(project), name.as_str())?;
+    ledgers::find_numbered(connection, &ledger, number)
 }
 
-// Gives the ledger a new generation sequenced by its next replica.
-fn move_ledger(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Result<()> {
-    let Some(from) = ledger.sequencer else {
-        return Err(StoreError::conflict("the ledger has no sequencer yet"));
+// Gives the shard a new generation sequenced by its next replica.
+fn move_shard(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result<()> {
+    let Some(from) = shard.sequencer else {
+        return Err(StoreError::conflict("the shard has no sequencer yet"));
     };
-    if !ledger.previous.is_empty() || !ledgers::settled(ledger) {
+    if !shard.previous.is_empty() || !ledgers::settled(shard) {
         return Err(StoreError::conflict(
-            "the ledger's last move has not settled yet",
+            "the shard's last move has not settled yet",
         ));
     }
 
-    let Some(&to) = ledger.replicas.iter().find(|node| **node != from) else {
+    let Some(&to) = shard.replicas.iter().find(|node| **node != from) else {
         return Err(StoreError::conflict(
-            "the ledger has no other replica to move to",
+            "the shard has no other replica to move to",
         ));
     };
-    let before = ledger.generation;
+    let before = shard.generation;
     let mut replicas = vec![to];
-    replicas.extend(ledger.replicas.iter().copied().filter(|node| *node != to));
-    ledger.replicas = replicas;
-    ledger.sequencer = Some(to);
-    ledger.generation += 1;
-    ledger.moved_at = now;
-    ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
-    ledgers::update(connection, ledger, now)?;
+    replicas.extend(shard.replicas.iter().copied().filter(|node| *node != to));
+    shard.replicas = replicas;
+    shard.sequencer = Some(to);
+    shard.generation += 1;
+    shard.moved_at = now;
+    shard.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
+    ledgers::update_shard(connection, shard, now)?;
     let detail = Detail::SegmentMoved {
         reason: SegmentReason::Fault,
         from: Some(from),
         to,
         before,
-        generation: ledger.generation,
+        generation: shard.generation,
     };
-    events::noted(connection, ledger, detail, now)
+    events::noted(connection, shard, detail, now)
 }
 
-// Starts the fault: marks the instance it names, or moves the ledger. Calls
+// Starts the fault: marks the instance it names, or moves the shard. Calls
 // and replicas read the active faults when their routes are compiled.
 fn start(
     connection: &Connection,
@@ -392,25 +400,30 @@ fn start(
             let attempt = instance.attempt;
             mark(instance, InstanceAction::Kill { attempt })
         }
-        Kind::LedgerMove { ledger } => {
-            let mut ledger = find_ledger(connection, project, ledger.as_str())?;
-            move_ledger(connection, &mut ledger, now)?;
+        Kind::LedgerMove { ledger, shard } => {
+            let mut shard = find_shard(connection, project, ledger, *shard)?;
+            move_shard(connection, &mut shard, now)?;
             Ok((
-                Reach::Ledger { ledger: ledger.id },
+                Reach::LedgerShard { shard: shard.id },
                 State::Ended {
                     at: now,
                     reason: EndReason::Done,
                 },
             ))
         }
-        Kind::LedgerReplica { ledger, node, .. } => {
-            let ledger = find_ledger(connection, project, ledger.as_str())?;
-            if !ledger.replicas.contains(node) || ledger.sequencer == Some(*node) {
+        Kind::LedgerReplica {
+            ledger,
+            shard,
+            node,
+            ..
+        } => {
+            let shard = find_shard(connection, project, ledger, *shard)?;
+            if !shard.replicas.contains(node) || shard.sequencer == Some(*node) {
                 return Err(StoreError::conflict(format!(
-                    "{node} keeps no replica of the ledger but its sequencer's"
+                    "{node} keeps no replica of the shard but its sequencer's"
                 )));
             }
-            Ok((Reach::Ledger { ledger: ledger.id }, State::Active))
+            Ok((Reach::LedgerShard { shard: shard.id }, State::Active))
         }
     }
 }
@@ -467,12 +480,9 @@ fn ending(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<Opt
                 _ => Some(EndReason::Gone),
             },
         },
-        Reach::Ledger { ledger } => {
-            let ledger = ledgers::get(connection, ledger)?;
-            ledger
-                .is_none_or(|ledger| ledger.state != LedgerState::Active)
-                .then_some(EndReason::Gone)
-        }
+        Reach::LedgerShard { shard } => ledgers::get_shard(connection, shard)?
+            .is_none_or(|shard| shard.state != ShardState::Active)
+            .then_some(EndReason::Gone),
         Reach::Calls { .. } => None,
     })
 }
@@ -619,16 +629,13 @@ pub(crate) fn call_faults(connection: &Connection, node: NodeId) -> Result<Vec<C
     Ok(found)
 }
 
-// What the sequencer of `ledger` does to its replicas.
-pub(crate) fn replica_faults(
-    connection: &Connection,
-    ledger: LedgerId,
-) -> Result<Vec<ReplicaFault>> {
+// What the sequencer of a ledger's shard does to its replicas.
+pub(crate) fn replica_faults(connection: &Connection, shard: ShardId) -> Result<Vec<ReplicaFault>> {
     Ok(active(connection)?
         .into_iter()
         .filter_map(|fault| match (&fault.reach, &fault.spec.kind) {
-            (Reach::Ledger { ledger: reached }, Kind::LedgerReplica { node, ms, .. })
-                if *reached == ledger =>
+            (Reach::LedgerShard { shard: reached }, Kind::LedgerReplica { node, ms, .. })
+                if *reached == shard =>
             {
                 Some(ReplicaFault {
                     fault: fault.id,

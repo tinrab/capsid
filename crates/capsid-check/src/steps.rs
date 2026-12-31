@@ -206,6 +206,7 @@ impl Step {
                     .ledger
                     .clone()
                     .ok_or_else(|| Error::invalid("a ledger moves only if the check names it"))?,
+                shard: 0,
             },
         };
         Ok(fault::Spec {

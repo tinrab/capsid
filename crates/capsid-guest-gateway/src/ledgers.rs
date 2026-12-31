@@ -1,5 +1,5 @@
 // Ledger calls over HTTP, as the guest API and the operator API both take
-// them: the request's parts become a `Call` to the ledger's sequencer, and
+// them: the request's parts become a `Call` to a shard's sequencer, and
 // its answer becomes the response. The body of an append is its entry, a page
 // of a read is frames (`capsid_protocol::entries`), and snapshots stream in
 // parts. A failed write always says whether it may have been done.
@@ -39,9 +39,9 @@ use serde::Deserialize;
 
 pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<(Answer, Vec<Vec<u8>>)>> + Send + 'a>>;
 
-// The way from a worker, or from the API, to the sequencer of a ledger.
+// The way from a worker, or from the API, to the sequencer of a ledger's shard.
 pub trait LedgerCalls: Send + Sync + 'static {
-    fn call(&self, ledger: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_>;
+    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_>;
 }
 
 pub(crate) const MAX_ENTRY_BYTES: usize = bytes_usize(MAX_ENTRY_KIB as u64 * KIB);
@@ -49,10 +49,13 @@ pub(crate) const MAX_ENTRY_BYTES: usize = bytes_usize(MAX_ENTRY_KIB as u64 * KIB
 // The most a snapshot of objects holds: its JSON list.
 const MAX_OBJECTS_BODY: usize = bytes_usize(4 * MIB);
 
+// More than the holder of a claim may say of itself.
+const MAX_CLAIM_BODY: usize = bytes_usize(4 * KIB);
+
 const PART_BYTES: usize = bytes_usize(SNAPSHOT_PART_BYTES);
 
 // Who an unexpected reply comes from.
-const SEQUENCER: &str = "the ledger's sequencer";
+const SEQUENCER: &str = "the shard's sequencer";
 
 // A snapshot's body, and the bucket objects it names when its content type
 // says it is a list of them, which the caller keeps before the snapshot goes
@@ -77,7 +80,17 @@ pub async fn snapshot_objects(
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ShardQuery {
+    #[serde(default)]
+    pub shard: u32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppendQuery {
+    #[serde(default)]
+    pub shard: u32,
+
     pub expect_next: Option<u64>,
 
     pub epoch: Option<u64>,
@@ -86,6 +99,9 @@ pub struct AppendQuery {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadQuery {
+    #[serde(default)]
+    pub shard: u32,
+
     pub from: Option<u64>,
 
     pub limit: Option<usize>,
@@ -96,18 +112,27 @@ pub struct ReadQuery {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaimQuery {
+    #[serde(default)]
+    pub shard: u32,
+
     pub expect_next: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EpochQuery {
+    #[serde(default)]
+    pub shard: u32,
+
     pub epoch: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrimQuery {
+    #[serde(default)]
+    pub shard: u32,
+
     pub through: u64,
 
     pub epoch: Option<u64>,
@@ -116,15 +141,12 @@ pub struct TrimQuery {
 // A write's response when it failed, on the way to the sequencer or there.
 pub struct Unwritten(Box<WriteFailure>);
 
-impl From<WriteFailure> for Unwritten {
-    fn from(failure: WriteFailure) -> Self {
-        Self(Box::new(failure))
-    }
-}
-
 impl From<Error> for Unwritten {
     fn from(error: Error) -> Self {
-        WriteFailure::new(error.category(), error.report().to_string()).into()
+        Self(Box::new(WriteFailure::new(
+            error.category(),
+            error.report().to_string(),
+        )))
     }
 }
 
@@ -156,13 +178,23 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    async fn ask(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
-        self.calls.call(self.ledger, call, bodies).await
+    async fn ask(
+        &self,
+        shard: u32,
+        call: Call,
+        bodies: Vec<Vec<u8>>,
+    ) -> Result<(Answer, Vec<Vec<u8>>)> {
+        self.calls.call(self.ledger, shard, call, bodies).await
     }
 
-    async fn write(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<Answer, Unwritten> {
-        match self.ask(call, bodies).await? {
-            (Answer::Failed(failure), _) => Err(failure.into()),
+    async fn write(
+        &self,
+        shard: u32,
+        call: Call,
+        bodies: Vec<Vec<u8>>,
+    ) -> Result<Answer, Unwritten> {
+        match self.ask(shard, call, bodies).await? {
+            (Answer::Failed(failure), _) => Err(Unwritten(failure)),
             (answer, _) => Ok(answer),
         }
     }
@@ -182,20 +214,26 @@ impl Ledger {
         let entry = read_body(body, MAX_ENTRY_BYTES, "an entry")
             .await
             .map_err(|error| Error::invalid("the entry can't be read").with_source(error))?;
-        Ok(json(&self.write(call, vec![entry.into()]).await?))
+        Ok(json(
+            &self.write(query.shard, call, vec![entry.into()]).await?,
+        ))
     }
 
     pub async fn claim(
         &self,
         query: ClaimQuery,
         headers: &HeaderMap,
+        body: Body,
     ) -> Result<Response, Unwritten> {
         let call = Call::Claim {
             writer: self.writer,
             request_id: request_id(headers)?,
             expect_next: query.expect_next,
         };
-        Ok(json(&self.write(call, Vec::new()).await?))
+        let data = read_body(body, MAX_CLAIM_BODY, "a claim").await?;
+        Ok(json(
+            &self.write(query.shard, call, vec![data.into()]).await?,
+        ))
     }
 
     pub async fn release(
@@ -210,7 +248,7 @@ impl Ledger {
                 .epoch
                 .ok_or_else(|| Error::invalid("a release names the epoch it holds"))?,
         };
-        Ok(json(&self.write(call, Vec::new()).await?))
+        Ok(json(&self.write(query.shard, call, Vec::new()).await?))
     }
 
     pub async fn trim(&self, query: TrimQuery) -> Result<Response, Unwritten> {
@@ -219,11 +257,11 @@ impl Ledger {
             epoch: query.epoch,
             through: query.through,
         };
-        Ok(json(&self.write(call, Vec::new()).await?))
+        Ok(json(&self.write(query.shard, call, Vec::new()).await?))
     }
 
-    pub async fn tail(&self) -> Result<Response> {
-        let (answer, _) = self.ask(Call::Tail, Vec::new()).await?;
+    pub async fn tail(&self, query: ShardQuery) -> Result<Response> {
+        let (answer, _) = self.ask(query.shard, Call::Tail, Vec::new()).await?;
         Ok(json(&answer))
     }
 
@@ -233,7 +271,7 @@ impl Ledger {
             limit: query.limit.unwrap_or(MAX_PAGE_ENTRIES),
             wait_ms: query.wait_ms.unwrap_or(0).min(MAX_WAIT_MS),
         };
-        let (Answer::Page(header), bodies) = self.ask(call, Vec::new()).await? else {
+        let (Answer::Page(header), bodies) = self.ask(query.shard, call, Vec::new()).await? else {
             return Err(Error::unexpected_reply(SEQUENCER));
         };
         let page = entries::encode_message(&header, &bodies)?;
@@ -286,7 +324,7 @@ impl Ledger {
                 objects,
             };
             match self
-                .write(call, vec![mem::replace(&mut part, rest)])
+                .write(query.shard, call, vec![mem::replace(&mut part, rest)])
                 .await?
             {
                 Answer::Snapshot(snapshot) => return Ok(Json(snapshot).into_response()),
@@ -298,17 +336,18 @@ impl Ledger {
         }
     }
 
-    // The snapshots the ledger keeps, oldest first.
-    pub async fn snapshots(&self) -> Result<Response> {
-        let (answer, _) = self.ask(Call::Snapshots, Vec::new()).await?;
+    // The snapshots the shard keeps, oldest first.
+    pub async fn snapshots(&self, query: ShardQuery) -> Result<Response> {
+        let (answer, _) = self.ask(query.shard, Call::Snapshots, Vec::new()).await?;
         Ok(json(&answer))
     }
 
     // The bytes of the snapshot at `index`, or the latest, as they stream
     // from the sequencer in parts.
-    pub async fn get_snapshot(&self, index: Option<u64>) -> Result<Response> {
+    pub async fn get_snapshot(&self, query: ShardQuery, index: Option<u64>) -> Result<Response> {
+        let shard = query.shard;
         let first = self
-            .ask(Call::GetSnapshot { index, offset: 0 }, Vec::new())
+            .ask(shard, Call::GetSnapshot { index, offset: 0 }, Vec::new())
             .await?;
         let (snapshot, data) = match first {
             (Answer::SnapshotPart { snapshot, .. }, mut bodies) if bodies.len() == 1 => {
@@ -329,7 +368,7 @@ impl Ledger {
                     index: Some(at),
                     offset,
                 };
-                match ledger.ask(call, Vec::new()).await {
+                match ledger.ask(shard, call, Vec::new()).await {
                     Ok((_, mut bodies)) if bodies.len() == 1 && !bodies[0].is_empty() => {
                         let data = bodies.remove(0);
                         let next = offset + len_u64(data.len());

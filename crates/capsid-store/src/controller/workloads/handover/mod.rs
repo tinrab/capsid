@@ -4,7 +4,7 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, ObservedState, Operation, OperationKind, RequestId,
-    ledger::{Ledger, Writer},
+    ledger::{Claimant, Ledger, Writer},
     time::UnixMillis,
     workload::{Handover, Replica, State, StopReason, Workload},
 };
@@ -14,21 +14,28 @@ use crate::{
     controller::{
         ControllerStore, failure,
         instances::{self, update_instance},
+        ledgers,
         workloads::{cleanup_request, get_owner},
     },
     named,
 };
 
-// The instance whose attempt holds the claim of the ledger that `workload`'s
-// `[disruption]` names, as the ledger's sequencer last reported; it stops
+// The instance whose attempt holds the claim of shard 0 of the ledger that
+// `workload`'s `[disruption]` names, as its sequencer last reported; it stops
 // after the other replicas.
 pub(crate) fn holder(connection: &Connection, workload: &Workload) -> Result<Option<InstanceId>> {
     let Some(name) = &workload.disruption.ledger else {
         return Ok(None);
     };
-    let ledger: Option<Ledger> = named::get_in(connection, workload.project, name)?;
-    Ok(match ledger.and_then(|ledger| ledger.reported?.holder) {
-        Some(Writer::Attempt { instance, .. }) => Some(instance),
+    let Some(ledger) = named::get_in::<Ledger>(connection, workload.project, name)? else {
+        return Ok(None);
+    };
+    let first = ledgers::get_numbered(connection, ledger.id, 0)?;
+    Ok(match first.and_then(|shard| shard.holder) {
+        Some(Claimant {
+            writer: Writer::Attempt { instance, .. },
+            ..
+        }) => Some(instance),
         _ => None,
     })
 }

@@ -661,11 +661,11 @@ impl Services {
         ));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
-        let ledgers = Ledgers::new(
+        let ledgers = Ledgers::open(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
             Arc::new(LeaderLedgerKeys::new(link.clone(), session.subscribe())),
-        );
+        )?;
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
         let table = private_services::RouteTable::load(&root)?;
@@ -692,6 +692,7 @@ impl Services {
                     calls.clone(),
                 )),
                 ledgers: Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
+                followed: ledgers.followed().clone(),
                 holders: Arc::new(holders.clone()),
             },
         );

@@ -796,10 +796,7 @@ impl ControllerStore {
         routes.removed_durables = durables.removed;
         routes.seats = durables.seats;
         routes.sleepers = self.sleeping_publishers(node)?;
-        let ledgers = ledgers::ledger_routes(&self.connection, node)?;
-        routes.ledgers = ledgers.routes;
-        routes.held_ledgers = ledgers.held;
-        routes.lost_ledgers = ledgers.lost;
+        routes.ledgers = ledgers::ledger_routes(&self.connection, node)?;
         routes.faults = faults::call_faults(&self.connection, node)?;
         routes.keep_unnamed = self.held_since()?.is_some();
         Ok(routes)

@@ -4,7 +4,7 @@ use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, InstanceId, LedgerId, ServiceId,
+    DurableClassId, InstanceId, ServiceId,
     error::{Error, Result},
     fault::CallFault,
     load::Wakes,
@@ -43,12 +43,6 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ledgers: Vec<LedgerRoute>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    held_ledgers: Vec<LedgerId>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    lost_ledgers: Vec<LedgerId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sleepers: Vec<Sleeper>,
@@ -179,8 +173,6 @@ impl From<Routes> for Packed {
             removed_durables: routes.removed_durables,
             seats: routes.seats,
             ledgers: routes.ledgers,
-            held_ledgers: routes.held_ledgers,
-            lost_ledgers: routes.lost_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
             keep_unnamed: routes.keep_unnamed,
@@ -238,8 +230,6 @@ impl TryFrom<Packed> for Routes {
             removed_durables: packed.removed_durables,
             seats: packed.seats,
             ledgers: packed.ledgers,
-            held_ledgers: packed.held_ledgers,
-            lost_ledgers: packed.lost_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
             keep_unnamed: packed.keep_unnamed,

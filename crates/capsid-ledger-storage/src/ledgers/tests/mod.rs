@@ -5,8 +5,12 @@ use std::{collections::BTreeMap, error, fmt::Debug, fs, pin::pin, sync::Mutex};
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
-    AttemptId, InstanceId, ProjectId, RequestId,
-    ledger::{Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader},
+    AttemptId, InstanceId, LedgerId, ProjectId, RequestId,
+    ledger::{
+        Answer, Appended, Claimant, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind,
+        PageHeader,
+    },
+    private_network::LedgerRoute,
     time::UnixMillis,
 };
 use tokio::{task, time::Instant};
@@ -52,14 +56,14 @@ impl Peers<Request, Reply> for Link {
     }
 }
 
-// The leader's keys as every worker gets them: one per ledger.
+// The leader's keys as every worker gets them: one per shard.
 struct Keys;
 
 impl LedgerKeys for Keys {
-    fn key(&self, ledger: LedgerId) -> Asking<'_> {
+    fn key(&self, shard: ShardId) -> Asking<'_> {
         Box::pin(async move {
             Ok(SealingKey::from_bytes(
-                ledger.as_uuid().as_bytes().repeat(2).as_slice(),
+                shard.as_uuid().as_bytes().repeat(2).as_slice(),
             )?)
         })
     }
@@ -74,9 +78,9 @@ struct Fixture {
 
     roots: Vec<StateRoot>,
 
-    ledger: LedgerId,
+    terms: LedgerTerms,
 
-    route: LedgerRoute,
+    route: ShardRoute,
 }
 
 impl Fixture {
@@ -88,26 +92,21 @@ impl Fixture {
         let mut roots = Vec::new();
         for (position, node) in nodes.iter().enumerate() {
             let root = StateRoot::new(directory.path().join(position.to_string()));
-            let ledgers = Ledgers::new(
+            let ledgers = Ledgers::open(
                 root.clone(),
                 Arc::new(Link {
                     from: *node,
                     network: Arc::clone(&network),
                 }),
                 Arc::new(Keys),
-            );
+            )?;
             lock(&network.workers).insert(*node, ledgers);
             roots.push(root);
         }
 
-        let ledger = LedgerId::new();
-        let route = LedgerRoute {
-            ledger,
+        let terms = LedgerTerms {
+            ledger: LedgerId::new(),
             project: ProjectId::DEFAULT,
-            generation: 1,
-            sequencer: nodes[0],
-            replicas: nodes.iter().copied().take(3).collect(),
-            previous: Vec::new(),
             clients: Vec::new(),
             max_bytes: 1 << 30,
             entry_bytes: 1 << 20,
@@ -116,12 +115,19 @@ impl Fixture {
             keep_snapshots: 2,
             storage_full: false,
             spent: None,
+        };
+        let route = ShardRoute {
+            id: ShardId::new(),
+            number: 0,
+            generation: 1,
+            sequencer: Some(nodes[0]),
+            replicas: nodes.iter().copied().take(3).collect(),
+            previous: Vec::new(),
             holder: None,
             settled: false,
             stopped: None,
             reached: 0,
             reopen: false,
-            call_only: false,
             copying: false,
             faults: Vec::new(),
         };
@@ -130,7 +136,7 @@ impl Fixture {
             network,
             nodes,
             roots,
-            ledger,
+            terms,
             route,
         })
     }
@@ -142,28 +148,26 @@ impl Fixture {
             .ok_or("no such worker")?)
     }
 
-    // Gives every worker the route, as the controller would.
-    fn publish(&self, route: &LedgerRoute) -> Result {
+    // Gives the shard's workers the route, as the controller would.
+    fn publish(&self, route: &ShardRoute) -> Result {
         for node in &self.nodes {
-            let routes = Routes {
-                ledgers: vec![LedgerRoute {
-                    call_only: !route.keeps(*node),
-                    ..route.clone()
-                }],
-                ..Routes::default()
-            };
+            let routes = routes_of(*node, &self.terms, route);
             self.ledgers(*node)?.route(*node, &routes)?;
         }
         Ok(())
     }
 
+    fn sequencer(&self) -> Result<NodeId> {
+        Ok(self.route.sequencer.ok_or("the shard has no sequencer")?)
+    }
+
     // Publishes the route, waits for its sequencer to report itself started,
     // and publishes it as settled.
-    async fn settle(&mut self, route: LedgerRoute) -> Result<u64> {
+    async fn settle(&mut self, route: ShardRoute) -> Result<u64> {
         self.route = route;
         self.route.settled = false;
         self.publish(&self.route.clone())?;
-        let sequencer = self.ledgers(self.route.sequencer)?;
+        let sequencer = self.ledgers(self.sequencer()?)?;
         let deadline = Instant::now() + SETTLE_TIMEOUT;
         let end = loop {
             if let Some(settled) = sequencer
@@ -186,10 +190,10 @@ impl Fixture {
     }
 
     async fn call(&self, call: Call, bodies: Vec<Vec<u8>>) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let node = self.route.sequencer;
+        let node = self.sequencer()?;
         Ok(self
             .ledgers(node)?
-            .call(node, self.ledger, call, bodies)
+            .call(node, self.route.id, call, bodies)
             .await?)
     }
 
@@ -219,6 +223,18 @@ impl Fixture {
     }
 }
 
+// What the controller tells worker `node` of a ledger with one shard.
+fn routes_of(node: NodeId, terms: &LedgerTerms, route: &ShardRoute) -> Routes {
+    let shards = route.keeps(node).then(|| route.clone());
+    Routes {
+        ledgers: vec![LedgerRoute {
+            terms: terms.clone(),
+            shards: shards.into_iter().collect(),
+        }],
+        ..Routes::default()
+    }
+}
+
 fn category<T: Debug>(result: Result<T>) -> Option<Category> {
     match result {
         Ok(_) => None,
@@ -231,15 +247,12 @@ fn category<T: Debug>(result: Result<T>) -> Option<Category> {
 async fn test_calls_come_only_from_workers_whose_sandboxes_bind_the_ledger() -> Result {
     let mut fixture = Fixture::create(3)?;
     let (client, stranger) = (NodeId::new(), NodeId::new());
-    let route = LedgerRoute {
-        clients: vec![client],
-        ..fixture.route.clone()
-    };
-    fixture.settle(route).await?;
-    let sequencer = fixture.ledgers(fixture.route.sequencer)?;
+    fixture.terms.clients = vec![client];
+    fixture.settle(fixture.route.clone()).await?;
+    let sequencer = fixture.ledgers(fixture.sequencer()?)?;
     let ask = async |from, call: Call| {
-        let bodies = Vec::new();
-        let answer = sequencer.call(from, fixture.ledger, call, bodies).await;
+        let bodies = vec![Vec::new()];
+        let answer = sequencer.call(from, fixture.route.id, call, bodies).await;
         category(answer.map_err(Into::into))
     };
     assert_eq!(ask(client, Call::Tail).await, None);
@@ -285,7 +298,7 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
     assert!(matches!(answer, Answer::Snapshot(_)));
     let mut holders = 0;
     for root in &fixture.roots {
-        let snapshots = root.ledger(fixture.ledger).join("snapshots");
+        let snapshots = root.ledger_shard(fixture.route.id).join("snapshots");
         holders += fs::read_dir(snapshots)?.count();
     }
     assert!(holders >= 2, "{holders} replicas hold the snapshot");
@@ -299,15 +312,15 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     fixture.append("kept").await?;
 
     // The sequencer's worker restarts with what its files hold.
-    let node = fixture.route.sequencer;
-    let restarted = Ledgers::new(
+    let node = fixture.sequencer()?;
+    let restarted = Ledgers::open(
         fixture.roots[0].clone(),
         Arc::new(Link {
             from: node,
             network: Arc::clone(&fixture.network),
         }),
         Arc::new(Keys),
-    );
+    )?;
     lock(&fixture.network.workers).insert(node, restarted);
     let mut again = fixture.route.clone();
     again.generation = 2;
@@ -316,15 +329,14 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     assert_eq!(page.next, 2);
     assert_eq!(bodies, vec![b"kept".to_vec()]);
 
-    // A ledger with no sequencer keeps its entries.
-    let directory = fixture.roots[1].ledger(fixture.ledger);
+    // A shard with no sequencer keeps its entries.
+    let directory = fixture.roots[1].ledger_shard(fixture.route.id);
     assert!(directory.exists());
-    let held = Routes {
-        held_ledgers: vec![fixture.ledger],
-        ..Routes::default()
+    let held = ShardRoute {
+        sequencer: None,
+        ..fixture.route.clone()
     };
-    let ledgers = fixture.ledgers(fixture.nodes[1])?;
-    ledgers.route(fixture.nodes[1], &held)?;
+    fixture.publish(&held)?;
     assert!(directory.exists());
 
     // Neither does it go because a restored state doesn't know it.
@@ -332,21 +344,16 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
         keep_unnamed: true,
         ..Routes::default()
     };
+    let ledgers = fixture.ledgers(fixture.nodes[1])?;
     ledgers.route(fixture.nodes[1], &restored)?;
     assert!(directory.exists());
 
     fixture.publish(&fixture.route)?;
-    ledgers.store(fixture.ledger).await?;
+    ledgers.store(fixture.route.id).await?;
     assert!(directory.exists());
 
-    let lost = Routes {
-        lost_ledgers: vec![fixture.ledger],
-        ..Routes::default()
-    };
-    ledgers.route(fixture.nodes[1], &lost)?;
+    ledgers.route(fixture.nodes[1], &Routes::default())?;
     assert!(!directory.exists());
-    let refused = ledgers.find_route(fixture.ledger);
-    assert!(refused.is_err_and(|error| !error.is_busy()));
     Ok(())
 }
 
@@ -354,15 +361,16 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
 async fn test_a_sequencer_that_started_too_late_is_dropped() -> Result {
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
-    let (first, node) = (fixture.route.clone(), fixture.route.sequencer);
+    let node = fixture.sequencer()?;
     let ledgers = fixture.ledgers(node)?;
+    let first = ledgers.kept(fixture.route.id).ok_or("no such shard")?;
     let Tried::Serving(late) = ledgers.try_start(node, &first).await? else {
         return Err("the sequencer did not start".into());
     };
 
-    let mut moved = first.clone();
+    let mut moved = fixture.route.clone();
     moved.generation = 2;
-    moved.sequencer = fixture.nodes[1];
+    moved.sequencer = Some(fixture.nodes[1]);
     fixture.settle(moved).await?;
     ledgers.started(node, &first, late);
     assert!(lock(&ledgers.0.state).sequencing.is_empty());
@@ -378,16 +386,21 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     fixture.settle(copying).await?;
     assert_eq!(category(fixture.append("x").await), Some(Category::Busy));
 
-    let holder = Writer::Attempt {
+    let writer = Writer::Attempt {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
+    };
+    let holder = Claimant {
+        index: 4,
+        writer,
+        data: Some("10.0.0.7:5432".to_owned()),
     };
     let import = |offset: u64, last: bool| Call::ImportSnapshot {
         index: 5,
         offset,
         last,
         epoch: 2,
-        holder: Some(holder),
+        holder: Some(holder.clone()),
         objects: false,
     };
     let (answer, _) = fixture
@@ -401,14 +414,15 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         return Err("the snapshot was not stored".into());
     };
     assert_eq!((snapshot.index, snapshot.epoch), (5, 2));
-    assert_eq!(snapshot.holder, Some(holder));
+    assert_eq!(snapshot.holder.as_ref(), Some(&holder));
 
     let header = |index: u64| EntryHeader {
         index,
         generation: 9,
         epoch: 2,
+        claim: Some(holder.index),
         kind: EntryKind::Data,
-        writer: holder,
+        writer,
         request_id: RequestId::new(),
         committed_at: UnixMillis::from_ms(1),
         size_bytes: 1,
@@ -455,8 +469,8 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     assert_eq!(
         read,
         [
-            (6, EntryKind::Data, holder),
-            (7, EntryKind::Data, holder),
+            (6, EntryKind::Data, writer),
+            (7, EntryKind::Data, writer),
             (8, EntryKind::Release, Writer::Operator),
         ]
     );
@@ -474,7 +488,7 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
 async fn test_appends_and_reports_do_not_block_each_other() -> Result {
     let mut fixture = Fixture::create(1)?;
     fixture.settle(fixture.route.clone()).await?;
-    let ledgers = fixture.ledgers(fixture.route.sequencer)?;
+    let ledgers = fixture.ledgers(fixture.sequencer()?)?;
     let reporting = task::spawn_blocking(move || {
         for _ in 0..500 {
             if let Some(report) = ledgers.report() {

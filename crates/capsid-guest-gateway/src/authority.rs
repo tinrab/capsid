@@ -21,7 +21,8 @@ use capsid_model::{
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
     kind::Reconciler,
-    kms, ledger,
+    kms,
+    ledger::{self, ListedShard},
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -269,13 +270,19 @@ fn dispatch(
             GuestReply::Handover(store.answer_handover(instance.id, instance.attempt, now)?)
         }
         GuestOperation::ScriptLedger { name } => GuestReply::Ledger(caller.script_ledger(name)?),
+        GuestOperation::CreateLedgerShards { ledger, request } => {
+            caller.appends_to(*ledger)?;
+            let shards = store.create_shards(*ledger, request.request_id, &request.shards, now)?;
+            GuestReply::LedgerShards(shards.iter().map(ListedShard::of).collect())
+        }
         GuestOperation::KeepSnapshotObjects {
             ledger,
+            shard,
             index,
             objects,
         } => {
             caller.appends_to(*ledger)?;
-            store.keep_snapshot_objects(*ledger, *index, objects, now)?;
+            store.keep_snapshot_objects(*ledger, *shard, *index, objects, now)?;
             GuestReply::Done
         }
         GuestOperation::CheckpointKey(checkpoint) => GuestReply::Key(

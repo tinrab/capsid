@@ -1,13 +1,13 @@
-// A simulation of one ledger on four workers, above the one of its log: writers
+// A simulation of one shard on four workers, above the one of its log: writers
 // that retry, race for claims, are paused and go on with what they knew, and
 // snapshot and trim, while a leader moves the sequencer and the replicas, and
 // workers go down and come back from their files. The network delays every
 // message and loses some, and the clock is paused, so a seed always plays the
 // same schedule.
 //
-// It checks what the ledger promises a writer: that an acknowledged entry stays
+// It checks what the shard promises a writer: that an acknowledged entry stays
 // at its index, that no write lands twice however often it is retried, that no
-// write goes in under an epoch that isn't the ledger's, that one which was said
+// write goes in under an epoch that isn't the shard's, that one which was said
 // not to be done never turns up, and that `tail` covers everything that was
 // acknowledged before. Each rule that `crate::mutation` weakens must make it
 // fail.
@@ -85,10 +85,12 @@ struct World {
 
     workers: BTreeMap<NodeId, Worker>,
 
-    route: LedgerRoute,
+    terms: LedgerTerms,
+
+    route: ShardRoute,
 
     // The sequencer before the last move, which some calls still go to.
-    before: NodeId,
+    before: Option<NodeId>,
 
     requests: u128,
 
@@ -134,11 +136,11 @@ impl World {
     fn again(
         &mut self,
         request: RequestId,
-        failure: WriteFailure,
+        failure: Box<WriteFailure>,
         maybe: bool,
         left: Duration,
     ) -> Result<Duration, Ended> {
-        // What the ledger's state refuses was looked for first.
+        // What the shard's state refuses was looked for first.
         let refused = failure.done == Done::No && failure.cause.is_some();
         let enough = self.rng.chance(10);
         if refused || (enough && !maybe) {
@@ -267,8 +269,8 @@ impl Peers<Request, Reply> for Net {
     }
 }
 
-fn failed(error: &Error) -> WriteFailure {
-    WriteFailure::new(error.category(), error.to_string())
+fn failed(category: Category, reason: &str) -> Box<WriteFailure> {
+    Box::new(WriteFailure::new(category, reason.to_owned()))
 }
 
 // A call from a sandbox to the sequencer that it knows, at times the one before
@@ -277,11 +279,11 @@ async fn ask(
     world: &Shared,
     call: Call,
     bodies: Vec<Vec<u8>>,
-) -> Result<(Answer, Vec<Vec<u8>>), WriteFailure> {
+) -> Result<(Answer, Vec<Vec<u8>>), Box<WriteFailure>> {
     let delay = lock(world).rng.millis(0, 20);
     time::sleep(delay).await;
-    let busy = |reason: &str| WriteFailure::new(Category::Busy, reason.to_owned());
-    let (ledgers, node, life, ledger) = {
+    let busy = |reason| failed(Category::Busy, reason);
+    let (ledgers, node, life, shard) = {
         let mut world = lock(world);
         if world.lost() {
             return Err(busy("the call was lost"));
@@ -292,15 +294,15 @@ async fn ask(
         } else {
             world.route.sequencer
         };
-        let ledger = world.route.ledger;
-        world
-            .workers
-            .get(&node)
-            .and_then(|worker| Some((worker.ledgers.clone()?, node, worker.life, ledger)))
-            .ok_or_else(|| busy("the worker is down"))?
+        let shard = world.route.id;
+        node.and_then(|node| {
+            let worker = world.workers.get(&node)?;
+            Some((worker.ledgers.clone()?, node, worker.life, shard))
+        })
+        .ok_or_else(|| busy("the worker is down"))?
     };
-    let unknown = |reason: &str| WriteFailure::new(Category::TimedOut, reason.to_owned());
-    let answer = time::timeout(ANSWER_TIMEOUT, ledgers.call(node, ledger, call, bodies))
+    let unknown = |reason| failed(Category::TimedOut, reason);
+    let answer = time::timeout(ANSWER_TIMEOUT, ledgers.call(node, shard, call, bodies))
         .await
         .map_err(|_elapsed| unknown("no answer in time"))?;
     let delay = lock(world).rng.millis(0, 20);
@@ -313,7 +315,7 @@ async fn ask(
     match answer {
         Ok((Answer::Failed(failure), _)) => Err(failure),
         Ok(answer) => Ok(answer),
-        Err(error) => Err(failed(&error)),
+        Err(error) => Err(failed(error.category(), &error.to_string())),
     }
 }
 
@@ -332,15 +334,25 @@ async fn tail(world: &Shared) -> Option<Tail> {
             tail.next, tail.epoch
         ));
     }
+
+    let holder = tail.holder.as_ref();
+    if holder.is_some_and(|holder| holder.data != Some(holder_data(holder.writer))) {
+        lock(world).violation(format!("a tail names {holder:?} with another's data"));
+    }
     Some(tail)
+}
+
+// What each writer says of itself in its claims.
+fn holder_data(writer: Writer) -> String {
+    format!("{writer:?}")
 }
 
 // How a write ended for its writer.
 enum Ended {
     Done { index: u64, epoch: u64 },
 
-    // Not in the ledger, and why.
-    Denied(WriteFailure),
+    // Not in the shard, and why.
+    Denied(Box<WriteFailure>),
 
     Unknown,
 }
@@ -445,12 +457,10 @@ impl Client {
                 self.epoch = Some(*epoch);
                 self.next = Some(index + 1);
             }
-            Ended::Denied(WriteFailure {
-                cause: Some(Cause::ExpectNext),
-                next,
-                ..
-            }) => self.next = *next,
-            Ended::Denied(WriteFailure { cause: Some(_), .. }) => {
+            Ended::Denied(failure) if failure.cause == Some(Cause::ExpectNext) => {
+                self.next = failure.next;
+            }
+            Ended::Denied(failure) if failure.cause.is_some() => {
                 self.epoch = None;
                 self.next = None;
             }
@@ -468,7 +478,8 @@ impl Client {
             expect_next: Some(tail.next),
         };
         self.pause(0, 50).await;
-        let ended = write(&self.world, call, None).await;
+        let data = holder_data(self.writer);
+        let ended = write(&self.world, call, Some(data)).await;
         self.ended(&ended);
     }
 
@@ -560,7 +571,7 @@ impl Client {
     }
 }
 
-// Reads until the ledger's end was seen, or once `until` is over.
+// Reads until the shard's end was seen, or once `until` is over.
 async fn read_loop(world: Shared, until: Instant) -> u64 {
     let mut from = 1;
     let mut first = 1;
@@ -608,8 +619,8 @@ fn publish(world: &Shared) {
     }
 }
 
-fn follow(world: &Shared, node: NodeId, route: &LedgerRoute) {
-    let ledgers = {
+fn follow(world: &Shared, node: NodeId, route: &ShardRoute) {
+    let (ledgers, routes) = {
         let mut world = lock(world);
         let Some(worker) = world.workers.get_mut(&node) else {
             return;
@@ -623,15 +634,7 @@ fn follow(world: &Shared, node: NodeId, route: &LedgerRoute) {
             return;
         };
         worker.routed = newer;
-        ledgers
-    };
-    let kept = route.keeps(node) || route.sequencer == node;
-    let routes = Routes {
-        ledgers: vec![LedgerRoute {
-            call_only: !kept,
-            ..route.clone()
-        }],
-        ..Routes::default()
+        (ledgers, routes_of(node, &world.terms, route))
     };
     if let Err(error) = ledgers.route(node, &routes) {
         lock(world).violation(format!("worker {node} couldn't follow its route: {error}"));
@@ -671,19 +674,18 @@ fn bring_up(world: &Shared, node: NodeId) {
             from: node,
             life: worker.life,
         };
-        worker.ledgers = Some(Ledgers::new(
-            worker.root.clone(),
-            Arc::new(net),
-            Arc::new(Keys),
-        ));
+        match Ledgers::open(worker.root.clone(), Arc::new(net), Arc::new(Keys)) {
+            Ok(ledgers) => worker.ledgers = Some(ledgers),
+            Err(error) => held.violation(format!("worker {node} didn't start: {error}")),
+        }
         held.route.clone()
     };
     follow(world, node, &route);
 }
 
-// The leader moves the ledger to a live worker, with two others beside it, and
+// The leader moves the shard to a live worker, with two others beside it, and
 // asks it to find everything the last one reported.
-fn move_ledger(world: &Shared) {
+fn move_shard(world: &Shared) {
     {
         let mut world = lock(world);
         let up: Vec<NodeId> = world
@@ -709,7 +711,7 @@ fn move_ledger(world: &Shared) {
         }
         world.before = world.route.sequencer;
         world.route.generation += 1;
-        world.route.sequencer = sequencer;
+        world.route.sequencer = Some(sequencer);
         world.route.replicas = replicas;
         world.route.settled = false;
         world.stats.moves += 1;
@@ -718,18 +720,16 @@ fn move_ledger(world: &Shared) {
 }
 
 // What the leader hears of the sequencer: whether it started, and how far its
-// ledger goes.
+// log goes.
 fn hear(world: &Shared) {
-    let (sequencer, node) = {
+    let sequencer = {
         let world = lock(world);
-        let node = world.route.sequencer;
-        let ledgers = world
-            .workers
-            .get(&node)
-            .and_then(|worker| worker.ledgers.clone());
-        (ledgers, node)
+        world.route.sequencer.and_then(|node| {
+            let worker = world.workers.get(&node)?;
+            Some((worker.ledgers.clone()?, node))
+        })
     };
-    let Some(ledgers) = sequencer else {
+    let Some((ledgers, node)) = sequencer else {
         return;
     };
     let settled = ledgers.settled().into_iter().next();
@@ -743,7 +743,7 @@ fn hear(world: &Shared) {
 
     if let Some(report) = report {
         ledgers.reported(report.sequence);
-        for used in report.ledgers {
+        for used in report.shards {
             held.route.reached = held.route.reached.max(used.next - 1);
         }
     }
@@ -786,7 +786,7 @@ async fn lead(world: &Shared, until: Instant) {
 
         let roll = lock(world).rng.below(100);
         if roll < 3 || (!settled && roll < 10) {
-            move_ledger(world);
+            move_shard(world);
         }
     }
 }
@@ -814,14 +814,15 @@ fn create(seed: u64, memory: &Path) -> Result<Shared> {
         faults: true,
         loss: 2 + seed % 3 * 5,
         workers,
-        route: LedgerRoute {
-            ledger: LedgerId::from_uuid(Uuid::from_u128(1)),
+        terms: fixture.terms.clone(),
+        route: ShardRoute {
+            id: ShardId::from_uuid(Uuid::from_u128(1)),
             generation: 0,
-            sequencer: nodes[0],
+            sequencer: None,
             replicas: Vec::new(),
-            ..fixture.route
+            ..fixture.route.clone()
         },
-        before: nodes[0],
+        before: None,
         requests: 0,
         log: BTreeMap::new(),
         acknowledged: BTreeMap::new(),
@@ -844,7 +845,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     for node in &nodes {
         bring_up(&world, *node);
     }
-    move_ledger(&world);
+    move_shard(&world);
     let until = Instant::now() + FAULTS_TIMEOUT;
     let writers: Vec<_> = (1..=WRITERS)
         .map(|number| tokio::spawn(Client::new(&world, number).run(until)))
@@ -852,7 +853,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     let reading = tokio::spawn(read_loop(Arc::clone(&world), until));
     lead(&world, until).await;
 
-    // Faults stop, the ledger moves once more, and somebody can write.
+    // Faults stop, the shard moves once more, and somebody can write.
     for writer in writers {
         writer.abort();
     }
@@ -860,7 +861,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     for node in &nodes {
         bring_up(&world, *node);
     }
-    move_ledger(&world);
+    move_shard(&world);
     let calm = Instant::now() + RECOVERY_TIMEOUT;
     let mut client = Client::new(&world, WRITERS + 1);
     let mut completed = 0;
@@ -905,7 +906,7 @@ fn play(seed: u64, mutation: Mutation) -> Result<Stats> {
 }
 
 #[test]
-fn test_a_ledger_keeps_its_promises_to_writers_that_retry_and_race() -> Result {
+fn test_a_shard_keeps_its_promises_to_writers_that_retry_and_race() -> Result {
     let mut totals = Stats::default();
     for seed in 1..=SEEDS {
         let stats = play(seed, Mutation::None)?;

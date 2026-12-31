@@ -1394,11 +1394,7 @@ impl Tail {
 
 // Sends one replica the entries it lacks, in order, with the commit index and
 // the trim point, until the sequencer stops.
-async fn replicator(
-    inner: Weak<Inner>,
-    mut changed: watch::Receiver<()>,
-    mut follower: Follower,
-) {
+async fn replicator(inner: Weak<Inner>, mut changed: watch::Receiver<()>, mut follower: Follower) {
     let mut retry = Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY);
     while let Some(inner) = inner.upgrade() {
         changed.mark_unchanged();
@@ -1411,11 +1407,7 @@ async fn replicator(
 }
 
 // Sends one replica the snapshots it lacks, until the sequencer stops.
-async fn snapshot_sender(
-    inner: Weak<Inner>,
-    mut changed: watch::Receiver<()>,
-    node: NodeId,
-) {
+async fn snapshot_sender(inner: Weak<Inner>, mut changed: watch::Receiver<()>, node: NodeId) {
     let mut retry = Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY);
     while let Some(inner) = inner.upgrade() {
         changed.mark_unchanged();

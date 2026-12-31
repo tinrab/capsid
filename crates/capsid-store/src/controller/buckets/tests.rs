@@ -5,7 +5,7 @@ use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
     bucket::{BLOB_GONE_MS, CHECK_HOURS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
     drain::{Blocker, DrainRequest, Phase},
-    ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
+    ledger::{self, LedgerReport, Shard, ShardUse, SnapshotObject, SnapshotRef},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -307,19 +307,19 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     Ok(())
 }
 
-// Reports `snapshots` as those `ledger` keeps, from its sequencer, at `now`.
+// Reports `snapshots` as those `shard` keeps, from its sequencer, at `now`.
 fn report_snapshots(
     store: &mut ControllerStore,
-    ledger: &Ledger,
+    shard: &Shard,
     sequence: u64,
     snapshots: &[u64],
     now: UnixMillis,
 ) -> Result {
     let report = LedgerReport {
         sequence,
-        ledgers: vec![LedgerUse {
-            ledger: ledger.id,
-            generation: ledger.generation,
+        shards: vec![ShardUse {
+            shard: shard.id,
+            generation: shard.generation,
             first: 1,
             next: 10,
             epoch: 0,
@@ -341,7 +341,7 @@ fn report_snapshots(
             append_bytes: 0,
         }],
     };
-    let node = ledger.sequencer.ok_or("the ledger has no sequencer")?;
+    let node = shard.sequencer.ok_or("the shard has no sequencer")?;
     store.report_ledgers(node, &report, now)?;
     Ok(())
 }
@@ -366,10 +366,8 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     let ledger = store.create_ledger(
         RequestId::new(),
         Valid::create(ledger::Spec {
-            name: "pages".parse()?,
-            max_mib: None,
-            spread: None,
             keep_snapshots: Some(2),
+            ..ledger::Spec::new("pages".parse()?)
         })?,
         NOW,
     )?;
@@ -383,7 +381,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
             ingress: true,
         }],
     )?;
-    let ledger = store.find_ledger(ledger.id)?;
+    let shard = store.find_shard(ledger.id, 0)?;
     let object = |key: &str, etag: String| SnapshotObject {
         bucket: "pages".parse().unwrap_or_else(|_| unreachable!()),
         key: key.to_owned(),
@@ -394,6 +392,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     // nothing.
     let refused = store.keep_snapshot_objects(
         ledger.id,
+        0,
         3,
         &[
             object("page/1", written.etag()),
@@ -403,7 +402,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     );
     assert_eq!(refusal(refused), Some(Category::NotFound));
     let refused =
-        store.keep_snapshot_objects(ledger.id, 3, &[object("page/2", written.etag())], NOW);
+        store.keep_snapshot_objects(ledger.id, 0, 3, &[object("page/2", written.etag())], NOW);
     assert_eq!(refusal(refused), Some(Category::Conflict));
     store.delete_object(bucket.id, "page/1", &Conditions::default())?;
     store.put_object(
@@ -414,7 +413,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
         NOW,
     )?;
 
-    store.keep_snapshot_objects(ledger.id, 3, &[object("page/1", written.etag())], NOW)?;
+    store.keep_snapshot_objects(ledger.id, 0, 3, &[object("page/1", written.etag())], NOW)?;
     let overwrite = store.put_object(
         bucket.id,
         Valid::create(write("page/1", "new", 3))?,
@@ -446,13 +445,15 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     // A report that doesn't list the snapshot yet keeps it until its
     // upload's grace has passed; one that lists it keeps it after that.
     let later = UnixMillis::from_ms(NOW.as_ms() + 20 * MINUTE_MS);
-    report_snapshots(&mut store, &ledger, 1, &[], NOW)?;
+    report_snapshots(&mut store, &shard, 1, &[], NOW)?;
+    store.reap_removed(NOW)?;
     assert!(
         store
             .delete_object(bucket.id, "page/1", &Conditions::default())
             .is_err()
     );
-    report_snapshots(&mut store, &ledger, 2, &[3], later)?;
+    report_snapshots(&mut store, &shard, 2, &[3], later)?;
+    store.reap_removed(later)?;
     assert!(
         store
             .delete_object(bucket.id, "page/1", &Conditions::default())
@@ -460,7 +461,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     );
 
     // Once newer snapshots push it out, the object is free.
-    report_snapshots(&mut store, &ledger, 3, &[5, 7], later)?;
+    report_snapshots(&mut store, &shard, 3, &[5, 7], later)?;
     store.put_object(
         bucket.id,
         Valid::create(write("page/1", "new", 3))?,
@@ -471,11 +472,11 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
 
     // Removing the ledger frees what it kept.
     store
-        .keep_snapshot_objects(ledger.id, 9, &[object("page/3", written.etag())], NOW)
+        .keep_snapshot_objects(ledger.id, 0, 9, &[object("page/3", written.etag())], NOW)
         .err()
         .ok_or("page/3 has another ETag")?;
     let kept = store.find_object(bucket.id, "page/3")?;
-    store.keep_snapshot_objects(ledger.id, 9, &[object("page/3", kept.etag())], NOW)?;
+    store.keep_snapshot_objects(ledger.id, 0, 9, &[object("page/3", kept.etag())], NOW)?;
     assert!(
         store
             .delete_object(bucket.id, "page/3", &Conditions::default())

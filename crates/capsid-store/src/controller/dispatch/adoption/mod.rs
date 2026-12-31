@@ -94,7 +94,7 @@ impl ControllerStore {
 
         departures::take_in(&tx, node, &mut held)?;
         settle_volumes(&tx, node, &inventory.volumes, now)?;
-        ledgers::confirm(&tx, node, &inventory.ledgers, now)?;
+        ledgers::confirm(&tx, node, &inventory.ledger_shards, now)?;
         renumber(&tx, node, received)?;
         current.accepted = received.cloned();
         current.pending.clear();

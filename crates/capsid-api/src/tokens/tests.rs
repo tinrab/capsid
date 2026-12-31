@@ -26,12 +26,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 fn parent(store: &mut ControllerStore) -> Result<Instance> {
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: "results".parse()?,
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new("results".parse()?))?,
         NOW,
     )?;
     Ok(children::parent(store, Some(children::budget()))?)

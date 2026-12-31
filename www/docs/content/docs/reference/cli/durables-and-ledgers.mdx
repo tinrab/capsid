@@ -151,9 +151,11 @@ capsid ledger create [OPTIONS] <NAME>
 
 | Option                            | Meaning                                                                                          |
 | --------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--max-size MAX_SIZE`             | What the ledger may store, snapshots included, such as 1GiB                                      |
-| `--spread SPREAD`                 | A worker label key whose values the replicas spread over                                         |
-| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them; 1 when unset |
+| `--shards SHARDS`                 | The shards it starts with, each a log of its own; 1 when unset                                   |
+| `--max-shards MAX_SHARDS`         | The most shards it may have at a time, 256 when unset                                            |
+| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                                      |
+| `--spread SPREAD`                 | A worker label key whose values the replicas of a shard spread over                              |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them; 1 when unset |
 | `--request-id REQUEST_ID`         | Give the request this ID, which a retry repeats to have it done once                             |
 
 ### capsid ledger ls
@@ -166,10 +168,18 @@ capsid ledger ls [OPTIONS]
 
 ### capsid ledger inspect
 
-Show a ledger with its replicas.
+Show a ledger with its limits.
 
 ```txt
 capsid ledger inspect [OPTIONS] <TARGET>
+```
+
+### capsid ledger shards
+
+List a ledger's shards, each with its claim's epoch and its workers.
+
+```txt
+capsid ledger shards [OPTIONS] <TARGET>
 ```
 
 ### capsid ledger rm
@@ -187,7 +197,7 @@ capsid ledger rm [OPTIONS] <TARGET>
 
 ### capsid ledger set
 
-Change what a ledger may store, or how many snapshots it keeps.
+Change the limits of a ledger's shards.
 
 ```txt
 capsid ledger set [OPTIONS] <TARGET>
@@ -195,20 +205,22 @@ capsid ledger set [OPTIONS] <TARGET>
 
 | Option                            | Meaning                                                                            |
 | --------------------------------- | ---------------------------------------------------------------------------------- |
-| `--max-size MAX_SIZE`             | What the ledger may store, snapshots included, such as 1GiB                        |
-| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them |
+| `--max-shards MAX_SHARDS`         | The most shards it may have at a time                                              |
+| `--max-size MAX_SIZE`             | What each shard may store, snapshots included, such as 1GiB                        |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots each shard keeps, 1 to 16, with the entries since the oldest of them |
 
 ### capsid ledger reopen
 
-Continue a stopped ledger without the acknowledged entries that are missing, which needs `--yes`.
+Continue a stopped shard without the acknowledged entries that are missing, which needs `--yes`.
 
 ```txt
 capsid ledger reopen [OPTIONS] <TARGET>
 ```
 
-| Option  | Meaning                      |
-| ------- | ---------------------------- |
-| `--yes` | Confirm what can't be undone |
+| Option          | Default | Meaning                                              |
+| --------------- | ------- | ---------------------------------------------------- |
+| `--shard SHARD` | `0`     | The number of the shard, from `capsid ledger shards` |
+| `--yes`         | none    | Confirm what can't be undone                         |
 
 ### capsid ledger append
 
@@ -218,12 +230,13 @@ Append the data, or standard input, as one entry; with `--lines`, each line as a
 capsid ledger append [OPTIONS] <TARGET> [DATA]
 ```
 
-| Option                      | Meaning                                                              |
-| --------------------------- | -------------------------------------------------------------------- |
-| `--lines`                   | Append each line as an entry of its own                              |
-| `--expect-next EXPECT_NEXT` | Append only if the entry gets this index                             |
-| `--epoch EPOCH`             | The epoch of your claim, if you hold one                             |
-| `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+| Option                      | Default | Meaning                                                              |
+| --------------------------- | ------- | -------------------------------------------------------------------- |
+| `--shard SHARD`             | `0`     | The number of the shard, from `capsid ledger shards`                 |
+| `--lines`                   | none    | Append each line as an entry of its own                              |
+| `--expect-next EXPECT_NEXT` | none    | Append only if the entry gets this index                             |
+| `--epoch EPOCH`             | none    | The epoch of your claim, if you hold one                             |
+| `--request-id REQUEST_ID`   | none    | Give the request this ID, which a retry repeats to have it done once |
 
 **Rules**
 
@@ -237,36 +250,43 @@ Print each entry's data on a line, or with `--json` its header too.
 capsid ledger read [OPTIONS] <TARGET>
 ```
 
-| Option           | Default | Meaning                                   |
-| ---------------- | ------- | ----------------------------------------- |
-| `--from FROM`    | `1`     | The index to start at                     |
-| `--limit LIMIT`  | none    | The most entries to print                 |
-| `-f`, `--follow` | none    | Keep printing entries as they are written |
+| Option           | Default | Meaning                                              |
+| ---------------- | ------- | ---------------------------------------------------- |
+| `--shard SHARD`  | `0`     | The number of the shard, from `capsid ledger shards` |
+| `--from FROM`    | `1`     | The index to start at                                |
+| `--limit LIMIT`  | none    | The most entries to print                            |
+| `-f`, `--follow` | none    | Keep printing entries as they are written            |
 
 ### capsid ledger tail
 
-Show where the ledger ends and who holds its claim.
+Show where a shard ends and who holds its claim.
 
 ```txt
 capsid ledger tail [OPTIONS] <TARGET>
 ```
 
+| Option          | Default | Meaning                                              |
+| --------------- | ------- | ---------------------------------------------------- |
+| `--shard SHARD` | `0`     | The number of the shard, from `capsid ledger shards` |
+
 ### capsid ledger claim
 
-Become the only writer, at the next epoch.
+Become a shard's only writer, at the next epoch.
 
 ```txt
 capsid ledger claim [OPTIONS] <TARGET>
 ```
 
-| Option                      | Meaning                                                              |
-| --------------------------- | -------------------------------------------------------------------- |
-| `--expect-next EXPECT_NEXT` | Claim only if the next entry gets this index                         |
-| `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+| Option                      | Default | Meaning                                                                    |
+| --------------------------- | ------- | -------------------------------------------------------------------------- |
+| `--shard SHARD`             | `0`     | The number of the shard, from `capsid ledger shards`                       |
+| `--expect-next EXPECT_NEXT` | none    | Claim only if the next entry gets this index                               |
+| `--data DATA`               | none    | What the claim's holder says of itself, such as its address, at most 1 KiB |
+| `--request-id REQUEST_ID`   | none    | Give the request this ID, which a retry repeats to have it done once       |
 
 ### capsid ledger release
 
-Give up the claim; until the next claim the ledger takes no writes.
+Give up the claim; until the next claim the shard takes no writes.
 
 ```txt
 capsid ledger release [OPTIONS] --epoch <EPOCH> <TARGET>
@@ -274,6 +294,7 @@ capsid ledger release [OPTIONS] --epoch <EPOCH> <TARGET>
 
 | Option                    | Default  | Meaning                                                              |
 | ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--shard SHARD`           | `0`      | The number of the shard, from `capsid ledger shards`                 |
 | `--epoch EPOCH`           | required | The epoch of your claim                                              |
 | `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
 
@@ -285,27 +306,28 @@ Drop the entries through an index that a snapshot holds.
 capsid ledger trim [OPTIONS] --through <THROUGH> <TARGET>
 ```
 
-| Option              | Default  | Meaning                                  |
-| ------------------- | -------- | ---------------------------------------- |
-| `--through THROUGH` | required | The last index to drop                   |
-| `--epoch EPOCH`     | none     | The epoch of your claim, if you hold one |
+| Option              | Default  | Meaning                                              |
+| ------------------- | -------- | ---------------------------------------------------- |
+| `--shard SHARD`     | `0`      | The number of the shard, from `capsid ledger shards` |
+| `--through THROUGH` | required | The last index to drop                               |
+| `--epoch EPOCH`     | none     | The epoch of your claim, if you hold one             |
 
 ### capsid ledger fork
 
-Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes, then a release, so its first writer claims it.
+Make a new ledger with what each shard of a ledger holds, at the same indexes, then a release, so its first writer claims it.
 
 ```txt
 capsid ledger fork [OPTIONS] <SOURCE> <NAME>
 ```
 
-| Option                    | Meaning                                                              |
-| ------------------------- | -------------------------------------------------------------------- |
-| `--at AT`                 | The last index the new ledger takes                                  |
-| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+| Option                    | Meaning                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `--at AT`                 | The last index the new ledger takes, of a ledger with one shard; its tail when unset |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                 |
 
 ### capsid ledger snapshot
 
-Snapshots, which let a ledger drop the entries before them.
+Snapshots, which let a shard drop the entries before them.
 
 #### capsid ledger snapshot put
 
@@ -315,20 +337,25 @@ Store a file as the snapshot at an index.
 capsid ledger snapshot put [OPTIONS] --index <INDEX> <TARGET> <FILE>
 ```
 
-| Option                    | Default  | Meaning                                                                                                                                                              |
-| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--index INDEX`           | required | The last index the snapshot covers                                                                                                                                   |
-| `--epoch EPOCH`           | none     | The epoch of your claim, if you hold one                                                                                                                             |
-| `--objects`               | none     | The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the ledger keeps from being overwritten or deleted while it keeps the snapshot |
-| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once                                                                                                 |
+| Option                    | Default  | Meaning                                                                                                                                                             |
+| ------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--shard SHARD`           | `0`      | The number of the shard, from `capsid ledger shards`                                                                                                                |
+| `--index INDEX`           | required | The last index the snapshot covers                                                                                                                                  |
+| `--epoch EPOCH`           | none     | The epoch of your claim, if you hold one                                                                                                                            |
+| `--objects`               | none     | The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the shard keeps from being overwritten or deleted while it keeps the snapshot |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once                                                                                                |
 
 #### capsid ledger snapshot ls
 
-List the snapshots the ledger keeps, oldest first.
+List the snapshots a shard keeps, oldest first.
 
 ```txt
 capsid ledger snapshot ls [OPTIONS] <TARGET>
 ```
+
+| Option          | Default | Meaning                                              |
+| --------------- | ------- | ---------------------------------------------------- |
+| `--shard SHARD` | `0`     | The number of the shard, from `capsid ledger shards` |
 
 #### capsid ledger snapshot get
 
@@ -338,7 +365,8 @@ Write the latest snapshot, or the one at `--index`, to a file or standard output
 capsid ledger snapshot get [OPTIONS] <TARGET>
 ```
 
-| Option                  | Meaning                                           |
-| ----------------------- | ------------------------------------------------- |
-| `--index INDEX`         | The snapshot at this index; the latest by default |
-| `-o`, `--output OUTPUT` | The file to write; standard output without it     |
+| Option                  | Default | Meaning                                              |
+| ----------------------- | ------- | ---------------------------------------------------- |
+| `--shard SHARD`         | `0`     | The number of the shard, from `capsid ledger shards` |
+| `--index INDEX`         |         | The snapshot at this index; the latest by default    |
+| `-o`, `--output OUTPUT` | none    | The file to write; standard output without it        |
