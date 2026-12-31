@@ -26,6 +26,7 @@ named_enum! {
 // What a replica asks for the shards that it should have.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerAssignmentRequest"))]
 #[serde(deny_unknown_fields)]
 pub struct AssignmentRequest {
     pub ledger: Name,

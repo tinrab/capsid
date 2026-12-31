@@ -18,7 +18,13 @@ export function milliseconds(seconds: number | undefined): number | undefined {
   return seconds === undefined ? undefined : Math.round(seconds * 1000);
 }
 
-// The moment `seconds` from now, in the milliseconds of `Date.now()`.
+// Milliseconds on a clock that nobody sets. It stands still while the sandbox
+// is captured.
+export function now(): number {
+  return performance.now();
+}
+
+// The moment `seconds` from now, on that clock.
 export function deadline(seconds: number): number {
-  return Date.now() + milliseconds(seconds);
+  return now() + milliseconds(seconds);
 }

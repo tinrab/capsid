@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Drive the SDKs against `capsid sim`, which needs no VM.
 
-Two replicas of a service share a ledger. The suite makes and refuses writes,
-splits a shard, takes claims away, kills a holder, and stops one with a
-handover, through
-`capsidpy.Ledger`, `Replica`, and `SQLiteState`. A Node program does a part of it
-with `@capsidjs/sdk/guest`, on a simulator of its own.
+Two replicas of a service share ledgers. The suite makes and refuses writes,
+splits shards, takes claims away, kills a holder, and stops one that hands its
+shards over, through `capsidpy.Ledger`, `Replica`, and `SQLiteState`. A Node
+program does a part of it with `@capsidjs/sdk/guest`, on a simulator of its own.
 """
 
 import contextlib
 import json
 import os
+import queue
 import sqlite3
 import subprocess
 import threading
@@ -34,15 +34,18 @@ import { Simulator } from '__PACKAGES__/testing/dist/index.js';
 
 class Total {
   index = 0;
-  total = 0;
+  total;
+  constructor(shard, parent) {
+    this.total = shard.note === 'left' ? (parent?.total ?? 0) : 0;
+  }
   applied() {
     return this.index;
   }
-  apply(entries) {
+  apply(entries, index) {
     for (const entry of entries) {
       this.total += Number(entry.data);
     }
-    this.index = entries.at(-1).index;
+    this.index = index;
   }
   snapshot() {
     return Buffer.from(String(this.total));
@@ -90,35 +93,51 @@ async function split(ledger) {
 
 const seen = {};
 const sim = await Simulator.start({ ledgers: ['total', 'split'], replicas: 2 });
-const options = { interval: 0.05, snapshotEvery: 5 };
+const make = (shard, parent) => new Total(shard, parent);
 const replicas = [];
 for (const ordinal of [0, 1]) {
   const guest = await sim.guest(ordinal);
   if (ordinal === 0) {
     seen.split = await split(guest.ledger('split'));
   }
-  replicas.push(await guest.replica('total', new Total(), options).start());
+  const options = { data: `replica ${ordinal}`, snapshotEvery: 5 };
+  replicas.push(await guest.replica('total', make, options).start());
 }
-const holder = await until(() => replicas.find((replica) => replica.holding));
+const holder = await until(() => replicas.find((replica) => replica.shard(0)?.holding));
 const other = replicas.find((replica) => replica !== holder);
+const [held, followed] = await until(() => {
+  const shards = [holder.shard(0), other.shard(0)];
+  return shards.every((shard) => shard?.ready) && shards;
+});
 let index = 0;
 for (let value = 1; value <= 10; value += 1) {
-  index = await holder.propose(String(value));
+  index = await held.propose(String(value));
 }
-await other.waitFor(index);
-seen.total = other.state.total;
-seen.refused = await other.propose('1').catch((error) => error instanceof NotHolder);
+await followed.waitFor(index);
+seen.total = followed.state.total;
+seen.refused = await followed
+  .propose('1')
+  .catch((error) => error instanceof NotHolder && error.holder?.data);
+seen.holder = `replica ${replicas.indexOf(holder)}`;
 const { snapshot } = await until(async () => {
-  const tail = await other.ledger.tail();
+  const tail = await followed.ledger.tail();
   return tail.snapshot && tail;
 });
-const { data } = await other.ledger.snapshot(snapshot.index);
+const { data } = await followed.ledger.snapshot(snapshot.index);
 seen.snapshot = Number(data) >= 1 + 2 + 3 + 4;
-holder.closed = true;
+const [left, right] = await holder.split(held, ['left', 'right']);
+await left.propose('5');
+await right.propose('7');
+seen.ended = await held.propose('1').catch((error) => error instanceof NotHolder);
 await sim.kill(replicas.indexOf(holder));
-await until(() => other.holding);
-await other.propose('45');
-seen.after = other.state.total;
+await holder.close().catch(() => {});
+await until(() => other.shard(left.number)?.holding && other.shard(right.number)?.holding);
+seen.after = [];
+for (const { number } of [left, right]) {
+  const shard = other.shard(number);
+  await shard.waitFor(await shard.propose('30'));
+  seen.after.push(shard.state.total);
+}
 await other.close();
 await sim.close();
 console.log(JSON.stringify(seen));
@@ -143,17 +162,19 @@ def refused(write):
 
 
 class Total:
-    """The sum of the entries, kept in memory."""
+    """The sum of the entries, kept in memory. When a shard is split, the one
+    called `left` gets what its parent had."""
 
-    def __init__(self):
-        self.index = self.total = 0
+    def __init__(self, shard, parent):
+        self.index = 0
+        self.total = parent.total if parent and shard.note == "left" else 0
 
     def applied(self):
         return self.index
 
-    def apply(self, entries):
-        self.total += sum(int(entry.data) for entry in entries if entry.data)
-        self.index = entries[-1].index
+    def apply(self, entries, index):
+        self.total += sum(int(entry.data) for entry in entries)
+        self.index = index
 
     def snapshot(self):
         return str(self.total).encode()
@@ -284,53 +305,98 @@ def check_faults(report, sim):
     )
 
 
-def check_replica(report, sim):
-    replicas = [
+def holder_of(replicas, shard):
+    """The replica that holds `shard`, and the others, once all could serve it."""
+
+    def find():
+        copies = [replica.shards.get(shard) for replica in replicas]
+        if all(copy and copy.ready for copy in copies):
+            return next((each for each in replicas if each.shards[shard].holding), None)
+        return None
+
+    holder = until(find)
+    return holder, [replica for replica in replicas if replica is not holder]
+
+
+def start_replicas(sim, ledger, make, **options):
+    return [
         capsidpy.Replica(
-            capsidpy.Ledger("total", client=sim.guest(ordinal)), Total(), interval=0.05
+            capsidpy.Ledger(ledger, client=sim.guest(ordinal)),
+            lambda shard, parent, ordinal=ordinal: make(ordinal, shard, parent),
+            data=f"replica {ordinal}",
+            **options,
         ).start()
         for ordinal in range(2)
     ]
+
+
+def check_replica(report, sim):
+    """Splits a shard that two replicas have, and kills the holder."""
+    replicas = start_replicas(sim, "total", lambda _, *shard: Total(*shard))
     try:
-        holder = until(lambda: next((r for r in replicas if r.holding), None))
-        other = next(replica for replica in replicas if replica is not holder)
+        holder, [other] = holder_of(replicas, 0)
+        held, followed = holder.shards[0], other.shards[0]
         for value in range(1, 11):
-            index = holder.propose(str(value))
-        other.wait_for(index)
+            index = held.propose(str(value))
+        followed.wait_for(index)
+        try:
+            followed.propose(b"1")
+        except capsidpy.NotHolder as error:
+            named = error.holder["data"]
         report.check(
-            "a replica without the claim has the holder's writes",
-            other.state.total == 55 and not other.holding,
+            "a replica that follows a shard has its writes, and says who holds it",
+            followed.state.total == 55 and named == f"replica {replicas.index(holder)}",
         )
-        with contextlib.suppress(capsidpy.NotHolder):
-            other.propose(b"1")
-            raise AssertionError("two replicas wrote")
+
+        left, right = holder.split(held, ["left", "right"])
+        left.propose(b"5")
+        right.wait_for(right.propose(b"7"))
+        report.check(
+            "a split moves what the shard had",
+            held.ended is not None
+            and [held.state.total, right.state.total] == [55, 7]
+            and holder_of(replicas, left.number)[0] is holder,
+        )
+        report.check(
+            "the shards of a split get snapshots of their own",
+            until(lambda: all(each.ledger.tail().snapshot for each in (left, right))),
+        )
 
         # Its program ends with the sandbox.
         holder.closed.set()
         sim.kill(replicas.index(holder))
-        until(lambda: other.holding)
-        other.propose(b"45")
-        report.check("a killed holder's claim passes on", other.state.total == 100)
+        totals = []
+        for number in (left.number, right.number):
+            until(lambda number=number: other.shards[number].holding)
+            shard = other.shards[number]
+            shard.wait_for(shard.propose(b"40"))
+            totals.append(shard.state.total)
+        report.check("a killed holder's shards pass on", totals == [100, 47])
     finally:
         for replica in replicas:
             replica.close()
 
 
 def check_sqlite(report, sim):
-    ledgers = [capsidpy.Ledger("sql", client=sim.guest(n)) for n in range(2)]
-    states = [capsidpy.SQLiteState(str(report.root / f"{n}.sqlite")) for n in range(2)]
-    holder = capsidpy.Replica(ledgers[0], states[0], interval=0.05)
-    follower = capsidpy.Replica(ledgers[1], states[1], claim=False)
-    with holder, follower:
-        until(lambda: holder.holding)
-        with states[0].transaction(holder) as write:
+    replicas = start_replicas(
+        sim,
+        "sql",
+        lambda ordinal, *_: capsidpy.SQLiteState(
+            str(report.root / f"{ordinal}.sqlite")
+        ),
+    )
+    try:
+        holder, [other] = holder_of(replicas, 0)
+        held, followed = holder.shards[0], other.shards[0]
+        state = held.state
+        with state.transaction(held) as write:
             write.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB)")
 
         # More pages than SQLite keeps in memory go to the log at once, and stay
         # there after the rollback.
         with (
             contextlib.suppress(ZeroDivisionError),
-            states[0].transaction(holder) as write,
+            state.transaction(held) as write,
         ):
             write.execute("PRAGMA cache_size=2")
             write.execute(
@@ -338,53 +404,71 @@ def check_sqlite(report, sim):
                 " WHERE i < 300) INSERT INTO t SELECT i, zeroblob(3000) FROM n"
             )
             raise ZeroDivisionError
-        with states[0].transaction(holder) as write:
+        with state.transaction(held) as write:
             write.execute("INSERT INTO t VALUES (1, 'kept')")
 
         # Another reader keeps the checkpoint from finishing.
-        states[0].query("PRAGMA busy_timeout=50")
-        reader = sqlite3.connect(states[0].path, autocommit=True)
+        state.query("PRAGMA busy_timeout=50")
+        reader = sqlite3.connect(state.path, autocommit=True)
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM t").fetchone()
-        with states[0].transaction(holder) as write:
+        with state.transaction(held) as write:
             write.execute("INSERT INTO t VALUES (2, 'too')")
         reader.close()
-        with states[0].transaction(holder) as write:
+        with state.transaction(held) as write:
             write.execute("INSERT INTO t VALUES (3, 'last')")
 
-        follower.wait_for(write.index)
-        rows = [state.query("SELECT id, body FROM t ORDER BY id") for state in states]
-        intact = [state.query("PRAGMA integrity_check") for state in states]
+        followed.wait_for(write.index)
+        states = [state, followed.state]
+        rows = [each.query("SELECT id, body FROM t ORDER BY id") for each in states]
+        intact = [each.query("PRAGMA integrity_check") for each in states]
         report["databases"] = [rows, intact]
         report.check(
             "a database's copy has what was committed and nothing else",
             rows == [[(1, "kept"), (2, "too"), (3, "last")]] * 2
             and intact == [[("ok",)]] * 2,
         )
+    finally:
+        for replica in replicas:
+            replica.close()
 
 
 def check_handover(report, sim):
-    """Stops both replicas, so it comes last."""
-    ledger = capsidpy.Ledger("total", client=sim.guest(0))
-    replica = capsidpy.Replica(ledger, Total(), interval=0.05).start()
-    until(lambda: replica.holding)
-    started = time.monotonic()
-    other = threading.Thread(target=capsidpy.handed_over, args=(sim.guest(1),))
-    scaled = threading.Thread(
-        target=sim.cli.json, args=("scale", "app", "--replicas", 0)
-    )
-    scaled.start()
-    events = capsidpy.lifecycle(client=sim.guest(1))
-    report.check("a replica hears that it stops", next(events)["kind"] == "stopping")
-    other.start()
-    until(lambda: not replica.holding)
-    replica.close()
-    scaled.join(TIMEOUT)
-    tail = sim.cli.json("ledger", "tail", "total")
-    report.check(
-        "a replica that handed over stops at once, without its claim",
-        time.monotonic() - started < 8 and "holder" not in tail,
-    )
+    """Stops one of the replicas, so it comes last."""
+    replicas = start_replicas(sim, "moves", lambda _, *shard: Total(*shard))
+    try:
+        heard = queue.Queue()
+
+        def hear(ordinal):
+            with contextlib.suppress(OSError):
+                events = capsidpy.lifecycle(client=sim.guest(ordinal))
+                heard.put((ordinal, next(events)))
+
+        for ordinal in range(2):
+            threading.Thread(target=hear, args=(ordinal,), daemon=True).start()
+        started = time.monotonic()
+        scaled = threading.Thread(
+            target=sim.cli.json, args=("scale", "app", "--replicas", 1)
+        )
+        holder_of(replicas, 0)
+        scaled.start()
+        stopping, event = heard.get(timeout=TIMEOUT)
+        stops, stays = replicas[stopping], replicas[1 - stopping]
+        report.check(
+            "a replica hears that it stops once another holds its shards",
+            event["kind"] == "stopping"
+            and stays.shards[0].holding
+            and not (0 in stops.shards and stops.shards[0].holding),
+        )
+        capsidpy.handed_over(sim.guest(stopping))
+        scaled.join(TIMEOUT)
+        until(lambda: len(sim.cli.json("ps")) == 1)
+        report.check(
+            "a replica that handed over stops at once", time.monotonic() - started < 15
+        )
+    finally:
+        for replica in replicas:
+            replica.close()
 
 
 def check_typescript(report, args):
@@ -410,8 +494,16 @@ def check_typescript(report, args):
         == ["parent", 2, "expect_next", 1, ["one"], 2, [None, "a-m", "n-z"]],
     )
     report.check(
-        "replicas in TypeScript follow, store a snapshot, and take a claim over",
-        seen == {"total": 55, "refused": True, "snapshot": True, "after": 100},
+        "replicas in TypeScript follow, store a snapshot, split, and take claims over",
+        seen
+        == {
+            "total": 55,
+            "refused": seen["holder"],
+            "holder": seen["holder"],
+            "snapshot": True,
+            "ended": True,
+            "after": [90, 37],
+        },
     )
 
 
@@ -420,7 +512,7 @@ def main():
     with suite(args, requires=lambda: tools("node", "pnpm")) as report:
         started = time.monotonic()
         sim = Simulator(
-            ledgers=["log", "split", "cut", "total", "sql"],
+            ledgers=["log", "split", "cut", "total", "sql", "moves"],
             replicas=2,
             binary=str(args.capsid),
         )

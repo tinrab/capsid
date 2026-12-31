@@ -9,6 +9,8 @@ export {
   UnknownOutcome,
   type Appended,
   type AppendTo,
+  type AssignedLedgerShard,
+  type AssignedLedgerShards,
   type Claimed,
   type Entry,
   type LedgerEnd,
@@ -33,9 +35,11 @@ export {
 } from './operator.ts';
 export {
   type Holder,
+  type MakeState,
   NotHolder,
   Replica,
   type ReplicaOptions,
+  ReplicaShard,
   ReplicaWriter,
   type State,
 } from './replica.ts';

@@ -40,7 +40,7 @@ import { tagged } from './images.ts';
 import { segment } from './route.ts';
 import { usualRuntime } from './runtime.ts';
 import { Session } from './session.ts';
-import { deadline, milliseconds, sleep } from './time.ts';
+import { deadline, milliseconds, now, sleep } from './time.ts';
 import type { Transport } from './transport.ts';
 
 // The main process waits until it is stopped, with any image's /bin/sh.
@@ -105,7 +105,7 @@ export async function until<T>(
     if (found !== undefined) {
       return found;
     }
-    if (Date.now() > end) {
+    if (now() > end) {
       throw new TimedOut(`${what} took longer than ${timeout} s`);
     }
     await sleep(POLL_INTERVAL);
@@ -397,7 +397,7 @@ export class Process {
   // Attaches to the command, with its output from `offset`.
   async attach(options: { offset?: number } = {}): Promise<Session> {
     const offset = options.offset ?? 0;
-    const started = Date.now();
+    const started = now();
     let interval = ATTACH_INTERVAL;
     while (true) {
       try {
@@ -408,7 +408,7 @@ export class Process {
         );
         return new Session(socket, head, offset);
       } catch (error) {
-        if (Date.now() >= started + attachPatience(error) * 1000) {
+        if (now() >= started + attachPatience(error) * 1000) {
           throw error;
         }
         await sleep(interval);

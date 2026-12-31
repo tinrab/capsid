@@ -20,15 +20,15 @@ Durations are in seconds, except in names that end in `_ms`.
 
 ## Every name
 
-| Names                                                                                                                                        | Section                                           |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `guest`, `Guest`, `GuestEventsOptions`, `Service`, `Retried`                                                                                 | [The guest API](#the-guest-api)                   |
-| `Child`, `ChildDefinition`                                                                                                                   | [Child sandboxes](#child-sandboxes)               |
-| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                               |
-| `Replica`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                                          | [Replicas](#replicas)                             |
-| `State`                                                                                                                                      | [The state of a replica](#the-state-of-a-replica) |
-| `Bucket`, `BucketObject`, `Listing`                                                                                                          | [Buckets](#buckets)                               |
-| `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                           |
+| Names                                                                                                                                        | Section                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `guest`, `Guest`, `GuestEventsOptions`, `Service`, `Retried`                                                                                 | [The guest API](#the-guest-api)               |
+| `Child`, `ChildDefinition`                                                                                                                   | [Child sandboxes](#child-sandboxes)           |
+| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                           |
+| `Replica`, `ReplicaShard`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                          | [Replicas](#replicas)                         |
+| `State`, `MakeState`                                                                                                                         | [The state of a shard](#the-state-of-a-shard) |
+| `Bucket`, `BucketObject`, `Listing`                                                                                                          | [Buckets](#buckets)                           |
+| `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                       |
 
 The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/reference/typescript-sdk#errors).
 
@@ -51,7 +51,7 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 | `spawn(definition, { requestId })`     | Starts a [child sandbox](#child-sandboxes), and returns a `Child`                                                   |
 | `children()`, `child(name)`            | Return the current children's records, or a `Child` by name                                                         |
 | `ledger(name)`                         | Returns a [`Ledger`](#ledgers)                                                                                      |
-| `replica(name, state, options)`        | Returns a [`Replica`](#replicas) of the ledger with this name                                                       |
+| `replica(name, make, options)`         | Returns a [`Replica`](#replicas) of the ledger with this name                                                       |
 | `bucket(name)`, `buckets()`            | Return a [`Bucket`](#buckets), or the names of the sandbox's buckets                                                |
 | `operator(kind, reconcile, options)`   | [Reconciles](#operators) the objects of a kind                                                                      |
 
@@ -157,7 +157,7 @@ await orders.release();
 | `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                                                                                |
 | `SnapshotObject` | `bucket`, `key`, `etag`                                                                                                                                                      |
 | `Snapshot`       | `index`, `digest`, `data`, `objects`                                                                                                                                         |
-| `Trimmed`        | `first`, the first index left                                                                                                                                                |
+| `Trimmed`        | `first`, the first index left, and `generation`                                                                                                                              |
 
 **Rules**
 
@@ -209,103 +209,139 @@ for (const { shard, note, writable } of (await orders.shards()).shards) {
 `appendAll` sends nothing again, and throws nothing for an entry that was refused.
 To repeat one that failed, pass it with the `requestId` of its `ShardAppend`.
 
+### The shards of one replica
+
+`assigned({ after, ready, wait })` returns the [shards that this replica should have](/docs/reference/guest-api-ledgers#the-shards-of-each-replica), as `AssignedLedgerShards` with a `version` and an array `shards`.
+Each `AssignedLedgerShard` has a `shard`, a `role`, and sometimes `release_ms`.
+A `Replica` calls this for you.
+
 ### Replicas
 
-A `Replica` follows a ledger and keeps an application's state up to date with it.
-It claims the ledger when nobody holds it, so that one of several replicas writes.
+A `Replica` serves this sandbox's share of a ledger's shards.
+Capsid says which shards those are, so the sandbox needs `assign = true` in its [binding of the ledger](/docs/reference/manifest#access-to-capsid-from-inside).
+The replica builds a [state](#the-state-of-a-shard) for each of its shards from the entries, claims those that it should hold, and stores their snapshots.
 
 ```ts
-import { setTimeout } from 'node:timers/promises';
-
 import { guest, type Entry, type Snapshot, type State } from '@capsidjs/sdk/guest';
 
-class Count implements State {
+class Lines implements State {
   index = 0;
-  lines = 0;
+  count = 0;
 
   applied() {
     return this.index;
   }
 
-  apply(entries: Entry[]) {
-    for (const entry of entries) {
-      if (entry.kind === 'data') this.lines += 1;
-      this.index = entry.index;
-    }
+  apply(entries: Entry[], index: number) {
+    this.count += entries.length;
+    this.index = index;
   }
 
   snapshot() {
-    return Buffer.from(JSON.stringify([this.index, this.lines]));
+    return Buffer.from(String(this.count));
   }
 
   restore(snapshot: Snapshot) {
-    [this.index, this.lines] = JSON.parse(snapshot.data.toString());
+    this.index = snapshot.index;
+    this.count = Number(snapshot.data);
   }
 }
 
-const state = new Count();
-const replica = await guest().replica('orders', state).start();
-// Only one of the replicas gets the claim. The others wait here.
-while (!replica.holding) {
-  await setTimeout(100);
+const replica = await guest()
+  .replica('orders', () => new Lines())
+  .start();
+for (const [number, { role, ready, state }] of replica.shards) {
+  console.log(number, role, ready, state.count);
 }
-await replica.propose('first');
-console.log(state.lines);
 await replica.close();
 ```
 
-| Option of `ReplicaOptions` | Default | Meaning                                                                        |
-| -------------------------- | ------- | ------------------------------------------------------------------------------ |
-| `snapshotEvery`            | 1,000   | How many entries the holder applies between two snapshots                      |
-| `claim`                    | `true`  | Whether to claim the ledger. Use `false` with a `read` binding                 |
-| `interval`                 | 1       | Seconds between two attempts to claim, and before a failed step is tried again |
+`guest().replica(name, make, options)` takes a function that makes the state of a shard, from its `ListedLedgerShard` and a parent.
+It can return a promise.
 
-| Name                          | Meaning                                                                                                                |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `start()`                     | Starts to follow the ledger, and returns the replica                                                                   |
-| `close()`                     | Releases the claim, and stops the replica                                                                              |
-| `holding`                     | Whether this replica holds the claim                                                                                   |
-| `propose(entry, { timeout })` | Appends an entry, waits until the state has applied it, and returns the index that the state has reached               |
-| `writing(work)`               | Calls the function `work` with a `ReplicaWriter`, and returns what it returns                                          |
-| `waitFor(index, { timeout })` | Waits until the state has applied `index`, and returns the index that it has reached                                   |
-| `barrier({ timeout })`        | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
-| `catchUp({ wait, until })`    | Applies the next page of entries now, and returns the index that the state reached                                     |
-| `storeSnapshot()`             | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `handOver()`                  | Releases the claim for good, and calls `guest().handedOver()`                                                          |
-| `currentHolder()`             | Returns the ledger's `Holder`, or `undefined` if there is none                                                         |
-| `ledger`, `state`             | The replica's `Ledger` and its state                                                                                   |
+| Option of `ReplicaOptions` | Default | Meaning                                                                             |
+| -------------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `data`                     | `''`    | What `holder` says of this replica in each shard that it holds, such as its address |
+| `snapshotEvery`            | 1,000   | How many entries the holder applies between two snapshots                           |
+| `snapshotBytes`            | 64 MiB  | The same in bytes. Whichever comes first makes a snapshot due                       |
 
-While `work` runs, the state has applied every entry, and no other write of the replica runs.
+| Name                  | Meaning                                                                                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `start()`             | Asks for this replica's shards, serves them in the background, and returns the replica                                  |
+| `close()`             | Releases the claims, and stops the replica                                                                              |
+| `shards`              | A `Map` of the `ReplicaShard` objects that this replica has, by number                                                  |
+| `shard(number)`       | Returns one of them, or `undefined`                                                                                     |
+| `listed`              | A `Map` of every shard of the ledger, as a `ListedLedgerShard` with its `note` and `holder`. It can be some seconds old |
+| `split(shard, notes)` | Ends a shard that this replica holds, and returns a `ReplicaShard` for each note                                        |
+| `ledger`              | The `Ledger` of shard 0                                                                                                 |
+
+A `ReplicaShard` is one of the shards:
+
+| Name                          | Meaning                                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `number`, `listed`            | The shard's number, and its `ListedLedgerShard` from when the replica got it                    |
+| `state`, `ledger`             | Its state, and its `Ledger`                                                                     |
+| `role`                        | What Capsid wants: `hold` or `follow`, or `undefined` once the shard belongs to another replica |
+| `holding`                     | Whether this replica holds the claim                                                            |
+| `ready`                       | Whether the state has caught up with the shard                                                  |
+| `ended`                       | A `LedgerEnd` once the state has the last entry of a shard that has ended, or `undefined`       |
+| `writing(work)`               | Calls the function `work` with a `ReplicaWriter`, and returns what it returns                   |
+| `propose(entry)`              | Appends an entry as the holder, and returns its index                                           |
+| `waitFor(index, { timeout })` | Waits until the state has applied `index`                                                       |
+| `barrier({ timeout })`        | Waits until the state has every entry that was acknowledged before the call                     |
+| `storeSnapshot()`             | Stores a snapshot now, trims the shard, and returns the snapshot's index                        |
+
+When `work` starts, the state has every entry of the shard, and nothing else changes it until `work` is done.
 `writer.append(entry, { requestId })` appends right after them.
+If `work` appends nothing, the replica checks at its end that no other holder has written, so a decision such as "this key is taken" was right.
 
-A `Holder` has the `writer` that claimed the ledger, and its `state`: `running`, `stopped`, or `unknown`.
+A `Holder` has the `writer` that claimed the shard, its `data`, and its `state`: `running`, `stopped`, or `unknown`.
 
 **Rules**
 
-- A replica doesn't hold the claim right after `start()`.
-  The first attempt to claim comes after `interval` seconds.
-- A write on a replica without the claim throws `NotHolder`, a `Conflict` whose `holder` is the one that has it.
-  A server then forwards the request to the [holder name](/docs/reference/private-network#reach-the-replica-that-writes) of its service.
-- `propose`, `waitFor`, and `barrier` throw `TimedOut` after `timeout` seconds, 30 by default.
-- The holder stores a snapshot every `snapshotEvery` entries, and trims the ledger to the oldest snapshot that it keeps.
-- On `stopping`, a replica calls `handOver()`.
-  After `woke`, `forked`, and `restored`, it checks whether it still holds the claim.
-- After `start()`, SIGTERM makes the replica release its claim, and ends the process with status 143.
+- `shards` can be empty right after `start()`, and fills once Capsid has answered and the states are made.
+- A write on a replica without the claim throws `NotHolder`, a `Conflict` whose `holder` has the `data` of the replica that holds it.
+  A server can forward the request there.
+- A write throws `Busy` when an entry came in between, such as after an append whose outcome was unknown.
+  Nothing was written, so you can try again.
+- `waitFor` and `barrier` throw `TimedOut` after `timeout` seconds, 30 by default, and can't wait inside `work`.
+- The holder trims a shard to the oldest snapshot that the ledger keeps.
+- A replica that Capsid takes a shard from releases its claim after the write that is under way.
 - A failure in the background, such as one that the state throws, is printed to standard error and tried again.
+  The replica gives up the claim of a shard whose state can't apply an entry.
+- A [fork](/docs/concepts/ledgers#forks) of a replica gets no shards.
+- Call `close()` when the program gets SIGTERM, so that others can take over at once.
 
-### The state of a replica
+### Split a shard
 
-The state is an object with the four methods of the interface `State`.
+`replica.split(shard, notes)` creates a successor for each note, claims them, ends `shard`, and makes the states of the successors from the one of `shard`.
+Writes wait only for the end:
+
+```ts
+const [left, right] = await replica.split(shard, ['a-m', 'n-z']);
+```
+
+`make` gets the state of the shard that was split as `parent`, and returns one with its part of the data, whose `applied()` is 0.
+The other replicas make theirs in the same way when they reach the end of the shard.
+For every other shard, and for a successor that has a snapshot, `parent` is `undefined`.
+
+If `split` fails, the shard stays as it is, unless the failure is `UnknownOutcome`.
+
+### The state of a shard
+
+The state is an object with the methods of the interface `State`.
 Each can return a promise.
 
-| Method              | Meaning                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied()`         | Returns the index of the last entry that the state has applied. A state that is only in memory starts at 0                            |
-| `apply(entries)`    | Applies the entries, and records the index of the last one in the same step. If it can't, applying an entry twice must change nothing |
-| `snapshot()`        | Returns the state as of `applied()`, as bytes or as an array of `SnapshotObject`                                                      |
-| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                  |
+| Method                  | Meaning                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `applied()`             | Returns the index that the state has reached. A new state starts at 0                                               |
+| `apply(entries, index)` | Applies the entries, and records `index` in the same step. If it can't, applying an entry twice must change nothing |
+| `snapshot()`            | Returns the state as of `applied()`, as bytes or as an array of `SnapshotObject`                                    |
+| `restore(snapshot)`     | Replaces the state with a `Snapshot`                                                                                |
+| `close()`               | Optional. The replica no longer has the shard                                                                       |
 
-`apply` also gets the entries of claims and releases, which have no data.
+`apply` gets only the entries that the program appended.
+The array is empty when only claims and releases came, and `index` moves past them.
 
 [`Simulator`](/docs/reference/typescript-testing#simulator) runs a replica in a test without sandboxes.
 

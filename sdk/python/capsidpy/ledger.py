@@ -81,6 +81,7 @@ class Claimed:
 @dataclass(frozen=True)
 class Trimmed:
     first: int
+    generation: int
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,25 @@ class ShardList:
     version: int
     all: bool
     shards: list[ListedShard]
+
+
+@dataclass(frozen=True)
+class AssignedShard:
+    """A shard that this replica of a service should have, and its `role`: to
+    `hold` its claim or to `follow` it. With `release_ms`, a replica that is to
+    give the claim up gets that long before this one takes it."""
+
+    shard: int
+    role: str
+    release_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class AssignedShards:
+    """All that this replica should have, and the `version` to ask after next."""
+
+    version: str
+    shards: list[AssignedShard]
 
 
 @dataclass(frozen=True)
@@ -344,7 +364,10 @@ class Ledger:
         is busy or nobody knows the outcome, for up to `RETRY_TIMEOUT` seconds."""
         query = {"shard": self.number} | query
         headers = _request_id(request_id) | {"content-type": content_type}
+        # The first clock stands still while the sandbox is captured, and the
+        # ledger's memory of the request doesn't.
         deadline = time.monotonic() + RETRY_TIMEOUT
+        wall_deadline = time.time() + RETRY_TIMEOUT
         unknown: UnknownOutcome | None = None
         while True:
             failure: CapsidError
@@ -371,7 +394,10 @@ class Ledger:
                 elif not isinstance(failure, Busy):
                     raise failure
             wait = failure.details.get("retry_after_ms", RETRY_INTERVAL * 1000) / 1000
-            if time.monotonic() + wait >= deadline:
+            if (
+                time.monotonic() + wait >= deadline
+                or time.time() + wait >= wall_deadline
+            ):
                 raise unknown or failure
             time.sleep(wait)
 
@@ -491,6 +517,28 @@ class Ledger:
             version=reply["version"],
             all=reply.get("all", False),
             shards=[_listed(value) for value in reply["shards"]],
+        )
+
+    def assigned(
+        self, after: str | None = None, ready: Iterable[int] = (), wait: float = 0
+    ) -> AssignedShards:
+        """The shards that this replica of a service should have, whose binding of
+        the ledger has `assign`.
+
+        It says that it could hold those in `ready`, and with `after`, waits up to
+        `wait` seconds, at most 3, for another version. One that doesn't ask for
+        10 seconds loses its shards.
+        """
+        body = _query(
+            ledger=self.name,
+            after=after,
+            ready=list(ready),
+            wait_ms=_milliseconds(wait),
+        )
+        reply = self.client.call("POST", "/self/shards", body=body)
+        return AssignedShards(
+            version=reply["version"],
+            shards=[AssignedShard(**row) for row in reply["shards"]],
         )
 
     def create_shards(

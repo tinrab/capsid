@@ -366,7 +366,6 @@ impl Worker {
             capabilities: [
                 Capability::Execution,
                 Capability::Attachments,
-                Capability::Volumes,
                 Capability::PrivateNetworks,
             ]
             .into(),

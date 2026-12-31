@@ -65,7 +65,7 @@ Entries stay until you trim them.
 A reader that starts before the oldest entry gets the snapshot first, and then the entries after it.
 With `--keep-snapshots 4`, the ledger keeps the last four and the entries since the oldest, so you can go back to any of them.
 
-`Replica` in the Python and TypeScript SDKs does this for you: it applies the entries to your state, claims the ledger when nobody holds it, and stores snapshots.
+`Replica` in the Python and TypeScript SDKs does this for the [replicas of a service](#divide-the-shards-among-replicas): it applies the entries to your state, claims what it should hold, and stores snapshots.
 
 ## Shards
 
@@ -122,6 +122,8 @@ A replica asks the [guest API](/docs/reference/guest-api-ledgers#the-shards-of-e
 - In an update, the new replica gets the shards of the one that it replaces, and nothing else moves.
 - When a replica crashes or its worker is lost, a follower takes over.
 - When a shard is split, its successors stay with the replicas that had it.
+
+`Replica` in the [Python](/docs/reference/python-in-a-sandbox#replicas) and [TypeScript](/docs/reference/typescript-in-a-sandbox#replicas) SDKs follows the list for you: it claims, follows, and releases shards, and makes a state for each.
 
 The list is advice, and the claim decides.
 If a replica holds on to a shard that belongs to another, the other's claim ends its writes.

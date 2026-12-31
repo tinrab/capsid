@@ -48,6 +48,8 @@ from capsidpy.kms import DataKey, KmsKey
 from capsidpy.ledger import (
     Appended,
     AppendTo,
+    AssignedShard,
+    AssignedShards,
     Claimed,
     End,
     Entry,
@@ -67,7 +69,7 @@ from capsidpy.ledger import (
 from capsidpy.objects import Objects, objects
 from capsidpy.operator import operator
 from capsidpy.remote import RemoteError
-from capsidpy.replica import NotHolder, Replica, ReplicaWriter, State
+from capsidpy.replica import NotHolder, Replica, ReplicaShard, ReplicaWriter, State
 from capsidpy.sandbox import Checkpoint, ExecError, Link, Process, Sandbox, SandboxError
 from capsidpy.sqlite_state import SQLiteState
 from capsidpy.steps import receive, sleep, step
@@ -77,6 +79,8 @@ __all__ = [
     "App",
     "AppendTo",
     "Appended",
+    "AssignedShard",
+    "AssignedShards",
     "Browser",
     "BrowserError",
     "BrowserResult",
@@ -120,6 +124,7 @@ __all__ = [
     "QuotaExceeded",
     "RemoteError",
     "Replica",
+    "ReplicaShard",
     "ReplicaWriter",
     "SQLiteState",
     "Sandbox",

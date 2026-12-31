@@ -158,7 +158,7 @@ for entry in ledger.read().entries:
 | `Claimed`     | `epoch`, `generation`, and the `index` of the entry of the claim, release, or end                                                                  |
 | `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                                                      |
 | `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                                               |
-| `Trimmed`     | `first`, the first index left                                                                                                                      |
+| `Trimmed`     | `first`, the first index left, and `generation`                                                                                                    |
 
 **Rules**
 
@@ -210,60 +210,127 @@ for shard in orders.shards().shards:
 `append_all` sends nothing again, and raises nothing for an entry that was refused.
 To repeat the ones that failed, pass the same `AppendTo` objects, which keep their request IDs.
 
+### The shards of one replica
+
+`assigned(after=None, ready=(), wait=0)` returns the [shards that this replica should have](/docs/reference/guest-api-ledgers#the-shards-of-each-replica), as `AssignedShards` with a `version` and a list `shards`.
+Each `AssignedShard` has a `shard`, a `role`, and `release_ms`.
+A `Replica` calls this for you.
+
 ### Replicas
 
-A `Replica` follows a ledger and keeps an application's state up to date with it.
-It claims the ledger when nobody holds it, so that one of several replicas writes.
+A `Replica` serves this sandbox's share of a ledger's shards.
+Capsid says which shards those are, so the sandbox needs `assign = true` in its [binding of the ledger](/docs/reference/manifest#access-to-capsid-from-inside).
+The replica builds a [state](#the-state-of-a-shard) for each of its shards from the entries, claims those that it should hold, and stores their snapshots.
 
-| Argument         | Default      | Meaning                                                                        |
-| ---------------- | ------------ | ------------------------------------------------------------------------------ |
-| `ledger`         | required     | A `Ledger`                                                                     |
-| `state`          | required     | The application's [state](#the-state-of-a-replica)                             |
-| `snapshot_every` | 1,000        | How many entries the holder applies between two snapshots                      |
-| `claim`          | `True`       | Whether to claim the ledger. Use `False` with a `read` binding                 |
-| `interval`       | 1.0          | Seconds between two attempts to claim, and before a failed step is tried again |
-| `client`         | the ledger's | The `Client` for lifecycle events                                              |
+```python
+import capsidpy
 
-| Name                           | Meaning                                                                                                                |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `start()`, `close()`           | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
-| `holding`                      | Whether this replica holds the claim                                                                                   |
-| `propose(entry, timeout=30)`   | Appends an entry, waits until the state has applied it, and returns the index that the state has reached               |
-| `writing()`                    | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
-| `wait_for(index, timeout=30)`  | Waits until the state has applied `index`, and returns the index that it has reached                                   |
-| `barrier(timeout=30)`          | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
-| `catch_up(wait=0, until=None)` | Applies the next page of entries now, and returns the index that the state reached                                     |
-| `store_snapshot()`             | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `hand_over()`                  | Releases the claim for good, and calls `capsidpy.handed_over()`                                                        |
 
-In a `writing()` block, the state has applied every entry.
-`ReplicaWriter.append(entry, request_id=None)` appends right after them, and `next` is the index that it uses next.
+class Lines:
+    def __init__(self):
+        self.index = self.count = 0
+
+    def applied(self):
+        return self.index
+
+    def apply(self, entries, index):
+        self.count += len(entries)
+        self.index = index
+
+    def snapshot(self):
+        return str(self.count).encode()
+
+    def restore(self, snapshot):
+        self.index, self.count = snapshot.index, int(snapshot.data)
+
+
+ledger = capsidpy.Ledger("orders")
+with capsidpy.Replica(ledger, lambda shard, parent: Lines()) as replica:
+    for number, shard in replica.shards.items():
+        print(number, shard.role, shard.ready, shard.state.count)
+```
+
+| Argument         | Default  | Meaning                                                                             |
+| ---------------- | -------- | ----------------------------------------------------------------------------------- |
+| `ledger`         | required | A `Ledger`                                                                          |
+| `make`           | required | A function that makes the state of a shard, from its `ListedShard` and a parent     |
+| `data`           | `""`     | What `holder` says of this replica in each shard that it holds, such as its address |
+| `snapshot_every` | 1,000    | How many entries the holder applies between two snapshots                           |
+| `snapshot_bytes` | 64 MiB   | The same in bytes. Whichever comes first makes a snapshot due                       |
+
+| Name                  | Meaning                                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`  | Start and stop the replica's threads. `close()` releases the claims. A `with` block calls both                         |
+| `shards`              | A dictionary of the `ReplicaShard` objects that this replica has, by number                                            |
+| `listed`              | A dictionary of every shard of the ledger, as a `ListedShard` with its `note` and `holder`. It can be some seconds old |
+| `split(shard, notes)` | Ends a shard that this replica holds, and returns a `ReplicaShard` for each note                                       |
+
+A `ReplicaShard` is one of the shards:
+
+| Name                          | Meaning                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| `number`, `listed`            | The shard's number, and its `ListedShard` from when the replica got it                     |
+| `state`, `ledger`             | Its state, and its `Ledger`                                                                |
+| `role`                        | What Capsid wants: `hold` or `follow`, or `None` once the shard belongs to another replica |
+| `holding`                     | Whether this replica holds the claim                                                       |
+| `ready`                       | Whether the state has caught up with the shard                                             |
+| `ended`                       | An `End` once the state has the last entry of a shard that has ended, or `None`            |
+| `writing()`                   | A `with` block for the holder that gives you a `ReplicaWriter`                             |
+| `propose(entry)`              | Appends an entry as the holder, and returns its index                                      |
+| `wait_for(index, timeout=30)` | Waits until the state has applied `index`                                                  |
+| `barrier(timeout=30)`         | Waits until the state has every entry that was acknowledged before the call                |
+| `store_snapshot()`            | Stores a snapshot now, trims the shard, and returns the snapshot's index                   |
+
+At the start of a `writing()` block, the state has every entry of the shard, and nothing else changes it until the end.
+`ReplicaWriter.append(entry, request_id=None)` appends right after them.
+If the block appends nothing, the replica checks at its end that no other holder has written, so a decision such as "this key is taken" was right.
 
 **Rules**
 
-- A replica doesn't hold the claim right after `start()`.
-  The first attempt to claim comes after `interval` seconds.
-- A write on a replica without the claim raises [`NotHolder`](/docs/reference/python-sdk#errors).
-  A server then forwards the request to the [holder name](/docs/reference/private-network#reach-the-replica-that-writes) of its service.
-- `propose`, `wait_for`, and `barrier` raise `TimedOut` after `timeout` seconds.
-- The holder stores a snapshot every `snapshot_every` entries, and trims the ledger to the oldest snapshot that it keeps.
-- On `stopping`, a replica calls `hand_over()`.
-  After `woke`, `forked`, and `restored`, it checks whether it still holds the claim.
-- If you start the replica on the main thread, SIGTERM releases the claim and ends the process with status 143.
+- `shards` is empty right after `start()`, and fills once Capsid has answered and the states are made.
+- A write on a replica without the claim raises [`NotHolder`](/docs/reference/python-sdk#errors), whose `holder` has the `data` of the replica that holds it.
+  A server can forward the request there.
+- A write raises `Busy` when an entry came in between, such as after an append whose outcome was unknown.
+  Nothing was written, so you can try again.
+- `wait_for` and `barrier` raise `TimedOut` after `timeout` seconds, and can't wait inside a `writing()` block.
+- The holder trims a shard to the oldest snapshot that the ledger keeps.
+- A replica that Capsid takes a shard from releases its claim after the write that is under way.
 - A failure in a thread, such as one that the state raises, is printed to standard error and tried again.
+  The replica gives up the claim of a shard whose state can't apply an entry.
+- A [fork](/docs/concepts/ledgers#forks) of a replica gets no shards.
 
-### The state of a replica
+### Split a shard
 
-The state is an object with the four methods of the protocol `capsidpy.State`:
+`replica.split(shard, notes)` creates a successor for each note, claims them, ends `shard`, and makes the states of the successors from the one of `shard`.
+Writes wait only for the end:
 
-| Method              | Meaning                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied()`         | Returns the index of the last entry that the state has applied. A state that is only in memory starts at 0                            |
-| `apply(entries)`    | Applies the entries, and records the index of the last one in the same step. If it can't, applying an entry twice must change nothing |
-| `snapshot()`        | Returns the state as of `applied()`, as bytes or as a list of bucket objects                                                          |
-| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                  |
+```python
+half = replica.split(replica.shards[0], ["a-m", "n-z"])
+```
 
-`apply` also gets the entries of claims and releases, which have no data.
+`make` gets the state of the shard that was split as `parent`, and returns one with its part of the data, whose `applied()` is 0.
+The other replicas make theirs in the same way when they reach the end of the shard.
+For every other shard, and for a successor that has a snapshot, `parent` is `None`.
+
+If `split` fails, the shard stays as it is, unless the failure is `UnknownOutcome`.
+
+### The state of a shard
+
+The state is an object with the methods of the protocol `capsidpy.State`:
+
+| Method                  | Meaning                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `applied()`             | Returns the index that the state has reached. A new state starts at 0                                               |
+| `apply(entries, index)` | Applies the entries, and records `index` in the same step. If it can't, applying an entry twice must change nothing |
+| `snapshot()`            | Returns the state as of `applied()`, as bytes or as a list of bucket objects                                        |
+| `restore(snapshot)`     | Replaces the state with a `Snapshot`                                                                                |
+| `close()`               | Optional. The replica no longer has the shard                                                                       |
+
+`apply` gets only the entries that the program appended.
+The list is empty when only claims and releases came, and `index` moves past them.
+
+If readers of the state take a lock, make it an `RLock` in the attribute `lock`.
+The replica then holds that lock while it writes or applies entries.
 
 `capsidpy.SQLiteState(path)` is a state in a SQLite file.
 The holder runs a write as a transaction.
@@ -274,21 +341,26 @@ import time
 
 import capsidpy
 
-state = capsidpy.SQLiteState("/var/lib/app/app.sqlite")
-with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
-    # Only one of the replicas gets the claim. The others wait here.
-    while not replica.holding:
+
+def make(shard, parent):
+    return capsidpy.SQLiteState("/var/lib/app/app.sqlite")
+
+
+with capsidpy.Replica(capsidpy.Ledger("app"), make) as replica:
+    # Only one of the replicas gets to hold the shard. The others wait here.
+    while not (0 in replica.shards and replica.shards[0].holding):
         time.sleep(0.1)
-    with state.transaction(replica) as write:
+    shard = replica.shards[0]
+    with shard.state.transaction(shard) as write:
         write.execute("CREATE TABLE IF NOT EXISTS t (n INTEGER)")
         write.execute("INSERT INTO t VALUES (?)", (1,))
     # Pass write.index to wait_for on another replica to read this write there.
-    print(write.index, state.query("SELECT * FROM t"))
+    print(write.index, shard.state.query("SELECT * FROM t"))
 ```
 
 | Name                        | Meaning                                                                                                    |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `transaction(replica)`      | A `with` block for one transaction, with `execute(sql, parameters)`. After the block, `index` is its entry |
+| `transaction(shard)`        | A `with` block for one transaction, with `execute(sql, parameters)`. After the block, `index` is its entry |
 | `query(sql, parameters=())` | Runs a query, and returns its rows as tuples                                                               |
 | `connection()`              | Returns the read-only `sqlite3` connection. Hold `state.lock` while you use it                             |
 

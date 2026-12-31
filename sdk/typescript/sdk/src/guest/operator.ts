@@ -12,7 +12,7 @@ import type {
 } from '../generated/api.ts';
 import { MAX_WORK_WAIT_MS } from '../generated/constants.ts';
 import { segment } from '../route.ts';
-import { deadline, sleep } from '../time.ts';
+import { deadline, now, sleep } from '../time.ts';
 import type { Transport } from '../transport.ts';
 
 // What `reconcile` asks for, written once it returns.
@@ -117,7 +117,7 @@ class Runs {
 
   add(object: CustomObject) {
     const failures = this.due.get(object.id)?.failures ?? 0;
-    this.due.set(object.id, { object, at: Date.now(), failures });
+    this.due.set(object.id, { object, at: now(), failures });
   }
 
   clear() {
@@ -126,12 +126,12 @@ class Runs {
 
   // Starts what is due, as far as there are workers for it.
   start() {
-    const now = Date.now();
+    const at = now();
     for (const [id, entry] of this.due) {
       if (this.busy.size >= this.workers) {
         return;
       }
-      if (entry.at <= now && !this.busy.has(id)) {
+      if (entry.at <= at && !this.busy.has(id)) {
         this.due.delete(id);
         this.busy.set(
           id,
@@ -164,7 +164,7 @@ class Runs {
     if (this.busy.size < this.workers) {
       const times = [...this.due].filter(([id]) => !this.busy.has(id)).map(([, { at }]) => at);
       if (times.length > 0) {
-        waits.push(sleep(Math.max(0, Math.min(...times) - Date.now()) / 1000, signal));
+        waits.push(sleep(Math.max(0, Math.min(...times) - now()) / 1000, signal));
       }
     }
     await (waits.length > 0 ? Promise.race(waits) : new Promise(() => {}));
@@ -197,7 +197,7 @@ export async function operator(
 
   const stopped = () => signal?.aborted === true;
   while (!stopped()) {
-    const everything = resyncAt <= Date.now();
+    const everything = resyncAt <= now();
     const asked = transport.call<Work>('POST', route, {
       body: { after, all: everything, wait_ms: more ? 0 : MAX_WORK_WAIT_MS },
       timeout: MAX_WORK_WAIT_MS / 1000 + ANSWER_MARGIN,
@@ -221,7 +221,7 @@ export async function operator(
       continue;
     }
     if (everything) {
-      resyncAt = Date.now() + work.resync_every_ms;
+      resyncAt = now() + work.resync_every_ms;
     }
     after = work.next;
     more = work.more ?? false;

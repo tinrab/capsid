@@ -15,7 +15,7 @@ import { Bucket } from './bucket.ts';
 import { Child, type ChildDefinition } from './child.ts';
 import { Ledger } from './ledger.ts';
 import { type OperatorOptions, type Reconcile, operator } from './operator.ts';
-import { Replica, type ReplicaOptions, type State } from './replica.ts';
+import { type MakeState, Replica, type ReplicaOptions, type State } from './replica.ts';
 import { type Retried, requestHeaders } from './request.ts';
 
 // The longest one request waits for news.
@@ -172,10 +172,10 @@ export class Guest {
     return new Ledger(this.transport, name);
   }
 
-  // A state that follows the ledger `name`, and claims it when no one holds
-  // it, once `start` runs.
-  replica(name: string, state: State, options?: ReplicaOptions): Replica {
-    return new Replica(this, this.ledger(name), state, options);
+  // The shards of the ledger `name` that Capsid gives this replica, each with a
+  // state from `make`, once `start` runs.
+  replica<S extends State>(name: string, make: MakeState<S>, options?: ReplicaOptions): Replica<S> {
+    return new Replica(this.ledger(name), make, options);
   }
 
   // A bucket that the sandbox's launch binds.

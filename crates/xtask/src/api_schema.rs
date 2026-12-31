@@ -257,6 +257,8 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<ledger::SetRequest>(generator);
     root::<ledger::ShardAppend>(generator);
     root::<ledger::ShardList>(generator);
+    root::<ledger::AssignmentRequest>(generator);
+    root::<ledger::AssignedShards>(generator);
     root::<ledger::ShardRead>(generator);
     root::<ledger::ShardTail>(generator);
     root::<ledger::SnapshotObject>(generator);

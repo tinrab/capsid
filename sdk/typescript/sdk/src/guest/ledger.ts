@@ -16,9 +16,12 @@ import { Busy, CapsidError, fromFields, InvalidInput, TimedOut } from '../errors
 import { decodeFrames, encodeFrame } from '../frame.ts';
 import type {
   Appended,
+  AssignedLedgerShard,
+  AssignedLedgerShards,
   Claimed,
   CreateShardsRequest,
   LedgerAppendTo,
+  LedgerAssignmentRequest,
   LedgerEnd,
   LedgerReadRequest,
   LedgerShardAppend,
@@ -42,7 +45,7 @@ import {
   SNAPSHOT_OBJECTS_TYPE,
 } from '../generated/constants.ts';
 import { segment } from '../route.ts';
-import { deadline, milliseconds, sleep } from '../time.ts';
+import { deadline, milliseconds, now, sleep } from '../time.ts';
 import type { Query, Transport } from '../transport.ts';
 import { type Retried, requestHeaders } from './request.ts';
 
@@ -59,6 +62,8 @@ const NO_GUEST_API = new Set(['ENOENT', 'ECONNREFUSED']);
 
 export type {
   Appended,
+  AssignedLedgerShard,
+  AssignedLedgerShards,
   Claimed,
   LedgerEnd,
   LedgerShardList,
@@ -190,6 +195,8 @@ export class Ledger {
       },
     };
     const end = deadline(RETRY_TIMEOUT);
+    // The ledger's 60 s pass while this sandbox is captured, too.
+    const wallEnd = Date.now() + milliseconds(RETRY_TIMEOUT);
     let unknown: UnknownOutcome | undefined;
     for (;;) {
       let failure: CapsidError;
@@ -213,7 +220,8 @@ export class Ledger {
       }
       const wait =
         typeof details.retry_after_ms === 'number' ? details.retry_after_ms / 1000 : RETRY_INTERVAL;
-      if (Date.now() + milliseconds(wait) >= end) {
+      const pause = milliseconds(wait);
+      if (now() + pause >= end || Date.now() + pause >= wallEnd) {
         throw unknown ?? failure;
       }
       await sleep(wait);
@@ -319,13 +327,32 @@ export class Ledger {
 
   // The shards of the ledger that changed after version `after`, or all of
   // them; with `wait`, waits that many seconds for a change.
-  shards(options: { after?: number; wait?: number } = {}): Promise<LedgerShardList> {
+  shards(
+    options: { after?: number; wait?: number; signal?: AbortSignal } = {},
+  ): Promise<LedgerShardList> {
     return this.transport.call('GET', this.route('/shards'), {
       query: {
         after: options.after ?? 0,
         wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
       },
+      signal: options.signal,
     });
+  }
+
+  // The shards that this replica of a service should have, whose binding of the
+  // ledger has `assign`. It says that it could hold those in `ready`, and with
+  // `after`, waits up to `wait` seconds, at most 3, for another version. One
+  // that doesn't ask for 10 seconds loses its shards.
+  assigned(
+    options: { after?: string; ready?: number[]; wait?: number; signal?: AbortSignal } = {},
+  ): Promise<AssignedLedgerShards> {
+    const body: LedgerAssignmentRequest = {
+      ledger: this.name,
+      after: options.after,
+      ready: options.ready,
+      wait_ms: milliseconds(options.wait ?? 0),
+    };
+    return this.transport.call('POST', '/self/shards', { body, signal: options.signal });
   }
 
   // Creates a shard for each of `notes`, all or none. A note is up to 1 KiB of
@@ -368,14 +395,17 @@ export class Ledger {
   // that have entries, were trimmed, ended, or didn't answer are in the reply.
   async readShards(
     starts: Map<number, number>,
-    options: { limit?: number; wait?: number } = {},
+    options: { limit?: number; wait?: number; signal?: AbortSignal } = {},
   ): Promise<ShardRead[]> {
     const body: LedgerReadRequest = {
       shards: Array.from(starts, ([shard, from]) => ({ shard, from })),
       wait_ms: milliseconds(Math.min(options.wait ?? 0, MAX_WAIT)),
       limit: options.limit,
     };
-    const reply = await this.transport.read('POST', this.route('/read'), { body });
+    const reply = await this.transport.read('POST', this.route('/read'), {
+      body,
+      signal: options.signal,
+    });
     const [head, ...frames] = decodeFrames(reply.body);
     const bodies = frames.values();
     return (JSON.parse(head.toString()) as LedgerShardRead[]).map((read) =>

@@ -387,6 +387,51 @@
       ],
       "type": "object"
     },
+    "AssignedLedgerShard": {
+      "additionalProperties": false,
+      "properties": {
+        "release_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/LedgerShardRole"
+        },
+        "shard": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "shard",
+        "role"
+      ],
+      "type": "object"
+    },
+    "AssignedLedgerShards": {
+      "additionalProperties": false,
+      "properties": {
+        "shards": {
+          "items": {
+            "$ref": "#/$defs/AssignedLedgerShard"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "shards"
+      ],
+      "type": "object"
+    },
     "AttachmentByNetworkId": {
       "additionalProperties": false,
       "properties": {
@@ -7910,6 +7955,41 @@
       },
       "type": "object"
     },
+    "LedgerAssignmentRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ledger": {
+          "type": "string"
+        },
+        "ready": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "wait_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ledger"
+      ],
+      "type": "object"
+    },
     "LedgerBinding": {
       "additionalProperties": false,
       "properties": {
@@ -8238,6 +8318,13 @@
         "shard"
       ],
       "type": "object"
+    },
+    "LedgerShardRole": {
+      "enum": [
+        "hold",
+        "follow"
+      ],
+      "type": "string"
     },
     "LedgerShardState": {
       "enum": [

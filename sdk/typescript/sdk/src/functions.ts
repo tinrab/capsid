@@ -14,7 +14,7 @@ import type {
 import { MAX_PAYLOAD_BYTES, MAX_PAYLOAD_PARTS } from './generated/constants.ts';
 import { retried } from './retry.ts';
 import { segment } from './route.ts';
-import { deadline, milliseconds } from './time.ts';
+import { deadline, milliseconds, now } from './time.ts';
 import type { Transport } from './transport.ts';
 
 // How long one ask for answers waits, at most 30 seconds.
@@ -160,7 +160,7 @@ export class Call {
     const end = timeout === undefined ? Number.POSITIVE_INFINITY : deadline(timeout);
     const route = await this.route('/answers');
     while (true) {
-      const left = Math.max(0, end - Date.now());
+      const left = Math.max(0, end - now());
       const answers = await post<Answer[]>(this.transport, route, {
         calls: [this.id],
         wait_ms: Math.min(milliseconds(ANSWER_WAIT), left),
@@ -169,7 +169,7 @@ export class Call {
       if (answer !== undefined) {
         return this.ended(answer.outcome ?? undefined);
       }
-      if (Date.now() >= end) {
+      if (now() >= end) {
         throw new TimedOut(`no result of ${this.id} within ${timeout} s`);
       }
     }

@@ -88,6 +88,17 @@ export type Artifact = {
   size_bytes: number;
 };
 
+export type AssignedLedgerShard = {
+  release_ms?: number | null;
+  role: LedgerShardRole;
+  shard: number;
+};
+
+export type AssignedLedgerShards = {
+  shards: AssignedLedgerShard[];
+  version: string;
+};
+
 export type AttachmentByNetworkId = {
   allow?: string[];
   callers?: string[];
@@ -1604,6 +1615,13 @@ export type LedgerAppendTo = {
   shard?: number;
 };
 
+export type LedgerAssignmentRequest = {
+  after?: string | null;
+  ledger: string;
+  ready?: number[];
+  wait_ms?: number | null;
+};
+
 export type LedgerBinding = {
   access: LedgerAccess;
   assign?: boolean;
@@ -1679,6 +1697,8 @@ export type LedgerShardRead = {
   shard: number;
   failure: LedgerShardFailure;
 };
+
+export type LedgerShardRole = "hold" | "follow";
 
 export type LedgerShardState = "active" | "lost" | "removed";
 
