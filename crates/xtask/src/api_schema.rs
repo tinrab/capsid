@@ -15,9 +15,7 @@ use capsid_model::{
     image::{request::ImageOperation, version},
     kind, ledger, project, run, usage,
 };
-use capsid_protocol::{
-    GuestResult, MAX_FRAME_BYTES, entries, fs as files, guest, identity, session,
-};
+use capsid_protocol::{GuestResult, MAX_FRAME_BYTES, fs as files, guest, identity, session};
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 
@@ -102,7 +100,6 @@ fn shared_constants() -> Vec<(&'static str, Value)> {
             "BUCKET_METADATA_PREFIX",
             json!(bucket::METADATA_HEADER_PREFIX),
         ),
-        ("LEDGER_ENTRIES_TYPE", json!(entries::CONTENT_TYPE)),
         (
             "SNAPSHOT_OBJECTS_TYPE",
             json!(ledger::SNAPSHOT_OBJECTS_TYPE),

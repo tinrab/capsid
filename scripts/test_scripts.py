@@ -151,9 +151,10 @@ def ledgered(report, session, script, deploy, known, fetch):
         """export default {
             async fetch(request, env) {
                 const { epoch } = await env.JOURNAL.claim();
-                const appended = await env.JOURNAL.append(["one", "two"], { epoch });
-                const page = await env.JOURNAL.read({ from: appended.start });
-                const tail = await env.JOURNAL.tail({ linearizable: true });
+                const first = await env.JOURNAL.append("one", { epoch });
+                const last = await env.JOURNAL.append("two", { epoch });
+                const page = await env.JOURNAL.read({ from: first.index });
+                const tail = await env.JOURNAL.tail();
                 let refused = "";
                 try {
                     await env.WATCHED.append("three");
@@ -164,7 +165,7 @@ def ledgered(report, session, script, deploy, known, fetch):
                 return Response.json({
                     entries: page.entries.map((entry) => new TextDecoder().decode(entry.data)),
                     epoch: page.entries[0].epoch === epoch,
-                    tail: tail.next === appended.end + 1,
+                    tail: tail.next === last.index + 1,
                     refused: refused !== "",
                 });
             },

@@ -75,16 +75,16 @@ class ReplicaWriter:
         self.replica = replica
         self.next = replica.state.applied() + 1
 
-    def append(self, *entries: bytes | str, request_id: str | None = None) -> Appended:
+    def append(self, entry: bytes | str, request_id: str | None = None) -> Appended:
         replica = self.replica
         try:
             appended = replica.ledger.append(
-                *entries, expect_next=self.next, request_id=request_id
+                entry, expect_next=self.next, request_id=request_id
             )
         except Conflict as error:
             replica._lost()
-            raise NotHolder(replica._holder()) from error
-        self.next = appended.end + 1
+            raise NotHolder(error.details.get("holder")) from error
+        self.next = appended.index + 1
         return appended
 
 
@@ -197,7 +197,7 @@ class Replica:
         while not self.closed.wait(self.interval):
             if self.holding or self.stopping:
                 continue
-            tail = self.ledger.tail(linearizable=True)
+            tail = self.ledger.tail()
             if self._vacant(tail):
                 with contextlib.suppress(Conflict):
                     self.ledger.claim(expect_next=tail.next)
@@ -226,7 +226,7 @@ class Replica:
     def _recheck(self) -> None:
         if not self.holding:
             return
-        tail = self.ledger.tail(linearizable=True)
+        tail = self.ledger.tail()
         if tail.epoch != self.ledger.epoch or not self._mine(tail.holder):
             self._lost()
 
@@ -254,8 +254,8 @@ class Replica:
         page = self.ledger.read(start, wait=wait)
         with self.lock:
             if self.state.applied() + 1 == start and not self.closed.is_set():
-                if page.snapshot is not None and page.snapshot.index >= start:
-                    self.state.restore(self.ledger.snapshot(page.snapshot.index))
+                if page.trimmed is not None:
+                    self.state.restore(self.ledger.snapshot(page.trimmed.index))
                     self.snapshot_at = self.state.applied()
                 elif page.entries:
                     self.state.apply(page.entries)
@@ -292,8 +292,8 @@ class Replica:
                 raise NotHolder(self._holder())
             while True:
                 page = self.ledger.read(self.state.applied() + 1)
-                if page.snapshot is not None:
-                    self.state.restore(self.ledger.snapshot(page.snapshot.index))
+                if page.trimmed is not None:
+                    self.state.restore(self.ledger.snapshot(page.trimmed.index))
                     continue
                 if not page.entries:
                     break
@@ -303,18 +303,17 @@ class Replica:
             finally:
                 self.moved.set()
 
-    def propose(self, *entries: bytes | str, timeout: float = MAX_WAIT) -> int:
-        """Append the entries as the holder and return the last one's index
-        once the state has applied them."""
+    def propose(self, entry: bytes | str, timeout: float = MAX_WAIT) -> int:
+        """Append `entry` as the holder and return its index once the state has
+        applied it."""
         with self.writing() as writer:
-            appended = writer.append(*entries)
-        return self.wait_for(appended.end, timeout)
+            appended = writer.append(entry)
+        return self.wait_for(appended.index, timeout)
 
     def barrier(self, timeout: float = MAX_WAIT) -> int:
         """Wait until the state holds every entry acknowledged before the
         call, and return its index."""
-        tail = self.ledger.tail(linearizable=True)
-        return self.wait_for(tail.next - 1, timeout)
+        return self.wait_for(self.ledger.tail().next - 1, timeout)
 
     def wait_for(self, index: int, timeout: float = MAX_WAIT) -> int:
         """Wait until the state has applied `index`, such as one a client got

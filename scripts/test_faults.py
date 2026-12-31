@@ -133,7 +133,9 @@ class Clients:
                 sequence += 1
                 value = f"{number}-{sequence}"
                 status, _ = self.store.call(instance, "PUT", f"/{key}", value)
-                # A write that failed may still have gone in.
+                if status == 503:
+                    continue
+                # Any other failure may still have gone in.
                 end = time.monotonic() if status == 200 else None
                 self.record(Operation(key, "write", value, start, end))
                 if status == 200:
@@ -236,7 +238,7 @@ def main():
         )
         # The workers have the fault once their routes come.
         refused = session.wait(
-            lambda: probe_write(follower) == 503,
+            lambda: probe_write(follower) in (503, 504),
             timeout=15,
             description="a refused write",
         )

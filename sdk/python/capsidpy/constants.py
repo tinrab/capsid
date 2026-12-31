@@ -8,7 +8,6 @@ MAX_PAYLOAD_BYTES = 1048576
 MAX_PAYLOAD_PARTS = 100
 MAX_WORK_WAIT_MS = 10000
 BUCKET_METADATA_PREFIX = "x-capsid-meta-"
-LEDGER_ENTRIES_TYPE = "application/x-capsid-entries"
 SNAPSHOT_OBJECTS_TYPE = "application/x-capsid-snapshot-objects"
 SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index"
 SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest"

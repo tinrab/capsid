@@ -5,6 +5,7 @@ pub mod calls;
 pub mod children;
 pub mod durables;
 pub mod gateway;
+pub mod leader;
 pub mod ledgers;
 pub mod objects;
 mod operation;

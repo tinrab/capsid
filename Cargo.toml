@@ -63,6 +63,7 @@ members = [
     "crates/capsid-runtime",
     "crates/capsid-screen",
     "crates/capsid-segment-log",
+    "crates/capsid-sim",
     "crates/capsid-ledger-storage",
     "crates/capsid-store",
     "crates/capsid-supervisor",
@@ -138,6 +139,7 @@ default-members = [
     "crates/capsid-runtime",
     "crates/capsid-screen",
     "crates/capsid-segment-log",
+    "crates/capsid-sim",
     "crates/capsid-ledger-storage",
     "crates/capsid-store",
     "crates/capsid-supervisor",
@@ -217,6 +219,7 @@ capsid-relocation = { version = "0.1.0-alpha.6", path = "crates/capsid-relocatio
 capsid-runtime = { version = "0.1.0-alpha.6", path = "crates/capsid-runtime" }
 capsid-screen = { version = "0.1.0-alpha.6", path = "crates/capsid-screen" }
 capsid-segment-log = { version = "0.1.0-alpha.6", path = "crates/capsid-segment-log" }
+capsid-sim = { version = "0.1.0-alpha.6", path = "crates/capsid-sim" }
 capsid-store = { version = "0.1.0-alpha.6", path = "crates/capsid-store" }
 capsid-supervisor = { version = "0.1.0-alpha.6", path = "crates/capsid-supervisor" }
 capsid-task = { version = "0.1.0-alpha.6", path = "crates/capsid-task" }

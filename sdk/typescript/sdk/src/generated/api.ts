@@ -72,10 +72,9 @@ export type ApiEndpoint = {
 export type ApiKeyId = string;
 
 export type Appended = {
-  end: number;
   epoch: number;
-  start: number;
-  tail: number;
+  generation: number;
+  index: number;
 };
 
 export type ApplyObjectRequest = {
@@ -420,6 +419,7 @@ export type Claim = {
 
 export type Claimed = {
   epoch: number;
+  generation: number;
   index: number;
 };
 
@@ -672,6 +672,9 @@ export type Detail = {
   reason: SegmentReason;
   to: NodeId;
 } | {
+  kind: "replica_damaged";
+  worker: NodeId;
+} | {
   kind: "replicas_forgotten";
   left: number;
 } | {
@@ -702,6 +705,8 @@ export type DisruptionBudget = {
 } | {
   max_unavailable: number;
 };
+
+export type Done = "no" | "unknown";
 
 export type Egress = ("none" | "closed" | "public") | {
   policy: string;
@@ -907,6 +912,7 @@ export type Fork = {
 };
 
 export type ForkRequest = {
+  append_ledgers?: string[];
   names: string[];
   network?: string | null;
   placement?: Rules | null;
@@ -1567,9 +1573,27 @@ export type LedgerBinding = {
   name: string;
 };
 
+export type LedgerCause = "expect_next" | "epoch" | "not_holder" | "released" | "request_id" | "trimmed";
+
 export type LedgerEntryKind = "data" | "claim" | "release";
 
 export type LedgerId = string;
+
+export type LedgerSetRequest = {
+  keep_snapshots?: number | null;
+  max_mib?: number | null;
+};
+
+export type LedgerWriteFailure = {
+  cause?: LedgerCause | null;
+  done: Done;
+  epoch?: number | null;
+  failure: Category;
+  holder?: Holder | null;
+  next?: number | null;
+  reason: string;
+  retry_after_ms?: number | null;
+};
 
 export type Lifecycle = {
   kind: "active";
@@ -1818,9 +1842,10 @@ export type PageCache = "auto" | "drop" | "keep";
 
 export type PageHeader = {
   entries: EntryHeader[];
+  generation: number;
   next: number;
-  snapshot?: SnapshotRef | null;
   tail: number;
+  trimmed?: SnapshotRef | null;
 };
 
 export type Part = {
@@ -2362,7 +2387,7 @@ export type Restriction = {
     job_attempts?: number;
     job_timeout_ms?: number;
     ledger_append_rate?: number;
-    ledger_batch_kib?: number;
+    ledger_entry_kib?: number;
     ledger_snapshot_mib?: number;
     ledger_storage_mib?: number;
     object_mib?: number;
@@ -2833,9 +2858,12 @@ export type Tagged = {
 export type Tail = {
   epoch: number;
   first: number;
+  generation: number;
   holder?: Holder | null;
+  max_bytes: number;
   next: number;
   snapshot?: SnapshotRef | null;
+  stored_bytes: number;
 };
 
 export type Tcp = {
@@ -2938,6 +2966,7 @@ export type Total = {
 
 export type Trimmed = {
   first: number;
+  generation: number;
 };
 
 export type Uncertainty = {

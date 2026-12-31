@@ -129,13 +129,20 @@ class Server(socketserver.ThreadingTCPServer):
 Server(("", {ECHO_PORT}), Echo).serve_forever()
 """
 
-# Reads a ledger with one request, for as long as the host answers it.
+# Reads a ledger with requests that wait for the next entry, and ends when one
+# of them fails.
 FOLLOW = """import urllib.request
-url = "http://127.0.0.1:7377/v1/ledgers/notes/entries?follow=true"
-with urllib.request.urlopen(url) as entries, open("/root/followed", "ab", 0) as out:
-    while piece := entries.read1():
-        out.write(piece)
-    out.write(b"ended")
+start = 1
+with open("/root/followed", "ab", 0) as out:
+    try:
+        while True:
+            url = f"http://127.0.0.1:7377/v1/ledgers/notes/entries?from={start}&wait_ms=30000"
+            with urllib.request.urlopen(url) as answer:
+                page = answer.read()
+            start += page.count(b'"index"')
+            out.write(page)
+    finally:
+        out.write(b"ended")
 """
 
 

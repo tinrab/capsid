@@ -19,6 +19,10 @@ use capsid_protocol::reason;
 use capsid_worker::{Sleepers, WorkerImages};
 use tokio::sync::watch;
 
+pub(crate) use crate::delivery::{
+    commands::accept_commands,
+    reports::{acknowledge, batch},
+};
 use crate::{
     delivery::{commands::Commands, reports::Reports, transfers::Transfers},
     edge::Shares,

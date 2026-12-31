@@ -1,0 +1,74 @@
+---
+title: Simulator
+description: What capsid sim runs, how a test reaches its replicas and its controller, and what it leaves out.
+---
+
+`capsid sim` runs a cluster in one process on Linux, without root, KVM, or a network.
+The controller and what workers do for ledgers are the code that a real cluster runs.
+Only the sandboxes are missing: each replica is a socket that answers the [guest API](/docs/reference/guest-api) as inside a sandbox, and your test calls it in place of a program.
+
+```sh
+capsid sim --replicas 2 --ledger orders --dir /tmp/orders-sim
+```
+
+In another terminal, append through one replica and read through the other:
+
+```sh
+curl -s --unix-socket /tmp/orders-sim/app-0.sock http://capsid/v1/ledgers/orders/entries --data-binary 'one'
+curl -s --unix-socket /tmp/orders-sim/app-1.sock 'http://capsid/v1/ledgers/orders/tail'
+```
+
+The simulator ends with Ctrl+C.
+With `--watch-stdin`, it also ends once its standard input closes, so it never outlives the test that started it.
+In Python, [`capsidpy.testing.Simulator`](/docs/reference/python-in-a-sandbox#test-with-a-simulated-cluster) starts and ends it for you, and in TypeScript, [`Simulator`](/docs/reference/typescript-testing#simulator) does.
+
+## What it starts
+
+The cluster has a project with one service of `--replicas` replicas, named `app` unless you set `--name`.
+Each replica may append to every `--ledger`.
+With three workers, the default, each ledger has copies on three.
+
+With `--json`, it prints one line once everything answers:
+
+```json
+{
+  "api": "/tmp/orders-sim/api.sock",
+  "replicas": ["/tmp/orders-sim/app-0.sock", "/tmp/orders-sim/app-1.sock"]
+}
+```
+
+| Path in the directory | What it is                                                                   |
+| --------------------- | ---------------------------------------------------------------------------- |
+| `api.sock`            | The [HTTP API](/docs/reference/http-api), for `capsid --socket` and the SDKs |
+| `NAME-N.sock`         | A link to the socket of the replica's attempt that runs now                  |
+| `controller`          | The state of the controller                                                  |
+| `worker-N`            | The state of a worker, with its copies of the ledgers                        |
+
+- The directory has to be empty or missing.
+  Without `--dir`, the simulator makes one and removes it at the end.
+- Its path can't be longer than about 60 characters, because the path of a Unix socket has a limit.
+
+## Attempts and stops
+
+A replica starts, stops, and starts again as in a cluster, and each attempt has a socket of its own.
+Once an attempt ends, its socket is gone, so requests that a test still sends for it fail like those of a program that was killed.
+`NAME-N.sock` leads to the next attempt as soon as that runs.
+
+Everything that the operator does works through `api.sock`:
+
+```sh
+capsid --socket /tmp/orders-sim/api.sock scale app --replicas 1
+capsid --socket /tmp/orders-sim/api.sock ledger claim orders
+capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
+```
+
+- A replica that has to stop gets a [`stopping` event](/docs/reference/guest-api#handing-over-before-a-stop), and up to `--handover-ms` to answer it.
+- `fault kill` ends an attempt at once, and `fault pause` makes the replica's requests wait.
+- `fault ledger-move` and `fault ledger-replica` work on the simulated workers.
+
+## What it leaves out
+
+- No program runs, and there's no disk, no network between replicas, and no CPU or memory limit.
+- The service has only ledgers: no durables, buckets, or functions.
+- The faults `partition`, `delay`, and `clock` have no effect, because they act on a sandbox's network and clock.
+- It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

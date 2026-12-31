@@ -698,6 +698,7 @@ dependencies = [
  "capsid-proxy",
  "capsid-recovery",
  "capsid-screen",
+ "capsid-sim",
  "capsid-task",
  "clap",
  "flate2",
@@ -1453,7 +1454,6 @@ dependencies = [
  "capsid-error",
  "capsid-host",
  "capsid-identity",
- "capsid-membership",
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",
@@ -2057,6 +2057,38 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "capsid-sim"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "axum",
+ "capsid-api",
+ "capsid-artifact",
+ "capsid-authority",
+ "capsid-client",
+ "capsid-cluster",
+ "capsid-core",
+ "capsid-daemon",
+ "capsid-durable-storage",
+ "capsid-error",
+ "capsid-guest-gateway",
+ "capsid-host",
+ "capsid-ledger-storage",
+ "capsid-model",
+ "capsid-placement",
+ "capsid-protocol",
+ "capsid-quorum",
+ "capsid-segment-log",
+ "capsid-store",
+ "capsid-worker-journal",
+ "capsid-workspace-host",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

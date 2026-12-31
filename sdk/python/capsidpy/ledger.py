@@ -6,9 +6,13 @@ the ledger becomes its only writer until it releases it or another claims it;
 every later write carries the claim's epoch.
 
     tasks = capsidpy.Ledger("tasks")
-    tasks.append(b"first", b"second")
+    tasks.append(b"first")
     for entry in tasks.follow():
         print(entry.index, entry.data)
+
+A refused write raises `capsidpy.Conflict`, whose `details` say why in
+`cause`, such as `expect_next` or `not_holder`, with the ledger's `next`,
+`epoch`, and `holder` at that moment.
 """
 
 import contextlib
@@ -21,13 +25,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from capsidpy.constants import (
-    LEDGER_ENTRIES_TYPE,
     MAX_LEDGER_WAIT_MS,
     SNAPSHOT_DIGEST_HEADER,
     SNAPSHOT_INDEX_HEADER,
     SNAPSHOT_OBJECTS_TYPE,
 )
-from capsidpy.errors import CapsidError, TimedOut, from_body
+from capsidpy.errors import Busy, CapsidError, TimedOut, from_body
 from capsidpy.guest import (
     Client,
     _bytes,
@@ -37,25 +40,27 @@ from capsidpy.guest import (
     _segment,
 )
 
-# How long a write is sent again under its request ID after a 503, a 504, or
-# a dropped connection; the ledger recognizes a retry for 60 s.
+# How long a write is sent again under its request ID while nobody knows its
+# outcome or the ledger is busy; the ledger recognizes a retry for 60 s.
 RETRY_TIMEOUT = 30.0
 RETRY_INTERVAL = 0.5
 
 # The longest a read waits for entries.
 MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000
 
+OCTET_STREAM = "application/octet-stream"
+
 
 class UnknownOutcome(TimedOut):
-    """A write whose retries ran out: the ledger may or may not hold it."""
+    """A write that nobody can tell the outcome of: the ledger may hold it, or
+    get it later."""
 
 
 @dataclass(frozen=True)
 class Appended:
-    start: int
-    end: int
-    tail: int
+    index: int
     epoch: int
+    generation: int
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,7 @@ class Claimed:
 
     epoch: int
     index: int
+    generation: int
 
 
 @dataclass(frozen=True)
@@ -102,19 +108,30 @@ class Entry:
 
 @dataclass(frozen=True)
 class Page:
+    """Entries of a read. When the first one asked for is gone, `trimmed` is the
+    snapshot that has what it did, and there are no entries."""
+
     next: int
     tail: int
-    snapshot: SnapshotRef | None
+    generation: int
+    trimmed: SnapshotRef | None
     entries: list[Entry]
 
 
 @dataclass(frozen=True)
 class Tail:
+    """Where a ledger ends, and its claim, at one moment. `holder` is the claim's
+    `writer` with its `state`, `running`, `stopped`, or `unknown`, and `None`
+    when nobody holds the claim."""
+
     first: int
     next: int
     epoch: int
+    generation: int
     holder: dict[str, Any] | None
     snapshot: SnapshotRef | None
+    stored_bytes: int
+    max_bytes: int
 
 
 @dataclass(frozen=True)
@@ -184,55 +201,62 @@ class Ledger:
         request_id: str | None,
     ) -> Any:
         """Send a write, and again under the same request ID while the ledger
-        is busy or the connection drops, for up to `RETRY_TIMEOUT` seconds."""
+        is busy or nobody knows the outcome, for up to `RETRY_TIMEOUT` seconds."""
         headers = _request_id(request_id) | {"content-type": content_type}
         deadline = time.monotonic() + RETRY_TIMEOUT
+        unknown: UnknownOutcome | None = None
         while True:
+            failure: CapsidError
             try:
                 status, _, data = self.client.request(
                     method, self._path(path), query, None, headers, raw
                 )
+            except (FileNotFoundError, ConnectionRefusedError):
+                # The sandbox has no guest API, or ended.
+                raise
             except OSError as error:
-                if time.monotonic() >= deadline:
-                    raise UnknownOutcome(f"the connection failed: {error}") from error
+                failure = unknown = UnknownOutcome(f"the connection failed: {error}")
             else:
                 if 200 <= status < 300:
                     return json.loads(data or b"null")
-                if status not in (503, 504):
-                    raise from_body(data, status)
-                if time.monotonic() >= deadline:
-                    refused = from_body(data, status)
-                    raise UnknownOutcome(
-                        refused.reason, status=status, details=refused.details
+                failure = from_body(data, status)
+                if failure.details.get("done") == "unknown":
+                    failure = unknown = UnknownOutcome(
+                        failure.reason, status=status, details=failure.details
                     )
-            time.sleep(RETRY_INTERVAL)
+                    # With a cause, asking again brings the same answer.
+                    if "cause" in failure.details:
+                        raise failure
+                elif not isinstance(failure, Busy):
+                    raise failure
+            wait = failure.details.get("retry_after_ms", RETRY_INTERVAL * 1000) / 1000
+            if time.monotonic() + wait >= deadline:
+                raise unknown or failure
+            time.sleep(wait)
 
     def append(
         self,
-        *entries: bytes | str,
+        entry: bytes | str,
         expect_next: int | None = None,
         request_id: str | None = None,
     ) -> Appended:
-        """Append the entries as one batch, at consecutive indexes.
+        """Append `entry`, at most 1 MiB; a string is stored as UTF-8.
 
-        Strings are stored as UTF-8. With `expect_next`, the batch must start
-        at that index. Passing the same `request_id` again within 60 s, from
-        any attempt of this sandbox, answers the first append.
+        With `expect_next`, the entry must get that index. Then the same
+        `request_id` always gets the first append's answer again, and without
+        it for 60 s, from any attempt of this sandbox.
         """
-        if not entries:
-            raise ValueError("an append holds at least one entry")
         query = _query(expect_next=expect_next, epoch=self.epoch)
-        body = encode_frames([_bytes(entry) for entry in entries])
         reply = self._write(
-            "POST", "/entries", query, body, LEDGER_ENTRIES_TYPE, request_id
+            "POST", "/entries", query, _bytes(entry), OCTET_STREAM, request_id
         )
         return Appended(**reply)
 
     def read(self, start: int = 1, limit: int | None = None, wait: float = 0) -> Page:
         """The entries from `start`; with `wait`, waits that many seconds for one.
 
-        A page whose `snapshot` is set started below the trim point: its
-        entries follow the snapshot's index.
+        When `start` was trimmed, the page has `trimmed` and no entries: load
+        that snapshot, and read on after its index.
         """
         query = _query(
             limit=limit, wait_ms=_milliseconds(min(wait, MAX_WAIT)), **{"from": start}
@@ -249,35 +273,39 @@ class Ledger:
         return Page(
             next=header["next"],
             tail=header["tail"],
-            snapshot=_snapshot(header.get("snapshot")),
+            generation=header["generation"],
+            trimmed=_snapshot(header.get("trimmed")),
             entries=entries,
         )
 
     def follow(self, start: int = 1) -> Iterator[SnapshotRef | Entry]:
         """Yield every entry from `start` on, forever.
 
-        When `start` was trimmed, the snapshot that replaces the entries comes
-        first.
+        When the next one was trimmed, the snapshot that has what it did comes
+        in its place, and then the entries after the snapshot.
         """
         while True:
             page = self.read(start, wait=MAX_WAIT)
-            if page.snapshot is not None:
-                yield page.snapshot
+            if page.trimmed is not None:
+                yield page.trimmed
+                start = page.trimmed.index + 1
+                continue
             yield from page.entries
             start = page.next
 
-    def tail(self, linearizable: bool = False) -> Tail:
-        """Where the ledger ends. With `linearizable`, a majority of its
-        replicas confirmed it, so every entry acknowledged before the call is
-        below `next`."""
-        query = {"linearizable": "true"} if linearizable else {}
-        reply = self.client.call("GET", self._path("/tail"), query)
+    def tail(self) -> Tail:
+        """Where the ledger ends, which a majority of its replicas confirm:
+        every entry acknowledged before the call is below `next`."""
+        reply = self.client.call("GET", self._path("/tail"))
         return Tail(
             first=reply["first"],
             next=reply["next"],
             epoch=reply["epoch"],
+            generation=reply["generation"],
             holder=reply.get("holder"),
             snapshot=_snapshot(reply.get("snapshot")),
+            stored_bytes=reply["stored_bytes"],
+            max_bytes=reply["max_bytes"],
         )
 
     def claim(
@@ -289,9 +317,7 @@ class Ledger:
         several candidates that read the same tail one wins.
         """
         query = _query(expect_next=expect_next)
-        reply = self._write(
-            "POST", "/claim", query, b"", LEDGER_ENTRIES_TYPE, request_id
-        )
+        reply = self._write("POST", "/claim", query, b"", OCTET_STREAM, request_id)
         self.epoch = reply["epoch"]
         return Claimed(**reply)
 
@@ -300,9 +326,7 @@ class Ledger:
         if self.epoch is None:
             raise ValueError("this sandbox has not claimed the ledger")
         query = {"epoch": self.epoch}
-        reply = self._write(
-            "POST", "/release", query, b"", LEDGER_ENTRIES_TYPE, request_id
-        )
+        reply = self._write("POST", "/release", query, b"", OCTET_STREAM, request_id)
         self.epoch = None
         return Claimed(**reply)
 
@@ -322,9 +346,7 @@ class Ledger:
         """
         query = _query(epoch=self.epoch)
         path = f"/snapshots/{index}"
-        reply = self._write(
-            "PUT", path, query, bytes(data), "application/octet-stream", request_id
-        )
+        reply = self._write("PUT", path, query, bytes(data), OCTET_STREAM, request_id)
         return _snapshot(reply)
 
     def put_snapshot_objects(
@@ -364,14 +386,15 @@ class Ledger:
             objects=headers.get("content-type", "").startswith(SNAPSHOT_OBJECTS_TYPE),
         )
 
-    def trim(self, through: int, request_id: str | None = None) -> Trimmed:
+    def trim(self, through: int) -> Trimmed:
         """Drop the entries through `through`, at most the latest snapshot's
-        index, and return the first index kept, which is after the oldest
-        snapshot the ledger keeps."""
+        index, and return the first index kept.
+
+        The entries after the oldest snapshot that the ledger keeps stay, and
+        so do those of the last 60 s.
+        """
         query = _query(through=through, epoch=self.epoch)
-        reply = self._write(
-            "POST", "/trim", query, b"", LEDGER_ENTRIES_TYPE, request_id
-        )
+        reply = self._write("POST", "/trim", query, b"", OCTET_STREAM, None)
         return Trimmed(**reply)
 
 

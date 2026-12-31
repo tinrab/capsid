@@ -8,7 +8,7 @@ use capsid_attempt::keys::{KeyRequest, Keys, Lookup, Sealed};
 use capsid_cluster_protocol::{Call, Route};
 use capsid_core::{ErrorReport, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, calls::GuestCallRequest};
+use capsid_guest_gateway::{GuestCall, GuestOperation, GuestReply, leader::Leader};
 use capsid_host::secret::SealingKey;
 use capsid_ledger_storage::{Asking, LedgerKeys};
 use capsid_membership::MemberLink;
@@ -32,9 +32,7 @@ enum Asked {
 // Asks the leader for the keys of checkpoints and volumes on the agent's runtime and keeps each
 // answer until the worker's next lookup takes it.
 pub(crate) struct LeaderKeys {
-    link: MemberLink,
-
-    session: watch::Receiver<Option<WorkerSession>>,
+    leader: Arc<dyn Leader>,
 
     runtime: Handle,
 
@@ -42,14 +40,9 @@ pub(crate) struct LeaderKeys {
 }
 
 impl LeaderKeys {
-    pub(crate) fn new(
-        link: MemberLink,
-        session: watch::Receiver<Option<WorkerSession>>,
-        runtime: Handle,
-    ) -> Self {
+    pub(crate) fn new(leader: Arc<dyn Leader>, runtime: Handle) -> Self {
         Self {
-            link,
-            session,
+            leader,
             runtime,
             asked: Arc::default(),
         }
@@ -74,13 +67,9 @@ impl Keys for LeaderKeys {
         }
 
         asked.insert(request, Asked::Waiting);
-        let (link, session, answers) = (
-            self.link.clone(),
-            self.session.clone(),
-            Arc::clone(&self.asked),
-        );
+        let (leader, answers) = (Arc::clone(&self.leader), Arc::clone(&self.asked));
         self.runtime.spawn(async move {
-            let answer = match ask(&link, &session, request).await {
+            let answer = match ask(&*leader, request).await {
                 Ok(key) => Asked::Ready(key),
                 Err(error) => Asked::Refused {
                     reason: error.report().to_string(),
@@ -93,25 +82,17 @@ impl Keys for LeaderKeys {
     }
 }
 
-async fn ask(
-    link: &MemberLink,
-    session: &watch::Receiver<Option<WorkerSession>>,
-    request: KeyRequest,
-) -> Result<SealingKey> {
-    let session = current_session(session)?;
-    let call = GuestCallRequest {
-        session,
-        call: GuestCall {
-            instance: request.instance,
-            attempt: request.attempt,
-            script: None,
-            operation: match request.sealed {
-                Sealed::Checkpoint(checkpoint) => GuestOperation::CheckpointKey(checkpoint),
-                Sealed::Volume(volume) => GuestOperation::VolumeKey(volume),
-            },
+async fn ask(leader: &dyn Leader, request: KeyRequest) -> Result<SealingKey> {
+    let call = GuestCall {
+        instance: request.instance,
+        attempt: request.attempt,
+        script: None,
+        operation: match request.sealed {
+            Sealed::Checkpoint(checkpoint) => GuestOperation::CheckpointKey(checkpoint),
+            Sealed::Volume(volume) => GuestOperation::VolumeKey(volume),
         },
     };
-    let reply = capsid_host::with_deadline(ASK_TIMEOUT, "key", link.call(&call)).await??;
+    let reply = capsid_host::with_deadline(ASK_TIMEOUT, "key", leader.answer(call)).await??;
     let GuestReply::Key(key) = reply else {
         return Err(Error::unexpected_reply("the leader"));
     };

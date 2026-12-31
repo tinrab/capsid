@@ -9,10 +9,6 @@ export function encodeFrame(body: Uint8Array): Buffer {
   return Buffer.concat([length, body]);
 }
 
-export function encodeFrames(bodies: Uint8Array[]): Buffer {
-  return Buffer.concat(bodies.map(encodeFrame));
-}
-
 // The first frame's body and what comes after it, or undefined while the
 // frame isn't whole.
 function split(data: Buffer, limit: number): [body: Buffer, rest: Buffer] | undefined {

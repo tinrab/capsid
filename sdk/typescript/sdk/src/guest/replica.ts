@@ -93,19 +93,19 @@ export class ReplicaWriter {
     this.next = next;
   }
 
-  async append(entries: (Uint8Array | string)[], options: Retried = {}): Promise<Appended> {
+  async append(entry: Uint8Array | string, options: Retried = {}): Promise<Appended> {
     const replica = this.replica;
     try {
-      const appended = await replica.ledger.append(entries, {
+      const appended = await replica.ledger.append(entry, {
         ...options,
         expectNext: this.next,
       });
-      this.next = appended.end + 1;
+      this.next = appended.index + 1;
       return appended;
     } catch (error) {
       if (error instanceof Conflict) {
         replica.ledger.epoch = undefined;
-        throw new NotHolder(await replica.currentHolder());
+        throw new NotHolder(error.details.holder as Holder | undefined);
       }
       throw error;
     }
@@ -244,7 +244,7 @@ export class Replica {
       if (this.closed || this.holding || this.stopping) {
         continue;
       }
-      const tail = await this.ledger.tail({ linearizable: true });
+      const tail = await this.ledger.tail();
       if (this.vacant(tail)) {
         try {
           await this.ledger.claim({ expectNext: tail.next });
@@ -276,7 +276,7 @@ export class Replica {
     );
   }
 
-  async currentHolder(): Promise<Holder | undefined> {
+  private async currentHolder(): Promise<Holder | undefined> {
     try {
       return (await this.ledger.tail()).holder ?? undefined;
     } catch {
@@ -288,7 +288,7 @@ export class Replica {
     if (!this.holding) {
       return;
     }
-    const tail = await this.ledger.tail({ linearizable: true });
+    const tail = await this.ledger.tail();
     if (tail.epoch !== this.ledger.epoch || !this.mine(tail.holder ?? undefined)) {
       this.ledger.epoch = undefined;
     }
@@ -327,8 +327,8 @@ export class Replica {
     const page = await this.ledger.read({ from: start, wait });
     return this.lock.run(async () => {
       if ((await this.state.applied()) + 1 === start && !this.closed) {
-        if (page.snapshot !== null && page.snapshot.index >= start) {
-          await this.state.restore(await this.ledger.snapshot(page.snapshot.index));
+        if (page.trimmed !== null) {
+          await this.state.restore(await this.ledger.snapshot(page.trimmed.index));
           this.snapshotAt = await this.state.applied();
         } else if (page.entries.length > 0) {
           await this.state.apply(page.entries);
@@ -370,8 +370,8 @@ export class Replica {
       }
       for (;;) {
         const page = await this.ledger.read({ from: (await this.state.applied()) + 1 });
-        if (page.snapshot !== null) {
-          await this.state.restore(await this.ledger.snapshot(page.snapshot.index));
+        if (page.trimmed !== null) {
+          await this.state.restore(await this.ledger.snapshot(page.trimmed.index));
           continue;
         }
         if (page.entries.length === 0) {
@@ -387,20 +387,17 @@ export class Replica {
     });
   }
 
-  // Appends the entries as the holder and returns the last one's index once
-  // the state has applied them.
-  async propose(
-    entries: (Uint8Array | string)[],
-    options: { timeout?: number } = {},
-  ): Promise<number> {
-    const appended = await this.writing((writer) => writer.append(entries));
-    return this.waitFor(appended.end, options);
+  // Appends `entry` as the holder and returns its index once the state has
+  // applied it.
+  async propose(entry: Uint8Array | string, options: { timeout?: number } = {}): Promise<number> {
+    const appended = await this.writing((writer) => writer.append(entry));
+    return this.waitFor(appended.index, options);
   }
 
   // Waits until the state holds every entry acknowledged before the call,
   // and returns its index.
   async barrier(options: { timeout?: number } = {}): Promise<number> {
-    const tail = await this.ledger.tail({ linearizable: true });
+    const tail = await this.ledger.tail();
     return this.waitFor(tail.next - 1, options);
   }
 

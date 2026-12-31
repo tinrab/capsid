@@ -15,7 +15,7 @@ use capsid_core::{ErrorReport, diagnostic, millis};
 use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{Streams, gateway as guest};
+use capsid_guest_gateway::{Streams, gateway as guest, leader::Leader};
 use capsid_host::{ProcessOnBoot, ServiceTask, StateRoot, userfault};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
@@ -55,6 +55,7 @@ use crate::{
     enrolled::Enrolled,
     ingress_server,
     keys::{LeaderKeys, LeaderLedgerKeys},
+    leader::LinkedLeader,
     ledgers::{LedgerClient, SegmentPeers},
     log_export,
     private_calls::CallCounter,
@@ -596,7 +597,8 @@ struct Services {
 
     blobs: ServiceTask<Error>,
 
-    // For the edge and the log export, which ask the leader on their own.
+    // For the gateways, the edge, and the log export, which ask the leader on
+    // their own.
     session: watch::Sender<Option<WorkerSession>>,
 
     link: MemberLink,
@@ -646,14 +648,19 @@ impl Services {
         }
 
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
+        let session = watch::Sender::new(None);
         let workspace_gateway = workspace::start(
             root.clone(),
             mode,
-            workspaces::connector(root.clone(), link.clone()),
+            workspaces::connector(root.clone(), link.clone(), session.subscribe()),
         );
+        let leader: Arc<dyn Leader> = Arc::new(LinkedLeader::new(
+            root.clone(),
+            link.clone(),
+            session.subscribe(),
+        ));
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
-        let session = watch::Sender::new(None);
         let ledgers = Ledgers::new(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
@@ -673,7 +680,7 @@ impl Services {
         let guest_gateway = guest::start(
             root.clone(),
             mode,
-            link.clone(),
+            Arc::clone(&leader),
             streams.clone(),
             shards.clone(),
             guest::Peers {
@@ -686,7 +693,7 @@ impl Services {
                 holders: Arc::new(holders.clone()),
             },
         );
-        let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
+        let keys = LeaderKeys::new(leader, Handle::current());
         let worker = Worker::open(WorkerConfig {
             keys: Arc::new(keys),
             workspace_gateway: Some(workspace_gateway.handle()),
@@ -840,8 +847,6 @@ impl Services {
         self.delivery.update(session);
         self.attachments.update(session);
         self.egress.source().update(session);
-        self.workspace_gateway.update(session);
-        self.guest_gateway.update(session);
         self.session.send_replace(session);
     }
 

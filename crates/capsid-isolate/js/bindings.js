@@ -442,21 +442,8 @@
 
   const caBindings = bindEach(guest.ca, caBinding);
 
-  // Entries travel as frames: each one's length as a big-endian u32, then
+  // A page of entries is frames: each one's length as a big-endian u32, then
   // its bytes.
-  const toFrames = (parts) => {
-    const bytes = parts.map(bytesOf);
-    const framed = new Uint8Array(bytes.reduce((sum, part) => sum + 4 + part.length, 0));
-    const view = new DataView(framed.buffer);
-    let offset = 0;
-    for (const part of bytes) {
-      view.setUint32(offset, part.length);
-      framed.set(part, offset + 4);
-      offset += 4 + part.length;
-    }
-    return framed;
-  };
-
   const fromFrames = (framed) => {
     const view = new DataView(framed.buffer, framed.byteOffset, framed.byteLength);
     const parts = [];
@@ -495,40 +482,35 @@
       return {
         next: page.next,
         tail: page.tail,
-        snapshot: page.snapshot ?? null,
+        generation: page.generation,
+        trimmed: page.trimmed ?? null,
         entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
       };
     };
     return Object.freeze({
-      append: (entries, { epoch, expectNext, requestId } = {}) =>
-        write(
-          '/entries',
-          { epoch, expect_next: expectNext },
-          {
-            requestId,
-            contentType: guest.entriesType,
-            body: toFrames(Array.isArray(entries) ? entries : [entries]),
-          },
-        ),
+      append: (entry, { epoch, expectNext, requestId } = {}) =>
+        write('/entries', { epoch, expect_next: expectNext }, { requestId, body: bytesOf(entry) }),
       read,
-      // The entries from `from` on as they are appended; where they were
-      // trimmed, the snapshot that holds them comes first.
+      // The entries from `from` on as they are appended; where the next one was
+      // trimmed, the snapshot that has what it did comes in its place.
       follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
           const page = await read({ from: next, waitMs: FOLLOW_WAIT_MS });
-          if (page.snapshot && page.snapshot.index >= next) yield { snapshot: page.snapshot };
+          if (page.trimmed) {
+            yield { trimmed: page.trimmed };
+            next = page.trimmed.index + 1;
+            continue;
+          }
           yield* page.entries;
           next = page.next;
         }
       },
-      tail: ({ linearizable } = {}) =>
-        guestJson('GET', path('/tail') + query({ linearizable }), undefined, what),
+      tail: () => guestJson('GET', path('/tail'), undefined, what),
       claim: ({ expectNext, requestId } = {}) =>
         write('/claim', { expect_next: expectNext }, { requestId }),
       release: ({ epoch, requestId }) => write('/release', { epoch }, { requestId }),
-      trim: (through, { epoch, requestId } = {}) =>
-        write('/trim', { through, epoch }, { requestId }),
+      trim: (through, { epoch } = {}) => write('/trim', { through, epoch }),
       putSnapshot: (index, data, { epoch, requestId } = {}) =>
         write(
           `/snapshots/${index}`,
@@ -536,7 +518,6 @@
           {
             method: 'PUT',
             requestId,
-            contentType: 'application/octet-stream',
             body: bytesOf(data),
           },
         ),

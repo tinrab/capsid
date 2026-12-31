@@ -142,6 +142,13 @@ pub(crate) const GROUPS: &[Group] = &[
         commands: &["dev", "api", "mcp"],
     },
     Group {
+        file: "testing",
+        title: "Testing",
+        description: "The command that runs a simulated cluster for the tests of programs.",
+        intro: "Use this command to test a program that uses the [guest API](/docs/reference/guest-api) without sandboxes.\n[Simulator](/docs/reference/simulator) says what it has and what it leaves out.",
+        commands: &["sim"],
+    },
+    Group {
         file: "clusters",
         title: "Clusters",
         description: "Commands for contexts, clusters and their nodes, proxies, the keyring, and recovery.",

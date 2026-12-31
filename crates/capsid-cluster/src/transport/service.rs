@@ -44,7 +44,7 @@ use crate::{
     controllers::ControllerConnections,
     project_api::{ProjectApi, Slot},
     transport::{
-        Operations,
+        InProcess, Operations, in_process,
         listener::{Listener, Shared},
     },
 };
@@ -303,6 +303,19 @@ impl Service {
             .await?,
         );
         Ok(())
+    }
+
+    // Makes the worker whose state is in `root` a member that calls this
+    // controller, which leads, within its process.
+    pub async fn join_in_process(&self, root: &StateRoot) -> Result<InProcess> {
+        let connection = self
+            .listener
+            .lock()
+            .await
+            .as_ref()
+            .map(|listener| listener.connection.clone())
+            .ok_or_else(|| Error::busy("the controller is starting"))?;
+        in_process::join(&connection, root).await
     }
 
     // The workers that hold the blobs of buckets, as this host reaches them.

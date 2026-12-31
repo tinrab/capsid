@@ -9,7 +9,12 @@ applied it, so a client reads its own writes from any replica. The database
 lives in the sandbox's own disk; a replica that starts elsewhere rebuilds it
 from the latest snapshot and the entries after it.
 
-    POST /exec    {"statements": [[SQL, PARAMETERS], ...]}  -> {"index": N}
+A write that answers 503 didn't go in, and one that answers 504 may have. A
+client that sends either again with the same `request` runs it once: each
+transaction writes its request's ID and its index to the table `_requests`.
+
+    POST /exec    {"statements": [[SQL, PARAMETERS], ...], "request": ID}
+                                                  -> {"index": N}
     POST /query   {"sql": SQL, "parameters": [...], "index": N}
                                                   -> {"rows": [...], "index": N}
     GET /role     holder or follower
@@ -20,6 +25,7 @@ import http.client
 import http.server
 import json
 import os
+import socket
 import sqlite3
 import threading
 
@@ -32,6 +38,7 @@ DATA = os.environ.get("SQL_DATA", "/var/lib/sql")
 SNAPSHOT_EVERY = int(os.environ.get("SQL_SNAPSHOT_EVERY", "1000"))
 # Marks a write another replica forwarded, which isn't forwarded again.
 FORWARDED = "x-sql-forwarded"
+REQUESTS = 10_000
 
 os.makedirs(DATA, exist_ok=True)
 state = capsidpy.SQLiteState(os.path.join(DATA, "app.sqlite"))
@@ -43,6 +50,33 @@ ready = threading.Event()
 threading.Thread(
     target=lambda: (replica.barrier(timeout=300), ready.set()), daemon=True
 ).start()
+
+
+def execute(statements: list, request: str | None) -> int:
+    """Run the statements as the holder and return their entry's index, or the
+    one that `request` got before."""
+    with state.transaction(replica) as write:
+        if request is not None:
+            write.execute(
+                "CREATE TABLE IF NOT EXISTS _requests"
+                " (id TEXT PRIMARY KEY, entry INTEGER) WITHOUT ROWID"
+            )
+            earlier = write.execute(
+                "SELECT entry FROM _requests WHERE id = ?", (request,)
+            ).fetchone()
+            if earlier:
+                return earlier[0]
+        for sql, parameters in statements:
+            write.execute(sql, parameters)
+        if request is not None:
+            # The entry is the next one, or the append is refused.
+            write.execute(
+                "INSERT INTO _requests VALUES (?, ?)", (request, write.index + 1)
+            )
+            write.execute(
+                "DELETE FROM _requests WHERE entry < ?", (write.index - REQUESTS,)
+            )
+    return write.index
 
 
 def forward(body: bytes) -> tuple[int, bytes]:
@@ -87,12 +121,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/exec":
             return self.reply(404)
         try:
-            with state.transaction(replica) as write:
-                for sql, parameters in request["statements"]:
-                    write.execute(sql, parameters)
-            return self.reply(200, {"index": write.index})
+            index = execute(request["statements"], request.get("request"))
+            return self.reply(200, {"index": index})
         except capsidpy.NotHolder:
             pass
+        except capsidpy.Busy as error:
+            return self.reply(503, {"failure": "busy", "reason": error.reason})
         except capsidpy.UnknownOutcome as error:
             return self.reply(504, {"failure": "timed_out", "reason": error.reason})
         except sqlite3.Error as error:
@@ -102,8 +136,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(503, {"failure": "busy", "reason": "not the holder"})
         try:
             status, answer = forward(body)
-        except OSError:
+        except (ConnectionRefusedError, socket.gaierror):
             return self.reply(503, {"failure": "busy", "reason": "no holder now"})
+        except (OSError, http.client.HTTPException) as error:
+            return self.reply(504, {"failure": "timed_out", "reason": str(error)})
         self.reply(status, json.loads(answer or b"null"))
 
     def log_message(self, *arguments) -> None:

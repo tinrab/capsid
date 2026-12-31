@@ -71,6 +71,7 @@ mod secret;
 mod service;
 mod session;
 mod sign_in;
+mod sim;
 mod sleep;
 mod snapshot;
 mod ssh;
@@ -178,6 +179,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Uninstall(args) => block_on(install::uninstall(args, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
+        Commands::Sim(args) => block_on(sim::run(args, output)),
         Commands::Peer(command) => block_on(peer::run(command, output)),
         Commands::Proxy(command) => block_on(proxy::run(command, output)),
         Commands::Node(command) => block_on(node::run(command, target, output)),

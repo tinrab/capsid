@@ -1,0 +1,25 @@
+---
+title: Testing
+description: The command that runs a simulated cluster for the tests of programs.
+---
+
+Use this command to test a program that uses the [guest API](/docs/reference/guest-api) without sandboxes.
+[Simulator](/docs/reference/simulator) says what it has and what it leaves out.
+
+## capsid sim
+
+Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets.
+
+```txt
+capsid sim [OPTIONS]
+```
+
+| Option                      | Default | Values    | Meaning                                                                          |
+| --------------------------- | ------- | --------- | -------------------------------------------------------------------------------- |
+| `--dir DIR`                 | none    |           | An empty directory for the state and the sockets; a temporary one unless set     |
+| `--name NAME`               | `app`   |           | The name of the service, whose replicas are `NAME-0`, `NAME-1`, and so on        |
+| `--replicas REPLICAS`       | `1`     | 1 or more | How many replicas the service has                                                |
+| `--ledger LEDGER`           | none    |           | A ledger that every replica may append to; repeat for several                    |
+| `--workers WORKERS`         | `3`     | 1 or more | How many workers to simulate                                                     |
+| `--handover-ms HANDOVER_MS` | `10000` |           | How long a replica that is to stop may take to hand over, in milliseconds        |
+| `--watch-stdin`             | none    |           | End once standard input closes, as it does when the program that started it ends |

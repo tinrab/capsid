@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import uuid
 
 from acceptance_arguments import DATABASE_IMAGE, DEFAULT_IMAGE, suite_parser
 from acceptance_http import unused_port
@@ -381,7 +382,10 @@ def rooms(report, state, args):
 CLIENT = """
 import sys, urllib.error, urllib.request
 data = sys.argv[3].encode() if len(sys.argv) > 3 else None
-request = urllib.request.Request(sys.argv[2], data=data, method=sys.argv[1])
+headers = {"x-kv-request": sys.argv[4]} if len(sys.argv) > 4 else {}
+request = urllib.request.Request(
+    sys.argv[2], data=data, headers=headers, method=sys.argv[1]
+)
 try:
     with urllib.request.urlopen(request, timeout=120) as answer:
         print(answer.status)
@@ -430,21 +434,25 @@ def databases(report, state, args):
                 live[entry["replica"]["ordinal"]] = instance["id"]
         return live if len(live) == count else None
 
-    def call(instance, method, path, body=None):
+    def call(instance, method, path, body=None, *request):
         argv = ["python", "-c", CLIENT, method, f"http://localhost:8080{path}"]
         if body is not None:
             argv.append(body if isinstance(body, str) else json.dumps(body))
+        argv.extend(request)
         result = session.execute("exec", instance, "--", *argv)
         status, _, text = result.stdout.partition("\n")
         return int(status), text.strip()
 
     def write(instance, method, path, body):
-        """A write, sent again while no replica holds the ledger or the holder
-        name hasn't followed the holder yet."""
+        """A write, sent again while no replica holds the ledger, the holder
+        name hasn't followed the holder yet, or nobody knows how it went."""
+        request = str(uuid.uuid4())
+        if isinstance(body, dict):
+            body = {**body, "request": request}
 
         def sent():
-            answer = call(instance, method, path, body)
-            return None if answer[0] == 503 else answer
+            answer = call(instance, method, path, body, request)
+            return None if answer[0] in (503, 504) else answer
 
         return session.wait(sent, 60, 1, description="a holder that takes writes")
 

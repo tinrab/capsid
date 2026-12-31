@@ -84,7 +84,7 @@ def plan(image, count, questions):
         tasks.append(
             json.dumps({"question": question}),
             request_id=uuid.uuid5(NAMESPACE, question),
-        ).start
+        ).index
         for question in questions
     }
     answerers = capsidpy.spawn(

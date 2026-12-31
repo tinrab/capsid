@@ -621,22 +621,7 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
             project,
             from,
             ledger,
-        } => {
-            let (call, bodies) = ledger::read_call(&mut channel).await?;
-            let ledgers = &handles.ledgers;
-            // A worker that has no route yet answers busy from `call`.
-            let answered = if ledgers
-                .route_of(ledger)
-                .is_some_and(|route| route.project != project)
-            {
-                Err(Error::not_found(format!(
-                    "ledger {ledger} is not in this project"
-                )))
-            } else {
-                ledgers.call(from, ledger, call, bodies).await
-            };
-            ledger::answer(&mut channel, answered).await?;
-        }
+        } => serve_ledger(&handles.ledgers, project, from, ledger, &mut channel).await?,
         Prepared::WorkspaceData(socket) => {
             let mut guest = TokioUnixStream::from_std(socket)?;
             net::relay_until_eof(&mut channel, &mut guest).await?;
@@ -686,6 +671,29 @@ async fn transfer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         }
     }
     Ok(())
+}
+
+// Serves an operator's call to a ledger that this worker sequences.
+pub(crate) async fn serve_ledger<T: io::AsyncRead + io::AsyncWrite + Unpin>(
+    ledgers: &Ledgers,
+    project: ProjectId,
+    from: NodeId,
+    ledger: LedgerId,
+    channel: &mut T,
+) -> Result<()> {
+    let (call, bodies) = ledger::read_call(channel).await?;
+    // A worker that has no route yet answers busy from `call`.
+    let answered = if ledgers
+        .route_of(ledger)
+        .is_some_and(|route| route.project != project)
+    {
+        Err(Error::not_found(format!(
+            "ledger {ledger} is not in this project"
+        )))
+    } else {
+        ledgers.call(from, ledger, call, bodies).await
+    };
+    ledger::answer(channel, answered).await
 }
 
 async fn managed<T>(

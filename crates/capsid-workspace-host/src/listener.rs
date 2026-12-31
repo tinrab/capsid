@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fs, os::fd::OwnedFd, path::PathBuf, sync::Arc};
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
-use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode, cluster::WorkerSession};
+use capsid_model::{AttemptId, Instance, ProcessIdentity, RuntimeMode};
 use capsid_protocol::forwarding::GUEST_TIMEOUT;
 use capsid_relay::Streams;
 use capsid_runtime::guest_user;
@@ -62,14 +62,11 @@ pub trait AttemptGateway: Send + Sync + 'static {
     ) -> impl Future<Output = Result<()>> + Send + 'static;
 }
 
-// A gateway at work: it listens for each attempt that its feed selects, and
-// calls the controller that its worker's session names.
+// A gateway at work: it listens for each attempt that its feed selects.
 pub struct GatewayService {
     name: &'static str,
 
     handle: InstanceFeed,
-
-    session: watch::Sender<Option<WorkerSession>>,
 
     task: ServiceTask<Error>,
 }
@@ -80,30 +77,24 @@ impl GatewayService {
         root: StateRoot,
         mode: RuntimeMode,
         host_connections: usize,
-        gateway: impl FnOnce(watch::Receiver<Option<WorkerSession>>) -> G,
+        gateway: G,
     ) -> Self {
-        let (session, current) = watch::channel(None);
         let (instances, updates) = watch::channel(Vec::<Instance>::new());
         let watch = Watch {
             root,
             mode,
-            gateway: Arc::new(gateway(current)),
+            gateway: Arc::new(gateway),
             host: Arc::new(Semaphore::new(host_connections)),
         };
         Self {
             name: G::NAME,
             handle: InstanceFeed::new(instances, G::SERVES_STOPPING),
-            session,
             task: ServiceTask::spawn(G::NAME, move |stop| watch.run(updates, stop)),
         }
     }
 
     pub fn handle(&self) -> InstanceFeed {
         self.handle.clone()
-    }
-
-    pub fn update(&self, session: Option<WorkerSession>) {
-        self.session.send_replace(session);
     }
 
     pub fn check(&self) -> Result<()> {

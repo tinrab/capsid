@@ -13,6 +13,7 @@ mod egress_authority;
 mod enrolled;
 mod ingress_server;
 mod keys;
+mod leader;
 mod ledgers;
 mod log_export;
 mod offsite;
@@ -38,11 +39,11 @@ pub use crate::{
             restore, survivor,
         },
     },
-    dispatch::ConfigurePeer,
+    dispatch::{Changes, ConfigurePeer},
     edge::addresses::{AddressView, Reported},
     egress_authority::require_egress,
     offsite::repository,
-    transport::Service,
+    transport::{InProcess, Service},
 };
 
 #[cfg(test)]

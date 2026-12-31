@@ -59,6 +59,7 @@ HOST = [
     ("overcommit-cluster", "cluster", "test_overcommit.py", ["--cluster"]),
     ("standby", "cluster", "test_standby.py", []),
     ("wake", "core", "test_wake.py", []),
+    ("sim", "core", "test_sim.py", []),
     ("ledgers", "core", "test_ledgers.py", []),
     ("ledgers-cluster", "cluster", "test_ledgers.py", ["--cluster"]),
     ("buckets", "core", "test_buckets.py", []),

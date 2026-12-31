@@ -2,9 +2,17 @@
 // host's runtime gives them. A script imports only types from here, so its
 // bundle carries nothing of this package.
 
-import type { Appended, SnapshotObject, SnapshotRef, Tail, Writer } from './generated/api.ts';
+import type {
+  Appended,
+  Claimed,
+  SnapshotObject,
+  SnapshotRef,
+  Tail,
+  Trimmed,
+  Writer,
+} from './generated/api.ts';
 
-export type { Appended, SnapshotObject, SnapshotRef, Tail as LedgerTail, Writer };
+export type { Appended, Claimed, SnapshotObject, SnapshotRef, Tail as LedgerTail, Trimmed, Writer };
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -182,8 +190,10 @@ export interface LedgerEntry {
 export interface LedgerPage {
   next: number;
   tail: number;
-  // Set when the read started below the trim point.
-  snapshot: SnapshotRef | null;
+  generation: number;
+  // Set when the first entry asked for is gone: the snapshot that has what it
+  // did. The page then has no entries.
+  trimmed: SnapshotRef | null;
   entries: LedgerEntry[];
 }
 
@@ -192,24 +202,15 @@ export interface LedgerPage {
 // answered.
 export interface Ledger {
   append(
-    entries: Data | Data[],
+    entry: Data,
     options?: { epoch?: number; expectNext?: number; requestId?: string },
   ): Promise<Appended>;
   read(options?: { from?: number; limit?: number; waitMs?: number }): Promise<LedgerPage>;
-  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
-  tail(options?: { linearizable?: boolean }): Promise<Tail>;
-  claim(options?: {
-    expectNext?: number;
-    requestId?: string;
-  }): Promise<{ epoch: number; index: number }>;
-  release(options: {
-    epoch: number;
-    requestId?: string;
-  }): Promise<{ epoch: number; index: number }>;
-  trim(
-    through: number,
-    options?: { epoch?: number; requestId?: string },
-  ): Promise<{ first: number }>;
+  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { trimmed: SnapshotRef }>;
+  tail(): Promise<Tail>;
+  claim(options?: { expectNext?: number; requestId?: string }): Promise<Claimed>;
+  release(options: { epoch: number; requestId?: string }): Promise<Claimed>;
+  trim(through: number, options?: { epoch?: number }): Promise<Trimmed>;
   putSnapshot(
     index: number,
     data: Data,

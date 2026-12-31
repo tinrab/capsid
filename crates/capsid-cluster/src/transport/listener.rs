@@ -80,6 +80,9 @@ const LEADERSHIP_RETRY_DELAY: Duration = Duration::from_millis(250);
 const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
+    // What requests are served with, for the workers in this process.
+    pub(crate) connection: Connection,
+
     artifacts: ServiceTask<Error>,
 
     backups: ServiceTask<Error>,
@@ -219,28 +222,29 @@ impl Listener {
             epoch: AtomicU64::new(epoch.get()),
             leadership,
         };
+        let connection = Connection {
+            lead: Arc::new(lead),
+            uploads: Arc::default(),
+            clients: Places::default(),
+            refusal: None,
+            root,
+            authority,
+            identity,
+            operations,
+            epoch,
+            execution,
+            api,
+            attachments,
+            keyring,
+            transport_peer: None,
+            transport_protocol: None,
+            certificate: None,
+            taken_in: Arc::default(),
+            leading: false,
+            leader: None,
+        };
         let accepting = Accepting {
-            connection: Connection {
-                lead: Arc::new(lead),
-                uploads: Arc::default(),
-                clients: Places::default(),
-                refusal: None,
-                root,
-                authority,
-                identity,
-                operations,
-                epoch,
-                execution,
-                api,
-                attachments,
-                keyring,
-                transport_peer: None,
-                transport_protocol: None,
-                certificate: None,
-                taken_in: Arc::default(),
-                leading: false,
-                leader: None,
-            },
+            connection: connection.clone(),
             acceptor,
             permits: Arc::new(Semaphore::new(MAX_CLIENTS)),
             refused: Arc::new(Semaphore::new(MAX_REFUSED)),
@@ -250,6 +254,7 @@ impl Listener {
             accepting.run(local, tcp, network, stop)
         });
         Ok(Self {
+            connection,
             artifacts,
             backups,
             certificate,

@@ -8,7 +8,6 @@ export const MAX_PAYLOAD_BYTES = 1048576;
 export const MAX_PAYLOAD_PARTS = 100;
 export const MAX_WORK_WAIT_MS = 10000;
 export const BUCKET_METADATA_PREFIX = "x-capsid-meta-";
-export const LEDGER_ENTRIES_TYPE = "application/x-capsid-entries";
 export const SNAPSHOT_OBJECTS_TYPE = "application/x-capsid-snapshot-objects";
 export const SNAPSHOT_INDEX_HEADER = "x-capsid-snapshot-index";
 export const SNAPSHOT_DIGEST_HEADER = "x-capsid-snapshot-digest";

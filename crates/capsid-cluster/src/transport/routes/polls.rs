@@ -1,14 +1,16 @@
 use std::{sync::Arc, time::Duration};
 
-use capsid_attachment::{AttachmentPoll, OFFER_INTERVAL, Ticket};
+use capsid_attachment::{OFFER_INTERVAL, Ticket};
 use capsid_cluster_protocol::POLL_HOLD_TIMEOUT;
 use capsid_cluster_registry::Moment;
 use capsid_error::{Error, Result};
+use capsid_identity::PeerDigest;
+use capsid_model::cluster::WorkerSession;
 use tokio::{sync::watch, time};
 
 use crate::{
     dispatch::{Polled, WorkerPoll},
-    transport::routes::{Received, submit},
+    transport::{Connection, routes::submit},
 };
 
 // Routes are compiled again at most this often while a worker waits.
@@ -20,9 +22,11 @@ async fn lost(mut leading: watch::Receiver<bool>) {
 
 // Answers a worker's poll as soon as there is something in it, and otherwise
 // when the hold ends.
-pub(crate) async fn execution(received: Received<'_>) -> Result<Polled> {
-    let connection = received.connection;
-    let (peer, poll) = received.admit::<WorkerPoll>().await?;
+pub(crate) async fn execution(
+    connection: &Connection,
+    peer: PeerDigest,
+    poll: WorkerPoll,
+) -> Result<Polled> {
     let commits = &connection.owner()?.commits;
     let (mut work, mut routes) = (commits.worker(poll.session.node), commits.routes());
     let lost = lost(connection.lead.leadership.changes());
@@ -48,9 +52,11 @@ pub(crate) async fn execution(received: Received<'_>) -> Result<Polled> {
 }
 
 // Answers with the attachments that clients opened to a worker, in the same way.
-pub(crate) async fn attachments(received: Received<'_>) -> Result<Vec<Ticket>> {
-    let connection = received.connection;
-    let (peer, AttachmentPoll { session }) = received.admit().await?;
+pub(crate) async fn attachments(
+    connection: &Connection,
+    peer: PeerDigest,
+    session: WorkerSession,
+) -> Result<Vec<Ticket>> {
     let mut opened = connection.attachments.opened(session.node);
     let lost = lost(connection.lead.leadership.changes());
     let hold = time::sleep(POLL_HOLD_TIMEOUT);

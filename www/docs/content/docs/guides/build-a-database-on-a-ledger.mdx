@@ -58,6 +58,10 @@ The transaction is committed once the ledger has the entry.
 If the append fails, the file goes back to what it was.
 The other replicas write the same pages into their files, so all copies are the same, even after `random()`.
 
+A write that breaks off may or may not have been stored, and a client that repeats it could store it twice.
+So each client gives a write an ID of its own, and both programs keep the newest of these IDs in their state, with the index that each got.
+When an ID comes back, they answer with its index and append nothing.
+
 ## Create the ledgers and the network
 
 ```sh
@@ -135,7 +139,7 @@ read S0 S1 S2 < <(capsid --json workload inspect sql \
 Write through one replica:
 
 ```sh
-capsid exec $S1 -- curl -s http://localhost:8080/exec -d '{"statements": [
+capsid exec $S1 -- curl -s http://localhost:8080/exec -d '{"request": "first", "statements": [
   ["CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)", []],
   ["INSERT INTO t VALUES (?, ?)", ["greeting", "hello"]]
 ]}'
@@ -147,6 +151,7 @@ capsid exec $S1 -- curl -s http://localhost:8080/exec -d '{"statements": [
 
 The answer is the index of the entry in the ledger.
 The first entry is the holder's claim, so this is the second.
+Run the command again: the answer is the same, and `CREATE TABLE` doesn't fail, because the statements don't run a second time.
 
 Read from another replica, with that index:
 
@@ -199,25 +204,40 @@ Capsid then stops it right away.
 
 With `ledger = "sql"`, Capsid stops the holder last, so an update of all replicas moves the claim only once.
 
-## Test without Capsid
+## Test it on your machine
 
-Both SDKs have ledgers that exist only in a test's memory: `capsidpy.testing.FakeLedgers` in Python, and `FakeLedgers` in `@capsidjs/testing`.
-With a seed, they fail in the ways that a cluster does: they answer 503 and 504, take the claim away, and trim to a snapshot.
-The same seed gives the same failures:
+The [simulator](/docs/reference/simulator) runs a whole cluster in one process, without sandboxes.
+A test in Python starts it with `capsidpy.testing.Simulator`, and one in TypeScript with `Simulator` from `@capsidjs/testing`.
+Its replicas are sockets that answer the guest API, so the test runs both sides of a takeover itself:
 
 ```python
-import capsidpy.testing
+import time
 
-ledgers = capsidpy.testing.FakeLedgers(["sql"], seed=7)
-state = capsidpy.SQLiteState("a.sqlite")
-replica = capsidpy.Replica(capsidpy.Ledger("sql", client=ledgers.client("a")), state).start()
+import capsidpy
+from capsidpy.testing import Simulator
+
+with Simulator(ledgers=["sql"], replicas=2) as sim:
+    states = [capsidpy.SQLiteState(f"{number}.sqlite") for number in range(2)]
+    first, second = [
+        capsidpy.Replica(capsidpy.Ledger("sql", client=sim.guest(number)), states[number])
+        for number in range(2)
+    ]
+    with first, second:
+        while not (first.holding or second.holding):
+            time.sleep(0.1)
+        holder, other = (first, second) if first.holding else (second, first)
+        with holder.state.transaction(holder) as write:
+            write.execute("CREATE TABLE t (n INTEGER)")
+        other.wait_for(write.index)
+        print(other.state.query("SELECT count(*) FROM t"))
 ```
 
 ## Limits of the examples
 
-- A transaction in `sql` can change at most 1,020 KiB of pages after compression, because they have to fit in one entry.
-- A write that gets a 504 may be in the ledger.
-  A client should read before it writes again.
+- A transaction in `sql` can change at most 1 MiB of pages after compression, because they have to fit in one entry.
+- A write that gets a 503 wasn't stored, and one that gets a 504 may have been.
+  After both, a client can send the same write again with the same ID, which is `request` in `sql` and the header `x-kv-request` in `kv`.
+  The programs remember the last 10,000 IDs.
 - The holder stores a snapshot every 1,000 entries, and trims the ledger to the oldest one it keeps.
   `SQL_SNAPSHOT_EVERY` and `KV_SNAPSHOT_EVERY` in `[environment]` change that.
 

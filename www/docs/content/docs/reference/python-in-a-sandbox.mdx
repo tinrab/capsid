@@ -127,17 +127,18 @@ import capsidpy
 
 ledger = capsidpy.Ledger("orders")
 with ledger.holding():
-    ledger.append(b"first", "second")
+    ledger.append(b"first")
+    ledger.append("second")
 for entry in ledger.read().entries:
     print(entry.index, entry.kind, entry.data)
 ```
 
 | Name                                   | Meaning                                                                                                                          |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `append(*entries, expect_next=None)`   | Appends bytes or text as one batch, and returns an `Appended`                                                                    |
+| `append(entry, expect_next=None)`      | Appends bytes or text as one entry, up to 1 MiB, and returns an `Appended`                                                       |
 | `read(start=1, limit=None, wait=0)`    | Returns a `Page` of entries                                                                                                      |
-| `follow(start=1)`                      | Yields each `Entry`, forever. If `start` was trimmed, a `SnapshotRef` comes first                                                |
-| `tail(linearizable=False)`             | Returns a `Tail`                                                                                                                 |
+| `follow(start=1)`                      | Yields each `Entry`, forever. In place of entries that were trimmed comes a `SnapshotRef`                                        |
+| `tail()`                               | Returns a `Tail`                                                                                                                 |
 | `claim(expect_next=None)`              | Claims the ledger, and returns a `Claimed`                                                                                       |
 | `release()`                            | Releases the claim, and returns a `Claimed`                                                                                      |
 | `holding(expect_next=None)`            | A `with` block that claims the ledger, gives you the epoch, and releases the claim at its end                                    |
@@ -150,11 +151,11 @@ for entry in ledger.read().entries:
 
 | Class         | Attributes                                                                                                               |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `Appended`    | `start`, `end`, `tail`, `epoch`                                                                                          |
-| `Page`        | `entries`, `next`, `tail`, and `snapshot`, which is set if `start` was trimmed                                           |
+| `Appended`    | `index`, `epoch`, `generation`                                                                                           |
+| `Page`        | `entries`, `next`, `tail`, `generation`, and `trimmed`, the `SnapshotRef` to load if `start` was trimmed                 |
 | `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data |
-| `Tail`        | `first`, `next`, `epoch`, `holder`, `snapshot`                                                                           |
-| `Claimed`     | `epoch`, and the `index` of the claim's or release's entry                                                               |
+| `Tail`        | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`                                |
+| `Claimed`     | `epoch`, `generation`, and the `index` of the claim's or release's entry                                                 |
 | `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                            |
 | `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                     |
 | `Trimmed`     | `first`, the first index left                                                                                            |
@@ -162,10 +163,10 @@ for entry in ledger.read().entries:
 **Rules**
 
 - A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
-  Then it raises `UnknownOutcome`, and the entries may or may not be in the ledger.
+  Then it raises `UnknownOutcome` if one of the tries may have gone in, and the last failure, such as `Busy`, if none did.
 - Every method that writes takes `request_id=`.
-  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds.
-- A wrong `expect_next` or an old epoch raises `Conflict`, with the ledger's `next` and `epoch` in `details`.
+  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expect_next`.
+- A refused write raises `Conflict`, whose `details` have the [`cause`](/docs/reference/guest-api-ledgers#failures) and the ledger's `next` and `epoch`.
 - If you start `holding()` on the main thread, SIGTERM releases the claim and ends the process with status 143.
 
 ### Replicas
@@ -182,20 +183,20 @@ It claims the ledger when nobody holds it, so that one of several replicas write
 | `interval`       | 1.0          | Seconds between two attempts to claim, and before a failed step is tried again |
 | `client`         | the ledger's | The `Client` for lifecycle events                                              |
 
-| Name                            | Meaning                                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `start()`, `close()`            | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
-| `holding`                       | Whether this replica holds the claim                                                                                   |
-| `propose(*entries, timeout=30)` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
-| `writing()`                     | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
-| `wait_for(index, timeout=30)`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
-| `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
-| `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached                                     |
-| `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `hand_over()`                   | Releases the claim for good, and calls `capsidpy.handed_over()`                                                        |
+| Name                           | Meaning                                                                                                                |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`           | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
+| `holding`                      | Whether this replica holds the claim                                                                                   |
+| `propose(entry, timeout=30)`   | Appends an entry, waits until the state has applied it, and returns the index that the state has reached               |
+| `writing()`                    | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
+| `wait_for(index, timeout=30)`  | Waits until the state has applied `index`, and returns the index that it has reached                                   |
+| `barrier(timeout=30)`          | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
+| `catch_up(wait=0, until=None)` | Applies the next page of entries now, and returns the index that the state reached                                     |
+| `store_snapshot()`             | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
+| `hand_over()`                  | Releases the claim for good, and calls `capsidpy.handed_over()`                                                        |
 
 In a `writing()` block, the state has applied every entry.
-`ReplicaWriter.append(*entries, request_id=None)` appends right after them, and `next` is the index that it uses next.
+`ReplicaWriter.append(entry, request_id=None)` appends right after them, and `next` is the index that it uses next.
 
 **Rules**
 
@@ -251,36 +252,36 @@ with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
 | `connection()`              | Returns the read-only `sqlite3` connection. Hold `state.lock` while you use it                             |
 
 - If the append fails, or its outcome is unknown, the file returns to what the ledger had before.
-- A transaction can change as many pages as fit into one entry, 1,020 KiB after compression.
+- A transaction can change as many pages as fit into one entry, 1 MiB after compression.
 - The state's index is in the file `PATH.applied`.
+- While the file has only a part of some entry's pages, such as after a crash, reads raise `Busy`.
 
-### Testing without Capsid
+### Test with a simulated cluster
 
-The module `capsidpy.testing` keeps ledgers in memory, with the rules of the guest API:
+The module `capsidpy.testing` starts the [simulator](/docs/reference/simulator), which runs a controller and workers in one process, without sandboxes.
+A test calls the guest API in place of the program of each replica:
 
 ```python
 import capsidpy
-import capsidpy.testing
+from capsidpy.testing import Simulator
 
-ledgers = capsidpy.testing.FakeLedgers(["orders"], seed=7)
-first = capsidpy.Ledger("orders", client=ledgers.client("a"))
-second = capsidpy.Ledger("orders", client=ledgers.client("b"))
-first.append(b"one")
-print(second.read().entries[0].data)
+with Simulator(ledgers=["orders"], replicas=2) as sim:
+    first = capsidpy.Ledger("orders", client=sim.guest(0))
+    second = capsidpy.Ledger("orders", client=sim.guest(1))
+    first.append(b"one")
+    print(second.read().entries[0].data)
 ```
 
-`FakeLedgers(names, seed=None, chance=0.05)` answers every write without a fault if you give no `seed`.
-With a seed, it answers some writes with 503 or 504, before or after they took effect, takes the claim away, and trims to a snapshot.
-`chance` is how often each of these happens.
-The same seed gives the same faults.
+`Simulator(ledgers=(), replicas=1, name="app", workers=3, handover=10.0, binary=None)` returns once the cluster answers.
+`handover` is how many seconds a replica that has to stop gets for its [handover](/docs/reference/manifest#disruption).
+`binary` is the `capsid` to run, by default the one in `CAPSID` or on the path.
 
-| Method                                              | Meaning                                                                      |
-| --------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `client(sandbox)`                                   | Returns the `Client` of a sandbox with this name, for `Ledger` and `Replica` |
-| `stop(sandbox, reason="retire", deadline_at=60000)` | Sends the sandbox a `stopping` event                                         |
-| `handed_over(sandbox)`                              | Whether the sandbox has answered it                                          |
-| `event(sandbox, kind, **fields)`                    | Sends the sandbox another lifecycle event, such as `woke`                    |
-| `take_claim(name)`                                  | Takes the claim of a ledger away, so that its holder's next write is refused |
+| Name               | Meaning                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| `guest(replica=0)` | Returns the `Client` of the replica's sandbox as it runs now, for `Ledger` and `Replica`           |
+| `kill(replica=0)`  | Ends the replica's sandbox as a crash does, and returns once Capsid has started it again           |
+| `cli`              | A [`Cli`](/docs/reference/python-sdk#connection) of the operator, for faults, scaling, and ledgers |
+| `close()`          | Ends the cluster. A `with` block calls it                                                          |
 
 ## Buckets
 

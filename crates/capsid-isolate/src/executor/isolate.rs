@@ -8,10 +8,7 @@ use capsid_model::{
     ledger::SNAPSHOT_OBJECTS_TYPE,
     script::{API_BINDING, LoadedVersion, SANDBOXES_BINDING},
 };
-use capsid_protocol::{
-    entries,
-    guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
-};
+use capsid_protocol::guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER};
 use hyper::body::Bytes;
 use serde::Serialize;
 use v8::json;
@@ -82,8 +79,6 @@ struct GuestBindings<'a> {
 
     ledgers: Vec<&'a str>,
 
-    entries_type: &'a str,
-
     snapshot_objects_type: &'a str,
 
     snapshot_index_header: &'a str,
@@ -112,7 +107,6 @@ impl<'a> GuestBindings<'a> {
         Self {
             buckets: version.buckets.keys().map(String::as_str).collect(),
             ledgers: version.ledgers.keys().map(String::as_str).collect(),
-            entries_type: entries::CONTENT_TYPE,
             snapshot_objects_type: SNAPSHOT_OBJECTS_TYPE,
             snapshot_index_header: SNAPSHOT_INDEX_HEADER,
             snapshot_digest_header: SNAPSHOT_DIGEST_HEADER,

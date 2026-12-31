@@ -1,5 +1,6 @@
 mod control;
 mod hello;
+mod in_process;
 mod listener;
 mod routes;
 mod service;
@@ -31,7 +32,7 @@ use crate::{
     project_api::{ProjectApi, Slot},
 };
 
-pub use crate::transport::service::Service;
+pub use crate::transport::{in_process::InProcess, service::Service};
 
 const MAX_OPERATIONS: u16 = 32;
 

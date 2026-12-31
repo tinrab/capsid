@@ -2,9 +2,13 @@
 // workers. A sandbox that claims a ledger is its only writer until it
 // releases it or another claims it, and every later write carries the
 // claim's epoch.
+//
+// A refused write throws `Conflict`, whose `details` say why in `cause`, such
+// as `expect_next` or `not_holder`, with the ledger's `next`, `epoch`, and
+// `holder` at that moment.
 
-import { InvalidInput, TimedOut } from '../errors.ts';
-import { decodeFrames, encodeFrames } from '../frame.ts';
+import { Busy, CapsidError, InvalidInput, TimedOut } from '../errors.ts';
+import { decodeFrames } from '../frame.ts';
 import type {
   Appended,
   Claimed,
@@ -15,31 +19,38 @@ import type {
   Writer,
 } from '../generated/api.ts';
 import {
-  LEDGER_ENTRIES_TYPE,
   MAX_LEDGER_WAIT_MS,
   SNAPSHOT_DIGEST_HEADER,
   SNAPSHOT_INDEX_HEADER,
   SNAPSHOT_OBJECTS_TYPE,
 } from '../generated/constants.ts';
-import { passes, retried } from '../retry.ts';
 import { segment } from '../route.ts';
-import { milliseconds } from '../time.ts';
+import { deadline, milliseconds, sleep } from '../time.ts';
 import type { Query, Transport } from '../transport.ts';
 import { type Retried, requestHeaders } from './request.ts';
 
-// A ledger that is moving or whose replicas are slow may take the same write
-// later, and recognizes its request ID for 60 s.
-const PASSING = new Set([503, 504]);
-
+// How long a write is sent again under its request ID while nobody knows its
+// outcome or the ledger is busy; the ledger recognizes a retry for 60 s.
 const RETRY_TIMEOUT = 30;
+
+const RETRY_INTERVAL = 0.5;
+
+// The sandbox has no guest API, or ended.
+const NO_GUEST_API = new Set(['ENOENT', 'ECONNREFUSED']);
 
 export type { Appended, Claimed, SnapshotObject, SnapshotRef, Tail, Trimmed, Writer };
 
 // The longest a read waits for entries.
 export const MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000;
 
-// A write whose retries ran out: the ledger may or may not hold it.
+// A write that nobody can tell the outcome of: the ledger may hold it, or get
+// it later.
 export class UnknownOutcome extends TimedOut {}
+
+function reached(failure: CapsidError): boolean {
+  const cause = failure.cause as { code?: string } | undefined;
+  return !NO_GUEST_API.has(cause?.code ?? '');
+}
 
 export interface Entry {
   index: number;
@@ -56,9 +67,10 @@ export interface Entry {
 export interface Page {
   next: number;
   tail: number;
-  // Set when the read started below the trim point: the entries follow the
-  // snapshot's index.
-  snapshot: SnapshotRef | null;
+  generation: number;
+  // Set when the first entry asked for is gone: the snapshot that has what it
+  // did. The page then has no entries.
+  trimmed: SnapshotRef | null;
   entries: Entry[];
 }
 
@@ -88,7 +100,7 @@ export class Ledger {
   }
 
   // Sends a write, and again under the same request ID while the ledger is
-  // busy or the connection drops, for up to `RETRY_TIMEOUT` seconds.
+  // busy or nobody knows the outcome, for up to `RETRY_TIMEOUT` seconds.
   private async write<T>(
     method: string,
     suffix: string,
@@ -99,43 +111,58 @@ export class Ledger {
       raw: options.raw ?? new Uint8Array(),
       headers: {
         ...requestHeaders(options),
-        'content-type': options.contentType ?? LEDGER_ENTRIES_TYPE,
+        'content-type': options.contentType ?? 'application/octet-stream',
       },
     };
-    try {
-      return await retried(
-        () => this.transport.call<T>(method, this.route(suffix), request),
-        PASSING,
-        RETRY_TIMEOUT,
-      );
-    } catch (error) {
-      if (passes(error, PASSING)) {
-        const { reason, status, details } = error;
-        throw new UnknownOutcome(reason, { status, details, cause: error });
+    const end = deadline(RETRY_TIMEOUT);
+    let unknown: UnknownOutcome | undefined;
+    for (;;) {
+      let failure: CapsidError;
+      try {
+        return await this.transport.call<T>(method, this.route(suffix), request);
+      } catch (error) {
+        if (!(error instanceof CapsidError) || !reached(error)) {
+          throw error;
+        }
+        failure = error;
       }
-      throw error;
+      const { reason, status, details } = failure;
+      if (status === undefined || details.done === 'unknown') {
+        failure = unknown = new UnknownOutcome(reason, { status, details, cause: failure });
+        // With a cause, asking again brings the same answer.
+        if (details.cause !== undefined) {
+          throw failure;
+        }
+      } else if (!(failure instanceof Busy)) {
+        throw failure;
+      }
+      const wait =
+        typeof details.retry_after_ms === 'number' ? details.retry_after_ms / 1000 : RETRY_INTERVAL;
+      if (Date.now() + milliseconds(wait) >= end) {
+        throw unknown ?? failure;
+      }
+      await sleep(wait);
     }
   }
 
-  // Appends the entries as one batch, at consecutive indexes; strings are
-  // stored as UTF-8. With `expectNext`, the batch must start at that index.
-  // The same `requestId` again within 60 s, from any attempt of this
-  // sandbox, answers the first append.
+  // Appends `entry`, at most 1 MiB; a string is stored as UTF-8. With
+  // `expectNext`, the entry must get that index. Then the same `requestId`
+  // always gets the first append's answer again, and without it for 60 s,
+  // from any attempt of this sandbox.
   append(
-    entries: (Uint8Array | string)[],
+    entry: Uint8Array | string,
     options: { expectNext?: number } & Retried = {},
   ): Promise<Appended> {
-    if (entries.length === 0) {
-      throw new InvalidInput('an append holds at least one entry');
-    }
     return this.write('POST', '/entries', {
       ...options,
       query: { expect_next: options.expectNext, epoch: this.epoch },
-      raw: encodeFrames(entries.map((entry) => Buffer.from(entry))),
+      raw: Buffer.from(entry),
     });
   }
 
   // The entries from `from`; with `wait`, waits that many seconds for one.
+  // When `from` was trimmed, the page has `trimmed` and no entries: load that
+  // snapshot, and read on after its index.
   async read(options: { from?: number; limit?: number; wait?: number } = {}): Promise<Page> {
     const reply = await this.transport.read('GET', this.route('/entries'), {
       query: {
@@ -145,41 +172,40 @@ export class Ledger {
       },
     });
     const [head, ...bodies] = decodeFrames(reply.body);
-    const page = JSON.parse(head.toString()) as Omit<Page, 'entries' | 'snapshot'> & {
-      snapshot?: SnapshotRef;
+    const page = JSON.parse(head.toString()) as Omit<Page, 'entries' | 'trimmed'> & {
+      trimmed?: SnapshotRef;
       entries: Omit<Entry, 'data'>[];
     };
     return {
       next: page.next,
       tail: page.tail,
-      snapshot: page.snapshot ?? null,
+      generation: page.generation,
+      trimmed: page.trimmed ?? null,
       entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
     };
   }
 
-  // Every entry from `from` on, forever; when `from` was trimmed, the
-  // snapshot that replaces the entries comes first.
-  async *follow(
-    options: { from?: number } = {},
-  ): AsyncGenerator<Entry | { snapshot: SnapshotRef }> {
+  // Every entry from `from` on, forever. When the next one was trimmed, the
+  // snapshot that has what it did comes in its place, and then the entries
+  // after the snapshot.
+  async *follow(options: { from?: number } = {}): AsyncGenerator<Entry | { trimmed: SnapshotRef }> {
     let next = options.from ?? 1;
     for (;;) {
       const page = await this.read({ from: next, wait: MAX_WAIT });
-      if (page.snapshot !== null) {
-        yield { snapshot: page.snapshot };
+      if (page.trimmed !== null) {
+        yield { trimmed: page.trimmed };
+        next = page.trimmed.index + 1;
+        continue;
       }
       yield* page.entries;
       next = page.next;
     }
   }
 
-  // Where the ledger ends. With `linearizable`, a majority of its replicas
-  // confirmed it, so every entry acknowledged before the call is below
-  // `next`.
-  tail(options: { linearizable?: boolean } = {}): Promise<Tail> {
-    return this.transport.call('GET', this.route('/tail'), {
-      query: { linearizable: options.linearizable },
-    });
+  // Where the ledger ends, which a majority of its replicas confirm: every
+  // entry acknowledged before the call is below `next`.
+  tail(): Promise<Tail> {
+    return this.transport.call('GET', this.route('/tail'));
   }
 
   // Becomes the ledger's only writer, in a new epoch. With `expectNext`, the
@@ -218,7 +244,6 @@ export class Ledger {
       ...options,
       query: { epoch: this.epoch },
       raw: Buffer.from(data),
-      contentType: 'application/octet-stream',
     });
   }
 
@@ -255,8 +280,9 @@ export class Ledger {
   }
 
   // Drops the entries through `through`, at most the latest snapshot's index.
-  // The ledger keeps those after the oldest snapshot it has.
-  trim(through: number, options: Retried = {}): Promise<Trimmed> {
-    return this.write('POST', '/trim', { ...options, query: { through, epoch: this.epoch } });
+  // The entries after the oldest snapshot that the ledger keeps stay, and so
+  // do those of the last 60 s.
+  trim(through: number): Promise<Trimmed> {
+    return this.write('POST', '/trim', { query: { through, epoch: this.epoch } });
   }
 }

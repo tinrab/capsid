@@ -120,21 +120,22 @@ import { guest } from '@capsidjs/sdk/guest';
 
 const orders = guest().ledger('orders');
 await orders.claim();
-const { start, end } = await orders.append(['first', 'second']);
-for await (const item of orders.follow({ from: start })) {
-  if ('snapshot' in item) continue;
+const first = await orders.append('first');
+const second = await orders.append('second');
+for await (const item of orders.follow({ from: first.index })) {
+  if ('trimmed' in item) continue;
   console.log(item.index, item.data.toString());
-  if (item.index === end) break;
+  if (item.index === second.index) break;
 }
 await orders.release();
 ```
 
 | Name                                 | Meaning                                                                                                                                          |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `append(entries, { expectNext })`    | Appends an array of bytes or text as one batch, and returns an `Appended`                                                                        |
+| `append(entry, { expectNext })`      | Appends bytes or text as one entry, up to 1 MiB, and returns an `Appended`                                                                       |
 | `read({ from, limit, wait })`        | Returns a `Page` of entries, from index 1 by default. `wait` is how many seconds to wait for one, up to 30                                       |
-| `follow({ from })`                   | Yields each `Entry`, forever. If `from` was trimmed, `{ snapshot }` with a `SnapshotRef` comes first                                             |
-| `tail({ linearizable })`             | Returns a `Tail`                                                                                                                                 |
+| `follow({ from })`                   | Yields each `Entry`, forever. In place of entries that were trimmed comes `{ trimmed }` with a `SnapshotRef`                                     |
+| `tail()`                             | Returns a `Tail`                                                                                                                                 |
 | `claim({ expectNext })`              | Claims the ledger, and returns a `Claimed`                                                                                                       |
 | `release()`                          | Releases the claim, and returns a `Claimed`                                                                                                      |
 | `putSnapshot(index, data)`           | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                                             |
@@ -145,26 +146,26 @@ await orders.release();
 | `name`                               | The ledger's name                                                                                                                                |
 | `epoch`                              | The epoch of this object's claim, or `undefined`. The ledger sends it with every write                                                           |
 
-| Type             | Fields                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------- |
-| `Appended`       | `start`, `end`, `tail`, `epoch`                                                               |
-| `Page`           | `entries`, `next`, `tail`, and `snapshot`, which is `null` unless `from` was trimmed          |
-| `Entry`          | `data`, a `Buffer`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries) |
-| `Writer`         | `kind`, and for an attempt its `instance` and `attempt`                                       |
-| `Tail`           | `first`, `next`, `epoch`, `holder`, `snapshot`                                                |
-| `Claimed`        | `epoch`, and the `index` of the claim's or release's entry                                    |
-| `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                 |
-| `SnapshotObject` | `bucket`, `key`, `etag`                                                                       |
-| `Snapshot`       | `index`, `digest`, `data`, `objects`                                                          |
-| `Trimmed`        | `first`, the first index left                                                                 |
+| Type             | Fields                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `Appended`       | `index`, `epoch`, `generation`                                                                                     |
+| `Page`           | `entries`, `next`, `tail`, `generation`, and `trimmed`, the `SnapshotRef` to load if `from` was trimmed, or `null` |
+| `Entry`          | `data`, a `Buffer`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries)                      |
+| `Writer`         | `kind`, and for an attempt its `instance` and `attempt`                                                            |
+| `Tail`           | `first`, `next`, `epoch`, `generation`, `holder`, `snapshot`, `stored_bytes`, `max_bytes`                          |
+| `Claimed`        | `epoch`, `generation`, and the `index` of the claim's or release's entry                                           |
+| `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                      |
+| `SnapshotObject` | `bucket`, `key`, `etag`                                                                                            |
+| `Snapshot`       | `index`, `digest`, `data`, `objects`                                                                               |
+| `Trimmed`        | `first`, the first index left                                                                                      |
 
 **Rules**
 
 - A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
-  Then it throws `UnknownOutcome`, a `TimedOut`, and the entries may or may not be in the ledger.
+  Then it throws `UnknownOutcome`, a `TimedOut`, if one of the tries may have gone in, and the last failure, such as `Busy`, if none did.
 - Every method that writes takes `requestId`.
-  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds.
-- A wrong `expectNext` or an old epoch throws `Conflict`, with the ledger's `next` and `epoch` in `details`.
+  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds, or at any time with the same `expectNext`.
+- A refused write throws `Conflict`, whose `details` have the [`cause`](/docs/reference/guest-api-ledgers#failures) and the ledger's `next` and `epoch`.
 
 ### Replicas
 
@@ -206,7 +207,7 @@ const replica = await guest().replica('orders', state).start();
 while (!replica.holding) {
   await setTimeout(100);
 }
-await replica.propose(['first']);
+await replica.propose('first');
 console.log(state.lines);
 await replica.close();
 ```
@@ -217,23 +218,23 @@ await replica.close();
 | `claim`                    | `true`  | Whether to claim the ledger. Use `false` with a `read` binding                 |
 | `interval`                 | 1       | Seconds between two attempts to claim, and before a failed step is tried again |
 
-| Name                            | Meaning                                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `start()`                       | Starts to follow the ledger, and returns the replica                                                                   |
-| `close()`                       | Releases the claim, and stops the replica                                                                              |
-| `holding`                       | Whether this replica holds the claim                                                                                   |
-| `propose(entries, { timeout })` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
-| `writing(work)`                 | Calls the function `work` with a `ReplicaWriter`, and returns what it returns                                          |
-| `waitFor(index, { timeout })`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
-| `barrier({ timeout })`          | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
-| `catchUp({ wait, until })`      | Applies the next page of entries now, and returns the index that the state reached                                     |
-| `storeSnapshot()`               | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
-| `handOver()`                    | Releases the claim for good, and calls `guest().handedOver()`                                                          |
-| `currentHolder()`               | Returns the ledger's `Holder`, or `undefined` if there is none                                                         |
-| `ledger`, `state`               | The replica's `Ledger` and its state                                                                                   |
+| Name                          | Meaning                                                                                                                |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`                     | Starts to follow the ledger, and returns the replica                                                                   |
+| `close()`                     | Releases the claim, and stops the replica                                                                              |
+| `holding`                     | Whether this replica holds the claim                                                                                   |
+| `propose(entry, { timeout })` | Appends an entry, waits until the state has applied it, and returns the index that the state has reached               |
+| `writing(work)`               | Calls the function `work` with a `ReplicaWriter`, and returns what it returns                                          |
+| `waitFor(index, { timeout })` | Waits until the state has applied `index`, and returns the index that it has reached                                   |
+| `barrier({ timeout })`        | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
+| `catchUp({ wait, until })`    | Applies the next page of entries now, and returns the index that the state reached                                     |
+| `storeSnapshot()`             | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
+| `handOver()`                  | Releases the claim for good, and calls `guest().handedOver()`                                                          |
+| `currentHolder()`             | Returns the ledger's `Holder`, or `undefined` if there is none                                                         |
+| `ledger`, `state`             | The replica's `Ledger` and its state                                                                                   |
 
 While `work` runs, the state has applied every entry, and no other write of the replica runs.
-`writer.append(entries, { requestId })` appends right after them.
+`writer.append(entry, { requestId })` appends right after them.
 
 A `Holder` has the `writer` that claimed the ledger, and its `state`: `running`, `stopped`, or `unknown`.
 
@@ -264,7 +265,7 @@ Each can return a promise.
 
 `apply` also gets the entries of claims and releases, which have no data.
 
-[`FakeLedgers`](/docs/reference/typescript-testing#fakeledgers) runs a replica in a test without Capsid.
+[`Simulator`](/docs/reference/typescript-testing#simulator) runs a replica in a test without sandboxes.
 
 ## Buckets
 

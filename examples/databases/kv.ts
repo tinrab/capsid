@@ -10,6 +10,11 @@
 // entry the ledger held when it asked, so it sees every write acknowledged
 // before it began.
 //
+// A write that answers 503 didn't go in, and one that answers 504 may have. A
+// client that sends either again with the same `x-kv-request` stores its value
+// once: the store keeps the newest of these IDs beside the keys, with the
+// index each got.
+//
 //   PUT /KEY             stores the body; answers the index
 //   GET /KEY?index=N     the value, once the replica applied entry N
 //   GET /KEY?fresh       the value, once the replica caught up with the ledger
@@ -19,7 +24,8 @@
 
 import http from 'node:http';
 
-import { NotHolder, guest } from '@capsidjs/sdk/guest';
+import { Busy } from '@capsidjs/sdk';
+import { NotHolder, UnknownOutcome, guest } from '@capsidjs/sdk/guest';
 import type { Entry, Snapshot, State } from '@capsidjs/sdk/guest';
 
 const PORT = 8080;
@@ -28,11 +34,25 @@ const HOLDER = process.env.KV_HOLDER ?? 'holder.kv';
 const SNAPSHOT_EVERY = Number(process.env.KV_SNAPSHOT_EVERY ?? '1000');
 // Marks a write another replica forwarded, which isn't forwarded again.
 const FORWARDED = 'x-kv-forwarded';
+const REQUEST = 'x-kv-request';
+const REQUESTS = 10_000;
+const FORWARD_TIMEOUT_MS = 60_000;
+// What a connection fails with before it carried anything.
+const UNREACHED = new Set(['EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENOTFOUND']);
+
+interface Write {
+  key: string;
+  value: string;
+  request?: string;
+}
 
 class Memory implements State {
   index = 0;
 
   items = new Map<string, string>();
+
+  // The index each of the newest requests got.
+  requests = new Map<string, number>();
 
   applied(): number {
     return this.index;
@@ -41,20 +61,33 @@ class Memory implements State {
   apply(entries: Entry[]): void {
     for (const entry of entries) {
       if (entry.kind === 'data') {
-        const write = JSON.parse(entry.data.toString()) as { key: string; value: string };
-        this.items.set(write.key, write.value);
+        const { key, value, request } = JSON.parse(entry.data.toString()) as Write;
+        this.items.set(key, value);
+        if (request !== undefined) {
+          this.requests.set(request, entry.index);
+        }
       }
+    }
+    for (const request of this.requests.keys()) {
+      if (this.requests.size <= REQUESTS) {
+        break;
+      }
+      this.requests.delete(request);
     }
     this.index = entries[entries.length - 1].index;
   }
 
   snapshot(): Uint8Array {
-    return Buffer.from(JSON.stringify(Object.fromEntries(this.items)));
+    return Buffer.from(JSON.stringify({ items: [...this.items], requests: [...this.requests] }));
   }
 
   restore(snapshot: Snapshot): void {
-    const items = JSON.parse(snapshot.data.toString()) as Record<string, string>;
-    this.items = new Map(Object.entries(items));
+    const { items, requests } = JSON.parse(snapshot.data.toString()) as {
+      items: [string, string][];
+      requests: [string, number][];
+    };
+    this.items = new Map(items);
+    this.requests = new Map(requests);
     this.index = snapshot.index;
   }
 }
@@ -84,8 +117,16 @@ async function body(request: http.IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString();
 }
 
+// Appends the write as the holder, unless its request got an index before.
+function store(write: Write): Promise<number> {
+  return replica.writing(async (writer) => {
+    const earlier = write.request && memory.requests.get(write.request);
+    return earlier || (await writer.append(JSON.stringify(write))).index;
+  });
+}
+
 // Sends the write to the holder and passes its answer back.
-function forward(key: string, value: string): Promise<{ status: number; text: string }> {
+function forward({ key, value, request }: Write): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const sent = http.request(
       {
@@ -93,22 +134,39 @@ function forward(key: string, value: string): Promise<{ status: number; text: st
         port: PORT,
         method: 'PUT',
         path: `/${encodeURIComponent(key)}`,
-        headers: { [FORWARDED]: '1' },
+        headers: { [FORWARDED]: '1', ...(request && { [REQUEST]: request }) },
+        timeout: FORWARD_TIMEOUT_MS,
       },
-      async (response) =>
-        resolve({ status: response.statusCode ?? 502, text: await body(response) }),
+      (response) => {
+        body(response).then(
+          (text) => resolve({ status: response.statusCode ?? 504, text }),
+          reject,
+        );
+      },
     );
+    sent.on('timeout', () => sent.destroy(new Error('the holder gave no answer')));
     sent.on('error', reject);
     sent.end(value);
   });
 }
 
 async function put(request: http.IncomingMessage, response: http.ServerResponse, key: string) {
-  const value = await body(request);
+  const id = request.headers[REQUEST];
+  const write = {
+    key,
+    value: await body(request),
+    request: typeof id === 'string' ? id : undefined,
+  };
   try {
-    const index = await replica.propose([JSON.stringify({ key, value })]);
+    const index = await store(write);
     return reply(response, 200, String(index), index);
   } catch (error) {
+    if (error instanceof UnknownOutcome) {
+      return reply(response, 504, 'nobody knows whether the write went in');
+    }
+    if (error instanceof Busy) {
+      return reply(response, 503, error.reason);
+    }
     if (!(error instanceof NotHolder)) {
       throw error;
     }
@@ -118,10 +176,13 @@ async function put(request: http.IncomingMessage, response: http.ServerResponse,
     return reply(response, 503, 'this replica no longer holds the ledger');
   }
   try {
-    const answer = await forward(key, value);
+    const answer = await forward(write);
     return reply(response, answer.status, answer.text, Number(answer.text) || undefined);
-  } catch {
-    return reply(response, 503, 'no replica holds the ledger now');
+  } catch (error) {
+    if (UNREACHED.has((error as NodeJS.ErrnoException).code ?? '')) {
+      return reply(response, 503, 'no replica holds the ledger now');
+    }
+    return reply(response, 504, 'nobody knows whether the write went in');
   }
 }
 

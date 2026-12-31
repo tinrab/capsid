@@ -7,7 +7,6 @@ use axum::{
     response::Response,
 };
 use capsid_authority::READ_WAIT_TIMEOUT;
-use capsid_cluster_protocol::{API_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{
     net::{
@@ -17,12 +16,11 @@ use capsid_host::{
     },
     with_deadline,
 };
-use capsid_membership::load_membership;
-use capsid_model::{api::DELEGATION_HEADER, cluster::Role, script::SCRIPT_HEADER};
+use capsid_model::{api::DELEGATION_HEADER, script::SCRIPT_HEADER};
 use capsid_protocol::guest::PATH_PREFIX;
 
 use crate::{
-    api::{ApiReply, ApiRequest, ApiStream, MAX_API_REQUEST_BYTES},
+    api::{ApiReply, ApiRequest, ApiSender, MAX_API_REQUEST_BYTES},
     gateway::Context,
 };
 
@@ -56,21 +54,17 @@ pub(crate) async fn forward(
         )));
     }
 
-    let gateway = &context.gateway;
-    let session = (*gateway.session.borrow())
-        .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+    let sender = ApiSender {
+        instance: instance.id,
+        attempt: instance.attempt,
+        script,
+    };
     let path = match query {
         Some(query) => format!("{PATH_PREFIX}/{path}?{query}"),
         None => format!("{PATH_PREFIX}/{path}"),
     };
     if let Some(switch) = Switch::take(&mut request) {
-        let head = ApiStream {
-            session,
-            instance: instance.id,
-            attempt: instance.attempt,
-            script,
-        };
-        return stream(&context, head, path, switch, request).await;
+        return stream(&context, sender, path, switch, request).await;
     }
 
     let (parts, body) = request.into_parts();
@@ -84,16 +78,14 @@ pub(crate) async fn forward(
         })
         .collect();
     let request = ApiRequest {
-        session,
-        instance: instance.id,
-        attempt: instance.attempt,
-        script,
+        sender,
         method: method.as_str().to_owned(),
         path,
         headers,
         body: body.to_vec(),
     };
-    let reply = with_deadline(API_TIMEOUT, "project API", gateway.link.call(&request)).await??;
+    let answering = context.gateway.leader.request(request);
+    let reply = with_deadline(API_TIMEOUT, "project API", answering).await??;
     response(reply)
 }
 
@@ -103,12 +95,11 @@ pub(crate) async fn forward(
 // bytes.
 async fn stream(
     context: &Context,
-    head: ApiStream,
+    sender: ApiSender,
     path: String,
     switch: Switch,
     request: Request,
 ) -> Result<Response> {
-    let gateway = &context.gateway;
     let mut builder = hyper::Request::builder()
         .method(request.method())
         .uri(&path);
@@ -122,13 +113,9 @@ async fn stream(
         .body(body::empty())
         .map_err(|error| Error::invalid("invalid request to the API").with_source(error))?;
     let opening = async {
-        let member = load_membership(&gateway.root, Role::Worker)?;
-        let leader = gateway
-            .link
-            .upgrade(&member, Route::GuestApi, API_PROTOCOL, &head)
-            .await?;
-        let mut sender = net::handshake(leader).await?;
-        Ok::<_, Error>(hop::forward_upgrade(upstream, Some(switch), &mut sender).await?)
+        let leader = context.gateway.leader.connect(sender).await?;
+        let mut upgraded = net::handshake(leader).await?;
+        Ok::<_, Error>(hop::forward_upgrade(upstream, Some(switch), &mut upgraded).await?)
     };
     let (response, switched) = with_deadline(API_TIMEOUT, "project API", opening).await??;
     if let Some(switched) = switched {

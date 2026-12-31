@@ -4,13 +4,13 @@ use capsid_attachment::{MAX_DATA_STREAMS, workspace::Source};
 use capsid_client::Attachment;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, with_deadline};
-use capsid_model::{RuntimeMode, cluster::WorkerSession};
+use capsid_model::RuntimeMode;
 use capsid_protocol::{
     VERSION,
     ports::WORKSPACE_CLIENT,
     workspace::{self, ClientRequest, DataResponse},
 };
-use tokio::{net::UnixStream, sync::watch};
+use tokio::net::UnixStream;
 
 use crate::{
     listener::{Attempt, AttemptGateway, GatewayService, Peer},
@@ -23,23 +23,21 @@ const MAX_LISTENERS: usize = 128;
 
 pub type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
-// Opens a workspace data stream through the cluster for a worker's session.
-pub type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
+// Opens a workspace data stream through the cluster.
+pub type Connector = Arc<dyn Fn(Source) -> Connection + Send + Sync>;
 
 pub fn start(root: StateRoot, mode: RuntimeMode, connect: Connector) -> GatewayService {
-    GatewayService::start(root.clone(), mode, MAX_DATA_STREAMS, |session| Gateway {
-        root,
+    let gateway = Gateway {
+        root: root.clone(),
         connect,
-        session,
-    })
+    };
+    GatewayService::start(root, mode, MAX_DATA_STREAMS, gateway)
 }
 
 struct Gateway {
     root: StateRoot,
 
     connect: Connector,
-
-    session: watch::Receiver<Option<WorkerSession>>,
 }
 
 impl AttemptGateway for Gateway {
@@ -82,9 +80,7 @@ async fn forward(gateway: &Gateway, attempt: &Attempt, mut guest: UnixStream) ->
             return Err(Error::denied("workspace source VM changed"));
         }
 
-        let session = (*gateway.session.borrow())
-            .ok_or_else(|| Error::busy("workspace source worker is disconnected"))?;
-        let stream = (gateway.connect)(session, source).await?;
+        let stream = (gateway.connect)(source).await?;
         let response = DataResponse::Connected {
             grant: source.grant,
         };

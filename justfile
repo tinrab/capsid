@@ -143,7 +143,12 @@ test-function-snapshots *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
-# Drive a ledger on workers as the operator: batches, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
+# Drive the SDKs against `capsid sim`: ledgers, replicas, a SQLite state, kills, and handovers, without a VM.
+[positional-arguments]
+test-sim *args:
+    {{ python }} scripts/test_sim.py "$@"
+
+# Drive a ledger on workers as the operator: lines, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
 [positional-arguments]
 test-ledgers *args:
     {{ python }} scripts/test_ledgers.py "$@"

@@ -287,14 +287,7 @@ impl Reports {
         }
 
         acknowledge(&mut journal, &changes.observations, &reported)?;
-        match reported.refused.first() {
-            Some(refusal) => Err(Error::conflict(format!(
-                "the controller refused an observation of instance {}: {}",
-                refusal.instance,
-                reason::truncate(&refusal.reason)
-            ))),
-            None => Ok(true),
-        }
+        Ok(true)
     }
 }
 
@@ -321,7 +314,8 @@ fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Obse
     Ok(outbox)
 }
 
-fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
+// As many of the oldest as fit into one report.
+pub(crate) fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     let (mut batch, mut bytes) = (Vec::new(), 0);
     for observation in outbox.into_iter().take(MAX_OBSERVATIONS) {
         bytes += len_u64(serde_json::to_vec(&observation)?.len());
@@ -334,7 +328,7 @@ fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     Ok(batch)
 }
 
-fn acknowledge(
+pub(crate) fn acknowledge(
     journal: &mut WorkerJournal,
     sent: &[Observation],
     reported: &Reported,
@@ -356,7 +350,15 @@ fn acknowledge(
     for refusal in &reported.refused {
         journal.defer_observation(refusal.instance)?;
     }
-    Ok(())
+
+    match reported.refused.first() {
+        Some(refusal) => Err(Error::conflict(format!(
+            "the controller refused an observation of instance {}: {}",
+            refusal.instance,
+            reason::truncate(&refusal.reason)
+        ))),
+        None => Ok(()),
+    }
 }
 
 impl SessionWork<WorkerSession> for Reports {

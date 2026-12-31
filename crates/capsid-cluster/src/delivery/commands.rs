@@ -124,7 +124,7 @@ impl Commands {
             shares.replace(share.clone())?;
         }
 
-        let accepted = Self::accept_commands(journal, polled);
+        let accepted = accept_commands(journal, polled);
         // After the commands, so that a sandbox that woke is told to start
         // before it leaves the list, and keeps the connections held for it.
         if let Some(routes) = &polled.private_routes {
@@ -132,28 +132,24 @@ impl Commands {
         }
         accepted
     }
+}
 
-    fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
-        // An answer that was lost and sent again starts with commands the
-        // worker already has.
-        let accepted = journal
-            .get_execution_receipt()?
-            .map(|receipt| receipt.sequence);
-        for command in &polled.commands {
-            if Some(command.sequence) > accepted {
-                let delivery = Delivery {
-                    session: polled.session,
-                    command: command.clone(),
-                };
-                journal.accept_execution(
-                    &delivery,
-                    &capsid_host::boot_time()?,
-                    UnixMillis::now(),
-                )?;
-            }
+pub(crate) fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
+    // An answer that was lost and sent again starts with commands the worker
+    // already has.
+    let accepted = journal
+        .get_execution_receipt()?
+        .map(|receipt| receipt.sequence);
+    for command in &polled.commands {
+        if Some(command.sequence) > accepted {
+            let delivery = Delivery {
+                session: polled.session,
+                command: command.clone(),
+            };
+            journal.accept_execution(&delivery, &capsid_host::boot_time()?, UnixMillis::now())?;
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn networks_held(root: &StateRoot) -> Result<Option<ContentDigest>> {

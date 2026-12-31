@@ -324,32 +324,26 @@
     "Appended": {
       "additionalProperties": false,
       "properties": {
-        "end": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
         "epoch": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "start": {
+        "generation": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "tail": {
+        "index": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
-        "start",
-        "end",
-        "tail",
-        "epoch"
+        "index",
+        "epoch",
+        "generation"
       ],
       "type": "object"
     },
@@ -1999,6 +1993,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "index": {
           "format": "uint64",
           "minimum": 0,
@@ -2007,7 +2006,8 @@
       },
       "required": [
         "epoch",
-        "index"
+        "index",
+        "generation"
       ],
       "type": "object"
     },
@@ -3212,6 +3212,23 @@
           "additionalProperties": false,
           "properties": {
             "kind": {
+              "const": "replica_damaged",
+              "type": "string"
+            },
+            "worker": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "kind",
+            "worker"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
               "const": "replicas_forgotten",
               "type": "string"
             },
@@ -3378,6 +3395,13 @@
           "type": "object"
         }
       ]
+    },
+    "Done": {
+      "enum": [
+        "no",
+        "unknown"
+      ],
+      "type": "string"
     },
     "Egress": {
       "oneOf": [
@@ -4375,6 +4399,12 @@
     "ForkRequest": {
       "additionalProperties": false,
       "properties": {
+        "append_ledgers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "names": {
           "items": {
             "type": "string"
@@ -7712,6 +7742,17 @@
       ],
       "type": "object"
     },
+    "LedgerCause": {
+      "enum": [
+        "expect_next",
+        "epoch",
+        "not_holder",
+        "released",
+        "request_id",
+        "trimmed"
+      ],
+      "type": "string"
+    },
     "LedgerEntryKind": {
       "enum": [
         "data",
@@ -7723,6 +7764,93 @@
     "LedgerId": {
       "format": "uuid",
       "type": "string"
+    },
+    "LedgerSetRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "keep_snapshots": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_mib": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LedgerWriteFailure": {
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LedgerCause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "done": {
+          "$ref": "#/$defs/Done"
+        },
+        "epoch": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failure": {
+          "$ref": "#/$defs/Category"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Holder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "failure",
+        "reason",
+        "done"
+      ],
+      "type": "object"
     },
     "Lifecycle": {
       "oneOf": [
@@ -8867,12 +8995,22 @@
           },
           "type": "array"
         },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "next": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
-        "snapshot": {
+        "tail": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trimmed": {
           "anyOf": [
             {
               "$ref": "#/$defs/SnapshotRef"
@@ -8881,16 +9019,12 @@
               "type": "null"
             }
           ]
-        },
-        "tail": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
         }
       },
       "required": [
         "next",
         "tail",
+        "generation",
         "entries"
       ],
       "type": "object"
@@ -11542,7 +11676,7 @@
               "minimum": 0,
               "type": "integer"
             },
-            "ledger_batch_kib": {
+            "ledger_entry_kib": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -13765,6 +13899,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "holder": {
           "anyOf": [
             {
@@ -13774,6 +13913,11 @@
               "type": "null"
             }
           ]
+        },
+        "max_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "next": {
           "format": "uint64",
@@ -13789,12 +13933,20 @@
               "type": "null"
             }
           ]
+        },
+        "stored_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "first",
         "next",
-        "epoch"
+        "epoch",
+        "generation",
+        "stored_bytes",
+        "max_bytes"
       ],
       "type": "object"
     },
@@ -14316,10 +14468,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
-        "first"
+        "first",
+        "generation"
       ],
       "type": "object"
     },

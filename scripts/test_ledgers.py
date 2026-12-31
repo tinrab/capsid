@@ -66,8 +66,8 @@ class Writer:
                 expected=None,
             )
             if result.returncode == 0:
-                start = json.loads(result.stdout)["start"]
-                self.acknowledged.append((data, start, time.monotonic()))
+                index = json.loads(result.stdout)["index"]
+                self.acknowledged.append((data, index, time.monotonic()))
             elif "is stale" in result.stderr:
                 return
             else:
@@ -129,18 +129,17 @@ def single(args):
             settled["replicas"] == [settled["sequencer"]],
         )
 
-        appended = ledger("append", "events", "--lines", input="one\ntwo\nthree\n")
-        report.check(
-            "a batch of lines takes consecutive indexes",
-            (appended["start"], appended["end"]) == (1, 3),
+        lines = session.command(
+            *("ledger", "append", "events", "--lines"), input="one\ntwo\nthree\n"
         )
+        report.check("each line is an entry", lines.split() == ["1", "2", "3"])
         binary = bytes(range(256))
         result = session.execute(
             *("--json", "ledger", "append", "events"), input=binary, text=False
         )
         report.check(
             "binary data is one entry",
-            json.loads(result.stdout)["start"] == 4,
+            json.loads(result.stdout)["index"] == 4,
         )
         read = entries()
         report.check(
@@ -170,7 +169,7 @@ def single(args):
             "a follower sees an entry appended after it started", followed == "later"
         )
 
-        tail = ledger("tail", "events", "--linearizable")
+        tail = ledger("tail", "events")
         report.check(
             "tail names the next index and no holder",
             tail["next"] == 6 and tail["epoch"] == 0 and "holder" not in tail,
@@ -185,7 +184,7 @@ def single(args):
             contains="next index is 6",
         )
         expected = ledger("append", "events", "on time", "--expect-next", 6)
-        report.check("an append at the expected index goes in", expected["start"] == 6)
+        report.check("an append at the expected index goes in", expected["index"] == 6)
 
         request = "4a64bd21-35a8-4a3a-8f0c-4a1f5f0c2b11"
         first = ledger("append", "events", "once", "--request-id", request)
@@ -197,7 +196,7 @@ def single(args):
             "different",
             "--request-id",
             request,
-            contains="request ID was used for another write",
+            contains="request ID belongs to another write",
         )
         report.check(
             "a retry with the same request ID is applied once",
@@ -256,7 +255,7 @@ def single(args):
             "a snapshot lets the ledger trim, and a read from below names it",
             stored["index"] == 8
             and trimmed["first"] == 9
-            and below[0]["snapshot"]["index"] == 8
+            and below[0]["trimmed"]["index"] == 8
             and below[1]["index"] == 9
             and fetched.read_bytes() == b"state through 8",
         )

@@ -46,6 +46,7 @@ capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-recovery.workspace = true
 capsid-screen.workspace = true
+capsid-sim.workspace = true
 capsid-task.workspace = true
 clap.workspace = true
 flate2.workspace = true

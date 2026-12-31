@@ -59,7 +59,9 @@ def client(number):
             count += 1
             kind, value = "write", f"{number}-{count}"
             status, _ = request(replica, "PUT", f"/{key}", "-d", value)
-            # A write that failed may still have been stored.
+            if status == "503":
+                continue
+            # Any other failed write may still have been stored.
             end = time.monotonic() if status == "200" else None
         else:
             kind = "read"
@@ -96,8 +98,8 @@ Each line is one operation:
 {"key": "a", "kind": "read", "value": "0-1", "start": 12.6, "end": 12.9}
 ```
 
-- `"end": null` marks a write that failed, which may still have been stored.
-- A read that failed says nothing, so it isn't recorded.
+- `"end": null` marks a write that broke off, which may still have been stored.
+- A write that got a 503 wasn't stored, and a read that failed says nothing, so neither is recorded.
 - `?fresh` makes a replica wait until it has applied everything that the ledger had when the read began.
   Without it, a replica could answer with older data, and the check would fail.
 

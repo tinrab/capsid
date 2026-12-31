@@ -12,7 +12,7 @@ use capsid_controller::{Context, Request};
 use capsid_dataset::{Key, Output};
 use capsid_egress::lease::Answer;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply, calls::InSession};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
@@ -175,9 +175,9 @@ pub(crate) struct WorkerReport {
     pub changes: Changes,
 }
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Changes {
+pub struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Observation>,
 
@@ -608,7 +608,7 @@ impl WorkerCall for BackupCheck {
     }
 }
 
-impl WorkerCall for GuestCallRequest {
+impl WorkerCall for InSession<GuestCall> {
     type Reply = GuestReply;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<GuestReply> {
@@ -818,7 +818,11 @@ impl Request for ConfigurePeer {
     }
 }
 
-fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Result<GuestReply> {
+fn guest(
+    worker: Worker<'_>,
+    request: InSession<GuestCall>,
+    keyring: &Keyring,
+) -> Result<GuestReply> {
     let (root, now) = (worker.root, worker.now.wall);
     worker.execute(request.session, |store, _| {
         guest::execute(
@@ -826,7 +830,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             store,
             keyring,
             request.session.node,
-            &request.call,
+            &request.asked,
             now,
         )
     })

@@ -13,7 +13,7 @@ use crate::{
     identity, image, install, instance, issuer, job_group, keyring, kind, kms, ledger, limits,
     log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price, private_network,
     profile, project, proxy, recovery, registry, route, script, secret, service, session, sign_in,
-    ssh, token, top, usage, volume, workload, workspace,
+    sim, ssh, token, top, usage, volume, workload, workspace,
 };
 
 pub(crate) use crate::cli::args::{
@@ -36,7 +36,8 @@ Commands are listed by concept:
   Hosts and clusters   install uninstall up daemon context ssh node worker proxy cluster
                        peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
-  Agents               mcp api";
+  Agents               mcp api
+  Tests                sim";
 
 #[derive(Parser)]
 #[command(
@@ -160,6 +161,11 @@ pub(crate) enum Commands {
         about = "What a state directory still holds after a failure"
     )]
     Recovery(recovery::Command),
+
+    #[command(
+        about = "Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets"
+    )]
+    Sim(sim::SimArgs),
 
     #[command(about = "Check whether this host can run Capsid")]
     Doctor(doctor::DoctorArgs),
@@ -543,6 +549,7 @@ impl Commands {
             | Self::Worker(_)
             | Self::Proxy(_)
             | Self::Peer(_)
+            | Self::Sim(_)
             | Self::Recovery(_)
             | Self::Doctor(_)
             | Self::Install(_)

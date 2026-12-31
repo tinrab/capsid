@@ -16,6 +16,7 @@ use std::{
     time::Duration,
 };
 
+use axum::Router;
 use capsid_core::{
     procfs,
     units::{KIB, bytes_usize},
@@ -23,8 +24,7 @@ use capsid_core::{
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
-use capsid_membership::MemberLink;
-use capsid_model::{Runtime, RuntimeMode, cluster::WorkerSession};
+use capsid_model::{Runtime, RuntimeMode};
 use capsid_protocol::{guest, ports};
 use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
 use hyper::server::conn::http1;
@@ -32,14 +32,14 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use tokio::{net::UnixStream, sync::watch};
+use tokio::net::UnixStream;
 
 use crate::{
     GuestCall, GuestOperation, GuestReply, Streams,
     blobs::Holders,
-    calls::GuestCallRequest,
     durables::Owners,
     gateway::s3::Multiparts,
+    leader::Leader,
     ledgers::{LedgerCalls, MAX_ENTRY_BYTES},
 };
 
@@ -86,35 +86,19 @@ pub struct Peers {
 pub fn start(
     root: StateRoot,
     mode: RuntimeMode,
-    link: MemberLink,
+    leader: Arc<dyn Leader>,
     streams: Streams,
     shards: Shards,
     peers: Peers,
 ) -> GatewayService {
-    let Peers {
-        owners,
-        ledgers,
-        holders,
-    } = peers;
-    GatewayService::start(root.clone(), mode, HOST_CONNECTIONS, |session| Gateway {
-        root,
-        link,
-        session,
-        streams,
-        shards,
-        owners,
-        ledgers,
-        holders,
-        multiparts: Multiparts::default(),
-    })
+    let gateway = Gateway::new(root.clone(), leader, streams, shards, peers);
+    GatewayService::start(root, mode, HOST_CONNECTIONS, gateway)
 }
 
-struct Gateway {
+pub struct Gateway {
     root: StateRoot,
 
-    link: MemberLink,
-
-    session: watch::Receiver<Option<WorkerSession>>,
+    leader: Arc<dyn Leader>,
 
     streams: Streams,
 
@@ -131,6 +115,55 @@ struct Gateway {
 
     // The S3 multipart uploads in progress, whose parts are on their holders.
     multiparts: Multiparts,
+}
+
+impl Gateway {
+    pub fn new(
+        root: StateRoot,
+        leader: Arc<dyn Leader>,
+        streams: Streams,
+        shards: Shards,
+        peers: Peers,
+    ) -> Self {
+        let Peers {
+            owners,
+            ledgers,
+            holders,
+        } = peers;
+        Self {
+            root,
+            leader,
+            streams,
+            shards,
+            owners,
+            ledgers,
+            holders,
+            multiparts: Multiparts::default(),
+        }
+    }
+
+    // The guest API for one request of the attempt's programs, since it notes
+    // the script that the request acts for.
+    pub fn router(self: Arc<Self>, attempt: Arc<Attempt>) -> Router {
+        routes::router(Arc::new(Context {
+            gateway: self,
+            attempt,
+            script: OnceLock::new(),
+        }))
+    }
+}
+
+// Answers the one request of a connection.
+pub async fn serve(router: Router, stream: UnixStream) -> Result<()> {
+    http1::Builder::new()
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(MAX_BUFFER_BYTES)
+        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+        .with_upgrades()
+        .await
+        .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
 }
 
 // What a request to the gateway reaches: the gateway and the attempt whose
@@ -179,25 +212,7 @@ impl AttemptGateway for Gateway {
     }
 
     async fn serve(self: Arc<Self>, attempt: Arc<Attempt>, stream: UnixStream) -> Result<()> {
-        let context = Arc::new(Context {
-            gateway: self,
-            attempt,
-            script: OnceLock::new(),
-        });
-        // One request per connection, since the context names the script it acts
-        // for.
-        http1::Builder::new()
-            .keep_alive(false)
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEADER_TIMEOUT)
-            .max_buf_size(MAX_BUFFER_BYTES)
-            .serve_connection(
-                TokioIo::new(stream),
-                TowerToHyperService::new(routes::router(context)),
-            )
-            .with_upgrades()
-            .await
-            .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
+        serve(self.router(attempt), stream).await
     }
 }
 
@@ -236,11 +251,7 @@ async fn ask<T: TryFrom<GuestReply, Error = Error>>(
         script: context.script.get().cloned(),
         operation,
     };
-    let decided = async {
-        let session = (*gateway.session.borrow())
-            .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
-        gateway.link.call(&GuestCallRequest { session, call }).await
-    };
-    let reply: GuestReply = with_deadline(timeout, "guest authority", decided).await??;
+    let answering = gateway.leader.answer(call);
+    let reply = with_deadline(timeout, "guest authority", answering).await??;
     reply.try_into()
 }

@@ -22,8 +22,10 @@ def restore(ledger):
     state, start = {"steps": []}, 1
     while True:
         page = ledger.read(start)
-        if page.snapshot is not None:
-            state = json.loads(ledger.snapshot(page.snapshot.index).data)
+        if page.trimmed is not None:
+            state = json.loads(ledger.snapshot(page.trimmed.index).data)
+            start = page.trimmed.index + 1
+            continue
         for entry in page.entries:
             if entry.kind == "data":
                 state["steps"].append(entry.json())
@@ -39,11 +41,11 @@ def run(ledger, step, steps):
         for _ in range(steps):
             result = step(state)
             appended = ledger.append(json.dumps(result), expect_next=next_index)
-            next_index = appended.end + 1
+            next_index = appended.index + 1
             state["steps"].append(result)
             if len(state["steps"]) % SNAPSHOT_EVERY == 0:
-                ledger.put_snapshot(appended.end, json.dumps(state).encode())
-                ledger.trim(appended.end)
+                ledger.put_snapshot(appended.index, json.dumps(state).encode())
+                ledger.trim(appended.index)
     return state
 
 
