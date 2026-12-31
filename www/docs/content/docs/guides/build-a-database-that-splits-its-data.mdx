@@ -1,0 +1,223 @@
+---
+title: Build a database that splits its data
+description: Spread the keys of a store over the shards of a ledger, split a shard while it takes writes, and see what goes wrong when a step is left out.
+---
+
+In this guide, you split the data of a running key-value store in two, twice, and see its replicas share the parts.
+Then you follow how the program does it, so that you can build the same into a database of your own.
+
+A store whose replicas all follow one ledger takes as many writes as one replica can, and every replica needs memory for all the data.
+A store with several **shards** gives each replica only some of the data, and each shard has its own writer.
+It can start with one shard, and split when there is more data.
+
+## Before you start
+
+Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+You need its `kv` service, its directory `capsid-source`, and a shell with `jq`.
+
+## Write some keys
+
+Keep the instance of each replica in a variable, and write eight keys through the first:
+
+```sh
+read K0 K1 K2 < <(capsid --json workload inspect kv \
+  | jq -r '[.replicas | sort_by(.replica.ordinal)[].instance.id] | join(" ")')
+for key in apple banana cherry lemon mango orange peach plum; do
+  capsid exec $K0 -- curl -s -X PUT -d "$key pie" http://localhost:8080/kv/$key
+  echo
+done
+```
+
+Each write prints its version, such as `0.2`: the shard, and the index of the entry in it.
+
+```sh
+capsid ledger shards kv
+```
+
+```txt
+SHARD  STATE   HOLDER                                EPOCH  NEXT  BYTES  SEQUENCER                             NOTE
+0      active  08b91ad6-549a-41b6-93d1-11c76d571107  1      10    3035   1b413ff0-4436-4409-a127-5944c125e917  -
+```
+
+All the keys are in shard 0, which one of the replicas holds.
+A second one follows it, and the third has nothing to do.
+
+## Split a shard
+
+The store splits a shard when it has more than 32 MiB, or when you ask for it:
+
+```sh
+capsid exec $K0 -- curl -s -X POST "http://localhost:8080/kv-test/split?key=lemon"
+```
+
+```txt
+1 2
+```
+
+The request can go to any replica, which forwards it to the holder of the shard with the key.
+The answer has the numbers of the two shards that took over.
+Split the one with `plum` too, wait 10 seconds, and list the shards:
+
+```sh
+capsid exec $K0 -- curl -s -X POST "http://localhost:8080/kv-test/split?key=plum"
+sleep 10
+capsid ledger shards kv
+```
+
+```txt
+SHARD  STATE   HOLDER                                EPOCH  NEXT  BYTES  SEQUENCER                             NOTE
+0      ended   -                                     2      11    3338   1b413ff0-4436-4409-a127-5944c125e917  -
+1      active  a5acd817-259b-4aec-ae55-1514a70c1ec0  3      4     1117   1b413ff0-4436-4409-a127-5944c125e917  {"from":"","to":"mango"}
+2      ended   -                                     2      3     823    1b413ff0-4436-4409-a127-5944c125e917  {"from":"mango","to":null}
+3      active  d38d89e2-3ef4-4ab6-9b1f-49097a8cd907  3      4     1017   1b413ff0-4436-4409-a127-5944c125e917  {"from":"mango","to":"peach"}
+4      active  08b91ad6-549a-41b6-93d1-11c76d571107  1      2     422    1b413ff0-4436-4409-a127-5944c125e917  {"from":"peach","to":null}
+```
+
+- `ended` shards take no more entries.
+  Capsid removes them an hour after their successors have snapshots.
+- `NOTE` is what the store wrote about each shard: here, its range of keys.
+- The three `active` shards have three holders.
+  Right after the split, the holder of the old shard held them all, and then Capsid moved some to the other replicas.
+
+Read a key and a range from any replica:
+
+```sh
+capsid exec $K1 -- curl -s http://localhost:8080/kv/plum
+echo
+capsid exec $K2 -- curl -s "http://localhost:8080/kv?from=cherry&to=peach"
+```
+
+```txt
+plum pie
+{"items":[{"key":"cherry","value":"cherry pie"},{"key":"lemon","value":"lemon pie"}],"next":"mango"}
+```
+
+The range ends at `mango`, where the next shard begins.
+A client continues with `from=mango`.
+
+## How a request finds its shard
+
+The store decides by the ranges in the notes, which every replica gets in the list of the ledger's shards:
+
+```ts title="kv.ts"
+function owner(key: string): number | undefined {
+  const listed = [...replica.listed.values()].filter((each) => inside(rangeOf(each), key));
+  let found = listed.find(({ writable }) => writable)?.shard;
+  while (found !== undefined) {
+    const ended = replica.shard(found)?.ended;
+    if (ended === undefined) {
+      break;
+    }
+    found = listed.find(({ shard }) => ended.successors?.includes(shard))?.shard;
+  }
+  return found;
+}
+```
+
+The list can be a few seconds old.
+The loop corrects it for the shards that this replica follows, whose end it has already seen.
+
+A replica that has the shard answers.
+Another one forwards the request to the holder, whose address is the `data` of its claim:
+
+- An old list can lead to the wrong replica.
+  That one refuses, and the first replica looks again and retries, up to five times.
+- A forwarded request isn't forwarded again, so no request can go around in circles.
+- Only a request that certainly did nothing is retried.
+  After an answer that was lost, the client gets a 504.
+
+## How a shard is split
+
+The SDK's `replica.split` does the steps with the ledger, and the store says how the data divides:
+
+```ts title="kv.ts"
+const ranges = [
+  { from, to: middle },
+  { from: middle, to },
+];
+await replica.split(
+  shard,
+  ranges.map((range) => JSON.stringify(range)),
+);
+```
+
+1. The holder creates two shards, with the ranges as their notes, and claims them.
+   The old shard still takes writes.
+2. It waits for the write that is under way, and writes the **end** of the old shard, which names the two new ones.
+   This one entry is the split: before it, only the old shard takes writes, and after it, only the new ones.
+3. It makes a state for each new shard from the state of the old one, which it has in memory.
+   No data goes over the network.
+4. It takes writes in the new shards, and stores a snapshot of each.
+
+A follower of the old shard makes the same two states when it reaches the end.
+The states are made here:
+
+```ts title="kv.ts"
+constructor(listed: ListedLedgerShard, parent?: Keys) {
+  this.shard = listed.shard;
+  this.range = rangeOf(listed);
+  if (parent !== undefined) {
+    this.fill([...parent.items], [...parent.requests]);
+  }
+}
+```
+
+`fill` keeps the keys that are inside the range.
+It does the same with the `idempotency-key` of each write that the shard remembers.
+
+If the holder crashes before the end is written, nothing has happened, and Capsid removes the two unused shards.
+If it crashes after that, a follower takes over the new shards.
+
+## What goes wrong otherwise
+
+Each of these mistakes loses data or shows old data, and most of them don't show while nothing else happens during the split:
+
+| Mistake                                                          | What a client sees                                                                             |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| The state is copied before the end is written                    | A write between the two is acknowledged, and missing after the split                           |
+| Both new ranges have the key at the border                       | Two shards take writes for one key, and a read returns one or the other                        |
+| The remembered idempotency keys stay behind                      | A client that repeats a write after the split does it twice                                    |
+| A follower answers from the old shard after its end              | A value that was replaced in the new shard                                                     |
+| A range stops at the border of its shard and doesn't say so      | Keys are missing from the answer                                                               |
+| A version is only an index, without the shard                    | `if-match` with a version of the old shard can fit another value of the new one                |
+| The new range is stored in the new shard's first entry or a file | After a crash between the end and that write, nobody knows which keys the new shard is to have |
+
+The last one is why the ranges are in the notes: a note exists before the end does.
+
+## Test the splits
+
+`capsid check` asks the store to split a shard during every second fault:
+
+```sh
+capsid check run kv:8080
+```
+
+```txt
+…
+step 2: api_partition of 1, replica 1
+step 2: a shard was split
+…
+pass: no violation in 4222 operations with 6 faults
+```
+
+[Test a database under faults](/docs/guides/test-a-database-under-faults) explains the report.
+A database of your own gets the same test if it answers [`POST /kv-test/split`](/docs/reference/check#requests).
+
+## What the example leaves out
+
+- **Merging.**
+  Shards that became small stay separate.
+- **Splits by load.**
+  The store splits by size only, so one key with most of the writes keeps one replica busy.
+- **Changes to several keys at once.**
+  Two keys can be in different shards, and no entry covers both.
+
+## Clean up
+
+The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes everything.
+
+## Next
+
+- [Choose a design for your database](/docs/guides/choose-a-design-for-your-database): when to use shards, and what to use instead
+- [Split a shard](/docs/reference/typescript-in-a-sandbox#split-a-shard) in TypeScript, [in Python](/docs/reference/python-in-a-sandbox#split-a-shard), and [over HTTP](/docs/reference/guest-api-ledgers#split-a-shard)
+- [Shards](/docs/concepts/ledgers#shards): what a ledger does with them

@@ -34,10 +34,10 @@ A ledger made with `capsid ledger create --keep-snapshots 8` keeps eight snapsho
 
 ## Run the copy
 
-The copy gets a network of its own, on which `holder.sql` leads to the holder of the fork:
+The copy gets a network of its own, so nothing that calls `sql` reaches it:
 
 ```sh
-capsid network create preview --service sql:8080 --holder sql=sql-preview
+capsid network create preview --service sql:8080
 ```
 
 ```toml title="sql-preview.toml"
@@ -47,7 +47,7 @@ image = "database-examples"
 replicas = 1
 egress = "none"
 argv = ["python", "/app/sql.py"]
-ledgers = [{ name = "sql-preview", access = "append" }]
+ledgers = [{ name = "sql-preview", access = "append", assign = true }]
 
 [environment]
 SQL_LEDGER = "sql-preview"

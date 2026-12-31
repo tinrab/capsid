@@ -30,23 +30,28 @@ It takes 2 minutes, and prints each fault when it starts:
 ```txt
 seed 7
 step 1: take_claim of holder, replica 1
-step 2: api_delay of 1, replica 1
-step 3: pause of holder, replica 2
+step 2: partition of 0, replica 0
 …
+step 6: clock of holder, replica 0
+step 6: a shard was split
+step 7: take_claim of holder, replica 0
 reading every key from every replica
-pass: no violation in 6370 operations with 9 faults
-seed 7, 101 s, 8 clients, 39 keys, 5187 ok, 1110 refused, 73 unknown
+pass: no violation in 6967 operations with 7 faults
+seed 7, 107 s, 8 clients, 41 keys, 5570 ok, 1335 refused, 62 unknown
 
-step 1 at 5.1 s: take_claim of replica 1, the holder, for 6.1 s, 165 calls, served again after 0.1 s
-step 2 at 15.5 s: api_delay of replica 1, for 6.0 s, 44 calls, served again after 0.4 s
-step 3 at 26.4 s: pause of replica 2, the holder, for 3.7 s, served again after 0.3 s
+step 1 at 5.0 s: take_claim of replica 1, the holder, for 15.5 s, 1002 calls, served again after 0.2 s
+step 2 at 23.5 s: partition of replica 0, without the split: HTTP 504: nobody knows whether the write went in, for 5.0 s, 183 calls, served again after 0.2 s
 …
+step 6 at 71.8 s: clock of replica 0, the holder, with a split, for 6.7 s, served again after 0.2 s
+step 7 at 82.1 s: take_claim of replica 0, the holder, for 15.0 s, 971 calls, served again after 0.2 s
 ```
 
 - `step` lines say what happened to which replica, and how long after it all three answered again.
-  The **holder** is the replica that has the ledger's claim and writes.
+  The **holder** is the replica that has the claim of a shard and takes its writes.
+- `with a split` means that the store split a shard during the fault, since `kv` [can do that](/docs/guides/build-a-database-that-splits-its-data).
+  In step 2 it couldn't, since the replica that was asked had no connection to the holder.
 - `take_claim` is the case that databases often get wrong: the holder is cut off from the ledger while another replica takes over, but still answers its clients.
-- `refused` operations did nothing, such as a write while no replica held the claim.
+- `refused` operations did nothing, such as a write while no replica held the claim, or one whose condition wasn't met.
   Of the `unknown` ones, nobody can tell whether they were done, because their answer was lost.
 
 `pass` means that this run found nothing.
@@ -62,7 +67,7 @@ capsid check run kv:8080 --seeds 10
 Take away the line that does this: copy `examples/databases/kv.toml` to `mistaken.toml`, and replace its `argv` with one that removes the line before the program starts:
 
 ```toml title="mistaken.toml"
-argv = ["sh", "-c", "sed -i '/await (index/d' /app/kv.ts && exec node --experimental-strip-types /app/kv.ts"]
+argv = ["sh", "-c", "sed -i '/await shard.barrier/d' /app/kv.ts && exec node --experimental-strip-types /app/kv.ts"]
 ```
 
 ```sh
@@ -74,24 +79,24 @@ The store still works when you try it by hand, since a replica is usually only m
 The check fails, exits with 20, and shows the operations that contradict each other:
 
 ```txt
-violation: violations of 2 kinds in 4245 operations with 6 faults
+violation: violations of 3 kinds in 7920 operations with 9 faults
+seed 1, 109 s, 8 clients, 44 keys, 6243 ok, 1675 refused, 2 unknown
 …
 
-a stale read: d9529921-08f474ffb8e8ab15 (and 18 more)
+a lost write: 2da61c18-3681da7f6993082d (and 11 more)
 
-  4.839–4.914    process 19  1  write b6c1ae663733c610  ok                line 928
-  5.742–5.769    process 30  2  write 0e2fa58db9d5c24d  ok                line 1105
-  6.418–6.430    process 28  2  read                    0e2fa58db9d5c24d  line 1256
-  11.154–11.167  process 30  0  read                    b6c1ae663733c610  line 2164
+  15.110–15.129  process 6  2  add 8de3c4f68dd40364  ok                                                                                          line 1574
+  18.507–18.511  process 7  0  read                  [ca0e1e07fda76f54, 6c7e1ae280ba6276, 644b3cd7fd7f6722, 2c6aa2872ebfed5a, 6a5a78997ba24e1c]  line 1946
 
-The value that the last read returned was replaced before the read started.
-At the time: step 1, take_claim of holder (replica 0), from 5.062 to 12.366
+The write was over before the read that doesn't show it started.
+At the time: step 1, take_claim of holder (replica 0), from 5.053 to 18.357
 ```
 
 The columns are the seconds from the start to the end of an operation, the client, the replica, what it asked, and what it got.
-Replica 0 was cut off from the ledger, so it hadn't heard of the second write.
-It answered a read at 11.154 with the first value, although another client had read the second one 5 seconds earlier.
-`At the time` names the fault that was active then, and `line` is the place in the history, the file with everything that the clients did.
+The key holds a set, to which clients add values.
+Replica 2 acknowledged the value `8de3…` at 15.129.
+Replica 0 was cut off from the ledger while replica 2 held the claim, and it answered a read before it had caught up, 3 seconds later, without that value.
+`At the time` names the fault that was active then or shortly before, and `line` is the place in the history, the file with everything that the clients did.
 
 The last line of the output names the directory of the history and the steps.
 To see whether a fix works, repeat the same faults with [`--steps`](/docs/reference/check#faults) and the `steps-1.jsonl` from there.
@@ -117,11 +122,11 @@ capsid check sim --name kv --port 8080 --ledger kv --for 1m \
 The report looks like the one from the cluster.
 The faults are the same, except that a process has the clock of your machine, so no `clock` step is possible.
 
-Remove the line that begins with `await (index` in `examples/databases/kv.ts` and run it again to see the same violation, then put the line back.
+Remove the line with `await shard.barrier` in `examples/databases/kv.ts` and run it again to see the same violation, then put the line back.
 
 ## Test your own database
 
-The clients of `capsid check` know only HTTP: `GET` and `PUT` of `/kv/KEY`, and a few more requests for what else a database offers.
+The clients of `capsid check` know only HTTP: `GET` and `PUT` of `/kv/KEY`, and a few more requests for what else a database offers, such as splits.
 If yours answers [these requests](/docs/reference/check#requests), the check works with it in any language.
 A database that keeps its data in volumes and not in a ledger works too; its faults then hit each replica in turn.
 

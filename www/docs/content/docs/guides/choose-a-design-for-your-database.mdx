@@ -1,0 +1,137 @@
+---
+title: Choose a design for your database
+description: Three questions that lead to a durable, a ledger with one shard or many, or replicas without a leader, and what each design leaves to you.
+---
+
+In this guide, you decide what your database is built from, before you write any of it.
+Capsid gives you the parts that are hard to get right on several hosts: an ordered log with one writer, copies of it, and a choice of who does what.
+Your program decides what an entry means, how the data looks in memory or on a disk, and what a query is.
+
+Look for an existing database first.
+[PostgreSQL runs in a sandbox](/docs/guides/run-postgresql) as it does anywhere else.
+Build your own if you need a kind of query, a kind of state, or a place for the data that no existing one has.
+
+## Ask three questions
+
+**What does one transaction change?**
+This decides most.
+An entry in a ledger is stored whole or not at all, so what changes together has to be in one shard.
+
+**What may be lost, and when may it refuse?**
+A write in a ledger is on two of three workers before you acknowledge it.
+While two of the three are gone, or no replica holds the claim, the database refuses writes.
+Replicas without a leader can take a write as long as any two of them answer.
+
+**How old may a read be?**
+A replica that follows a ledger is usually milliseconds behind, and can be seconds behind after a fault.
+It can wait until it has everything, which costs a request to the ledger for each read.
+
+## Pick a design
+
+| What a transaction changes                  | Design                                                            | Example                                             |
+| ------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------- |
+| The data of one user, room, or document     | [A durable for each key](#a-durable-for-each-key)                 | A chat room, a shopping cart, a tenant's own SQLite |
+| Anything, and it fits on one host           | [A ledger with one shard](#a-ledger-with-one-shard)               | A SQL service, a configuration store, a queue       |
+| One key, or keys that you can keep together | [A ledger with many shards](#a-ledger-with-many-shards)           | A key-value store, an event log, orders by customer |
+| One key, and it must work while hosts fail  | [Replicas without a leader](#replicas-without-a-leader)           | Sessions, sensor values, a shopping cart            |
+| Nothing: everything can be computed again   | [A follower of another database](#a-follower-of-another-database) | A search index, a cache, a report                   |
+
+### A durable for each key
+
+A [durable](/docs/concepts/durables) runs at one place for each key, and can have a SQLite database that is stored on three workers.
+Requests for one key are handled one after another.
+You write only the code for one key, and Capsid finds, starts, and moves it.
+
+Use something else if a query covers many keys, since each durable knows only its own.
+
+### A ledger with one shard
+
+Every replica applies the same entries in the same order, so each has the whole database.
+One of them writes, and all of them can answer reads.
+Any transaction works, because there is only one place where writes are decided.
+
+The data has to fit into one replica, and one replica does all the writes, up to 200 entries a second [unless you raise the limit](/docs/concepts/ledgers).
+Put several changes into one entry to write more.
+
+[Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two of these, one with keys in memory and one with SQLite.
+
+### A ledger with many shards
+
+Each shard is a small database with one shard's rules, and each replica holds some of them.
+More replicas then mean more writes and more data.
+Capsid divides the shards among the replicas, and your program decides which key is in which shard, and when to split one.
+
+A transaction can't cover two shards, and a query over many shards sees each at a slightly different moment.
+Choose what the key begins with accordingly: with `customer/order`, all orders of a customer are next to each other.
+
+[Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data) shows how.
+
+### Replicas without a leader
+
+Each value has a version and is stored by three replicas on [volumes](/docs/concepts/storage).
+A write waits for two of them, and a read asks two and takes the newest version.
+There's no ledger and no claim, so nothing has to be chosen again when a host is lost.
+
+You write more of it yourself: comparing versions, repairing a replica that missed writes, and copying to a replica whose disk was lost.
+Conditions such as "only if the key is absent" need a protocol of their own, and are simpler with a ledger.
+
+### A follower of another database
+
+A search index or a cache has nothing of its own to lose.
+It reads the ledger of the database that it belongs to, and keeps its position beside its data, in the same write.
+If the index is lost, it's built again from the ledger's snapshot and the entries after it.
+
+## Where the data is
+
+| Place                                          | Use it for                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Memory                                         | Data that fits there. A replica that starts reads a snapshot and the entries after it |
+| The sandbox's disk                             | The same with more data than memory. It's empty after a move to another host          |
+| [Volumes](/docs/concepts/storage)              | Data that no ledger has, and copies that take long to build                           |
+| [Buckets](/docs/concepts/buckets)              | Large files that don't change, such as sorted tables, segments, and big snapshots     |
+| A ledger's [snapshots](/docs/concepts/ledgers) | The state of a shard at an index, so that the entries before it can be removed        |
+
+A ledger's entries are the truth in every design with a ledger, and everything else can be built from them.
+So your program never has to sync a file before it acknowledges a write.
+
+## What a database like TiKV would be
+
+[TiKV](https://tikv.org) is a key-value store with transactions over many hosts, below the SQL database TiDB.
+Most of its lower half has a counterpart in Capsid:
+
+| TiKV                                       | On Capsid                                                 |
+| ------------------------------------------ | --------------------------------------------------------- |
+| A region: a range of keys                  | A shard, with the range in its note                       |
+| The region's Raft group of three           | The shard's entries on three workers                      |
+| The region's leader and its term           | The holder of the shard's claim, and the claim's epoch    |
+| The epoch of a region, which splits change | The shard's number, since a split makes new shards        |
+| The placement driver's table of regions    | The list of shards                                        |
+| The placement driver's scheduler           | `assign = true`, which balances by number and not by load |
+| RocksDB                                    | Yours: a map in memory, SQLite, or RocksDB on the disk    |
+
+The upper half is yours to write:
+
+- **Versions**: each key keeps its older values with a timestamp, so that a transaction reads all keys as of one moment.
+- **Timestamps**: numbers that only grow, for every replica.
+  A shard of their own can give them out, since the indexes of its entries only grow: append one entry for each batch of a thousand numbers.
+- **Locks**: a transaction over several shards writes a lock to each key first, then commits one of them, and that one decides for all.
+  Each of these steps is one entry in one shard, written only if nothing changed since the read.
+- **Repair**: whoever finds a lock of a transaction that broke off looks at the deciding key, and finishes or undoes it.
+
+This is a large project, and the parts in the first table are the ones you don't have to write.
+Start with the store that splits its data, and add versions first.
+
+## Decide how you'll know that it works
+
+Whichever design you choose, decide what the database promises before you write it, and test that while things fail:
+
+- `capsid check` tests whether single keys and ranges are **linearizable**, for any database that answers [a few HTTP requests](/docs/reference/check#requests).
+- [The simulator](/docs/reference/simulator) runs your program with a real ledger on your machine, and the same check runs there.
+- For other promises, record what clients do as a [history](/docs/reference/check#histories), or write a check of your own while [`capsid fault`](/docs/reference/faults) breaks things.
+
+## Next
+
+- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): one shard, in memory or with SQLite
+- [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): many shards
+- [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox): a durable for each key
+- [Ledgers](/docs/concepts/ledgers): entries, claims, snapshots, and shards
