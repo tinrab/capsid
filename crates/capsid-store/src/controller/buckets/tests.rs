@@ -324,6 +324,7 @@ fn report_snapshots(
             next: 10,
             epoch: 0,
             holder: None,
+            ended: None,
             stored_bytes: 0,
             snapshots: snapshots
                 .iter()

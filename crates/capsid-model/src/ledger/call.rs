@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, InstanceId, RequestId,
     error::Result,
-    ledger::{SnapshotRef, shard::check_text},
+    ledger::{SnapshotRef, many::AppendOutcome, shard::check_text},
     time::UnixMillis,
 };
 
@@ -63,7 +63,21 @@ named_enum! {
         Data = "data",
         Claim = "claim",
         Release = "release",
+        // The shard's last entry.
+        End = "end",
     }
+}
+
+// How a shard ended: the entry that says so, and the shards that follow it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerEnd"))]
+#[serde(deny_unknown_fields)]
+pub struct End {
+    pub index: u64,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<u32>,
 }
 
 // What the log records with each entry's bytes.
@@ -90,6 +104,10 @@ pub struct EntryHeader {
     pub committed_at: UnixMillis,
 
     pub size_bytes: u64,
+
+    // The shards that follow the one that this entry ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<u32>,
 }
 
 named_enum! {
@@ -127,7 +145,8 @@ pub struct Appended {
     pub generation: u64,
 }
 
-// A claim's or a release's answer: the new epoch and the entry's index.
+// The answer to a claim, a release, or an end: the new epoch and the entry's
+// index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -153,6 +172,16 @@ named_enum! {
         NotHolder = "not_holder",
         // Nobody holds the claim, so only a claim is taken.
         Released = "released",
+        // The shard ended, and its successors take over.
+        Ended = "ended",
+        // The shard follows another one, which hasn't ended with this one as a
+        // successor.
+        Parent = "parent",
+        // The end names a shard that wasn't created to follow this one at the
+        // claim's epoch.
+        Successor = "successor",
+        // The shard follows another one, and has no snapshot of its own yet.
+        Snapshot = "snapshot",
         // The request ID belongs to another write of the last minute.
         RequestId = "request_id",
         // The index that the write expects was trimmed, so nobody can tell
@@ -198,6 +227,9 @@ pub struct WriteFailure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Holder>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+
     // When the append rate lets the next one in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
@@ -219,6 +251,7 @@ impl WriteFailure {
             next: None,
             epoch: None,
             holder: None,
+            ended: None,
             retry_after_ms: None,
         }
     }
@@ -240,6 +273,10 @@ pub struct PageHeader {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trimmed: Option<SnapshotRef>,
 
+    // The shard ended, so nothing follows after this entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+
     pub entries: Vec<EntryHeader>,
 }
 
@@ -260,6 +297,9 @@ pub struct Tail {
     pub holder: Option<Holder>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotRef>,
 
     pub stored_bytes: u64,
@@ -276,23 +316,32 @@ pub struct Trimmed {
     pub generation: u64,
 }
 
+// One entry to append, and what its writer expects of the shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Append {
+    pub request_id: RequestId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_next: Option<u64>,
+}
+
 // One call to a shard's sequencer, from a sandbox through its worker or from
 // the operator. Entries and snapshot parts travel beside it as bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "call", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
-    // The entry follows as one body.
+    // Entries to write in this order, with one sync, up to the first that isn't
+    // taken. They follow, one body each.
     Append {
         writer: Writer,
 
-        request_id: RequestId,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        epoch: Option<u64>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expect_next: Option<u64>,
+        appends: Vec<Append>,
     },
 
     // What the holder says of itself follows as one body.
@@ -311,6 +360,21 @@ pub enum Call {
         request_id: RequestId,
 
         epoch: u64,
+    },
+
+    // The shard's last entry, after which `successors` follow it.
+    End {
+        writer: Writer,
+
+        request_id: RequestId,
+
+        epoch: u64,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_next: Option<u64>,
+
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        successors: Vec<u32>,
     },
 
     Read {
@@ -410,7 +474,8 @@ impl Call {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Answer {
-    Appended(Appended),
+    // What came of each entry of an append.
+    Appended { outcomes: Vec<AppendOutcome> },
 
     Claimed(Claimed),
 

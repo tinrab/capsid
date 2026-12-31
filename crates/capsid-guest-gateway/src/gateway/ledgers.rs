@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -11,7 +11,10 @@ use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_model::{
     guest_api::BoundLedger,
-    ledger::{Access, Binding, CreateShardsRequest, ListedShard, MAX_WAIT_MS, ShardList, Writer},
+    ledger::{
+        Access, Binding, CreateShardsRequest, ListedShard, MAX_NEW_SHARDS, MAX_WAIT_MS, ShardList,
+        Writer,
+    },
 };
 use serde::Deserialize;
 
@@ -22,8 +25,8 @@ use crate::{
         request::{Parameters, json_body, parameters},
     },
     ledgers::{
-        AppendQuery, ClaimQuery, EpochQuery, Ledger, ReadQuery, ShardQuery, TrimQuery, Unwritten,
-        snapshot_index, snapshot_objects,
+        AppendQuery, ClaimQuery, EndQuery, EpochQuery, Ledger, ReadQuery, ShardQuery, TrimQuery,
+        Unwritten, snapshot_index, snapshot_objects,
     },
 };
 
@@ -46,7 +49,7 @@ pub(crate) async fn list(State(context): State<Arc<Context>>) -> Json<Vec<BoundL
 
 // The ledger a sandbox binds as `name`, or the script a script host's
 // request acts for, if the binding gives `access`.
-async fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger> {
+pub(crate) async fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger> {
     let binding = match context.script.get() {
         Some(_) => {
             let operation = GuestOperation::ScriptLedger {
@@ -62,7 +65,7 @@ async fn ledger(context: &Context, name: &str, access: Access) -> Result<Ledger>
 
     let instance = &context.attempt.instance;
     Ok(Ledger {
-        calls: Arc::clone(&context.gateway.ledgers),
+        calls: Arc::new(context.gateway.ledgers.clone()),
         ledger: binding
             .ledger
             .ok_or_else(|| Error::internal("ledger binding was not pinned"))?,
@@ -115,7 +118,7 @@ pub(crate) async fn shards(
     let query = parameters(query)?;
     let ledger = ledger(&context, &name, Access::Read).await?;
     let limit = Duration::from_millis(query.wait_ms.min(MAX_WAIT_MS));
-    let followed = &context.gateway.followed;
+    let followed = context.gateway.ledgers.followed();
     Ok(Json(
         followed.list(ledger.ledger, query.after, limit).await?,
     ))
@@ -133,7 +136,8 @@ pub(crate) async fn create_shards(
     let shards: Vec<ListedShard> = ask(&context, operation).await?;
     // The caller may use them at once.
     if let Some(version) = shards.iter().map(|shard| shard.version).max() {
-        context.gateway.followed.reach(ledger, version).await?;
+        let followed = context.gateway.ledgers.followed();
+        followed.reach(ledger, version).await?;
     }
     Ok(Json(shards))
 }
@@ -157,6 +161,33 @@ pub(crate) async fn release(
 ) -> Result<Response, Unwritten> {
     let ledger = ledger(&context, &name, Access::Append).await?;
     ledger.release(parameters(query)?, &headers).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ending {
+    #[serde(default)]
+    successors: Vec<u32>,
+}
+
+// Ends a shard for good, after which its successors take over.
+pub(crate) async fn end(
+    State(context): State<Arc<Context>>,
+    Path(name): Path<String>,
+    query: Parameters<EndQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, Unwritten> {
+    let ledger = ledger(&context, &name, Access::Append).await?;
+    let Ending { successors } = json_body(body, MAX_SHARDS_BODY, "invalid end of a shard").await?;
+    let distinct: BTreeSet<u32> = successors.iter().copied().collect();
+    if successors.len() > MAX_NEW_SHARDS || distinct.len() < successors.len() {
+        return Err(Error::invalid(format!(
+            "an end names each successor once, at most {MAX_NEW_SHARDS}"
+        ))
+        .into());
+    }
+    ledger.end(parameters(query)?, &headers, successors).await
 }
 
 pub(crate) async fn trim(

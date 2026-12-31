@@ -114,14 +114,18 @@ fn terms(connection: &Connection, ledger: &Ledger, clients: Vec<NodeId>) -> Resu
 
 fn route(connection: &Connection, shard: &Shard, copying: bool) -> Result<ShardRoute> {
     let settled = settled(shard);
-    let reached = if settled {
-        None
+    let (reached, epoch, ended) = if settled {
+        Default::default()
     } else {
-        position(connection, shard.id)?
+        let position = position(connection, shard.id)?;
+        let reached = position.map_or(0, |position| position.next - 1);
+        (reached, shard.epoch, shard.ended.clone())
     };
     Ok(ShardRoute {
         id: shard.id,
         number: shard.number,
+        parent: shard.parent,
+        opened: shard.opened,
         // The replicas are still those of the generation before, so a worker
         // that is asked again after another restore says so.
         generation: shard
@@ -138,7 +142,9 @@ fn route(connection: &Connection, shard: &Shard, copying: bool) -> Result<ShardR
             .transpose()?,
         settled,
         stopped: shard.stopped.clone(),
-        reached: reached.map_or(0, |position| position.next - 1),
+        reached,
+        epoch,
+        ended,
         reopen: shard.reopening,
         copying: copying || shard.restoring,
         faults: faults::replica_faults(connection, shard.id)?,

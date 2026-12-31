@@ -16,7 +16,7 @@ use crate::sequencing::WriteKey;
 
 const LENGTH_BYTES: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stamp {
     pub epoch: u64,
@@ -32,6 +32,9 @@ pub(crate) struct Stamp {
     pub request_id: RequestId,
 
     pub committed_at: UnixMillis,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<u32>,
 }
 
 impl Stamp {
@@ -44,6 +47,7 @@ impl Stamp {
             writer: header.writer,
             request_id: header.request_id,
             committed_at: header.committed_at,
+            successors: header.successors.clone(),
         }
     }
 
@@ -105,6 +109,7 @@ pub(crate) fn decode(entry: &Entry) -> Result<(EntryHeader, Vec<u8>)> {
             request_id: stamp.request_id,
             committed_at: stamp.committed_at,
             size_bytes: len_u64(data.len()),
+            successors: stamp.successors,
         },
         data.to_vec(),
     ))

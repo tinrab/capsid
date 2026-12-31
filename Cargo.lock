@@ -1661,6 +1661,7 @@ dependencies = [
  "capsid-protocol",
  "capsid-quorum",
  "capsid-segment-log",
+ "futures-util",
  "serde",
  "serde_json",
  "tempfile",

@@ -1,4 +1,5 @@
 mod call;
+mod many;
 mod shard;
 
 use std::str::FromStr;
@@ -11,8 +12,13 @@ use serde::{Deserialize, Serialize};
 
 pub use self::{
     call::{
-        Answer, Appended, Call, Cause, Claimant, Claimed, Done, EntryHeader, EntryKind, Holder,
-        HolderState, PageHeader, Tail, Trimmed, WriteFailure, Writer, check_claim_data,
+        Answer, Append, Appended, Call, Cause, Claimant, Claimed, Done, End, EntryHeader,
+        EntryKind, Holder, HolderState, PageHeader, Tail, Trimmed, WriteFailure, Writer,
+        check_claim_data,
+    },
+    many::{
+        AppendOutcome, AppendTo, MAX_REQUEST_SHARDS, ReadFrom, ReadOutcome, ReadRequest,
+        ShardAppend, ShardFailure, ShardRead, ShardTail, TailOutcome, TailRequest, check_appends,
     },
     shard::{
         CreateShardsRequest, FollowedLedger, FollowedShard, LedgerReport, ListedShard,

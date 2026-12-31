@@ -1,6 +1,9 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    is_default,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::{ContentDigest, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +130,11 @@ pub struct HeldShard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
 
+    // Its parent ended and named it, which the state may not know that a restore
+    // brought back.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub opened: bool,
+
     pub generation: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +156,8 @@ impl HeldShard {
             ledger,
             number: route.number,
             note: listed.and_then(|listed| listed.note.clone()),
-            parent: listed.and_then(|listed| listed.parent),
+            parent: route.parent,
+            opened: route.opened,
             generation: route.generation,
             sequencer: route.sequencer,
             replicas: route.replicas.clone(),

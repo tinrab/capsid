@@ -1,14 +1,14 @@
 mod simulation;
 
-use std::{collections::BTreeMap, error, fmt::Debug, fs, pin::pin, sync::Mutex};
+use std::{collections::BTreeMap, error, fmt::Debug, fs, pin::pin, slice, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
     AttemptId, InstanceId, LedgerId, ProjectId, RequestId,
     ledger::{
-        Answer, Appended, Claimant, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind,
-        PageHeader,
+        Answer, Append, AppendOutcome, Appended, Call, Claimant, Claimed, DEFAULT_APPEND_RATE,
+        EntryHeader, EntryKind, PageHeader, Writer,
     },
     private_network::LedgerRoute,
     time::UnixMillis,
@@ -16,7 +16,10 @@ use capsid_model::{
 use tokio::{task, time::Instant};
 
 use super::*;
-use crate::keys::{Asking, LedgerKeys};
+use crate::{
+    keys::{Asking, LedgerKeys},
+    protocol::{Ask, Bodies, Sequencers, Telling},
+};
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -29,6 +32,7 @@ struct Network {
     down: Mutex<BTreeSet<NodeId>>,
 }
 
+#[derive(Clone)]
 struct Link {
     from: NodeId,
 
@@ -52,6 +56,18 @@ impl Peers<Request, Reply> for Link {
                 .serve(self.from, Request::decode(&request.encode()?)?)
                 .await?;
             Reply::decode(&reply.encode()?)
+        })
+    }
+}
+
+impl Sequencers for Link {
+    fn ask(&self, node: NodeId, ask: Ask, bodies: Bodies) -> Telling<'_> {
+        Box::pin(async move {
+            let target = lock(&self.network.workers)
+                .get(&node)
+                .cloned()
+                .ok_or_else(|| Error::not_found("no such worker"))?;
+            target.answer(self.from, ask, bodies).await
         })
     }
 }
@@ -92,12 +108,14 @@ impl Fixture {
         let mut roots = Vec::new();
         for (position, node) in nodes.iter().enumerate() {
             let root = StateRoot::new(directory.path().join(position.to_string()));
+            let link = Link {
+                from: *node,
+                network: Arc::clone(&network),
+            };
             let ledgers = Ledgers::open(
                 root.clone(),
-                Arc::new(Link {
-                    from: *node,
-                    network: Arc::clone(&network),
-                }),
+                Arc::new(link.clone()),
+                Arc::new(link),
                 Arc::new(Keys),
             )?;
             lock(&network.workers).insert(*node, ledgers);
@@ -119,6 +137,8 @@ impl Fixture {
         let route = ShardRoute {
             id: ShardId::new(),
             number: 0,
+            parent: None,
+            opened: false,
             generation: 1,
             sequencer: Some(nodes[0]),
             replicas: nodes.iter().copied().take(3).collect(),
@@ -127,6 +147,8 @@ impl Fixture {
             settled: false,
             stopped: None,
             reached: 0,
+            epoch: 0,
+            ended: None,
             reopen: false,
             copying: false,
             faults: Vec::new(),
@@ -151,7 +173,7 @@ impl Fixture {
     // Gives the shard's workers the route, as the controller would.
     fn publish(&self, route: &ShardRoute) -> Result {
         for node in &self.nodes {
-            let routes = routes_of(*node, &self.terms, route);
+            let routes = routes_of(*node, &self.terms, slice::from_ref(route));
             self.ledgers(*node)?.route(*node, &routes)?;
         }
         Ok(())
@@ -198,14 +220,20 @@ impl Fixture {
     }
 
     async fn append(&self, data: &str) -> Result<Appended> {
-        let call = Call::Append {
-            writer: Writer::Operator,
+        let append = Append {
             request_id: RequestId::new(),
             epoch: None,
             expect_next: None,
         };
+        let call = Call::Append {
+            writer: Writer::Operator,
+            appends: vec![append],
+        };
         match self.call(call, vec![data.as_bytes().to_vec()]).await? {
-            (Answer::Appended(appended), _) => Ok(appended),
+            (Answer::Appended { outcomes }, _) => match outcomes.as_slice() {
+                [AppendOutcome::Appended(appended)] => Ok(*appended),
+                other => Err(format!("unexpected outcomes {other:?}").into()),
+            },
             (other, _) => Err(format!("unexpected answer {other:?}").into()),
         }
     }
@@ -223,13 +251,13 @@ impl Fixture {
     }
 }
 
-// What the controller tells worker `node` of a ledger with one shard.
-fn routes_of(node: NodeId, terms: &LedgerTerms, route: &ShardRoute) -> Routes {
-    let shards = route.keeps(node).then(|| route.clone());
+// What the controller tells worker `node` of a ledger with these shards.
+fn routes_of(node: NodeId, terms: &LedgerTerms, shards: &[ShardRoute]) -> Routes {
+    let kept = shards.iter().filter(|route| route.keeps(node));
     Routes {
         ledgers: vec![LedgerRoute {
             terms: terms.clone(),
-            shards: shards.into_iter().collect(),
+            shards: kept.cloned().collect(),
         }],
         ..Routes::default()
     }
@@ -313,12 +341,14 @@ async fn test_a_restarted_worker_keeps_its_entries() -> Result {
 
     // The sequencer's worker restarts with what its files hold.
     let node = fixture.sequencer()?;
+    let link = Link {
+        from: node,
+        network: Arc::clone(&fixture.network),
+    };
     let restarted = Ledgers::open(
         fixture.roots[0].clone(),
-        Arc::new(Link {
-            from: node,
-            network: Arc::clone(&fixture.network),
-        }),
+        Arc::new(link.clone()),
+        Arc::new(link),
         Arc::new(Keys),
     )?;
     lock(&fixture.network.workers).insert(node, restarted);
@@ -426,6 +456,7 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         request_id: RequestId::new(),
         committed_at: UnixMillis::from_ms(1),
         size_bytes: 1,
+        successors: Vec::new(),
     };
     let entries = Call::ImportEntries {
         entries: vec![header(6), header(7)],

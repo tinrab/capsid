@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
@@ -8,12 +8,13 @@ use capsid_model::{
     drain::{Blocker, DrainRequest},
     execution::{HeldShard, Inventory},
     ledger::{
-        Access, Claimant, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, Recovering, ShardSettled,
-        ShardState, ShardStopped, ShardUse, Writer,
+        Access, Claimant, End, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, Recovering,
+        ShardSettled, ShardState, ShardStopped, ShardUse, SnapshotRef, Writer,
     },
     private_network::ShardRoute,
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 
 use crate::{
     ControllerStore, WorkerContact,
@@ -60,6 +61,7 @@ fn stands(shard: &Shard, next: u64) -> ShardUse {
         next,
         epoch: 0,
         holder: None,
+        ended: None,
         stored_bytes: 100,
         snapshots: Vec::new(),
         damaged: Vec::new(),
@@ -249,6 +251,7 @@ fn test_a_restored_leader_waits_for_the_newest_replicas_and_adopts_new_shards() 
         number: 0,
         note: None,
         parent: None,
+        opened: false,
         generation: known.generation + 2,
         sequencer: Some(nodes[4]),
         replicas: nodes[3..].to_vec(),
@@ -285,6 +288,73 @@ fn test_a_restored_leader_waits_for_the_newest_replicas_and_adopts_new_shards() 
     // The numbers count on after it.
     let made = store.create_shards(ledger, RequestId::new(), &[NewShard::default()], now())?;
     assert_eq!(made[0].number, 5);
+    Ok(())
+}
+
+#[test]
+fn test_a_shard_that_was_split_goes_once_its_successors_have_snapshots() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?;
+    let nodes = workers(3);
+    let parent = NewShard {
+        note: None,
+        parent: Some(Parent { shard: 0, epoch: 1 }),
+    };
+    // The second attempt is the one that ends the shard.
+    for new in [vec![parent.clone()], vec![parent.clone(), parent]] {
+        store.create_shards(ledger, RequestId::new(), &new, now())?;
+    }
+    store.assign_ledgers(now(), &online(&nodes))?;
+    // The shards that are there, and whether they were opened.
+    let there = |store: &ControllerStore| -> Vec<(u32, bool)> {
+        let found = (0..4).filter_map(|number| store.find_shard(ledger, number).ok());
+        found.map(|shard| (shard.number, shard.opened)).collect()
+    };
+
+    let first = store.find_shard(ledger, 0)?;
+    let ended = ShardUse {
+        epoch: 2,
+        ended: Some(End {
+            index: 7,
+            successors: vec![2, 3],
+        }),
+        ..stands(&first, 8)
+    };
+    report(&mut store, &first, 1, ended)?;
+    store.remove_unneeded_shards(now())?;
+    let split = [(0, false), (2, true), (3, true)];
+    assert_eq!(there(&store), split);
+
+    let snapshot = SnapshotRef {
+        index: 1,
+        size_bytes: 10,
+        digest: ContentDigest::of(b"state"),
+        epoch: 1,
+        holder: None,
+        objects: false,
+    };
+    let later = now().after(HOUR_MS);
+    for (sequence, number) in [(2, 2), (3, 3)] {
+        store.remove_unneeded_shards(now())?;
+        store.remove_unneeded_shards(later)?;
+        assert_eq!(there(&store), split);
+        let shard = store.find_shard(ledger, number)?;
+        let saved = ShardUse {
+            snapshots: vec![snapshot.clone()],
+            ..stands(&shard, 2)
+        };
+        report(&mut store, &shard, sequence, saved)?;
+    }
+
+    store.remove_unneeded_shards(later)?;
+    assert_eq!(there(&store), split);
+    store.remove_unneeded_shards(later.after(HOUR_MS))?;
+    assert_eq!(there(&store), split[1..]);
+    let kept: Vec<u32> = routes(&mut store, nodes[0])?
+        .iter()
+        .map(|route| route.number)
+        .collect();
+    assert_eq!(kept, [2, 3]);
     Ok(())
 }
 

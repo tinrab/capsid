@@ -6,6 +6,7 @@ mod disturbance;
 mod durables;
 mod kinds;
 mod ledgers;
+mod many_shards;
 mod request;
 mod routes;
 mod s3;
@@ -26,7 +27,7 @@ use capsid_core::{
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, with_deadline};
-use capsid_ledger_storage::FollowedLedgers;
+use capsid_ledger_storage::Ledgers;
 use capsid_model::{Runtime, RuntimeMode};
 use capsid_protocol::{guest, ports};
 use capsid_workspace_host::{Attempt, AttemptGateway, GatewayService, Peer};
@@ -49,7 +50,7 @@ use crate::{
     faults::CallFaults,
     gateway::{disturbance::Cut, s3::Multiparts},
     leader::Leader,
-    ledgers::{LedgerCalls, MAX_ENTRY_BYTES},
+    ledgers::MAX_ENTRY_BYTES,
 };
 
 const MAX_DEFINITION_BYTES: usize = bytes_usize(64 * KIB);
@@ -82,15 +83,12 @@ const GVISOR_PROCESS_DEPTH: usize = 5;
 
 const UNKNOWN_ENDPOINT: &str = "unknown local Capsid endpoint";
 
-// The other workers that a guest's calls reach: the owners of durable shards,
-// the sequencers of ledgers, which are in the lists of their shards, and the
-// holders of blobs.
+// Where a guest's calls go: to the owners of durable shards, to the shards of
+// ledgers, and to the holders of blobs, here or on other workers.
 pub struct Peers {
     pub owners: Arc<dyn Owners>,
 
-    pub ledgers: Arc<dyn LedgerCalls>,
-
-    pub followed: FollowedLedgers,
+    pub ledgers: Ledgers,
 
     pub holders: Arc<dyn Holders>,
 }
@@ -123,9 +121,7 @@ pub struct Gateway {
 
     owners: Arc<dyn Owners>,
 
-    ledgers: Arc<dyn LedgerCalls>,
-
-    followed: FollowedLedgers,
+    ledgers: Ledgers,
 
     // The workers that hold the bytes of buckets' objects.
     holders: Arc<dyn Holders>,
@@ -146,7 +142,6 @@ impl Gateway {
         let Peers {
             owners,
             ledgers,
-            followed,
             holders,
         } = peers;
         Self {
@@ -157,7 +152,6 @@ impl Gateway {
             faults,
             owners,
             ledgers,
-            followed,
             holders,
             multiparts: Multiparts::default(),
         }

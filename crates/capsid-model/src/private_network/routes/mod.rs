@@ -216,6 +216,14 @@ pub struct ShardRoute {
 
     pub number: u32,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ledger::Parent>,
+
+    // The controller knows that the parent ended and named this shard, so the
+    // sequencer needn't ask.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub opened: bool,
+
     pub generation: u64,
 
     // None after its worker was forgotten; the others keep the entries until
@@ -248,6 +256,14 @@ pub struct ShardRoute {
     // had, 0 for none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub reached: u64,
+
+    // Until then too, the epoch and the end that the controller knows of. A log
+    // that lost its last entries may lack them, and they still count.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub epoch: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ledger::End>,
 
     // Somebody accepted the loss of entries that are damaged or missing.
     #[serde(default, skip_serializing_if = "is_default")]

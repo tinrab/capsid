@@ -502,6 +502,7 @@ fn report_holder(
                 },
                 data: None,
             }),
+            ended: None,
             stored_bytes: 0,
             snapshots: Vec::new(),
             damaged: Vec::new(),

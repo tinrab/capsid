@@ -1,21 +1,27 @@
-// A simulation of one shard on four workers, above the one of its log: writers
-// that retry, race for claims, are paused and go on with what they knew, and
-// snapshot and trim, while a leader moves the sequencer and the replicas, and
-// workers go down and come back from their files. The network delays every
-// message and loses some, and the clock is paused, so a seed always plays the
-// same schedule.
+// A simulation of a ledger on four workers, above the one of a shard's log:
+// writers that retry, race for claims, split shards, are paused and go on with
+// what they knew, and snapshot and trim, while a leader moves the sequencers and
+// the replicas, and workers go down and come back from their files. The network
+// delays every message and loses some, and the clock is paused, so a seed always
+// plays the same schedule.
 //
-// It checks what the shard promises a writer: that an acknowledged entry stays
-// at its index, that no write lands twice however often it is retried, that no
+// It checks what a shard promises a writer: that an acknowledged entry stays at
+// its index, that no write lands twice however often it is retried, that no
 // write goes in under an epoch that isn't the shard's, that one which was said
 // not to be done never turns up, and that `tail` covers everything that was
-// acknowledged before. Each rule that `crate::mutation` weakens must make it
-// fail.
+// acknowledged before. And what a split promises: that nothing comes after an
+// end, that a shard takes entries only once its parent ended and named it, that an
+// end names only shards that were made for it, and that one which followed another
+// ends only once it no longer needs it. Each rule that `crate::mutation` weakens
+// must make it fail.
 
 use std::{mem, path::Path};
 
 use capsid_core::{random::Rng, uuid::Uuid};
-use capsid_model::ledger::{Cause, DEDUPE_WINDOW_MS, Done, Tail, WriteFailure};
+use capsid_model::ledger::{
+    Append, AppendOutcome, Cause, DEDUPE_WINDOW_MS, Done, End, FollowedShard, ListedShard, Parent,
+    ReadFrom, ReadOutcome, ReadRequest, ShardPage, ShardState, Tail, TailOutcome, WriteFailure,
+};
 use tokio::runtime;
 
 use super::*;
@@ -24,6 +30,8 @@ use crate::mutation::{self, Mutation};
 const WORKERS: u128 = 4;
 
 const WRITERS: u128 = 4;
+
+const MAX_SHARDS: usize = 9;
 
 const SEEDS: u64 = 24;
 
@@ -48,8 +56,8 @@ struct Worker {
     // How often it came up, so that what an earlier life sent goes nowhere.
     life: u64,
 
-    // The newest route it took.
-    routed: (u64, bool),
+    // The newest version of the leader's word that it has.
+    routed: u64,
 }
 
 #[derive(Debug, Default)]
@@ -67,12 +75,94 @@ struct Stats {
     trims: usize,
 
     epochs: u64,
+
+    ends: usize,
 }
 
 struct Read {
     header: EntryHeader,
 
     data: Vec<u8>,
+}
+
+// One shard, and what is known of it.
+struct Watched {
+    route: ShardRoute,
+
+    // Of the leader's row.
+    version: u64,
+
+    // The sequencer before the last move, which some calls still go to.
+    before: Option<NodeId>,
+
+    claimed: bool,
+
+    // What readers saw, by index, from the first one that is left.
+    log: BTreeMap<u64, Read>,
+
+    first: u64,
+
+    // The writes that were answered, by index, with their epoch.
+    acknowledged: BTreeMap<u64, (RequestId, u64)>,
+
+    // At the end, whether it has a snapshot, and whether it refused an entry since
+    // its parent didn't name it.
+    saved: bool,
+
+    unopened: bool,
+}
+
+impl Watched {
+    fn new(fixture: &ShardRoute, number: u32, parent: Option<Parent>) -> Self {
+        Self {
+            route: ShardRoute {
+                id: ShardId::from_uuid(Uuid::from_u128(1 + u128::from(number))),
+                number,
+                parent,
+                generation: 0,
+                sequencer: None,
+                replicas: Vec::new(),
+                ..fixture.clone()
+            },
+            version: 0,
+            before: None,
+            claimed: false,
+            log: BTreeMap::new(),
+            first: 1,
+            acknowledged: BTreeMap::new(),
+            saved: false,
+            unopened: false,
+        }
+    }
+
+    // What the leader tells the workers that follow the ledger.
+    fn row(&self) -> FollowedShard {
+        let route = &self.route;
+        FollowedShard {
+            id: route.id,
+            listed: ListedShard {
+                shard: route.number,
+                version: self.version,
+                state: ShardState::Active,
+                note: None,
+                parent: route.parent,
+                writable: (route.parent.is_none() || route.opened) && route.ended.is_none(),
+                ended: route.ended.clone(),
+                epoch: route.epoch,
+                holder: None,
+                snapshot: None,
+            },
+            generation: route.generation,
+            sequencer: route.sequencer,
+        }
+    }
+
+    fn end(&self) -> Option<&EntryHeader> {
+        self.log
+            .values()
+            .map(|read| &read.header)
+            .find(|header| header.kind == EntryKind::End)
+    }
 }
 
 struct World {
@@ -87,18 +177,15 @@ struct World {
 
     terms: LedgerTerms,
 
-    route: ShardRoute,
+    fixture: ShardRoute,
 
-    // The sequencer before the last move, which some calls still go to.
-    before: Option<NodeId>,
+    // By their numbers.
+    shards: Vec<Watched>,
+
+    // Of the leader's word to the workers.
+    version: u64,
 
     requests: u128,
-
-    // What readers saw, by index.
-    log: BTreeMap<u64, Read>,
-
-    // The writes that were answered, by index, with their epoch.
-    acknowledged: BTreeMap<u64, (RequestId, u64)>,
 
     // The writes that were said not to be done.
     denied: BTreeMap<RequestId, String>,
@@ -110,7 +197,25 @@ struct World {
 
 type Shared = Arc<Mutex<World>>;
 
+// A write that its writer sends until it knows what came of it.
+struct Write {
+    request: RequestId,
+
+    expect_next: Option<u64>,
+
+    // One of its tries may have done it.
+    maybe: bool,
+}
+
 impl World {
+    fn shard(&mut self, number: u32) -> &mut Watched {
+        &mut self.shards[number as usize]
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = u32> + use<> {
+        (0..).take(self.shards.len())
+    }
+
     fn violation(&mut self, message: String) {
         self.violations.push(message);
     }
@@ -131,15 +236,47 @@ impl World {
             .is_some_and(|worker| worker.life == life && worker.ledgers.is_some())
     }
 
+    // A live worker, and what it runs.
+    fn any_worker(&mut self) -> Option<(NodeId, Ledgers)> {
+        let up: Vec<(NodeId, Ledgers)> = self
+            .workers
+            .iter()
+            .filter_map(|(node, worker)| Some((*node, worker.ledgers.clone()?)))
+            .collect();
+        let pick = self.rng.index(up.len());
+        up.get(pick).cloned()
+    }
+
+    fn any_shard(&mut self) -> u32 {
+        let pick = self.rng.index(self.shards.len());
+        self.numbers().nth(pick).unwrap_or_default()
+    }
+
+    fn acknowledge(&mut self, shard: u32, write: &Write, index: u64, epoch: u64) -> Ended {
+        self.stats.acknowledged += 1;
+        if write.expect_next.is_some_and(|expected| expected != index) {
+            self.violation(format!(
+                "a write that expected {:?} is at {index}",
+                write.expect_next
+            ));
+        }
+
+        let written = (write.request, epoch);
+        let other = self.shard(shard).acknowledged.insert(index, written);
+        if other.is_some_and(|other| other != written) {
+            self.violation(format!("index {index} was acknowledged to two writes"));
+        }
+        Ended::Done { index, epoch }
+    }
+
     // How long a writer waits before it tries again, or how its write ended.
-    // `maybe` says that one of its tries may have done it.
     fn again(
         &mut self,
-        request: RequestId,
+        write: &Write,
         failure: Box<WriteFailure>,
-        maybe: bool,
         left: Duration,
     ) -> Result<Duration, Ended> {
+        let Write { request, maybe, .. } = *write;
         // What the shard's state refuses was looked for first.
         let refused = failure.done == Done::No && failure.cause.is_some();
         let enough = self.rng.chance(10);
@@ -164,9 +301,9 @@ impl World {
     }
 
     // Checks an entry that a reader saw against everything known so far.
-    fn see(&mut self, header: EntryHeader, data: Vec<u8>) {
+    fn see(&mut self, number: u32, header: EntryHeader, data: Vec<u8>) {
         let index = header.index;
-        if let Some(read) = self.log.get(&index) {
+        if let Some(read) = self.shard(number).log.get(&index) {
             if read.header != header || read.data != data {
                 self.violation(format!("index {index} was read with two contents"));
             }
@@ -174,43 +311,76 @@ impl World {
         }
 
         let named = String::from_utf8_lossy(&data).into_owned();
-        if header.kind == EntryKind::Data && named != header.epoch.to_string() {
+        if header.kind == EntryKind::Data && named != body(number, header.epoch) {
             self.violation(format!(
-                "a write of epoch {named} is at index {index}, in epoch {}",
+                "a write to {named} is at index {index} of shard {number}, in epoch {}",
                 header.epoch
             ));
         }
-        self.log.insert(index, Read { header, data });
+
+        for successor in &header.successors {
+            let made = Some(Parent {
+                shard: number,
+                epoch: header.epoch - 1,
+            });
+            if self.shard(*successor).route.parent != made {
+                self.violation(format!(
+                    "shard {number} ended with {successor}, which wasn't made for that"
+                ));
+            }
+        }
+        self.shard(number).log.insert(index, Read { header, data });
     }
 
-    // What only shows once everything was read, from `first` on at the end.
-    fn finish(&mut self, first: u64) {
+    // What only shows once everything was read.
+    fn finish(&mut self) {
         let mut violations = Vec::new();
-        for (index, (request, epoch)) in self.acknowledged.range(first..) {
+        let mut places: BTreeMap<RequestId, (u32, u64)> = BTreeMap::new();
+        for (number, shard) in self.numbers().zip(&self.shards) {
+            for (index, read) in &shard.log {
+                let request = read.header.request_id;
+                if let Some(other) = places.insert(request, (number, *index)) {
+                    violations.push(format!("one write is at {other:?} and {number}/{index}"));
+                }
+
+                if let Some(reason) = self.denied.get(&request) {
+                    violations.push(format!(
+                        "a write that was said not to be done is at {number}/{index}: {reason}"
+                    ));
+                }
+            }
+            violations.extend(shard.broken_order());
+            if let Some(parent) = shard.route.parent {
+                let named = self.shards[parent.shard as usize]
+                    .end()
+                    .filter(|end| end.successors.contains(&number));
+                violations.extend(shard.broken_split(named));
+            }
+        }
+        self.violations.extend(violations);
+    }
+}
+
+impl Watched {
+    fn broken_order(&self) -> Vec<String> {
+        let number = self.route.number;
+        let mut violations = Vec::new();
+        for (index, (request, epoch)) in self.acknowledged.range(self.first..) {
             let held = self.log.get(index);
             if held.is_none_or(|read| {
                 (read.header.request_id, read.header.epoch) != (*request, *epoch)
             }) {
-                violations.push(format!("acknowledged entry {index} is gone"));
+                violations.push(format!("acknowledged entry {number}/{index} is gone"));
             }
         }
 
-        let mut places: BTreeMap<RequestId, u64> = BTreeMap::new();
         let mut last: Option<&EntryHeader> = None;
         for (index, Read { header, .. }) in &self.log {
             if let Some((request, _)) = self.acknowledged.get(index)
                 && *request != header.request_id
             {
-                violations.push(format!("index {index} was acknowledged to another write"));
-            }
-
-            if let Some(other) = places.insert(header.request_id, *index) {
-                violations.push(format!("one write is at indexes {other} and {index}"));
-            }
-
-            if let Some(reason) = self.denied.get(&header.request_id) {
                 violations.push(format!(
-                    "a write that was said not to be done is at index {index}: {reason}"
+                    "{number}/{index} was acknowledged to another write"
                 ));
             }
 
@@ -218,21 +388,58 @@ impl World {
                 let step = u64::from(header.kind != EntryKind::Data);
                 if header.epoch != last.epoch + step {
                     violations.push(format!(
-                        "index {index} has epoch {} after {}",
+                        "{number}/{index} has epoch {} after {}",
                         header.epoch, last.epoch
                     ));
                 }
 
                 if header.committed_at < last.committed_at {
-                    violations.push(format!("the time goes back at index {index}"));
+                    violations.push(format!("the time goes back at {number}/{index}"));
+                }
+
+                if last.kind == EntryKind::End {
+                    violations.push(format!("{number}/{index} comes after the shard's end"));
                 }
             }
             last = Some(header);
         }
-        self.violations.extend(violations);
+        violations
+    }
+
+    // `named` is the end of the shard's parent that names it.
+    fn broken_split(&self, named: Option<&EntryHeader>) -> Vec<String> {
+        let number = self.route.number;
+        let mut violations = Vec::new();
+        let first = self
+            .log
+            .values()
+            .map(|read| &read.header)
+            .find(|header| header.kind == EntryKind::Data);
+        let early = match (first, named) {
+            (Some(first), Some(end)) => first.committed_at < end.committed_at,
+            (first, None) => first.is_some() || self.saved,
+            (None, Some(_)) => false,
+        };
+        if early {
+            violations.push(format!(
+                "shard {number} took entries before its parent ended"
+            ));
+        }
+
+        if self.unopened && named.is_some() {
+            violations.push(format!(
+                "shard {number} takes nothing though its parent ended"
+            ));
+        }
+
+        if self.end().is_some() && !self.saved {
+            violations.push(format!("shard {number} ended and still needs its parent"));
+        }
+        violations
     }
 }
 
+#[derive(Clone)]
 struct Net {
     world: Shared,
 
@@ -241,30 +448,53 @@ struct Net {
     life: u64,
 }
 
+impl Net {
+    // Finds the worker that a message reaches, after the time it takes.
+    async fn reach(&self, node: NodeId) -> Result<(Ledgers, u64), Error> {
+        let delay = lock(&self.world).rng.millis(0, 10);
+        time::sleep(delay).await;
+        let mut world = lock(&self.world);
+        if world.lost() || !world.alive(self.from, self.life) {
+            return Err(Error::busy("the request was lost"));
+        }
+
+        let worker = world.workers.get(&node);
+        worker
+            .and_then(|worker| Some((worker.ledgers.clone()?, worker.life)))
+            .ok_or_else(|| Error::busy("the worker is down"))
+    }
+
+    // Whether the answer of `node`, as it was at `life`, comes back.
+    async fn comes_back(&self, node: NodeId, life: u64) -> bool {
+        let delay = lock(&self.world).rng.millis(0, 10);
+        time::sleep(delay).await;
+        let mut world = lock(&self.world);
+        !world.lost() && world.alive(self.from, self.life) && world.alive(node, life)
+    }
+}
+
 impl Peers<Request, Reply> for Net {
     fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
-            let delay = lock(&self.world).rng.millis(0, 10);
-            time::sleep(delay).await;
-            let (target, life) = {
-                let mut world = lock(&self.world);
-                if world.lost() || !world.alive(self.from, self.life) {
-                    return Err(Error::busy("the request was lost"));
-                }
-
-                let worker = world.workers.get(&node);
-                worker
-                    .and_then(|worker| Some((worker.ledgers.clone()?, worker.life)))
-                    .ok_or_else(|| Error::busy("the worker is down"))?
-            };
+            let (target, life) = self.reach(node).await?;
             let reply = target.serve(self.from, request).await?;
-            let delay = lock(&self.world).rng.millis(0, 10);
-            time::sleep(delay).await;
-            let mut world = lock(&self.world);
-            if world.lost() || !world.alive(self.from, self.life) || !world.alive(node, life) {
+            if !self.comes_back(node, life).await {
                 return Err(Error::busy("the reply was lost"));
             }
             Ok(reply)
+        })
+    }
+}
+
+impl Sequencers for Net {
+    fn ask(&self, node: NodeId, ask: Ask, bodies: Bodies) -> Telling<'_> {
+        Box::pin(async move {
+            let (target, life) = self.reach(node).await?;
+            let told = target.answer(self.from, ask, bodies).await;
+            if !self.comes_back(node, life).await {
+                return Err(Error::timed_out("the answer was lost"));
+            }
+            told
         })
     }
 }
@@ -273,36 +503,57 @@ fn failed(category: Category, reason: &str) -> Box<WriteFailure> {
     Box::new(WriteFailure::new(category, reason.to_owned()))
 }
 
-// A call from a sandbox to the sequencer that it knows, at times the one before
-// the last move.
+// What a data entry says of the shard and the epoch it is meant for.
+fn body(shard: u32, epoch: u64) -> String {
+    format!("{shard}:{epoch}")
+}
+
+// A call from a sandbox to a shard: through another worker, or to the sequencer
+// that it knows, at times the one before the last move.
 async fn ask(
     world: &Shared,
+    number: u32,
     call: Call,
-    bodies: Vec<Vec<u8>>,
-) -> Result<(Answer, Vec<Vec<u8>>), Box<WriteFailure>> {
+    bodies: Bodies,
+) -> Result<(Answer, Bodies), Box<WriteFailure>> {
     let delay = lock(world).rng.millis(0, 20);
     time::sleep(delay).await;
     let busy = |reason| failed(Category::Busy, reason);
-    let (ledgers, node, life, shard) = {
+    let (ledgers, node, life, ledger, direct) = {
         let mut world = lock(world);
         if world.lost() {
             return Err(busy("the call was lost"));
         }
 
-        let node = if world.rng.chance(10) {
-            world.before
+        let ledger = world.terms.ledger;
+        let direct = world.rng.chance(50);
+        let node = if direct {
+            let old = world.rng.chance(20);
+            let shard = world.shard(number);
+            if old {
+                shard.before
+            } else {
+                shard.route.sequencer
+            }
         } else {
-            world.route.sequencer
+            world.any_worker().map(|(node, _)| node)
         };
-        let shard = world.route.id;
+        let id = world.shard(number).route.id;
         node.and_then(|node| {
             let worker = world.workers.get(&node)?;
-            Some((worker.ledgers.clone()?, node, worker.life, shard))
+            let direct = direct.then_some(id);
+            Some((worker.ledgers.clone()?, node, worker.life, ledger, direct))
         })
         .ok_or_else(|| busy("the worker is down"))?
     };
     let unknown = |reason| failed(Category::TimedOut, reason);
-    let answer = time::timeout(ANSWER_TIMEOUT, ledgers.call(node, shard, call, bodies))
+    let answering = async {
+        match direct {
+            Some(shard) => ledgers.call(node, shard, call, bodies).await,
+            None => ledgers.send(ledger, number, call, bodies).await,
+        }
+    };
+    let answer = time::timeout(ANSWER_TIMEOUT, answering)
         .await
         .map_err(|_elapsed| unknown("no answer in time"))?;
     let delay = lock(world).rng.millis(0, 20);
@@ -319,27 +570,66 @@ async fn ask(
     }
 }
 
-async fn tail(world: &Shared) -> Option<Tail> {
-    let (index, epoch) = {
-        let world = lock(world);
-        let newest = world.acknowledged.last_key_value();
-        newest.map_or((0, 0), |(index, (_, epoch))| (*index, *epoch))
-    };
-    let Ok((Answer::Tail(tail), _)) = ask(world, Call::Tail, Vec::new()).await else {
-        return None;
-    };
+// The newest index and epoch that a writer of the shard was told.
+fn newest(world: &mut World, number: u32) -> (u64, u64) {
+    let newest = world.shard(number).acknowledged.last_key_value();
+    newest.map_or((0, 0), |(index, (_, epoch))| (*index, *epoch))
+}
+
+// A tail covers what was acknowledged before anybody asked for it.
+fn check_tail(world: &mut World, number: u32, (index, epoch): (u64, u64), tail: &Tail) {
     if tail.next <= index || tail.epoch < epoch {
-        lock(world).violation(format!(
-            "a tail at {} and epoch {} came after index {index} and epoch {epoch}",
+        world.violation(format!(
+            "a tail of shard {number} at {} and epoch {} came after index {index} and epoch {epoch}",
             tail.next, tail.epoch
         ));
     }
 
+    if tail
+        .ended
+        .as_ref()
+        .is_some_and(|end| end.index + 1 != tail.next)
+    {
+        world.violation(format!("shard {number} goes on after its end: {tail:?}"));
+    }
+
     let holder = tail.holder.as_ref();
     if holder.is_some_and(|holder| holder.data != Some(holder_data(holder.writer))) {
-        lock(world).violation(format!("a tail names {holder:?} with another's data"));
+        world.violation(format!("a tail names {holder:?} with another's data"));
     }
+}
+
+async fn tail(world: &Shared, number: u32) -> Option<Tail> {
+    let known = newest(&mut lock(world), number);
+    let Ok((Answer::Tail(tail), _)) = ask(world, number, Call::Tail, Vec::new()).await else {
+        return None;
+    };
+    check_tail(&mut lock(world), number, known, &tail);
     Some(tail)
+}
+
+// The same of all shards at once, through any worker.
+async fn tails(world: &Shared) {
+    let (ledgers, ledger, known) = {
+        let mut world = lock(world);
+        let known: BTreeMap<u32, (u64, u64)> = world
+            .numbers()
+            .map(|number| (number, newest(&mut world, number)))
+            .collect();
+        let Some((_, ledgers)) = world.any_worker() else {
+            return;
+        };
+        (ledgers, world.terms.ledger, known)
+    };
+    let numbers: Vec<u32> = known.keys().copied().collect();
+    let Ok(tails) = ledgers.tails(ledger, &numbers).await else {
+        return;
+    };
+    for tail in tails {
+        if let TailOutcome::Tail(found) = tail.outcome {
+            check_tail(&mut lock(world), tail.shard, known[&tail.shard], &found);
+        }
+    }
 }
 
 // What each writer says of itself in its claims.
@@ -357,15 +647,16 @@ enum Ended {
     Unknown,
 }
 
-// Sends a write until it is answered, or its writer has enough.
-async fn write(world: &Shared, call: Call, body: Option<String>) -> Ended {
-    let (request_id, expected) = match &call {
-        Call::Append {
+// Sends a claim, a release, or an end until it is answered, or its writer has
+// enough.
+async fn turn(world: &Shared, number: u32, call: Call, body: Option<String>) -> Ended {
+    let (request, expect_next) = match &call {
+        Call::Claim {
             request_id,
             expect_next,
             ..
         }
-        | Call::Claim {
+        | Call::End {
             request_id,
             expect_next,
             ..
@@ -373,44 +664,104 @@ async fn write(world: &Shared, call: Call, body: Option<String>) -> Ended {
         Call::Release { request_id, .. } => (*request_id, None),
         _ => return Ended::Unknown,
     };
-    let bodies: Vec<Vec<u8>> = body.into_iter().map(String::into_bytes).collect();
+    let mut write = Write {
+        request,
+        expect_next,
+        maybe: false,
+    };
+    let bodies: Bodies = body.into_iter().map(String::into_bytes).collect();
     let started = Instant::now();
-    let mut maybe = false;
     loop {
-        let failure = match ask(world, call.clone(), bodies.clone()).await {
-            Ok((
-                Answer::Appended(Appended { index, epoch, .. })
-                | Answer::Claimed(Claimed { index, epoch, .. }),
-                _,
-            )) => {
-                let mut world = lock(world);
-                world.stats.acknowledged += 1;
-                if expected.is_some_and(|expected| expected != index) {
-                    world.violation(format!("a write that expected {expected:?} is at {index}"));
-                }
-
-                let written = (request_id, epoch);
-                if world
-                    .acknowledged
-                    .insert(index, written)
-                    .is_some_and(|other| other != written)
-                {
-                    world.violation(format!("index {index} was acknowledged to two writes"));
-                }
-                return Ended::Done { index, epoch };
+        let failure = match ask(world, number, call.clone(), bodies.clone()).await {
+            Ok((Answer::Claimed(Claimed { index, epoch, .. }), _)) => {
+                return lock(world).acknowledge(number, &write, index, epoch);
             }
             Ok(_) => return Ended::Unknown,
             Err(failure) => failure,
         };
-        maybe |= failure.done == Done::Unknown;
-        let limit = expected.map_or(RETRY_TIMEOUT, |_| Duration::MAX);
+        write.maybe |= failure.done == Done::Unknown;
+        let limit = expect_next.map_or(RETRY_TIMEOUT, |_| Duration::MAX);
         let left = limit.saturating_sub(started.elapsed());
-        let next = lock(world).again(request_id, failure, maybe, left);
+        let next = lock(world).again(&write, failure, left);
         match next {
             Ok(wait) => time::sleep(wait).await,
             Err(ended) => return ended,
         }
     }
+}
+
+// Appends entries in their order until all of them are answered, or their writer
+// has enough of one, and answers how each of those ended.
+async fn append(
+    world: &Shared,
+    number: u32,
+    writer: Writer,
+    epoch: Option<u64>,
+    mut writes: Vec<Write>,
+) -> Vec<Ended> {
+    let data = body(number, epoch.unwrap_or_default()).into_bytes();
+    let started = Instant::now();
+    let placed = writes.iter().all(|write| write.expect_next.is_some());
+    let limit = if placed { Duration::MAX } else { RETRY_TIMEOUT };
+    let mut ended = Vec::new();
+    while !writes.is_empty() {
+        let appends = writes
+            .iter()
+            .map(|write| Append {
+                request_id: write.request,
+                epoch,
+                expect_next: write.expect_next,
+            })
+            .collect();
+        let call = Call::Append { writer, appends };
+        let bodies = vec![data.clone(); writes.len()];
+        let mut failure = None;
+        match ask(world, number, call, bodies).await {
+            Ok((Answer::Appended { outcomes }, _)) => {
+                let mut left = Vec::new();
+                for (mut write, outcome) in writes.into_iter().zip(outcomes) {
+                    match outcome {
+                        AppendOutcome::Appended(Appended { index, epoch, .. }) => {
+                            let done = lock(world).acknowledge(number, &write, index, epoch);
+                            ended.push(done);
+                            continue;
+                        }
+                        AppendOutcome::Failed(refused) => {
+                            write.maybe |= refused.done == Done::Unknown;
+                            failure.get_or_insert(refused);
+                        }
+                        AppendOutcome::Skipped { .. } => {}
+                    }
+                    left.push(write);
+                }
+                writes = left;
+            }
+            Ok(_) => return ended,
+            Err(refused) => {
+                for write in &mut writes {
+                    write.maybe |= refused.done == Done::Unknown;
+                }
+                failure = Some(refused);
+            }
+        }
+        let (Some(failure), Some(first)) = (failure, writes.first()) else {
+            continue;
+        };
+        let left = limit.saturating_sub(started.elapsed());
+        let next = lock(world).again(first, failure, left);
+        match next {
+            Ok(wait) => time::sleep(wait).await,
+            Err(last) => {
+                ended.push(last);
+                let mut world = lock(world);
+                for write in writes[1..].iter().filter(|write| !write.maybe) {
+                    world.denied.insert(write.request, "skipped".to_owned());
+                }
+                return ended;
+            }
+        }
+    }
+    ended
 }
 
 #[derive(Clone)]
@@ -419,22 +770,35 @@ struct Client {
 
     writer: Writer,
 
+    // The shard that it works on.
+    shard: u32,
+
     epoch: Option<u64>,
 
     // The index after its last entry, while it knows.
     next: Option<u64>,
+
+    // The shards that it made to follow one, which it may still name long after it
+    // lost the claim.
+    children: Vec<u32>,
+
+    // The shard refused an entry since its parent didn't name it.
+    unopened: bool,
 }
 
 impl Client {
-    fn new(world: &Shared, number: u128) -> Self {
+    fn new(world: &Shared, number: u128, shard: u32) -> Self {
         Self {
             world: Arc::clone(world),
             writer: Writer::Attempt {
                 instance: InstanceId::from_uuid(Uuid::from_u128(number)),
                 attempt: AttemptId::from_uuid(Uuid::from_u128(number)),
             },
+            shard,
             epoch: None,
             next: None,
+            children: Vec::new(),
+            unopened: false,
         }
     }
 
@@ -451,27 +815,63 @@ impl Client {
         time::sleep(pause).await;
     }
 
+    fn work_on(&mut self, shard: u32) {
+        self.shard = shard;
+        self.epoch = None;
+        self.next = None;
+    }
+
+    // Goes on with one of the shards that follow this one.
+    fn follow(&mut self, end: &End) {
+        let next = {
+            let mut world = lock(&self.world);
+            let pick = world.rng.index(end.successors.len());
+            end.successors.get(pick).copied()
+        };
+        self.work_on(next.unwrap_or(self.shard));
+    }
+
     fn ended(&mut self, ended: &Ended) {
-        match ended {
+        let failure = match ended {
             Ended::Done { index, epoch } => {
                 self.epoch = Some(*epoch);
                 self.next = Some(index + 1);
+                return;
             }
-            Ended::Denied(failure) if failure.cause == Some(Cause::ExpectNext) => {
+            Ended::Denied(failure) => failure,
+            Ended::Unknown => {
+                self.next = None;
+                return;
+            }
+        };
+        match failure.cause {
+            None => self.next = None,
+            Some(Cause::ExpectNext | Cause::Snapshot) => self.next = failure.next,
+            Some(Cause::Parent) => {
                 self.next = failure.next;
+                self.unopened = true;
             }
-            Ended::Denied(failure) if failure.cause.is_some() => {
+            Some(Cause::Successor) => self.children.clear(),
+            Some(Cause::Ended) => match &failure.ended {
+                Some(end) => self.follow(end),
+                None => lock(&self.world).violation("an end doesn't say what follows".to_owned()),
+            },
+            Some(_) => {
                 self.epoch = None;
                 self.next = None;
             }
-            Ended::Denied(_) | Ended::Unknown => self.next = None,
         }
     }
 
     async fn claim(&mut self) {
-        let Some(tail) = tail(&self.world).await else {
+        let Some(tail) = tail(&self.world, self.shard).await else {
             return;
         };
+        if let Some(end) = &tail.ended {
+            self.follow(end);
+            return;
+        }
+
         let call = Call::Claim {
             writer: self.writer,
             request_id: self.request(),
@@ -479,22 +879,36 @@ impl Client {
         };
         self.pause(0, 50).await;
         let data = holder_data(self.writer);
-        let ended = write(&self.world, call, Some(data)).await;
+        let ended = turn(&self.world, self.shard, call, Some(data)).await;
         self.ended(&ended);
+        if self.epoch.is_some() {
+            lock(&self.world).shard(self.shard).claimed = true;
+        }
     }
 
+    // Appends some entries at once, and answers whether all of them are in.
     async fn append(&mut self) -> bool {
-        let epoch = self.epoch;
-        let call = Call::Append {
-            writer: self.writer,
-            request_id: self.request(),
-            epoch,
-            expect_next: self.next.filter(|_| self.chance(50)),
-        };
-        let body = epoch.unwrap_or_default().to_string();
-        let ended = write(&self.world, call, Some(body)).await;
-        self.ended(&ended);
-        matches!(ended, Ended::Done { .. })
+        let count = 1 + lock(&self.world).rng.below(4);
+        let next = self.next.filter(|_| self.chance(50));
+        let writes = (0..count)
+            .map(|position| Write {
+                request: self.request(),
+                expect_next: next.map(|next| next + position),
+                maybe: false,
+            })
+            .collect();
+        let outcomes = append(&self.world, self.shard, self.writer, self.epoch, writes).await;
+        for ended in &outcomes {
+            let epoch = self.epoch;
+            self.ended(ended);
+            // An entry that nobody's claim covers doesn't give one.
+            if matches!(ended, Ended::Done { .. }) {
+                self.epoch = epoch;
+            }
+        }
+        outcomes
+            .last()
+            .is_some_and(|ended| matches!(ended, Ended::Done { .. }))
     }
 
     async fn release(&mut self, epoch: u64) {
@@ -503,12 +917,42 @@ impl Client {
             request_id: self.request(),
             epoch,
         };
-        let _ = write(&self.world, call, None).await;
+        let _ = turn(&self.world, self.shard, call, None).await;
         self.epoch = None;
     }
 
+    // Makes the shards that are to follow this one, and ends it, at once or some
+    // time later, whatever happened to the claim meanwhile.
+    async fn split(&mut self, epoch: u64) {
+        if self.children.is_empty() {
+            self.children = add_children(&self.world, self.shard, epoch);
+            if self.children.is_empty() || self.chance(30) {
+                return;
+            }
+        }
+
+        let call = Call::End {
+            writer: self.writer,
+            request_id: self.request(),
+            epoch,
+            expect_next: self.next.filter(|_| self.chance(50)),
+            successors: self.children.clone(),
+        };
+        let ended = turn(&self.world, self.shard, call, None).await;
+        self.ended(&ended);
+        if let Ended::Done { index, .. } = ended {
+            lock(&self.world).stats.ends += 1;
+            let end = End {
+                index,
+                successors: mem::take(&mut self.children),
+            };
+            self.follow(&end);
+        }
+    }
+
     async fn snapshot_and_trim(self) {
-        let Some(tail) = tail(&self.world).await.filter(|tail| tail.next > 1) else {
+        let tail = tail(&self.world, self.shard).await;
+        let Some(tail) = tail.filter(|tail| tail.next > 1) else {
             return;
         };
         let index = tail.next - 1;
@@ -522,7 +966,8 @@ impl Client {
             objects: false,
         };
         let state = format!("through {index}").into_bytes();
-        if ask(&self.world, put, vec![state]).await.is_err() {
+        let put = ask(&self.world, self.shard, put, vec![state]).await;
+        if put.is_err() {
             return;
         }
 
@@ -531,7 +976,7 @@ impl Client {
             epoch: self.epoch,
             through: index,
         };
-        if ask(&self.world, trim, Vec::new()).await.is_ok() {
+        if ask(&self.world, self.shard, trim, Vec::new()).await.is_ok() {
             lock(&self.world).stats.trims += 1;
         }
     }
@@ -539,15 +984,22 @@ impl Client {
     async fn run(mut self, until: Instant) {
         while Instant::now() < until {
             self.pause(10, 2_000).await;
-            if self.epoch.is_none() && (self.chance(20) || lock(&self.world).stats.epochs > 0) {
-                if self.chance(20) {
-                    self.claim().await;
-                    lock(&self.world).stats.epochs += u64::from(self.epoch.is_some());
+            if self.epoch.is_none() {
+                if self.chance(10) {
+                    let other = lock(&self.world).any_shard();
+                    self.work_on(other);
                 }
-                continue;
+
+                let claimed = lock(&self.world).shard(self.shard).claimed;
+                if claimed || self.chance(20) {
+                    if self.chance(30) {
+                        self.claim().await;
+                    }
+                    continue;
+                }
             }
 
-            let burst = lock(&self.world).rng.below(12);
+            let burst = lock(&self.world).rng.below(8);
             for _ in 0..burst {
                 if !self.append().await {
                     break;
@@ -563,6 +1015,10 @@ impl Client {
                 self.release(epoch).await;
             }
 
+            if let Some(epoch) = self.epoch.filter(|_| self.chance(30)) {
+                self.split(epoch).await;
+            }
+
             // The whole program stands still, and goes on with what it knew.
             if self.chance(5) {
                 self.pause(5_000, 40_000).await;
@@ -571,73 +1027,176 @@ impl Client {
     }
 }
 
-// Reads until the shard's end was seen, or once `until` is over.
-async fn read_loop(world: Shared, until: Instant) -> u64 {
-    let mut from = 1;
-    let mut first = 1;
+// Two shards to follow another one, unless there are enough.
+fn add_children(world: &Shared, shard: u32, epoch: u64) -> Vec<u32> {
+    let children: Vec<u32> = {
+        let mut world = lock(world);
+        let first = world.shards.len();
+        if first + 2 > MAX_SHARDS {
+            return Vec::new();
+        }
+
+        let numbers: Vec<u32> = (0..).skip(first).take(2).collect();
+        for number in &numbers {
+            let child = Watched::new(&world.fixture, *number, Some(Parent { shard, epoch }));
+            world.shards.push(child);
+        }
+        numbers
+    };
+    for child in &children {
+        move_shard(world, *child);
+    }
+    children
+}
+
+// Reads all shards with one request at a time, until their ends were seen or
+// `until` is over.
+async fn read_loop(world: Shared, until: Instant) {
+    let mut places: BTreeMap<u32, u64> = BTreeMap::new();
     loop {
         let calm = Instant::now() >= until;
-        let call = Call::Read {
-            from,
-            limit: 100,
-            wait_ms: if calm { 0 } else { 500 },
+        let reader = {
+            let mut held = lock(&world);
+            for number in held.numbers() {
+                places.entry(number).or_insert(1);
+            }
+            held.any_worker()
+                .map(|(_, ledgers)| (ledgers, held.terms.ledger))
         };
-        let Ok((Answer::Page(page), bodies)) = ask(&world, call, Vec::new()).await else {
+        let request = ReadRequest {
+            shards: places
+                .iter()
+                .map(|(shard, from)| ReadFrom {
+                    shard: *shard,
+                    from: *from,
+                })
+                .collect(),
+            wait_ms: if calm { 0 } else { 500 },
+            limit: Some(100),
+        };
+        let Some((ledgers, ledger)) = reader else {
             time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        if let Some(snapshot) = page.trimmed {
-            from = snapshot.index + 1;
-            first = from;
+        let Ok((shards, bodies)) = ledgers.read(ledger, &request).await else {
+            time::sleep(Duration::from_millis(100)).await;
             continue;
+        };
+        if calm && shards.is_empty() {
+            return;
         }
 
-        let ended = page.entries.is_empty();
-        from = page.next;
-        let mut world = lock(&world);
-        for (header, data) in page.entries.into_iter().zip(bodies) {
-            world.see(header, data);
+        let mut bodies = bodies.into_iter();
+        let mut failed = false;
+        for read in shards {
+            let ReadOutcome::Page(page) = read.outcome else {
+                failed = true;
+                continue;
+            };
+            let mut world = lock(&world);
+            if let Some(snapshot) = page.trimmed {
+                world.shard(read.shard).first = snapshot.index + 1;
+                places.insert(read.shard, snapshot.index + 1);
+                continue;
+            }
+
+            places.insert(read.shard, page.next);
+            for header in page.entries {
+                match bodies.next() {
+                    Some(data) => world.see(read.shard, header, data),
+                    None => world.violation("a read lacks the bytes of an entry".to_owned()),
+                }
+            }
         }
 
-        if calm && ended {
-            return first;
+        if failed {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let asks = lock(&world).rng.chance(10);
+        if asks {
+            tails(&world).await;
         }
     }
 }
 
-// Gives every worker the route, each after a delay of its own.
-fn publish(world: &Shared) {
-    let nodes: Vec<NodeId> = lock(world).workers.keys().copied().collect();
+// What the leader says at one time of the ledger's shards.
+struct Word {
+    version: u64,
+
+    routes: Vec<ShardRoute>,
+
+    rows: Vec<FollowedShard>,
+}
+
+fn word(world: &World) -> Arc<Word> {
+    Arc::new(Word {
+        version: world.version,
+        routes: world
+            .shards
+            .iter()
+            .map(|shard| shard.route.clone())
+            .collect(),
+        rows: world.shards.iter().map(Watched::row).collect(),
+    })
+}
+
+// Tells every worker of the shards, each after a delay of its own.
+fn publish(world: &Shared, changed: &[u32]) {
+    let (nodes, word) = {
+        let mut world = lock(world);
+        for number in changed {
+            world.version += 1;
+            let version = world.version;
+            world.shard(*number).version = version;
+        }
+        let nodes: Vec<NodeId> = world.workers.keys().copied().collect();
+        (nodes, word(&world))
+    };
     for node in nodes {
-        let route = lock(world).route.clone();
+        let word = Arc::clone(&word);
         let delay = lock(world).rng.millis(0, 100);
         let world = Arc::clone(world);
         tokio::spawn(async move {
             time::sleep(delay).await;
-            follow(&world, node, &route);
+            follow(&world, node, &word).await;
         });
     }
 }
 
-fn follow(world: &Shared, node: NodeId, route: &ShardRoute) {
-    let (ledgers, routes) = {
+async fn follow(world: &Shared, node: NodeId, word: &Word) {
+    let (ledgers, terms) = {
         let mut world = lock(world);
+        let terms = world.terms.clone();
         let Some(worker) = world.workers.get_mut(&node) else {
             return;
         };
-        let newer = (route.generation, route.settled);
-        if worker.routed >= newer {
-            return;
-        }
-
-        let Some(ledgers) = worker.ledgers.clone() else {
+        let Some(ledgers) = worker
+            .ledgers
+            .clone()
+            .filter(|_| worker.routed < word.version)
+        else {
             return;
         };
-        worker.routed = newer;
-        (ledgers, routes_of(node, &world.terms, route))
+        worker.routed = word.version;
+        (ledgers, terms)
     };
-    if let Err(error) = ledgers.route(node, &routes) {
-        lock(world).violation(format!("worker {node} couldn't follow its route: {error}"));
+    let routed = ledgers.route(node, &routes_of(node, &terms, &word.routes));
+    let newest = BTreeMap::from([(terms.ledger, word.version)]);
+    let page = |_, after| async move {
+        let mut shards = word.rows.clone();
+        shards.retain(|shard| shard.listed.version > after);
+        shards.sort_by_key(|shard| shard.listed.version);
+        Ok(ShardPage {
+            forgotten: 0,
+            next_shard: u32::try_from(word.rows.len())?,
+            shards,
+            more: false,
+        })
+    };
+    let followed = ledgers.followed().follow(&newest, page).await;
+    if let Err(error) = routed.and(followed) {
+        lock(world).violation(format!("worker {node} couldn't follow the leader: {error}"));
     }
 }
 
@@ -657,8 +1216,8 @@ fn take_down(world: &Shared, node: NodeId) {
     }
 }
 
-fn bring_up(world: &Shared, node: NodeId) {
-    let route = {
+async fn bring_up(world: &Shared, node: NodeId) {
+    let word = {
         let mut held = lock(world);
         let Some(worker) = held.workers.get_mut(&node) else {
             return;
@@ -668,34 +1227,33 @@ fn bring_up(world: &Shared, node: NodeId) {
         }
 
         worker.life += 1;
-        worker.routed = (0, false);
+        worker.routed = 0;
         let net = Net {
             world: Arc::clone(world),
             from: node,
             life: worker.life,
         };
-        match Ledgers::open(worker.root.clone(), Arc::new(net), Arc::new(Keys)) {
+        let opened = Ledgers::open(
+            worker.root.clone(),
+            Arc::new(net.clone()),
+            Arc::new(net),
+            Arc::new(Keys),
+        );
+        match opened {
             Ok(ledgers) => worker.ledgers = Some(ledgers),
             Err(error) => held.violation(format!("worker {node} didn't start: {error}")),
         }
-        held.route.clone()
+        word(&held)
     };
-    follow(world, node, &route);
+    follow(world, node, &word).await;
 }
 
-// The leader moves the shard to a live worker, with two others beside it, and
-// asks it to find everything the last one reported.
-fn move_shard(world: &Shared) {
+// The leader moves a shard to a live worker, with two others beside it, and asks
+// it to find everything the last one reported.
+fn move_shard(world: &Shared, number: u32) {
     {
         let mut world = lock(world);
-        let up: Vec<NodeId> = world
-            .workers
-            .iter()
-            .filter(|(_, worker)| worker.ledgers.is_some())
-            .map(|(node, _)| *node)
-            .collect();
-        let pick = world.rng.index(up.len());
-        let Some(sequencer) = up.get(pick).copied() else {
+        let Some((sequencer, _)) = world.any_worker() else {
             return;
         };
         let mut others: Vec<NodeId> = world.workers.keys().copied().collect();
@@ -705,56 +1263,88 @@ fn move_shard(world: &Shared) {
         let mut replicas = vec![sequencer];
         replicas.extend(others);
 
-        let held: BTreeSet<NodeId> = world.route.replicas.iter().copied().collect();
-        if world.route.previous.is_empty() && held != replicas.iter().copied().collect() {
-            world.route.previous = world.route.replicas.clone();
+        let shard = world.shard(number);
+        let route = &mut shard.route;
+        let held: BTreeSet<NodeId> = route.replicas.iter().copied().collect();
+        if route.previous.is_empty() && held != replicas.iter().copied().collect() {
+            route.previous = route.replicas.clone();
         }
-        world.before = world.route.sequencer;
-        world.route.generation += 1;
-        world.route.sequencer = Some(sequencer);
-        world.route.replicas = replicas;
-        world.route.settled = false;
+        shard.before = route.sequencer;
+        route.generation += 1;
+        route.sequencer = Some(sequencer);
+        route.replicas = replicas;
+        route.settled = false;
         world.stats.moves += 1;
     }
-    publish(world);
+    publish(world, &[number]);
 }
 
-// What the leader hears of the sequencer: whether it started, and how far its
-// log goes.
+// What the leader hears of the sequencers: whether they started, and where their
+// shards stand.
 fn hear(world: &Shared) {
-    let sequencer = {
-        let world = lock(world);
-        world.route.sequencer.and_then(|node| {
-            let worker = world.workers.get(&node)?;
-            Some((worker.ledgers.clone()?, node))
-        })
-    };
-    let Some((ledgers, node)) = sequencer else {
-        return;
-    };
-    let settled = ledgers.settled().into_iter().next();
-    let stopped = ledgers.stopped().into_iter().next();
-    let report = ledgers.report();
-    let mut held = lock(world);
-    let generation = held.route.generation;
-    if let Some(stopped) = stopped.filter(|stopped| stopped.generation == generation) {
-        held.violation(format!("worker {node} misses entries: {}", stopped.reason));
-    }
+    let workers: Vec<(NodeId, Ledgers)> = lock(world)
+        .workers
+        .iter()
+        .filter_map(|(node, worker)| Some((*node, worker.ledgers.clone()?)))
+        .collect();
+    let mut changed = BTreeSet::new();
+    for (node, ledgers) in workers {
+        let (settled, stopped, report) = (ledgers.settled(), ledgers.stopped(), ledgers.report());
+        let mut world = lock(world);
+        for stopped in stopped {
+            if world
+                .sequenced(node, stopped.shard, stopped.generation)
+                .is_some()
+            {
+                world.violation(format!("worker {node} misses entries: {}", stopped.reason));
+            }
+        }
 
-    if let Some(report) = report {
-        ledgers.reported(report.sequence);
-        for used in report.shards {
-            held.route.reached = held.route.reached.max(used.next - 1);
+        if let Some(report) = &report {
+            ledgers.reported(report.sequence);
+        }
+
+        for used in report.into_iter().flat_map(|report| report.shards) {
+            let Some(shard) = world.sequenced(node, used.shard, used.generation) else {
+                continue;
+            };
+            let route = &mut shard.route;
+            route.reached = route.reached.max(used.next - 1);
+            route.epoch = used.epoch;
+            if route.ended != used.ended {
+                changed.insert(route.number);
+                let successors = used.ended.clone().map_or_default(|end| end.successors);
+                route.ended = used.ended;
+                for successor in successors {
+                    world.shard(successor).route.opened = true;
+                    changed.insert(successor);
+                }
+            }
+        }
+
+        for settled in settled {
+            if let Some(shard) = world.sequenced(node, settled.shard, settled.generation)
+                && !shard.route.settled
+            {
+                shard.route.settled = true;
+                shard.route.previous.clear();
+                changed.insert(shard.route.number);
+            }
         }
     }
 
-    let settles =
-        !held.route.settled && settled.is_some_and(|settled| settled.generation == generation);
-    if settles {
-        held.route.settled = true;
-        held.route.previous.clear();
-        drop(held);
-        publish(world);
+    if !changed.is_empty() {
+        publish(world, &changed.into_iter().collect::<Vec<_>>());
+    }
+}
+
+impl World {
+    // The shard, if `node` is its sequencer at this generation.
+    fn sequenced(&mut self, node: NodeId, id: ShardId, generation: u64) -> Option<&mut Watched> {
+        self.shards.iter_mut().find(|shard| {
+            let route = &shard.route;
+            (route.id, route.sequencer, route.generation) == (id, Some(node), generation)
+        })
     }
 }
 
@@ -763,7 +1353,7 @@ async fn lead(world: &Shared, until: Instant) {
         let pause = lock(world).rng.millis(50, 500);
         time::sleep(pause).await;
         hear(world);
-        let (down, roll, pick, settled) = {
+        let (down, roll, pick, shards) = {
             let mut world = lock(world);
             let down: Vec<NodeId> = world
                 .workers
@@ -774,19 +1364,26 @@ async fn lead(world: &Shared, until: Instant) {
             let count = world.workers.len();
             let pick = world.rng.index(count);
             let pick = world.workers.keys().nth(pick).copied();
-            (down, world.rng.below(100), pick, world.route.settled)
+            let shards: Vec<(u32, bool)> = world
+                .shards
+                .iter()
+                .map(|shard| (shard.route.number, shard.route.settled))
+                .collect();
+            (down, world.rng.below(100), pick, shards)
         };
         if let Some(node) = pick.filter(|_| roll < 4 && down.is_empty()) {
             take_down(world, node);
         } else if roll < 15 {
             for node in down {
-                bring_up(world, node);
+                bring_up(world, node).await;
             }
         }
 
-        let roll = lock(world).rng.below(100);
-        if roll < 3 || (!settled && roll < 10) {
-            move_shard(world);
+        for (number, settled) in shards {
+            let roll = lock(world).rng.below(100);
+            if roll < 2 || (!settled && roll < 10) {
+                move_shard(world, number);
+            }
         }
     }
 }
@@ -803,29 +1400,25 @@ fn create(seed: u64, memory: &Path) -> Result<Shared> {
                 root: StateRoot::new(memory.join(node.to_string())),
                 ledgers: None,
                 life: 0,
-                routed: (0, false),
+                routed: 0,
             },
         );
     }
 
-    let fixture = Fixture::create(3)?;
+    let Fixture {
+        mut terms, route, ..
+    } = Fixture::create(3)?;
+    terms.clients = nodes;
     Ok(Arc::new(Mutex::new(World {
         rng: Rng::new(seed),
         faults: true,
         loss: 2 + seed % 3 * 5,
         workers,
-        terms: fixture.terms.clone(),
-        route: ShardRoute {
-            id: ShardId::from_uuid(Uuid::from_u128(1)),
-            generation: 0,
-            sequencer: None,
-            replicas: Vec::new(),
-            ..fixture.route.clone()
-        },
-        before: None,
+        terms,
+        shards: vec![Watched::new(&route, 0, None)],
+        fixture: route,
+        version: 0,
         requests: 0,
-        log: BTreeMap::new(),
-        acknowledged: BTreeMap::new(),
         denied: BTreeMap::new(),
         violations: Vec::new(),
         stats: Stats::default(),
@@ -843,55 +1436,76 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     let world = create(seed, directory.path())?;
     let nodes: Vec<NodeId> = lock(&world).workers.keys().copied().collect();
     for node in &nodes {
-        bring_up(&world, *node);
+        bring_up(&world, *node).await;
     }
-    move_shard(&world);
+    move_shard(&world, 0);
     let until = Instant::now() + FAULTS_TIMEOUT;
     let writers: Vec<_> = (1..=WRITERS)
-        .map(|number| tokio::spawn(Client::new(&world, number).run(until)))
+        .map(|number| tokio::spawn(Client::new(&world, number, 0).run(until)))
         .collect();
     let reading = tokio::spawn(read_loop(Arc::clone(&world), until));
     lead(&world, until).await;
 
-    // Faults stop, the shard moves once more, and somebody can write.
+    // Faults stop, the shards move once more, and somebody can write.
     for writer in writers {
         writer.abort();
     }
     lock(&world).faults = false;
     for node in &nodes {
-        bring_up(&world, *node);
+        bring_up(&world, *node).await;
     }
-    move_shard(&world);
-    let calm = Instant::now() + RECOVERY_TIMEOUT;
-    let mut client = Client::new(&world, WRITERS + 1);
-    let mut completed = 0;
-    while Instant::now() < calm && completed < 5 {
-        time::sleep(Duration::from_millis(100)).await;
-        hear(&world);
-        if client.epoch.is_none() {
-            client.claim().await;
-        } else if client.append().await {
-            completed += 1;
-        }
-    }
-    if completed < 5 {
-        lock(&world).violation("nobody could write once faults stopped".to_owned());
+    let numbers = lock(&world).numbers();
+    for shard in numbers {
+        move_shard(&world, shard);
+        recover(&world, shard).await;
     }
 
     reading.abort();
-    let first = read_loop(Arc::clone(&world), Instant::now()).await;
+    read_loop(Arc::clone(&world), Instant::now()).await;
     for node in &nodes {
         take_down(&world, *node);
     }
     let mut world = lock(&world);
-    world.finish(first);
-    let newest = world.log.last_key_value();
-    let epochs = newest.map_or(0, |(_, read)| read.header.epoch);
-    world.stats.epochs = epochs;
+    world.finish();
+    world.stats.epochs = world
+        .shards
+        .iter()
+        .filter_map(|shard| shard.log.values().last())
+        .map(|read| read.header.epoch)
+        .sum();
     if let Some(violation) = world.violations.first() {
         return Err(format!("seed {seed}: {violation}").into());
     }
     Ok(mem::take(&mut world.stats))
+}
+
+// Without faults, a shard takes entries again, or says why it takes none.
+async fn recover(world: &Shared, shard: u32) {
+    let deadline = Instant::now() + RECOVERY_TIMEOUT;
+    let mut client = Client::new(world, WRITERS + 1, shard);
+    let mut completed = 0;
+    while Instant::now() < deadline {
+        time::sleep(Duration::from_millis(100)).await;
+        hear(world);
+        if completed < 3 && client.shard == shard && !client.unopened {
+            if client.epoch.is_none() {
+                client.claim().await;
+            } else if client.append().await {
+                completed += 1;
+            }
+            continue;
+        }
+
+        let answered = ask(world, shard, Call::Snapshots, Vec::new()).await;
+        if let Ok((Answer::Snapshots { snapshots }, _)) = answered {
+            let mut world = lock(world);
+            let watched = world.shard(shard);
+            watched.unopened = client.unopened;
+            watched.saved = !snapshots.is_empty();
+            return;
+        }
+    }
+    lock(world).violation(format!("shard {shard} doesn't answer at the end"));
 }
 
 fn play(seed: u64, mutation: Mutation) -> Result<Stats> {
@@ -906,7 +1520,7 @@ fn play(seed: u64, mutation: Mutation) -> Result<Stats> {
 }
 
 #[test]
-fn test_a_shard_keeps_its_promises_to_writers_that_retry_and_race() -> Result {
+fn test_shards_keep_their_promises_to_writers_that_retry_race_and_split() -> Result {
     let mut totals = Stats::default();
     for seed in 1..=SEEDS {
         let stats = play(seed, Mutation::None)?;
@@ -917,6 +1531,7 @@ fn test_a_shard_keeps_its_promises_to_writers_that_retry_and_race() -> Result {
         totals.moves += stats.moves;
         totals.trims += stats.trims;
         totals.epochs += stats.epochs;
+        totals.ends += stats.ends;
     }
 
     // The schedules reach the cases the test is for.
@@ -926,6 +1541,7 @@ fn test_a_shard_keeps_its_promises_to_writers_that_retry_and_race() -> Result {
     assert!(totals.moves > 200, "{totals:?}");
     assert!(totals.trims > 50, "{totals:?}");
     assert!(totals.epochs > 100, "{totals:?}");
+    assert!(totals.ends > 20, "{totals:?}");
     Ok(())
 }
 
@@ -937,6 +1553,10 @@ fn test_every_weakened_rule_breaks_a_promise_in_some_schedule() {
         Mutation::SkipClaim,
         Mutation::FailAsNotDone,
         Mutation::TrimWindow,
+        Mutation::ForgetEnd,
+        Mutation::OpenEarly,
+        Mutation::NameAny,
+        Mutation::EndUnsaved,
     ] {
         assert!(
             (1..=10 * SEEDS).any(|seed| play(seed, mutation).is_err()),

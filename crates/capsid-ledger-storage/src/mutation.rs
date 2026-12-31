@@ -21,6 +21,18 @@ pub(crate) enum Mutation {
 
     // A trim drops entries that a retry may still ask for.
     TrimWindow,
+
+    // A new sequencer doesn't know that its shard ended.
+    ForgetEnd,
+
+    // A shard takes entries before its parent ended and named it.
+    OpenEarly,
+
+    // An end names shards that don't follow this one at the claim's epoch.
+    NameAny,
+
+    // A shard ends without a snapshot of its own.
+    EndUnsaved,
 }
 
 thread_local! {

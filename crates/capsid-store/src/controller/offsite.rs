@@ -289,6 +289,12 @@ pub fn stored_offsite_key(
     )
 }
 
+// Whether the last backup began after `at`, if the cluster has backups.
+pub(crate) fn covers(connection: &Connection, at: UnixMillis) -> Result<bool> {
+    Ok(get(connection)?
+        .is_none_or(|(stored, _)| stored.last.is_some_and(|last| at.reached_by(last.name.at))))
+}
+
 // How a volume is backed up: by its own policy, or by that of the whole cluster.
 pub(crate) fn volume_policy(connection: &Connection, volume: &Volume) -> Result<Option<Policy>> {
     if volume.backups.is_some() {

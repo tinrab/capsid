@@ -649,6 +649,18 @@ impl Sequencer {
         Ok(())
     }
 
+    // The snapshots here that a majority holds, or a newer one, oldest first.
+    pub fn kept_snapshots(&self) -> Vec<SnapshotMeta> {
+        let progress = lock(&self.inner.progress);
+        let store = lock(&self.inner.store);
+        store
+            .snapshots()
+            .iter()
+            .filter(|snapshot| self.is_kept(&progress, snapshot.index))
+            .cloned()
+            .collect()
+    }
+
     // Whether a majority holds the snapshot at `index`, or a newer one.
     fn is_kept(&self, progress: &Progress, index: u64) -> bool {
         let holders = progress

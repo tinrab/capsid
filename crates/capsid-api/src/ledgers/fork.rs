@@ -1,9 +1,9 @@
-// A fork of a ledger: a new ledger with the same shards, each with what the
-// source's held through an index, at the same indexes, copied by the API from
-// the source's sequencer into the fork's. The copy of a shard starts again from
-// the fork's tail when it is interrupted, and ends with a release by the
-// operator, so the fork starts unclaimed. A fork that can't be finished is
-// removed.
+// A fork of a ledger: a new ledger with the same shards but those that ended,
+// each with what the source's held through an index, at the same indexes, copied
+// by the API from the source's sequencer into the fork's. The copy of a shard
+// starts again from the fork's tail when it is interrupted, and ends with a
+// release by the operator if the source was claimed, so the fork starts
+// unclaimed. A fork that can't be finished is removed.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -99,7 +99,8 @@ async fn copy(operator: &Operator, source: &Ledger, fork: &Ledger) -> Result<()>
 // Makes the ledger that takes the copy, through the tail of each of the
 // source's shards unless the request names an index.
 async fn start(operator: &Operator, source: &Ledger, request: ForkRequest) -> Result<Ledger> {
-    let shards = shards(operator, source.id).await?;
+    let mut shards = shards(operator, source.id).await?;
+    shards.retain(Shard::is_current);
     if request.at.is_some() && shards.len() != 1 {
         return Err(Error::invalid(format!(
             "an index is of one shard, and ledger {} has {}",
@@ -136,7 +137,15 @@ async fn start(operator: &Operator, source: &Ledger, request: ForkRequest) -> Re
 // The index through which a copy of a shard goes: `at`, if it still can.
 async fn end(operator: &Operator, shard: Numbered, at: Option<u64>) -> Result<u64> {
     let deadline = Instant::now() + COPY_TIMEOUT;
-    let newest = retried(deadline, || tail(operator, shard)).await?.next - 1;
+    let tail = retried(deadline, || tail(operator, shard)).await?;
+    if tail.ended.is_some() {
+        return Err(Error::busy(format!(
+            "shard {} has just ended, and its successors aren't known yet; ask again",
+            shard.shard
+        )));
+    }
+
+    let newest = tail.next - 1;
     let through = at.unwrap_or(newest);
     if through > newest {
         return Err(Error::invalid(format!(

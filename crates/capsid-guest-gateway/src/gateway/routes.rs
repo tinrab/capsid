@@ -46,7 +46,7 @@ use crate::{
     CaOperation, GuestOperation,
     gateway::{
         Context, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api, ask, buckets, calls, children,
-        disturbance, durables, kinds, ledgers,
+        disturbance, durables, kinds, ledgers, many_shards,
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
         s3, scripts, storage,
     },
@@ -155,9 +155,15 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
             "/ledgers/{name}/shards",
             get(ledgers::shards).post(ledgers::create_shards),
         )
-        .route("/ledgers/{name}/tail", get(ledgers::tail))
+        .route("/ledgers/{name}/read", post(many_shards::read))
+        .route("/ledgers/{name}/append", post(many_shards::append))
+        .route(
+            "/ledgers/{name}/tail",
+            get(ledgers::tail).post(many_shards::tail),
+        )
         .route("/ledgers/{name}/claim", post(ledgers::claim))
         .route("/ledgers/{name}/release", post(ledgers::release))
+        .route("/ledgers/{name}/end", post(ledgers::end))
         .route("/ledgers/{name}/trim", post(ledgers::trim))
         .route("/ledgers/{name}/snapshots", get(ledgers::snapshots))
         .route(

@@ -41,7 +41,7 @@ impl Written {
         Ok((
             stamp.key(),
             Self {
-                digest: digest(stamp.kind, &data),
+                digest: digest(stamp.kind, &stamp.successors, &data),
                 index: entry.index,
                 epoch: stamp.epoch,
                 kind: stamp.kind,
@@ -66,11 +66,16 @@ impl Written {
     }
 }
 
-pub(crate) fn digest(kind: EntryKind, data: &[u8]) -> ContentDigest {
+// Only an end has successors, and it has no data.
+pub(crate) fn digest(kind: EntryKind, successors: &[u32], data: &[u8]) -> ContentDigest {
     let mut hasher = Hasher::default();
     hasher.update(kind.as_str().as_bytes());
     // Ends the kind, so that no other kind and data hash the same.
     hasher.update(&[0]);
+    for successor in successors {
+        hasher.update(&successor.to_be_bytes());
+    }
+
     hasher.update(data);
     hasher.digest()
 }

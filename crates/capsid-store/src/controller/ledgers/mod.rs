@@ -1,5 +1,6 @@
 mod forks;
 pub(crate) mod keys;
+mod lineage;
 mod objects;
 mod reports;
 mod restoring;

@@ -502,6 +502,10 @@ fn standing(shard: &Shard) -> &str {
         "restoring"
     } else if shard.sequencer.is_none() || shard.recovering.is_some() {
         "waiting"
+    } else if shard.ended.is_some() {
+        "ended"
+    } else if !shard.is_open() {
+        "unopened"
     } else {
         "active"
     }

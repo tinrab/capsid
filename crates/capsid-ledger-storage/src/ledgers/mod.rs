@@ -8,9 +8,12 @@
 // acknowledged entries missing doesn't start, and is reported as stopped. A
 // worker deletes a shard's directory when its routes no longer name the shard.
 
+mod answers;
+mod client;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Weak, atomic::AtomicUsize},
     time::Duration,
 };
 
@@ -24,7 +27,7 @@ use capsid_host::{Entries, StateRoot, secret::LedgerCipher};
 use capsid_model::{
     NodeId, ProjectId, ShardId,
     fault::ReplicaFault,
-    ledger::{Answer, Call, LedgerReport, ShardSettled, ShardStopped, Writer},
+    ledger::{LedgerReport, ShardSettled, ShardStopped},
     private_network::{LedgerTerms, Routes, ShardRoute},
 };
 use capsid_quorum::{Peers, Pending, Sending, Slots, offload};
@@ -33,7 +36,10 @@ use capsid_segment_log::{
 };
 use tokio::{sync::Notify, time};
 
-use crate::{clock, followed::FollowedLedgers, keys::LedgerKeys, sequencing::Sequencing};
+use crate::{
+    clock, followed::FollowedLedgers, keys::LedgerKeys, protocol::Sequencers,
+    sequencing::Sequencing,
+};
 
 // How long a sequencer that failed to start waits before it claims again.
 const START_RETRY_DELAY: Duration = Duration::from_millis(200);
@@ -71,6 +77,17 @@ impl Kept {
         )
     }
 
+    // Refuses calls while the shard's entries come from a copy.
+    pub(crate) fn check_filled(&self) -> Result<()> {
+        if self.route.copying {
+            return Err(Error::busy(format!(
+                "{} is still being filled with its entries",
+                self.label()
+            )));
+        }
+        Ok(())
+    }
+
     fn is_sequenced_by(&self, node: NodeId) -> bool {
         self.route.sequencer == Some(node)
     }
@@ -99,6 +116,8 @@ struct Inner {
 
     peers: Arc<dyn Peers<Request, Reply>>,
 
+    sequencers: Arc<dyn Sequencers>,
+
     keys: Arc<dyn LedgerKeys>,
 
     followed: FollowedLedgers,
@@ -109,6 +128,9 @@ struct Inner {
     slots: Slots<ShardId, Arc<Mutex<SegmentStore>>>,
 
     claims: Arc<Notify>,
+
+    // Counts the reads of many shards, each of which begins with another one.
+    turn: AtomicUsize,
 }
 
 impl State {
@@ -180,16 +202,19 @@ impl Ledgers {
     pub fn open(
         root: StateRoot,
         peers: Arc<dyn Peers<Request, Reply>>,
+        sequencers: Arc<dyn Sequencers>,
         keys: Arc<dyn LedgerKeys>,
     ) -> Result<Self> {
         Ok(Self(Arc::new(Inner {
             followed: FollowedLedgers::open(root.clone())?,
             root,
             peers,
+            sequencers,
             keys,
             state: Mutex::default(),
             slots: Slots::default(),
             claims: Arc::default(),
+            turn: AtomicUsize::default(),
         })))
     }
 
@@ -471,60 +496,6 @@ impl Ledgers {
         offload(move || serve(&mut lock(&store), routed, from, &request)).await?
     }
 
-    // Answers a call to a shard this worker sequences, from worker `from`: this
-    // one for its own sandboxes and the operator, or one whose sandboxes bind
-    // the ledger.
-    pub async fn call(
-        &self,
-        from: NodeId,
-        shard: ShardId,
-        call: Call,
-        bodies: Vec<Vec<u8>>,
-    ) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let node = self
-            .node()
-            .ok_or_else(|| Error::busy("the worker has no routes yet"))?;
-        let Some(kept) = self.kept(shard).filter(|kept| kept.is_sequenced_by(node)) else {
-            return Err(Error::busy(format!(
-                "worker {node} does not sequence ledger shard {shard}"
-            )));
-        };
-        let (label, Kept { terms, route }) = (kept.label(), kept);
-        if from != node {
-            if !terms.clients.contains(&from) {
-                return Err(Error::denied(format!(
-                    "no sandbox on worker {from} binds ledger {}",
-                    terms.ledger
-                )));
-            }
-
-            if writer(&call) == Some(Writer::Operator) {
-                return Err(Error::denied(
-                    "another worker may not write as the operator",
-                ));
-            }
-        }
-
-        if let Some(reason) = &route.stopped {
-            return Err(Error::busy(format!(
-                "{label} is stopped until its missing entries are back, or `capsid ledger reopen` continues without them: {reason}"
-            )));
-        }
-
-        let sequencing = lock(&self.0.state)
-            .sequencing
-            .get(&shard)
-            .filter(|sequencing| sequencing.generation() == route.generation)
-            .cloned();
-        let Some(sequencing) = sequencing.filter(|_| route.settled) else {
-            return Err(Error::busy(format!(
-                "the sequencer of {label} at generation {} is starting",
-                route.generation
-            )));
-        };
-        sequencing.call(call, bodies, clock::now()).await
-    }
-
     // The shards whose sequencer here started but whose route doesn't yet say
     // the controller recorded it.
     pub fn settled(&self) -> Vec<ShardSettled> {
@@ -597,20 +568,6 @@ impl Ledgers {
 
     pub fn reported(&self, sequence: u64) {
         lock(&self.0.state).reports.taken(sequence);
-    }
-}
-
-fn writer(call: &Call) -> Option<Writer> {
-    match call {
-        Call::Append { writer, .. }
-        | Call::Claim { writer, .. }
-        | Call::Release { writer, .. }
-        | Call::PutSnapshot { writer, .. }
-        | Call::Trim { writer, .. } => Some(*writer),
-        Call::ImportSnapshot { .. } | Call::ImportEntries { .. } | Call::FinishImport { .. } => {
-            Some(Writer::Operator)
-        }
-        Call::Read { .. } | Call::Tail | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
 }
 

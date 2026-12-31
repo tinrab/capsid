@@ -12,7 +12,7 @@ use rusqlite::Connection;
 
 use crate::controller::{
     ControllerStore, events,
-    ledgers::{get_shard, objects, shards::put_position, update_shard},
+    ledgers::{get_shard, lineage, objects, shards::put_position, update_shard},
     measures::{Counted, Counter},
     metering::{self, Owner},
 };
@@ -37,8 +37,13 @@ fn stands(
         at: now,
     };
     put_position(connection, shard.id, &position)?;
+    let ends = used.ended.is_some() && shard.ended != used.ended;
     shard.epoch = used.epoch;
     shard.holder.clone_from(&used.holder);
+    if ends {
+        shard.ended.clone_from(&used.ended);
+    }
+
     // A sequencer that lost a snapshot it took doesn't undo it.
     let newest = |snapshots: &[SnapshotRef]| snapshots.last().map(|known| known.index);
     if newest(&used.snapshots) >= newest(&shard.snapshots) {
@@ -55,6 +60,10 @@ fn stands(
         .segments
         .retain(|segment| segment.end.is_none_or(|end| end >= used.first));
     update_shard(connection, &mut shard, now)?;
+    if ends {
+        lineage::open_successors(connection, &shard, now)?;
+    }
+
     for worker in &used.damaged {
         let detail = Detail::ReplicaDamaged { worker: *worker };
         events::noted(connection, &shard, detail, now)?;

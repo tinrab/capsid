@@ -84,6 +84,7 @@ impl Worker {
         let ledgers = Ledgers::open(
             root.clone(),
             Arc::new(link.clone()),
+            Arc::new(link.clone()),
             Arc::<InProcess>::clone(&leader),
         )?;
         links.add(node, ledgers.clone());
@@ -96,8 +97,7 @@ impl Worker {
             faults.clone(),
             Peers {
                 owners: Arc::new(link.clone()),
-                ledgers: Arc::new(link.clone()),
-                followed: ledgers.followed().clone(),
+                ledgers: ledgers.clone(),
                 holders: Arc::new(link),
             },
         );

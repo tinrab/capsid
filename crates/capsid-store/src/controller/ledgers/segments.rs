@@ -18,11 +18,12 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore, WorkerContact, events,
     ledgers::{
-        get, remove,
+        get, lineage, remove,
         shards::{
-            active_shards, delete_position, get_numbered, get_shard, insert_shard, new_shard,
+            active_shards, count_past, delete_position, get_numbered, get_shard, insert_shard,
+            new_shard,
         },
-        update, update_shard,
+        update_shard,
     },
     reach::{self, Patience, Remains, Workers, list},
 };
@@ -190,6 +191,15 @@ pub(crate) fn confirm(
         let Some(mut shard) = known(connection, held, now)? else {
             continue;
         };
+        if held.opened && !shard.opened {
+            shard.opened = true;
+            update_shard(connection, &mut shard, now)?;
+        }
+
+        if shard.opened {
+            lineage::end_parent(connection, &shard, now)?;
+        }
+
         let Some(recovering) = &mut shard.recovering else {
             continue;
         };
@@ -226,12 +236,12 @@ fn known(connection: &Connection, held: &HeldShard, now: UnixMillis) -> Result<O
         return Ok(Some(shard).filter(|shard| shard.state == ShardState::Active));
     }
 
-    let Some(mut ledger) =
-        get(connection, held.ledger)?.filter(|ledger| ledger.state == State::Active)
+    let Some(ledger) = get(connection, held.ledger)?.filter(|ledger| ledger.state == State::Active)
     else {
         return Ok(None);
     };
-    if get_numbered(connection, held.ledger, held.number)?.is_some() {
+    let follows = held.parent.is_none_or(|parent| parent.shard < held.number);
+    if !follows || get_numbered(connection, held.ledger, held.number)?.is_some() {
         return Ok(None);
     }
 
@@ -239,15 +249,12 @@ fn known(connection: &Connection, held: &HeldShard, now: UnixMillis) -> Result<O
         id: held.id,
         note: held.note.clone(),
         parent: held.parent,
+        opened: lineage::is_named(connection, held.ledger, held.number, held.parent)?,
         recovering: Some(Recovering::default()),
         ..new_shard(&ledger, held.number)
     };
     insert_shard(connection, &mut shard)?;
-    if ledger.next_shard <= held.number {
-        ledger.next_shard = held.number + 1;
-        update(connection, &ledger, now)?;
-    }
-
+    count_past(connection, held.ledger, held.number, now)?;
     Ok(Some(shard))
 }
 

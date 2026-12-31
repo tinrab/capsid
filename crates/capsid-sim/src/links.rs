@@ -12,13 +12,11 @@ use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     blobs::{HolderRequest, Holders, Stepping},
     durables::{Opening, Owners},
-    ledgers::{Calling, LedgerCalls},
 };
-use capsid_ledger_storage::Ledgers;
+use capsid_ledger_storage::{Ask, Bodies, Ledgers, Sequencers, Telling};
 use capsid_model::{
-    LedgerId, NodeId,
+    NodeId,
     durable::{ObjectCall, SandboxCall},
-    ledger::Call,
     private_network::Endpoint,
 };
 use capsid_quorum::{Peers, Sending};
@@ -61,13 +59,11 @@ impl Peers<Request, Reply> for Link {
     }
 }
 
-impl LedgerCalls for Link {
-    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+impl Sequencers for Link {
+    fn ask(&self, node: NodeId, ask: Ask, bodies: Bodies) -> Telling<'_> {
         Box::pin(async move {
-            let ledgers = self.links.find(self.from)?;
-            let (shard, sequencer) = ledgers.followed().sequencer(ledger, shard).await?;
-            let sequencer = self.links.find(sequencer)?;
-            sequencer.call(self.from, shard, call, bodies).await
+            let ledgers = self.links.find(node)?;
+            ledgers.answer(self.from, ask, bodies).await
         })
     }
 }

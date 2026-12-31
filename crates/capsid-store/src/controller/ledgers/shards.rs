@@ -93,11 +93,13 @@ const LIST_KEPT_LEDGERS: &str = "
             OR EXISTS (SELECT 1 FROM json_each(record, '$.previous') WHERE value = ?1)
         )";
 
-// What events say of a shard that comes back from a backup, and of one whose
-// sequencer doesn't start.
+// What events say of a shard that comes back from a backup, of one whose sequencer
+// doesn't start, and of one that ended.
 const RESTORING: &str = "restoring";
 
 const STOPPED: &str = "stopped";
+
+const ENDED: &str = "ended";
 
 pub(crate) const UNASSIGNED: &str = "the leader has not yet chosen its workers";
 
@@ -142,6 +144,8 @@ impl events::Evented for Shard {
             RESTORING.to_owned()
         } else if self.stopped.is_some() {
             STOPPED.to_owned()
+        } else if self.ended.is_some() && self.state == ShardState::Active {
+            ENDED.to_owned()
         } else {
             self.state.to_string()
         }
@@ -167,8 +171,11 @@ pub(crate) fn new_shard(ledger: &Ledger, number: u32) -> Shard {
         version: 0,
         note: None,
         parent: None,
+        opened: false,
         request_id: None,
         state: ShardState::Active,
+        ended: None,
+        unneeded_since: None,
         epoch: 0,
         holder: None,
         generation: 0,
@@ -243,6 +250,21 @@ pub(crate) fn insert_shard(connection: &Connection, shard: &mut Shard) -> Result
             records::encode(shard)?
         ],
     )?;
+    Ok(())
+}
+
+// Has the ledger count on past `number`, which a worker or an end knows of.
+pub(crate) fn count_past(
+    connection: &Connection,
+    ledger: LedgerId,
+    number: u32,
+    now: UnixMillis,
+) -> Result<()> {
+    if let Some(mut ledger) = get(connection, ledger)?.filter(|ledger| ledger.next_shard <= number)
+    {
+        ledger.next_shard = number + 1;
+        update(connection, &ledger, now)?;
+    }
     Ok(())
 }
 
@@ -449,6 +471,13 @@ impl ControllerStore {
     pub fn find_shard(&self, ledger: LedgerId, number: u32) -> Result<Shard> {
         let ledger: Ledger = named::find_named(&self.connection, self.scope, ledger)?;
         find_numbered(&self.connection, &ledger, number)
+    }
+
+    // The shard of a ledger with this number, unless the leader never knew it or
+    // has forgotten it.
+    pub fn numbered_shard(&self, ledger: LedgerId, number: u32) -> Result<Option<Shard>> {
+        Ok(get_numbered(&self.connection, ledger, number)?
+            .filter(|shard| shard.state != ShardState::Removed))
     }
 
     pub fn ledger_shard(&self, id: ShardId) -> Result<Shard> {

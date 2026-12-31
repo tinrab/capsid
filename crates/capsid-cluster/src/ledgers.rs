@@ -1,21 +1,20 @@
 // Ledgers between workers: the segment log's requests from a sequencer to
-// the workers that keep its replicas, calls from a worker whose sandboxes
-// bind a ledger to the sequencers of its shards, and the pages in which the
-// leader tells a worker of the shards.
+// the workers that keep its replicas, what a worker asks the sequencers of the
+// shards that its sandboxes and its own shards depend on, and the pages in which
+// the leader tells a worker of the shards.
 
 use std::time::Duration;
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::{self as protocol, Route, WorkerProtocol};
 use capsid_core::units::SECOND_MS;
-use capsid_error::{Error, Result};
-use capsid_guest_gateway::ledgers::{Calling, LedgerCalls};
+use capsid_error::Result;
 use capsid_host::StateRoot;
-use capsid_ledger_storage::Ledgers;
+use capsid_ledger_storage::{Ask, Bodies, Ledgers, Sequencers, Telling, Told};
 use capsid_model::{
-    LedgerId, NodeId, ShardId,
+    LedgerId, NodeId,
     cluster::WorkerSession,
-    ledger::{Answer, Call, MAX_MESSAGE_BYTES, MAX_WAIT_MS, ShardPage},
+    ledger::{Call, MAX_MESSAGE_BYTES, MAX_WAIT_MS, ShardPage},
 };
 use capsid_protocol::entries;
 use capsid_quorum::{Peers, Sending};
@@ -53,15 +52,6 @@ impl protocol::Call for ShardsRequest {
     }
 }
 
-// A call to a shard's sequencer, as one worker sends it to another.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Called {
-    shard: ShardId,
-
-    call: Call,
-}
-
 // The way from this worker's sequencers to the replicas on other workers.
 pub(crate) struct SegmentPeers {
     pool: PeerConnections,
@@ -91,54 +81,52 @@ impl Peers<Request, Reply> for SegmentPeers {
     }
 }
 
-// The way from this worker's sandboxes to the sequencers of the ledgers they
-// bind: this worker's own, or others'.
-pub(crate) struct LedgerClient {
-    ledgers: Ledgers,
-
+// The way to the sequencers on other workers.
+pub(crate) struct SequencerPeers {
     pool: PeerConnections,
 }
 
-impl LedgerClient {
-    pub(crate) fn new(root: StateRoot, ledgers: Ledgers) -> Self {
+impl SequencerPeers {
+    pub(crate) fn new(root: StateRoot) -> Self {
         Self {
-            ledgers,
             pool: PeerConnections::new(root, WorkerProtocol::Ledger, MAX_MESSAGE_BYTES),
         }
     }
 
-    async fn send(
-        &self,
-        ledger: LedgerId,
-        number: u32,
-        call: Call,
-        bodies: Vec<Vec<u8>>,
-    ) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let node = self
-            .ledgers
-            .node()
-            .ok_or_else(|| Error::busy("this worker has no routes yet"))?;
-        let (shard, sequencer) = self.ledgers.followed().sequencer(ledger, number).await?;
-        if sequencer == node {
-            return self.ledgers.call(node, shard, call, bodies).await;
-        }
-
-        let expected = match call {
-            Call::Read { .. } | Call::GetSnapshot { .. } => MAX_MESSAGE_BYTES,
-            _ => SHORT_ANSWER_BYTES,
+    async fn send(&self, node: NodeId, ask: Ask, bodies: Bodies) -> Result<(Told, Bodies)> {
+        let message = entries::encode_message(&ask, &bodies)?;
+        let reads = matches!(
+            ask,
+            Ask::Read { .. }
+                | Ask::Call {
+                    call: Call::Read { .. },
+                    ..
+                }
+        );
+        let reply = if reads {
+            self.pool
+                .watch(node, message, MAX_MESSAGE_BYTES, CALL_TIMEOUT)
+                .await?
+        } else {
+            let expected = match ask {
+                Ask::Tails { .. }
+                | Ask::Call {
+                    call: Call::GetSnapshot { .. },
+                    ..
+                } => MAX_MESSAGE_BYTES,
+                _ => SHORT_ANSWER_BYTES,
+            };
+            self.pool
+                .call(node, message, expected, CALL_TIMEOUT)
+                .await?
         };
-        let message = entries::encode_message(&Called { shard, call }, &bodies)?;
-        let reply = self
-            .pool
-            .call(sequencer, message, expected, CALL_TIMEOUT)
-            .await?;
         Ok(entries::decode_message(&reply)?)
     }
 }
 
-impl LedgerCalls for LedgerClient {
-    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
-        Box::pin(self.send(ledger, shard, call, bodies))
+impl Sequencers for SequencerPeers {
+    fn ask(&self, node: NodeId, ask: Ask, bodies: Bodies) -> Telling<'_> {
+        Box::pin(self.send(node, ask, bodies))
     }
 }
 
@@ -161,8 +149,7 @@ where
     .await
 }
 
-// Serves calls from another worker's sandboxes to the shards this worker
-// sequences.
+// Serves what another worker asks of the shards this worker sequences.
 pub(crate) async fn incoming_calls<T>(
     Ends { from, .. }: Ends,
     ledgers: Ledgers,
@@ -174,11 +161,9 @@ where
     peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
         let ledgers = ledgers.clone();
         async move {
-            let (called, bodies): (Called, _) = entries::decode_message(&message)?;
-            let (answer, bodies) = ledgers
-                .call(from, called.shard, called.call, bodies)
-                .await?;
-            Ok(entries::encode_message(&answer, &bodies)?)
+            let (ask, bodies): (Ask, _) = entries::decode_message(&message)?;
+            let (told, bodies) = ledgers.answer(from, ask, bodies).await?;
+            Ok(entries::encode_message(&told, &bodies)?)
         }
     })
     .await

@@ -159,6 +159,7 @@ fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Shard> {
             next: 4 + snapshots,
             epoch: 1,
             holder: None,
+            ended: None,
             stored_bytes: 64,
             snapshots: (3..3 + snapshots)
                 .map(|index| SnapshotRef {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LedgerId, Name, NodeId, ProjectId, RequestId, ShardId,
     error::{Error, Result},
-    ledger::Claimant,
+    ledger::{Claimant, End},
     time::UnixMillis,
 };
 
@@ -236,13 +236,25 @@ pub struct Shard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
 
+    // Its parent ended and named it, so it takes entries.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub opened: bool,
+
     // The request of a program that created it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<RequestId>,
 
     pub state: ShardState,
 
-    // The last claim or release, and who holds the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+
+    // Since when nobody needs it any more: it ended, and its successors have all
+    // that was in it. It is removed a while later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unneeded_since: Option<UnixMillis>,
+
+    // How often it was claimed, released, or ended, and who holds the claim.
     #[serde(default, skip_serializing_if = "is_default")]
     pub epoch: u64,
 
@@ -305,6 +317,22 @@ impl Shard {
         format!("{}/{}", self.name, self.number)
     }
 
+    // Whether it takes entries as far as its parent goes, if it has one.
+    pub fn is_open(&self) -> bool {
+        self.parent.is_none() || self.opened
+    }
+
+    // Whether it is one of those that hold the ledger's state at the moment: it
+    // didn't end, and doesn't wait for its parent to.
+    pub fn is_current(&self) -> bool {
+        self.is_open() && self.ended.is_none()
+    }
+
+    // Whether its state still begins with entries of its parent.
+    pub fn needs_parent(&self) -> bool {
+        self.parent.is_some() && self.snapshots.is_empty()
+    }
+
     // Whether `node` keeps a replica, of this generation or the one before.
     pub fn keeps(&self, node: NodeId) -> bool {
         self.replicas.contains(&node) || self.previous.contains(&node)
@@ -360,6 +388,13 @@ pub struct ListedShard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Parent>,
 
+    // Whether it takes entries: not before its parent ended and named it, nor
+    // after its own end.
+    pub writable: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
+
     pub epoch: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,6 +412,8 @@ impl ListedShard {
             state: shard.state,
             note: shard.note.clone(),
             parent: shard.parent,
+            writable: shard.is_current(),
+            ended: shard.ended.clone(),
             epoch: shard.epoch,
             holder: shard.holder.clone(),
             snapshot: shard.snapshots.last().cloned(),
@@ -549,6 +586,9 @@ pub struct ShardUse {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<Claimant>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<End>,
 
     pub stored_bytes: u64,
 

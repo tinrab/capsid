@@ -34,6 +34,52 @@ struct Inner {
 #[derive(Clone)]
 pub struct FollowedLedgers(Arc<Inner>);
 
+// The shards of one ledger at one time.
+pub(crate) struct Known {
+    ledger: LedgerId,
+
+    followed: Arc<FollowedLedger>,
+}
+
+fn sequencer_of(ledger: LedgerId, shard: &FollowedShard) -> Result<(ShardId, NodeId)> {
+    let sequencer = shard.sequencer.ok_or_else(|| {
+        Error::busy(format!(
+            "shard {} of ledger {ledger} has no sequencer yet",
+            shard.listed.shard
+        ))
+    })?;
+    Ok((shard.id, sequencer))
+}
+
+impl Known {
+    fn find(&self, number: u32) -> Result<&FollowedShard> {
+        let Self { ledger, followed } = self;
+        if number >= followed.next_shard {
+            return Err(Error::busy(format!(
+                "this worker knows no shard {number} of ledger {ledger} yet"
+            )));
+        }
+
+        let shard = followed
+            .shards
+            .get(&number)
+            .filter(|shard| shard.listed.state != ShardState::Removed)
+            .ok_or_else(|| {
+                Error::not_found(format!("shard {number} of ledger {ledger} was removed"))
+            })?;
+        if shard.listed.state == ShardState::Lost {
+            return Err(Error::conflict(format!(
+                "shard {number} of ledger {ledger} is lost: every worker that kept its entries is gone"
+            )));
+        }
+        Ok(shard)
+    }
+
+    pub(crate) fn sequencer(&self, number: u32) -> Result<(ShardId, NodeId)> {
+        sequencer_of(self.ledger, self.find(number)?)
+    }
+}
+
 // Brings `followed` up to the leader's newest version.
 async fn fetch_all<F>(
     ledger: LedgerId,
@@ -145,9 +191,10 @@ impl FollowedLedgers {
         self.get(ledger)
     }
 
-    async fn known(&self, ledger: LedgerId) -> Result<Arc<FollowedLedger>> {
+    pub(crate) async fn known(&self, ledger: LedgerId) -> Result<Known> {
         self.wait(ledger, KNOWN_TIMEOUT, |_| true)
             .await
+            .map(|followed| Known { ledger, followed })
             .ok_or_else(|| {
                 Error::busy(format!(
                     "this worker does not know the shards of ledger {ledger} yet"
@@ -155,56 +202,35 @@ impl FollowedLedgers {
             })
     }
 
-    async fn find(&self, ledger: LedgerId, number: u32) -> Result<FollowedShard> {
-        let mut followed = self.known(ledger).await?;
-        if number >= followed.next_shard
-            && let Some(known) = self
+    pub(crate) async fn find(&self, ledger: LedgerId, number: u32) -> Result<FollowedShard> {
+        let mut known = self.known(ledger).await?;
+        if number >= known.followed.next_shard
+            && let Some(followed) = self
                 .wait(ledger, KNOWN_TIMEOUT, |known| number < known.next_shard)
                 .await
         {
-            followed = known;
+            known.followed = followed;
         }
-
-        if number >= followed.next_shard {
-            return Err(Error::busy(format!(
-                "this worker knows no shard {number} of ledger {ledger} yet"
-            )));
-        }
-
-        let shard = followed
-            .shards
-            .get(&number)
-            .filter(|shard| shard.listed.state != ShardState::Removed)
-            .ok_or_else(|| {
-                Error::not_found(format!("shard {number} of ledger {ledger} was removed"))
-            })?;
-        if shard.listed.state == ShardState::Lost {
-            return Err(Error::conflict(format!(
-                "shard {number} of ledger {ledger} is lost: every worker that kept its entries is gone"
-            )));
-        }
-        Ok(shard.clone())
+        known.find(number).cloned()
     }
 
     // The shard that a call names, and the worker that answers for it.
-    pub async fn sequencer(&self, ledger: LedgerId, number: u32) -> Result<(ShardId, NodeId)> {
-        let shard = self.find(ledger, number).await?;
-        let sequencer = shard.sequencer.ok_or_else(|| {
-            Error::busy(format!(
-                "shard {number} of ledger {ledger} has no sequencer yet"
-            ))
-        })?;
-        Ok((shard.id, sequencer))
+    pub(crate) async fn sequencer(
+        &self,
+        ledger: LedgerId,
+        number: u32,
+    ) -> Result<(ShardId, NodeId)> {
+        sequencer_of(ledger, &self.find(ledger, number).await?)
     }
 
     // What changed in a ledger's list of shards after version `after`, as soon as
     // something did, or nothing after `limit`.
     pub async fn list(&self, ledger: LedgerId, after: u64, limit: Duration) -> Result<ShardList> {
-        let followed = self.known(ledger).await?;
+        let known = self.known(ledger).await?;
         let newest = self
             .wait(ledger, limit, |known| known.version() > after)
             .await;
-        Ok(newest.unwrap_or(followed).since(after))
+        Ok(newest.unwrap_or(known.followed).since(after))
     }
 
     // Waits until this worker knows a ledger up to `version`, which one of its

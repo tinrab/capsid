@@ -27,8 +27,14 @@ use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
 use crate::{
-    blobs::BlobHolders, bootstrap, edge::Shares, ingress_server::Serving, ledgers::SegmentPeers,
-    private_calls::CallCounter, private_services::RouteTable, replicas::ReplicaPeers,
+    blobs::BlobHolders,
+    bootstrap,
+    edge::Shares,
+    ingress_server::Serving,
+    ledgers::{SegmentPeers, SequencerPeers},
+    private_calls::CallCounter,
+    private_services::RouteTable,
+    replicas::ReplicaPeers,
 };
 
 // A state directory that only this user can read, as a daemon wants its own.
@@ -101,6 +107,7 @@ pub(crate) fn serving(root: &StateRoot) -> Result<Serving> {
         ledgers: Ledgers::open(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(SequencerPeers::new(root.clone())),
             Arc::new(NoLedgerKeys),
         )?,
         holders: BlobHolders::new(root.clone()),

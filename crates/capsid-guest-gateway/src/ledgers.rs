@@ -18,16 +18,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use capsid_core::{
-    ErrorReport as _, OCTET_STREAM, len_u64,
+    OCTET_STREAM, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
 use capsid_error::{Error, Result};
 use capsid_host::net::{read_body, request_id};
+use capsid_ledger_storage::{Ledgers, write_failure};
 use capsid_model::{
     LedgerId,
     ledger::{
-        Answer, Call, MAX_ENTRY_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS, SNAPSHOT_OBJECTS_TYPE,
-        SNAPSHOT_PART_BYTES, SnapshotObject, WriteFailure, Writer,
+        Answer, Append, AppendOutcome, Call, MAX_ENTRY_KIB, MAX_PAGE_ENTRIES, MAX_WAIT_MS,
+        SNAPSHOT_OBJECTS_TYPE, SNAPSHOT_PART_BYTES, SnapshotObject, WriteFailure, Writer,
     },
 };
 use capsid_protocol::{
@@ -42,6 +43,12 @@ pub type Calling<'a> = Pin<Box<dyn Future<Output = Result<(Answer, Vec<Vec<u8>>)
 // The way from a worker, or from the API, to the sequencer of a ledger's shard.
 pub trait LedgerCalls: Send + Sync + 'static {
     fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_>;
+}
+
+impl LedgerCalls for Ledgers {
+    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+        Box::pin(self.send(ledger, shard, call, bodies))
+    }
 }
 
 pub(crate) const MAX_ENTRY_BYTES: usize = bytes_usize(MAX_ENTRY_KIB as u64 * KIB);
@@ -127,6 +134,17 @@ pub struct EpochQuery {
     pub epoch: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndQuery {
+    #[serde(default)]
+    pub shard: u32,
+
+    pub epoch: u64,
+
+    pub expect_next: Option<u64>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrimQuery {
@@ -143,10 +161,7 @@ pub struct Unwritten(Box<WriteFailure>);
 
 impl From<Error> for Unwritten {
     fn from(error: Error) -> Self {
-        Self(Box::new(WriteFailure::new(
-            error.category(),
-            error.report().to_string(),
-        )))
+        Self(write_failure(&error))
     }
 }
 
@@ -205,18 +220,29 @@ impl Ledger {
         headers: &HeaderMap,
         body: Body,
     ) -> Result<Response, Unwritten> {
-        let call = Call::Append {
-            writer: self.writer,
+        let append = Append {
             request_id: request_id(headers)?,
             epoch: query.epoch,
             expect_next: query.expect_next,
         };
+        let call = Call::Append {
+            writer: self.writer,
+            appends: vec![append],
+        };
         let entry = read_body(body, MAX_ENTRY_BYTES, "an entry")
             .await
             .map_err(|error| Error::invalid("the entry can't be read").with_source(error))?;
-        Ok(json(
-            &self.write(query.shard, call, vec![entry.into()]).await?,
-        ))
+        let answer = self.write(query.shard, call, vec![entry.into()]).await?;
+        let Answer::Appended { mut outcomes } = answer else {
+            return Err(Error::unexpected_reply(SEQUENCER).into());
+        };
+        match outcomes.pop() {
+            Some(AppendOutcome::Appended(appended)) => Ok(Json(appended).into_response()),
+            Some(AppendOutcome::Failed(failure)) => Err(Unwritten(failure)),
+            Some(AppendOutcome::Skipped { .. }) | None => {
+                Err(Error::unexpected_reply(SEQUENCER).into())
+            }
+        }
     }
 
     pub async fn claim(
@@ -247,6 +273,22 @@ impl Ledger {
             epoch: query
                 .epoch
                 .ok_or_else(|| Error::invalid("a release names the epoch it holds"))?,
+        };
+        Ok(json(&self.write(query.shard, call, Vec::new()).await?))
+    }
+
+    pub(crate) async fn end(
+        &self,
+        query: EndQuery,
+        headers: &HeaderMap,
+        successors: Vec<u32>,
+    ) -> Result<Response, Unwritten> {
+        let call = Call::End {
+            writer: self.writer,
+            request_id: request_id(headers)?,
+            epoch: query.epoch,
+            expect_next: query.expect_next,
+            successors,
         };
         Ok(json(&self.write(query.shard, call, Vec::new()).await?))
     }
@@ -399,13 +441,13 @@ impl Ledger {
 
 fn json(answer: &Answer) -> Response {
     match answer {
-        Answer::Appended(appended) => Json(appended).into_response(),
         Answer::Claimed(claimed) => Json(claimed).into_response(),
         Answer::Tail(tail) => Json(tail).into_response(),
         Answer::Trimmed(trimmed) => Json(trimmed).into_response(),
         Answer::Snapshot(snapshot) => Json(snapshot).into_response(),
         Answer::Snapshots { snapshots } => Json(snapshots).into_response(),
-        Answer::Failed(_)
+        Answer::Appended { .. }
+        | Answer::Failed(_)
         | Answer::Imported { .. }
         | Answer::Page(_)
         | Answer::Part { .. }

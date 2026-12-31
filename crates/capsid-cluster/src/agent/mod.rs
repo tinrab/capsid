@@ -56,7 +56,7 @@ use crate::{
     ingress_server,
     keys::{LeaderKeys, LeaderLedgerKeys},
     leader::LinkedLeader,
-    ledgers::{LedgerClient, SegmentPeers},
+    ledgers::{SegmentPeers, SequencerPeers},
     log_export,
     private_calls::CallCounter,
     private_services,
@@ -664,6 +664,7 @@ impl Services {
         let ledgers = Ledgers::open(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(SequencerPeers::new(root.clone())),
             Arc::new(LeaderLedgerKeys::new(link.clone(), session.subscribe())),
         )?;
         // A worker that has routes is enrolled; one beside a controller
@@ -691,8 +692,7 @@ impl Services {
                     shards.clone(),
                     calls.clone(),
                 )),
-                ledgers: Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
-                followed: ledgers.followed().clone(),
+                ledgers: ledgers.clone(),
                 holders: Arc::new(holders.clone()),
             },
         );

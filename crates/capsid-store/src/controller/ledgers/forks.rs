@@ -4,7 +4,7 @@ use capsid_core::len_u64;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     LedgerId, Name, RequestId,
-    ledger::{Ledger, State},
+    ledger::{Ledger, Shard, State},
     project::Limit,
     time::UnixMillis,
 };
@@ -71,8 +71,9 @@ impl ControllerStore {
         Ok(same.then_some(ledger))
     }
 
-    // A new ledger named `name` with the shards and the limits of `source`, which
-    // the API fills with what each held through its index in `through`. It
+    // A new ledger named `name` with the limits of `source` and its shards that take
+    // entries, which the API fills with what each held through its index in
+    // `through`. It
     // refuses every call but the copy's until `finish_fork`.
     pub fn fork_ledger(
         &mut self,
@@ -89,7 +90,17 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let source: Ledger = named::find_named(&tx, self.scope, source)?;
-        let shards = shards_of(&tx, source.id)?;
+        let shards: Vec<Shard> = shards_of(&tx, source.id)?
+            .into_iter()
+            .filter(Shard::is_current)
+            .collect();
+        if let Some(shard) = shards.iter().find(|shard| shard.needs_parent()) {
+            return Err(StoreError::busy(format!(
+                "shard {} has no snapshot yet, so a copy of it would lack what its parent has",
+                shard.label()
+            )));
+        }
+
         if !shards
             .iter()
             .map(|shard| shard.number)

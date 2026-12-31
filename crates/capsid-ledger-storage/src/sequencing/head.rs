@@ -1,7 +1,8 @@
-use capsid_core::{Category, is_default};
+use capsid_core::{Category, ErrorReport as _, is_default};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ledger::{Cause, Claimant, Done, EntryKind, Holder, HolderState, WriteFailure, Writer},
+    ledger::{Cause, Claimant, Done, End, EntryKind, Holder, HolderState, WriteFailure, Writer},
+    private_network::ShardRoute,
     time::UnixMillis,
 };
 use capsid_segment_log::{Entry, SegmentStore, SnapshotMeta};
@@ -11,13 +12,19 @@ use serde::{Deserialize, Serialize};
 use crate::mutation::{Mutation, mutated};
 use crate::{entry, sequencing::Write};
 
-// What the last entry leaves: the claim, and the time that no later entry
-// goes below.
+// What the last entry leaves: the claim or the end, and the time that no later
+// entry goes below.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Head {
     pub epoch: u64,
 
+    // The entry that began the epoch, or 0 if the log has none and the controller
+    // knew of the epoch or the end.
+    pub since: u64,
+
     pub holder: Option<Claimant>,
+
+    pub ended: Option<End>,
 
     pub at: UnixMillis,
 }
@@ -36,9 +43,19 @@ impl Head {
             (EntryKind::Data, Some(index)) => Some(claimant(store, index)?),
             _ => None,
         };
+        let since = match header.kind {
+            EntryKind::Data => header.claim.unwrap_or_default(),
+            _ => header.index,
+        };
+        let ended = (header.kind == EntryKind::End).then_some(End {
+            index: header.index,
+            successors: header.successors,
+        });
         Ok(Self {
             epoch: header.epoch,
+            since,
             holder,
+            ended,
             at: header.committed_at,
         })
     }
@@ -47,14 +64,41 @@ impl Head {
         let note = Note::of(snapshot);
         Self {
             epoch: note.epoch,
+            since: snapshot.index,
             holder: note.holder,
+            // The end stays in the log, since no snapshot covers it.
+            ended: None,
             at: note.at,
+        }
+    }
+
+    // The head of a log that ends at `last`, which may have lost entries that the
+    // controller heard of. The claims of those don't count, but no epoch comes
+    // back, and a shard that ended stays ended.
+    pub(crate) fn at_least(self, route: &ShardRoute, last: u64) -> Self {
+        if self.epoch >= route.epoch && (self.ended.is_some() || route.ended.is_none()) {
+            return self;
+        }
+
+        Self {
+            epoch: self.epoch.max(route.epoch),
+            since: 0,
+            holder: None,
+            ended: self.ended.or_else(|| {
+                route.ended.as_ref().map(|end| End {
+                    index: last,
+                    successors: end.successors.clone(),
+                })
+            }),
+            at: self.at,
         }
     }
 
     // What `write`, as the entry at `index`, leaves, if this head lets it in.
     pub(crate) fn next(&self, write: &Write, index: u64, now: UnixMillis) -> Result<Self, Refused> {
-        if write.kind != EntryKind::Claim {
+        if write.kind == EntryKind::Claim {
+            self.check_end()?;
+        } else {
             self.admit(write.writer, write.epoch)?;
         }
 
@@ -63,23 +107,41 @@ impl Head {
             EntryKind::Data => Self { at, ..self.clone() },
             EntryKind::Claim => Self {
                 epoch: self.epoch + 1,
+                since: index,
                 holder: Some(Claimant {
                     index,
                     writer: write.writer,
                     data: entry::claim_data(&write.data),
                 }),
+                ended: None,
                 at,
             },
-            EntryKind::Release => Self {
+            EntryKind::Release | EntryKind::End => Self {
                 epoch: self.epoch + 1,
+                since: index,
                 holder: None,
+                ended: (write.kind == EntryKind::End).then(|| End {
+                    index,
+                    successors: write.successors.clone(),
+                }),
                 at,
             },
         })
     }
 
+    fn check_end(&self) -> Result<(), Refused> {
+        match &self.ended {
+            Some(end) => Err(Refused::new(
+                Cause::Ended,
+                format!("the shard ended at index {}", end.index),
+            )),
+            None => Ok(()),
+        }
+    }
+
     // Checks that `writer` may write at `epoch`.
     pub(crate) fn admit(&self, writer: Writer, epoch: Option<u64>) -> Result<(), Refused> {
+        self.check_end()?;
         if self.epoch == 0 {
             return match epoch {
                 None | Some(0) => Ok(()),
@@ -233,6 +295,7 @@ impl Refused {
             next: Some(next),
             epoch: Some(head.epoch),
             holder: head.holder(known),
+            ended: head.ended.clone(),
             retry_after_ms: None,
         }))
     }
@@ -244,6 +307,24 @@ pub(crate) enum Failure {
     Refused(Box<WriteFailure>),
 
     Failed(Error),
+}
+
+impl Failure {
+    // What the writer hears.
+    pub(crate) fn told(self) -> Box<WriteFailure> {
+        match self {
+            Self::Refused(failure) => failure,
+            Self::Failed(error) => write_failure(&error),
+        }
+    }
+}
+
+// What a writer hears of an error that says nothing of the shard.
+pub fn write_failure(error: &Error) -> Box<WriteFailure> {
+    Box::new(WriteFailure::new(
+        error.category(),
+        error.report().to_string(),
+    ))
 }
 
 impl From<Error> for Failure {

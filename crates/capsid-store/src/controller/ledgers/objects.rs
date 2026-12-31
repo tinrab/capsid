@@ -62,6 +62,8 @@ const DELETE_OVERDUE_OBJECTS: &str = "
                 )
         )";
 
+const DELETE_SHARD_OBJECTS: &str = "DELETE FROM ledger_objects WHERE shard = ?1";
+
 const DELETE_LEDGER_OBJECTS: &str = "
     DELETE FROM ledger_objects
     WHERE shard IN (SELECT id FROM ledger_shards WHERE ledger = ?1)";
@@ -120,6 +122,12 @@ pub(crate) fn sweep_overdue(connection: &Connection, now: UnixMillis) -> Result<
         DELETE_OVERDUE_OBJECTS,
         [now.before(UPLOAD_GRACE_MS)],
     )?;
+    Ok(())
+}
+
+// Lets go of everything that a shard's snapshots named.
+pub(crate) fn release(connection: &Connection, shard: ShardId) -> Result<()> {
+    records::execute(connection, DELETE_SHARD_OBJECTS, [shard])?;
     Ok(())
 }
 
