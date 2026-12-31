@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant};
+use std::{
+    future,
+    pin::pin,
+    time::{Duration, Instant},
+};
 
 use capsid_core::{ErrorReport as _, millis};
 use capsid_history as history;
@@ -23,6 +27,8 @@ const RECOVERY_INTERVAL: Duration = Duration::from_millis(100);
 const END_GRACE: Duration = Duration::from_secs(5);
 
 const END_INTERVAL: Duration = Duration::from_millis(500);
+
+const HOLDER_INTERVAL: Duration = Duration::from_millis(500);
 
 // Workers report how often a fault took effect every few seconds.
 const REPORT_DELAY: Duration = Duration::from_secs(5);
@@ -124,22 +130,26 @@ impl Nemesis<'_> {
             None => (self.say)(&format!("step {number}: {kind} of {target}{what}")),
         }
 
+        let mut claim_moved = false;
         let fault = match &running.fault {
             Some(fault) => {
-                time::sleep(Duration::from_millis(step.duration_ms)).await;
-                Some(self.settle(fault.id).await?)
+                let mut lasting = pin!(async {
+                    time::sleep(Duration::from_millis(step.duration_ms)).await;
+                    self.settle(fault.id).await
+                });
+                let settled = tokio::select! {
+                    settled = &mut lasting => settled?,
+                    moved = self.claim_moves(running.deposed) => {
+                        moved?;
+                        claim_moved = true;
+                        lasting.await?
+                    }
+                };
+                Some(settled)
             }
             None => None,
         };
         let ended = recorder.step(history::Function::Stop, &line)?;
-        let claim_moved = match (running.deposed, &self.subject.ledger) {
-            (Some((shard, deposed)), Some(ledger)) => self
-                .api
-                .holder(ledger, shard)
-                .await?
-                .is_some_and(|holder| holder != deposed),
-            _ => false,
-        };
         Ok(Taken {
             step: number,
             asked: step.clone(),
@@ -210,6 +220,22 @@ impl Nemesis<'_> {
             running.deposed = instance.map(|instance| (shard, instance));
         }
         Ok(())
+    }
+
+    // Waits until another has the claim. One that comes back may get the shard
+    // again soon, so the end of the step is too late to look.
+    async fn claim_moves(&self, deposed: Option<(u32, InstanceId)>) -> Result<()> {
+        let (Some((shard, deposed)), Some(ledger)) = (deposed, &self.subject.ledger) else {
+            return future::pending().await;
+        };
+        loop {
+            let holder = self.api.holder(ledger, shard).await?;
+            if holder.is_some_and(|holder| holder != deposed) {
+                return Ok(());
+            }
+
+            time::sleep(HOLDER_INTERVAL).await;
+        }
     }
 
     // Waits for the fault's end, and ends it if it is late.
