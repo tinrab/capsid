@@ -34,6 +34,7 @@ members = [
     "crates/capsid-file",
     "crates/capsid-guest",
     "crates/capsid-guest-gateway",
+    "crates/capsid-history",
     "crates/capsid-host",
     "crates/capsid-identity",
     "crates/capsid-image",
@@ -111,6 +112,7 @@ default-members = [
     "crates/capsid-file",
     "crates/capsid-guest",
     "crates/capsid-guest-gateway",
+    "crates/capsid-history",
     "crates/capsid-host",
     "crates/capsid-identity",
     "crates/capsid-image",
@@ -190,6 +192,7 @@ capsid-fault = { version = "0.1.0-alpha.6", path = "crates/capsid-fault" }
 capsid-file = { version = "0.1.0-alpha.6", path = "crates/capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.6", path = "crates/capsid-guest" }
 capsid-guest-gateway = { version = "0.1.0-alpha.6", path = "crates/capsid-guest-gateway" }
+capsid-history = { version = "0.1.0-alpha.6", path = "crates/capsid-history" }
 capsid-host = { version = "0.1.0-alpha.6", path = "crates/capsid-host" }
 capsid-identity = { version = "0.1.0-alpha.6", path = "crates/capsid-identity" }
 capsid-image = { version = "0.1.0-alpha.6", path = "crates/capsid-image" }

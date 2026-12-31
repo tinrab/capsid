@@ -684,6 +684,7 @@ dependencies = [
  "capsid-edge",
  "capsid-egress",
  "capsid-error",
+ "capsid-history",
  "capsid-host",
  "capsid-identity",
  "capsid-membership",
@@ -1373,6 +1374,7 @@ dependencies = [
  "capsid-database",
  "capsid-egress",
  "capsid-file",
+ "capsid-history",
  "capsid-host",
  "capsid-identity",
  "capsid-image",
@@ -1470,6 +1472,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "capsid-history"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "capsid-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

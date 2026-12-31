@@ -506,9 +506,11 @@ Not every command has these options, but they mean the same on each that does.
 
 ## Testing
 
-| Command                                                | What it does                                                                                                                                 |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`capsid sim`](/docs/reference/cli/testing#capsid-sim) | Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets |
+| Command                                                                    | What it does                                                                                                                                 |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`capsid check`](/docs/reference/cli/testing#capsid-check)                 | Test whether a database keeps its promises while things fail                                                                                 |
+| [`capsid check history`](/docs/reference/cli/testing#capsid-check-history) | Check what the clients of a database recorded: whether some order of their operations explains every answer                                  |
+| [`capsid sim`](/docs/reference/cli/testing#capsid-sim)                     | Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets |
 
 ## Clusters
 

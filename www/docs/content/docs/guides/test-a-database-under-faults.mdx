@@ -36,10 +36,19 @@ import sys
 import threading
 import time
 
+CLIENTS = 3
+
 replicas = sys.argv[1:]
 history = open("history.jsonl", "w")
 lock = threading.Lock()
 done = threading.Event()
+
+
+def record(stage, process, function, key, value=None):
+    with lock:
+        line = {"time": time.monotonic_ns(), "type": stage, "process": process}
+        line |= {"f": function, "key": key, "value": value}
+        print(json.dumps(line), file=history, flush=True)
 
 
 def request(replica, method, path, *data):
@@ -50,33 +59,35 @@ def request(replica, method, path, *data):
     return status, body
 
 
-def client(number):
+def client(process):
     count = 0
     while not done.wait(1):
         key, replica = random.choice("abc"), random.choice(replicas)
-        start = time.monotonic()
         if random.random() < 0.5:
             count += 1
-            kind, value = "write", f"{number}-{count}"
+            value = f"{process}-{count}"
+            record("invoke", process, "write", key, value)
             status, _ = request(replica, "PUT", f"/{key}", "-d", value)
-            if status == "503":
-                continue
-            # Any other failed write may still have been stored.
-            end = time.monotonic() if status == "200" else None
+            if status == "200":
+                record("ok", process, "write", key)
+            elif status == "503":
+                record("fail", process, "write", key)
+            else:
+                # The write may still be stored, at any later time.
+                record("info", process, "write", key)
+                process += CLIENTS
         else:
-            kind = "read"
+            record("invoke", process, "read", key)
             status, value = request(replica, "GET", f"/{key}?fresh")
-            end = time.monotonic()
-            if status == "404":
-                value = None
-            elif status != "200":
-                continue
-        with lock:
-            operation = {"key": key, "kind": kind, "value": value, "start": start, "end": end}
-            print(json.dumps(operation), file=history, flush=True)
+            if status == "200":
+                record("ok", process, "read", key, value)
+            elif status == "404":
+                record("ok", process, "read", key)
+            else:
+                record("fail", process, "read", key)
 
 
-clients = [threading.Thread(target=client, args=(number,)) for number in range(3)]
+clients = [threading.Thread(target=client, args=(number,)) for number in range(CLIENTS)]
 for thread in clients:
     thread.start()
 input("Press Enter to stop the clients\n")
@@ -91,15 +102,17 @@ python3 clients.py $K0 $K1 $K2
 
 Leave it running, and use a second terminal for the faults.
 There, watch the clients with `tail -f history.jsonl` when you like.
-Each line is one operation:
+An operation has a line for its start and one for its end:
 
 ```json
-{"key": "a", "kind": "write", "value": "0-1", "start": 12.0, "end": 12.4}
-{"key": "a", "kind": "read", "value": "0-1", "start": 12.6, "end": 12.9}
+{"time": 12000000000, "type": "invoke", "process": 0, "f": "write", "key": "a", "value": "0-1"}
+{"time": 12400000000, "type": "ok", "process": 0, "f": "write", "key": "a", "value": null}
 ```
 
-- `"end": null` marks a write that broke off, which may still have been stored.
-- A write that got a 503 wasn't stored, and a read that failed says nothing, so neither is recorded.
+- `ok` marks what was done, and `fail` what certainly wasn't, such as a write that got a 503.
+- `info` marks a write that broke off, which may still have been stored.
+  Its client continues under another process number, because the write may take effect at any later time.
+- No value is written twice, so a value that is read says which write it came from.
 - `?fresh` makes a replica wait until it has applied everything that the ledger had when the read began.
   Without it, a replica could answer with older data, and the check would fail.
 
@@ -186,17 +199,28 @@ To end one early, use `capsid fault rm ID` with its ID from the list.
 Press Enter in the first terminal, then check what the clients recorded:
 
 ```sh
-python3 scripts/history.py history.jsonl
+capsid check history history.jsonl
 ```
 
 ```txt
-3 of 3 keys are linearizable
+pass: 412 operations on 3 keys, 401 ok, 8 refused, 3 unknown
 ```
 
 The checker looks for an order of the operations in which each read returns the value of the write before it.
-If a key has none, it names the key and exits with 1.
+If a key has none, it prints the operations that contradict each other, and exits with 20:
 
-If the check takes too long, run the clients for less time, with fewer faults.
+```txt
+violation: 412 operations on 3 keys, 401 ok, 8 refused, 3 unknown
+
+a stale read: b
+
+  61.204–61.597  process 1    write 1-14  ok    line 233
+  62.610–63.002  process 0    write 0-19  ok    line 238
+  63.415–63.811  process 2    read        0-19  line 242
+  64.020–64.395  process 1    read        1-14  line 247
+
+The value that the last read returned was replaced before the read started.
+```
 
 None of these faults loses a write that `kv` acknowledged, because the ledger acknowledges an entry only once most of its copies have it.
 A store that also writes to a volume can lose more: a kill loses what the VM hadn't written to its disk yet.

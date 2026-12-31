@@ -103,6 +103,9 @@ pub enum Error {
 
     #[error(transparent)]
     Nix(capsid_nix::Error),
+
+    #[error(transparent)]
+    History(capsid_history::Error),
 }
 
 // An egress authority that `capsid` implements reports its failure to the
@@ -196,6 +199,7 @@ impl Error {
             Self::Json(error) if error.is_io() => Category::Internal,
             Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
             Self::Nix(error) => error.category(),
+            Self::History(error) => error.category(),
             Self::Store(error) => error.category(),
             Self::Image(error) => error.category(),
             Self::ImageFailure(failure) => failure.category.into(),
@@ -370,6 +374,7 @@ capsid_core::wrapped_errors!(Error {
     Runtime(capsid_runtime),
     Identity(capsid_identity),
     Nix(capsid_nix),
+    History(capsid_history),
 });
 
 capsid_core::failure_conversions!(Error);

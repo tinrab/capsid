@@ -11,6 +11,7 @@ nothing behind.
 
 import json
 import random
+import subprocess
 import threading
 import time
 
@@ -18,7 +19,6 @@ from acceptance_arguments import DATABASE_IMAGE, suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-from history import Operation, check
 from repository import REPO
 
 # Prints the status and the body of one request from inside a replica.
@@ -99,9 +99,9 @@ class Clients:
     """Threads that write unique values and read keys through random replicas,
     and the history of what they did."""
 
-    def __init__(self, store):
+    def __init__(self, store, history):
         self.store = store
-        self.history = []
+        self.history = open(history, "w")
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.threads = [
@@ -119,34 +119,42 @@ class Clients:
         for thread in self.threads:
             thread.join(timeout=180)
 
-    def record(self, operation):
+    def record(self, stage, process, function, key, value=None):
+        # The lines are in the order of their times.
         with self.lock:
-            self.history.append(operation)
+            line = {"time": time.monotonic_ns(), "type": stage, "process": process}
+            line |= {"f": function, "key": key, "value": value}
+            print(json.dumps(line), file=self.history, flush=True)
 
     def run(self, number):
+        process = number
         sequence = 0
         while not self.stopping.is_set():
             key = random.choice(KEYS)
             instance = self.store.any()
-            start = time.monotonic()
             if random.random() < 0.5:
                 sequence += 1
                 value = f"{number}-{sequence}"
+                self.record("invoke", process, "write", key, value)
                 status, _ = self.store.call(instance, "PUT", f"/{key}", value)
-                if status == 503:
-                    continue
-                # Any other failure may still have gone in.
-                end = time.monotonic() if status == 200 else None
-                self.record(Operation(key, "write", value, start, end))
                 if status == 200:
+                    self.record("ok", process, "write", key)
                     with self.lock:
                         self.written += 1
+                elif status == 503:
+                    self.record("fail", process, "write", key)
+                else:
+                    # Any other failure may still have gone in, at any time.
+                    self.record("info", process, "write", key)
+                    process += CLIENTS
             else:
+                self.record("invoke", process, "read", key)
                 status, text = self.store.call(instance, "GET", f"/{key}?fresh")
-                end = time.monotonic()
                 if status in (200, 404):
                     value = text if status == 200 else None
-                    self.record(Operation(key, "read", value, start, end))
+                    self.record("ok", process, "read", key, value)
+                else:
+                    self.record("fail", process, "read", key)
 
     def writes(self):
         with self.lock:
@@ -221,7 +229,8 @@ def main():
             status, _ = store.call(store.instance(ordinal), "PUT", f"/{key}", "x")
             return status
 
-        clients = Clients(store)
+        history = output / "history.jsonl"
+        clients = Clients(store, history)
         report.defer(clients.stop)
         clients.start()
         session.wait(lambda: clients.writes() >= 5, timeout=120)
@@ -317,15 +326,16 @@ def main():
         session.wait(lambda: ended(replica), timeout=60, description="its end")
 
         clients.stop()
-        history = clients.history
-        (output / "history.jsonl").write_text(
-            "".join(json.dumps(operation.__dict__) + "\n" for operation in history)
+        checked = subprocess.run(
+            [args.capsid, "check", "history", history],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        results = check(history)
-        report["keys"] = results
+        (output / "history.txt").write_text(checked.stdout)
         report.check(
             "the history of every key is linearizable",
-            len(history) > 50 and all(results.values()),
+            clients.writes() > 25 and checked.returncode == 0,
         )
 
         faults = session.json("fault", "ls")

@@ -144,9 +144,9 @@ pub(crate) const GROUPS: &[Group] = &[
     Group {
         file: "testing",
         title: "Testing",
-        description: "The command that runs a simulated cluster for the tests of programs.",
-        intro: "Use this command to test a program that uses the [guest API](/docs/reference/guest-api) without sandboxes.\n[Simulator](/docs/reference/simulator) says what it has and what it leaves out.",
-        commands: &["sim"],
+        description: "The commands that test a database, and that run a simulated cluster for the tests of programs.",
+        intro: "`capsid check` tests whether a database keeps its promises.\n`capsid sim` runs programs that use the [guest API](/docs/reference/guest-api) without sandboxes, and [Simulator](/docs/reference/simulator) says what it has and what it leaves out.",
+        commands: &["check", "sim"],
     },
     Group {
         file: "clusters",

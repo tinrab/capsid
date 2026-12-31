@@ -1,10 +1,30 @@
 ---
 title: Testing
-description: The command that runs a simulated cluster for the tests of programs.
+description: The commands that test a database, and that run a simulated cluster for the tests of programs.
 ---
 
-Use this command to test a program that uses the [guest API](/docs/reference/guest-api) without sandboxes.
-[Simulator](/docs/reference/simulator) says what it has and what it leaves out.
+`capsid check` tests whether a database keeps its promises.
+`capsid sim` runs programs that use the [guest API](/docs/reference/guest-api) without sandboxes, and [Simulator](/docs/reference/simulator) says what it has and what it leaves out.
+
+## capsid check
+
+Test whether a database keeps its promises while things fail.
+
+### capsid check history
+
+Check what the clients of a database recorded: whether some order of their operations explains every answer.
+
+```txt
+capsid check history [OPTIONS] <FILE>
+```
+
+| Argument | Default  | Meaning                                                          |
+| -------- | -------- | ---------------------------------------------------------------- |
+| `FILE`   | required | The history, one JSON object on each line; `-` is standard input |
+
+| Option          | Default | Values      | Meaning                                                                            |
+| --------------- | ------- | ----------- | ---------------------------------------------------------------------------------- |
+| `--model MODEL` | `kv`    | `kv`, `set` | `kv` if a key holds a value or a list, `set` if it holds elements without an order |
 
 ## capsid sim
 

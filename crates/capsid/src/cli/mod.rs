@@ -8,12 +8,12 @@ use capsid_error::{Error, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, blender, browser, bucket, build, bundle, ca, certificate, checkpoint,
-    cluster, context, daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook,
-    identity, image, install, instance, issuer, job_group, keyring, kind, kms, ledger, limits,
-    log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price, private_network,
-    profile, project, proxy, recovery, registry, route, script, secret, service, session, sign_in,
-    sim, ssh, token, top, usage, volume, workload, workspace,
+    access, activity, api, blender, browser, bucket, build, bundle, ca, certificate, check,
+    checkpoint, cluster, context, daemon, dataset, dev, doctor, durable, egress, events, fault,
+    function, hook, identity, image, install, instance, issuer, job_group, keyring, kind, kms,
+    ledger, limits, log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price,
+    private_network, profile, project, proxy, recovery, registry, route, script, secret, service,
+    session, sign_in, sim, ssh, token, top, usage, volume, workload, workspace,
 };
 
 pub(crate) use crate::cli::args::{
@@ -37,7 +37,7 @@ Commands are listed by concept:
                        peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
   Agents               mcp api
-  Tests                sim";
+  Tests                check sim";
 
 #[derive(Parser)]
 #[command(
@@ -161,6 +161,12 @@ pub(crate) enum Commands {
         about = "What a state directory still holds after a failure"
     )]
     Recovery(recovery::Command),
+
+    #[command(
+        subcommand,
+        about = "Test whether a database keeps its promises while things fail"
+    )]
+    Check(check::Command),
 
     #[command(
         about = "Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are only sockets"
@@ -540,6 +546,7 @@ impl Commands {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Connected(_) => Scope::Daemon,
+            Self::Check(command) => command.scope(),
             Self::Cluster(command) => command.scope(),
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),

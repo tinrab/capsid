@@ -63,7 +63,7 @@ Every crate is a directory in `crates/`, and the root `Cargo.toml` is the worksp
 The host is split into crates by layer; a crate depends only on crates in its own layer or the layers before it.
 The layers, from the bottom:
 
-1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
+1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-history`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, `capsid-issuer`, `capsid-offsite`, and `capsid-screen`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
@@ -90,6 +90,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `change` module has what `capsid set` changes of a sandbox that was started already.
   Its `release` module has `release.json`, which names a release's files by digest and the formats it reads and writes.
 - `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
+- `capsid-history`: what the clients of a database asked and what it answered, as JSON lines with the names of Jepsen, and in `check` whether some order of the operations explains every answer.
+  `register` checks keys that hold one value without a search, since each value is written once, `growth` lists and sets, and `search` keys that were deleted, up to a limit.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, in `capsid-image`'s `check` the one read of a new layer that checks its digests and counts its files, in `commit` a layer added to an image, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
   `capsid-oci-spec` derives in part from oci-spec-rs; `crates/capsid-oci-spec/tools/generate_models.py` regenerates its image models from the pinned sources in `crates/capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.

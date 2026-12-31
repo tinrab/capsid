@@ -11,6 +11,7 @@ mod bundle;
 mod ca;
 mod call_output;
 mod certificate;
+mod check;
 mod checkpoint;
 mod cli;
 mod cluster;
@@ -179,6 +180,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Uninstall(args) => block_on(install::uninstall(args, output)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
+        Commands::Check(command) => check::run(command, output),
         Commands::Sim(args) => block_on(sim::run(args, output)),
         Commands::Peer(command) => block_on(peer::run(command, output)),
         Commands::Proxy(command) => block_on(proxy::run(command, output)),
