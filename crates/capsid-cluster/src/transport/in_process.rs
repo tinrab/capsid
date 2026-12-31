@@ -12,7 +12,7 @@ use capsid_cluster_protocol::{
     sessions::{Connect, Heartbeat},
 };
 use capsid_cluster_registry::Moment;
-use capsid_core::{ErrorReport as _, diagnostic, sync::lock};
+use capsid_core::{Category, ErrorReport as _, diagnostic, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     GuestCall, GuestReply,
@@ -235,7 +235,12 @@ impl InProcess {
                     ticket: ticket.id,
                 };
                 let claimed =
-                    attachments::claim(&self.connection, self.peer.clone(), claim).await?;
+                    match attachments::claim(&self.connection, self.peer.clone(), claim).await {
+                        Ok(claimed) => claimed,
+                        // Whoever wanted the attachment has left.
+                        Err(error) if error.category() == Category::PermissionDenied => continue,
+                        Err(error) => return Err(error),
+                    };
                 let ports = Arc::<dyn OpenPort>::clone(&ports);
                 tokio::spawn(serve(ledgers.clone(), ports, ticket, claimed));
             }
