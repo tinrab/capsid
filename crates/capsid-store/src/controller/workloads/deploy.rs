@@ -72,6 +72,7 @@ pub(crate) fn insert_revision(
     template: &Template,
 ) -> Result<()> {
     ledgers::check(connection, project, &template.launch.ledgers)?;
+    ledgers::check_alone(connection, project, workload, &template.launch.ledgers)?;
     let revision = Revision {
         workspaces: declarations::resolve(connection, project, &template.launch.workspaces)?,
         id,
@@ -440,6 +441,12 @@ pub(crate) fn roll_back(
         &current.spec,
         &template,
         workload.desired_replicas,
+    )?;
+    ledgers::check_alone(
+        connection,
+        workload.project,
+        workload.id,
+        &template.launch.ledgers,
     )?;
     workload.generation = increment(workload.generation)?;
     workload.template_generation = increment(workload.template_generation)?;

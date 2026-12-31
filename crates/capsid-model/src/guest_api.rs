@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 
+use capsid_core::is_default;
 use capsid_protocol::{ExitOutcome, session};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,10 @@ pub struct BoundLedger {
     pub name: String,
 
     pub access: Access,
+
+    // `POST /v1/self/shards` says which of its shards the replica should have.
+    #[serde(skip_serializing_if = "is_default")]
+    pub assign: bool,
 }
 
 #[derive(Serialize, Deserialize)]

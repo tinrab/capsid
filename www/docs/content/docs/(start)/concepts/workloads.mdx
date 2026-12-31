@@ -104,14 +104,12 @@ A replica that leads the others, such as the one that holds the claim of a [ledg
 ```toml
 [disruption]
 handover_ms = 30000
-ledger = "kv"
 ```
 
 The replica gets a `stopping` event from the [guest API](/docs/reference/guest-api#handing-over-before-a-stop) and keeps serving while it hands over its work.
 It then calls `POST /v1/self/stop`, and Capsid stops it.
 If it never calls, Capsid stops it after `handover_ms`.
-
-With `ledger`, the replica that holds the ledger's claim is stopped last, so an update moves the claim once.
+Shards that [Capsid assigned](/docs/concepts/ledgers#divide-the-shards-among-replicas) go to other replicas before the event, even without `handover_ms`.
 Crashes, failed checks, lost workers, and `capsid stop` don't wait for a handover.
 
 ## Actions

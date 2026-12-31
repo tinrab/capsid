@@ -115,7 +115,6 @@ path = "/health"
 
 [disruption]
 handover_ms = 30000
-ledger = "sql"
 
 [private_network]
 network = "store"
@@ -201,8 +200,6 @@ A replica that Capsid stops hands over first.
 With `handover_ms`, Capsid tells it that it's about to stop, and waits up to 30 seconds for its answer.
 The replica releases the claim, if it has it, and answers.
 Capsid then stops it right away.
-
-With `ledger = "sql"`, Capsid stops the holder last, so an update of all replicas moves the claim only once.
 
 ## Test it on your machine
 

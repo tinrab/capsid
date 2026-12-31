@@ -20,7 +20,7 @@ use capsid_model::{
     project::Limit,
     publication::Split,
     time::UnixMillis,
-    workload::{Lifecycle, Replica, State, UpdatePhase, UpdateStatus, Workload},
+    workload::{HandoverStage, Lifecycle, Replica, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
@@ -130,7 +130,11 @@ impl PrivateRole {
 
 // What `instance`, which `request` launched, is to `replica`. A replica that
 // is being replaced has two instances until the old one has stopped.
-fn part(replica: &Replica, instance: InstanceId, request: RequestId) -> Option<ReplicaState> {
+pub(crate) fn part(
+    replica: &Replica,
+    instance: InstanceId,
+    request: RequestId,
+) -> Option<ReplicaState> {
     if replica.state == (State::Bound { instance }) {
         return Some(ReplicaState::Serving);
     }
@@ -254,7 +258,12 @@ impl Party {
     }
 
     fn state(&self) -> Option<ReplicaState> {
-        if self.instance.handover.is_some() {
+        // While others take its shards, it serves as before.
+        let told = self
+            .instance
+            .handover
+            .is_some_and(|handover| handover.stage != HandoverStage::Shards);
+        if told {
             return Some(ReplicaState::Stopping);
         }
         self.role.state

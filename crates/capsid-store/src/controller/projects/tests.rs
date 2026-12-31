@@ -484,17 +484,16 @@ fn test_a_purge_waits_until_what_holds_it_up_is_removed() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
-    let ledger = store.create_ledger(
+    store.create_ledger(
         RequestId::new(),
         Valid::create(ledger::Spec::new(testing::valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     let bound = InstanceSpec {
-        ledgers: vec![ledger::Binding {
-            name: testing::valid_name("tasks"),
-            access: ledger::Access::Read,
-            ledger: Some(ledger.id),
-        }],
+        ledgers: vec![ledger::Binding::new(
+            testing::valid_name("tasks"),
+            ledger::Access::Read,
+        )],
         ..testing::spec("reader")
     };
     let reader = store

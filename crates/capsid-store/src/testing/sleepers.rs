@@ -64,6 +64,7 @@ fn launch(
         sleep_after_ms: run.sleep_after_ms,
         private_network: run.launch.private_attachment()?,
         exposed_ports: run.launch.exposed_ports.clone(),
+        ledgers: run.launch.ledgers.clone(),
         published_ports: run.launch.published_ports.clone(),
         mounts,
         ..small_spec(run.name.as_str())

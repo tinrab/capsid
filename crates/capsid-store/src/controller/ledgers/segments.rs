@@ -45,7 +45,7 @@ const LIST_ORPHANED_FORKS: &str = "
     LEFT JOIN ledgers s ON s.id = json_extract(f.record, '$.source') AND s.name IS NOT NULL
     WHERE f.name IS NOT NULL AND json_extract(f.record, '$.source') IS NOT NULL AND s.id IS NULL";
 
-const PATIENCE: Patience = Patience {
+pub(crate) const PATIENCE: Patience = Patience {
     gone_ms: LEDGER_GONE_MS,
     leased: false,
 };

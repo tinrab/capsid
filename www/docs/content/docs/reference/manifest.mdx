@@ -564,20 +564,19 @@ Drains, preemption, and updates that stop a replica first wait until they can ke
 | `min_ready`       | none    | 0 to 256                  | Replicas that must stay ready                                    |
 | `max_unavailable` | none    | 0 to 256                  | Replicas that may be stopped at once                             |
 | `handover_ms`     | 0       | 0 to 600,000 (10 minutes) | How long Capsid waits for a replica to answer before it stops it |
-| `ledger`          | none    | a name                    | The ledger whose holder stops after the other replicas           |
 
 **Rules**
 
 - `[disruption]` isn't for jobs.
 - Set `min_ready` or `max_unavailable`, not both.
-- `ledger` must be one of the workload's [`[[ledgers]]`](#access-to-capsid-from-inside).
 
 With `handover_ms`, a replica gets a [`stopping` event](/docs/reference/guest-api#handing-over-before-a-stop) before a scale-down, a preemption, an update, a drain, or a move stops it.
 It keeps running and serving until it answers `POST /v1/self/stop` or the time runs out, and then the usual stop starts, `pre_stop` included.
 A crash, a failed check, a lost worker, and `capsid stop` don't wait.
 `capsid workload inspect` and a drain's blockers show a replica that Capsid waits for.
 
-With `ledger`, a scale-down, an update, or a drain that stops several replicas stops the [ledger's holder](/docs/concepts/ledgers#one-writer-at-a-time) once the others have stopped, so the claim moves once.
+If Capsid [assigns the shards of a ledger](/docs/concepts/ledgers#divide-the-shards-among-replicas), a replica first gives its shards to others, for up to `handover_ms`, or 30 seconds if that is 0.
+Only then does it get the event, with `handover_ms` of its own.
 
 ## Updates
 
@@ -744,6 +743,13 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 | `[[ca]]`      | `"issue"`           | `issue`, `trust` |
 | `[[kms]]`     | `"all"`             | `all`, `encrypt` |
 
+An entry of `[[ledgers]]` has two more fields:
+
+| Field       | Default | Range           | Meaning                                                                                                             |
+| ----------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `assign`    | `false` | `true`, `false` | [Divide the ledger's shards](/docs/concepts/ledgers#divide-the-shards-among-replicas) among the workload's replicas |
+| `followers` | 1       | 0 to 256        | How many other replicas follow each shard, to take over from its holder                                             |
+
 `[children]` is a budget for all [child sandboxes](/docs/reference/guest-api#child-sandboxes) together:
 
 | Field        | Default  | Range       | Meaning                          |
@@ -756,6 +762,8 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 **Rules**
 
 - Each of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` can name the same record only once.
+- `assign` is only for a service, with `access = "append"`, and only one workload can have it for a ledger.
+- `followers` needs `assign = true`.
 - `[children]` needs all four of its fields.
 
 The roles [granted to the workload](/docs/reference/roles#workloads) let it use the [project API](/docs/reference/guest-api#the-project-api), with no field here.

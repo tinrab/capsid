@@ -2,8 +2,8 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, PublishedPort,
-    ReplicaId, RequestId,
+    AttemptId, DesiredState, Instance, ObservedState, OperationKind, PublishedPort, ReplicaId,
+    RequestId,
     failure::Retirement,
     placement::Blocked,
     restart::Phase,
@@ -19,9 +19,9 @@ use crate::{
     controller::{
         failure,
         instances::{self, cancel_intent, get_created, update_instance},
-        leaving, placement, relocations,
+        leaving, ledgers, placement, relocations,
         workloads::{
-            budget, cleanup_request, find_revision, handover, manual_stop, progress,
+            budget, cleanup_request, find_revision, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
         },
     },
@@ -303,9 +303,6 @@ pub(crate) fn active(replica: &Replica) -> bool {
 // differs.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Preference {
-    // It holds the claim of the workload's ledger.
-    holds: bool,
-
     // Its worker isn't going away.
     staying: bool,
 
@@ -314,26 +311,28 @@ struct Preference {
     // No rollout of it is under way.
     settled: bool,
 
+    // The shards of ledgers that it holds.
+    shards: u64,
+
     load: u32,
 
     ordinal: Reverse<u16>,
 }
 
-// For a stateful workload the ordinals alone decide, and the holder only waits.
+// For a stateful workload the ordinals alone decide.
 fn preference(
     connection: &Connection,
     replica: &Replica,
     stateful: bool,
-    holder: Option<InstanceId>,
     busy: &BTreeMap<AttemptId, u32>,
 ) -> Result<Preference> {
     let ordinal = Reverse(replica.ordinal);
     if stateful {
         return Ok(Preference {
-            holds: false,
             staying: true,
             healthy: true,
             settled: true,
+            shards: 0,
             load: 0,
             ordinal,
         });
@@ -345,10 +344,13 @@ fn preference(
         None => true,
     };
     Ok(Preference {
-        holds: handover::holds(replica, holder),
         staying,
         healthy: instance.as_ref().is_some_and(Instance::serves_traffic),
         settled: replica.active_rollout().is_none(),
+        shards: match &instance {
+            Some(instance) => ledgers::held_shards(connection, instance.id)?,
+            None => 0,
+        },
         load: instance
             .and_then(|instance| busy.get(&instance.attempt).copied())
             .unwrap_or_default(),
@@ -357,10 +359,9 @@ fn preference(
 }
 
 // Retires the replicas past the desired count: those on workers that are going
-// away first, then unhealthy and unsettled ones, then those that carry the
-// least. For a stateful workload it is the highest ordinals, so that the
-// ordinals left are 0 to N - 1 and keep their volumes. The holder of the
-// workload's ledger goes last, once the others are gone.
+// away first, then unhealthy and unsettled ones, then those that hold the
+// fewest shards and carry the least. For a stateful workload it is the highest
+// ordinals, so that the ordinals left are 0 to N - 1 and keep their volumes.
 pub(crate) fn retire_excess(
     connection: &Connection,
     workload: &mut Workload,
@@ -370,7 +371,6 @@ pub(crate) fn retire_excess(
     let stateful = find_revision(connection, workload.revision)?
         .spec
         .stateful();
-    let holder = handover::holder(connection, workload)?;
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -378,33 +378,14 @@ pub(crate) fn retire_excess(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        candidates.push((
-            preference(connection, replica, stateful, holder, busy)?,
-            index,
-        ));
+        candidates.push((preference(connection, replica, stateful, busy)?, index));
     }
 
     candidates.sort();
     let excess = candidates
         .len()
         .saturating_sub(usize::from(workload.desired_replicas));
-    let mut leaving: Vec<usize> = candidates
-        .into_iter()
-        .take(excess)
-        .map(|(_, index)| index)
-        .collect();
-    let others = leaving.len() > 1
-        || workload.replicas.iter().any(|replica| {
-            matches!(
-                replica.state,
-                State::Retiring { .. } | State::Deleting { .. }
-            )
-        });
-    if others {
-        leaving.retain(|index| !handover::holds(&workload.replicas[*index], holder));
-    }
-
-    for index in leaving {
+    for (_, index) in candidates.into_iter().take(excess) {
         retire(
             connection,
             &mut workload.replicas[index],
@@ -602,8 +583,7 @@ fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<
         UpdateStrategy::Rolling => None,
     };
 
-    // A stateful workload updates its highest ordinal first, and the holder of
-    // its ledger goes once every other replica is updated.
+    // A stateful workload updates its highest ordinal first.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
     if find_revision(connection, workload.revision)?
         .spec
@@ -612,24 +592,13 @@ fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<
         order.sort_by_key(|replica| Reverse(replica.ordinal));
     }
 
-    let holder = handover::holder(connection, workload)?;
-    order.sort_by_key(|replica| handover::holds(replica, holder));
-    let others_updating = workload.replicas.iter().any(|replica| {
-        !handover::holds(replica, holder)
-            && active(replica)
-            && (!replica.targets(workload.template_generation)
-                || replica.active_rollout().is_some())
-    });
-
     let mut eligible = Vec::new();
     for replica in order {
         if eligible.len() == room {
             break;
         }
 
-        if replica.targets(workload.template_generation)
-            || others_updating && handover::holds(replica, holder)
-        {
+        if replica.targets(workload.template_generation) {
             continue;
         }
 

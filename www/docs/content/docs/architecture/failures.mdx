@@ -129,6 +129,7 @@ What happens to an instance depends on what it is:
 | Durables of script classes                                        | Moves their shards to script hosts on other workers                                                               |
 | Durable sandboxes with `storage_mib` and no volume                | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
 | Ledgers                                                           | Moves their sequencers                                                                                            |
+| Shards that Capsid assigned to a replica there                    | Gives them to replicas that follow them, after 6 seconds, whatever `failover` is set to                           |
 
 Waiting is the default for services because the old copy may still run.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.

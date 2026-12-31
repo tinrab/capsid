@@ -315,11 +315,11 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
             if let Some(handover) = &instance.handover {
                 writeln!(
                     out,
-                    "handover\t{}\treason={}\tdeadline={}\tanswered={}",
+                    "handover\t{}\treason={}\tstage={}\tdeadline={}",
                     entry.replica.id,
                     handover.reason,
-                    handover.deadline_at.timestamp(),
-                    handover.answered
+                    handover.stage,
+                    handover.deadline_at.timestamp()
                 )?;
             }
         }

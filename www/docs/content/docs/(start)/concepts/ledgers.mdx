@@ -102,6 +102,31 @@ A successor starts empty.
 Its holder reads the old shard to its end, and then stores its part of the state as the successor's first snapshot.
 An hour after every successor has a snapshot, Capsid removes the old shard.
 
+### Divide the shards among replicas
+
+A service can leave it to Capsid which replica serves which shard:
+
+```toml
+[[ledgers]]
+name = "orders"
+access = "append"
+assign = true
+```
+
+Each shard gets one replica that should hold its claim, and one that follows it, on another worker if there is one.
+A replica asks the [guest API](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) for its list, and gets a new one when something changes:
+
+- When you scale up, the new replicas get shards from those with the most.
+  Each follows a shard first, and holds it only once it has applied its entries.
+- When a replica stops for a scale-down, an update, or a drain, others take its shards before it stops, one after the other, while it serves the rest.
+- In an update, the new replica gets the shards of the one that it replaces, and nothing else moves.
+- When a replica crashes or its worker is lost, a follower takes over.
+- When a shard is split, its successors stay with the replicas that had it.
+
+The list is advice, and the claim decides.
+If a replica holds on to a shard that belongs to another, the other's claim ends its writes.
+`capsid ledger shards orders` shows who has what.
+
 ## Forks
 
 A **fork** is a new ledger with what another held up to an index:

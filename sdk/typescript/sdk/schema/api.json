@@ -689,13 +689,17 @@
         "access": {
           "$ref": "#/$defs/LedgerAccess"
         },
+        "assign": {
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         }
       },
       "required": [
         "name",
-        "access"
+        "access",
+        "assign"
       ],
       "type": "object"
     },
@@ -3254,6 +3258,39 @@
         {
           "additionalProperties": false,
           "properties": {
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InstanceId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "shard_assigned",
+              "type": "string"
+            },
+            "to": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InstanceId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "kind": {
               "const": "replica_damaged",
               "type": "string"
@@ -3377,12 +3414,6 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "ledger": {
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "max_unavailable": {
           "format": "uint16",
@@ -6102,9 +6133,6 @@
     "Handover": {
       "additionalProperties": false,
       "properties": {
-        "answered": {
-          "type": "boolean"
-        },
         "deadline_at": {
           "format": "uint64",
           "minimum": 0,
@@ -6112,13 +6140,25 @@
         },
         "reason": {
           "$ref": "#/$defs/StopReason"
+        },
+        "stage": {
+          "$ref": "#/$defs/HandoverStage"
         }
       },
       "required": [
         "reason",
+        "stage",
         "deadline_at"
       ],
       "type": "object"
+    },
+    "HandoverStage": {
+      "enum": [
+        "shards",
+        "told",
+        "answered"
+      ],
+      "type": "string"
     },
     "Holder": {
       "additionalProperties": false,
@@ -7875,6 +7915,18 @@
       "properties": {
         "access": {
           "$ref": "#/$defs/LedgerAccess"
+        },
+        "assign": {
+          "type": "boolean"
+        },
+        "followers": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "ledger": {
           "anyOf": [

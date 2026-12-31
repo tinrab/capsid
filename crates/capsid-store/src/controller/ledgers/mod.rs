@@ -1,3 +1,4 @@
+mod assignment;
 mod forks;
 pub(crate) mod keys;
 mod lineage;
@@ -25,11 +26,12 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::{
+    assignment::{check_alone, has_shards, held as held_shards},
     objects::{check_bucket_unkept, check_unkept, sweep_overdue},
     reports::owner,
     routes::ledger_routes,
     segments::{confirm, forget, recovering, settled},
-    shards::{active_shards, find_numbered, get_numbered, get_shard, update_shard},
+    shards::{active_shards, find_numbered, get_shard, update_shard},
 };
 use crate::{
     controller::{

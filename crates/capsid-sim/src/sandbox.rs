@@ -20,7 +20,7 @@ use capsid_model::{
     AttemptId, Instance,
     fault::InstanceAction,
     private_network::Network,
-    workload::{Handover, REPLICA_ENVIRONMENT},
+    workload::{Handover, HandoverStage, REPLICA_ENVIRONMENT},
 };
 use capsid_protocol::{ExitOutcome, guest::LifecycleEventKind};
 use capsid_workspace_host::Attempt;
@@ -123,8 +123,8 @@ impl Sandboxes {
         };
         if let Some(Handover {
             reason,
+            stage: HandoverStage::Told,
             deadline_at,
-            ..
         }) = &instance.handover
         {
             sandbox.lifecycle.record(LifecycleEventKind::Stopping {

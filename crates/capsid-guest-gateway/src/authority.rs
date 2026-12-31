@@ -182,6 +182,26 @@ impl Caller<'_> {
         })
     }
 
+    // The ledger whose shards Capsid divides among the replicas of the caller's
+    // service.
+    fn assigned_ledger(&self, store: &ControllerStore, name: &Name) -> Result<LedgerId> {
+        let binding = self
+            .instance
+            .spec
+            .ledgers
+            .iter()
+            .find(|binding| self.script.is_none() && binding.name == *name)
+            .ok_or_else(|| Error::not_found(format!("the sandbox binds no ledger {name}")))?;
+        if !binding.assign || store.replica_workload(self.instance.id)?.is_none() {
+            return Err(Error::denied(format!(
+                "the shards of ledger {name} are assigned only to replicas of a service that binds it with assign = true"
+            )));
+        }
+        binding
+            .ledger
+            .ok_or_else(|| Error::internal("ledger binding was not pinned"))
+    }
+
     // Refuses unless the caller binds `ledger` to append.
     fn appends_to(&self, ledger: LedgerId) -> Result<()> {
         let bindings = self.bindings(|spec| &spec.ledgers, |spec| &spec.ledgers);
@@ -275,6 +295,18 @@ fn dispatch(
             GuestReply::Handover(store.answer_handover(instance.id, instance.attempt, now)?)
         }
         GuestOperation::ScriptLedger { name } => GuestReply::Ledger(caller.script_ledger(name)?),
+        GuestOperation::Shards {
+            ledger,
+            ready,
+            asked_ms,
+            ..
+        } => GuestReply::AssignedShards(store.assigned_shards(
+            instance,
+            caller.assigned_ledger(store, ledger)?,
+            ready,
+            *asked_ms,
+            now,
+        )?),
         GuestOperation::CreateLedgerShards { ledger, request } => {
             caller.appends_to(*ledger)?;
             let shards = store.create_shards(*ledger, request.request_id, &request.shards, now)?;
@@ -579,10 +611,11 @@ where
                 Some(function) => commits.calls(function),
                 None => commits.changes(),
             },
-            // Any commit may add an event, change which backends are ready,
-            // or change an object of a kind.
+            // Any commit may add an event, change which backends are ready or
+            // which shards a replica should have, or change an object of a kind.
             GuestOperation::Events(_)
             | GuestOperation::Service { .. }
+            | GuestOperation::Shards { .. }
             | GuestOperation::Kind(KindOperation::Work { .. }) => commits.changes(),
             _ => return decide().await,
         };
@@ -609,6 +642,10 @@ where
             GuestReply::Work(work) => work.held && work.objects.is_empty() && !work.more,
             GuestReply::Service(view) => match &call.operation {
                 GuestOperation::Service { after, .. } => after.as_ref() == Some(&view.version),
+                _ => false,
+            },
+            GuestReply::AssignedShards(list) => match &call.operation {
+                GuestOperation::Shards { after, .. } => after.as_ref() == Some(&list.version),
                 _ => false,
             },
             _ => false,

@@ -160,6 +160,7 @@ export type Blocked = {
 
 export type BoundLedger = {
   access: LedgerAccess;
+  assign: boolean;
   name: string;
 };
 
@@ -683,6 +684,10 @@ export type Detail = {
   reason: SegmentReason;
   to: NodeId;
 } | {
+  from?: InstanceId | null;
+  kind: "shard_assigned";
+  to?: InstanceId | null;
+} | {
   kind: "replica_damaged";
   worker: NodeId;
 } | {
@@ -706,7 +711,6 @@ export type Direction = "up" | "down";
 
 export type Disruption = {
   handover_ms?: number;
-  ledger?: string | null;
   max_unavailable?: number | null;
   min_ready?: number | null;
 };
@@ -1233,10 +1237,12 @@ export type GuestWorkspaceMount = {
 };
 
 export type Handover = {
-  answered?: boolean;
   deadline_at: number;
   reason: StopReason;
+  stage: HandoverStage;
 };
+
+export type HandoverStage = "shards" | "told" | "answered";
 
 export type Holder = {
   data?: string | null;
@@ -1600,6 +1606,8 @@ export type LedgerAppendTo = {
 
 export type LedgerBinding = {
   access: LedgerAccess;
+  assign?: boolean;
+  followers?: number | null;
   ledger?: LedgerId | null;
   name: string;
 };

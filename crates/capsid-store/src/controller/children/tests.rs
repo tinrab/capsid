@@ -72,11 +72,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     wider.template.launch.egress = Egress::Public;
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
-    writer.template.launch.ledgers = vec![Binding {
-        name: valid_name("results"),
-        access: Access::Append,
-        ledger: None,
-    }];
+    writer.template.launch.ledgers = vec![Binding::new(valid_name("results"), Access::Append)];
     assert!(denied(spawn(&mut store, &parent, RequestId::new(), writer)));
     // The parent mounts no bundles, so its children cannot mount one.
     let mut mounted = child("mounted")?;

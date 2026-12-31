@@ -1,25 +1,30 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, ShardId, Valid,
+    Instance, InstanceSpec, LedgerId, NodeId, RequestId, ShardId, Valid,
     drain::{Blocker, DrainRequest},
     execution::{HeldShard, Inventory},
     ledger::{
         Access, Claimant, End, LEDGER_GONE_MS, LedgerReport, NewShard, Parent, Recovering,
-        ShardSettled, ShardState, ShardStopped, ShardUse, SnapshotRef, Writer,
+        ShardRole, ShardSettled, ShardState, ShardStopped, ShardUse, SnapshotRef, Writer,
     },
     private_network::ShardRoute,
     time::UnixMillis,
+    workload,
 };
 use capsid_protocol::ContentDigest;
 
 use crate::{
     ControllerStore, WorkerContact,
     controller::ledgers::*,
-    testing::{self, contact, new_instance, online, silent, valid_name},
+    testing::{
+        self, contact, new_instance, online, silent,
+        sleepers::{self, NOW},
+        valid_name,
+    },
 };
 
 fn now() -> UnixMillis {
@@ -85,6 +90,75 @@ fn routes(store: &mut ControllerStore, node: NodeId) -> Result<Vec<ShardRoute>> 
         .into_iter()
         .flat_map(|route| route.shards)
         .collect())
+}
+
+// Runs the balance as the leader's loop does, and says what `instance` gets of
+// the ledger's shards.
+fn asks(
+    store: &mut ControllerStore,
+    instance: &Instance,
+    ledger: LedgerId,
+    ready: &[u32],
+    at: u64,
+) -> Result<Vec<ShardRole>> {
+    let ready = ready.iter().copied().collect();
+    store.assigned_shards(instance, ledger, &ready, at, now())?;
+    store.assign_shards(now(), Instant::now(), &online(&[testing::node()]))?;
+    let list = store.assigned_shards(instance, ledger, &ready, at, now())?;
+    Ok(list.shards.iter().map(|row| row.role).collect())
+}
+
+fn claims(store: &mut ControllerStore, shard: &Shard, instance: &Instance, at: u64) -> Result {
+    let used = ShardUse {
+        epoch: at,
+        holder: Some(Claimant {
+            index: at,
+            writer: Writer::Attempt {
+                instance: instance.id,
+                attempt: instance.attempt,
+            },
+            data: None,
+        }),
+        ..stands(shard, 1)
+    };
+    report(store, shard, at, used)
+}
+
+// The replica that an update starts takes the shards of the one it replaces,
+// which serves until then.
+#[test]
+fn test_an_update_waits_for_the_shards_of_the_old_replica() -> Result {
+    let mut store = testing::store()?;
+    let ledger = create(&mut store, "tasks")?;
+    store.assign_ledgers(now(), &online(&workers(1)))?;
+    let shard = settle(&mut store, ledger, 0)?;
+    let version = |argument: &str| -> Result<workload::Spec> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "name": "db", "kind": "service", "image": "mutable", "egress": "none",
+            "replicas": 1, "argv": [argument],
+            "ledgers": [{"name": "tasks", "access": "append", "assign": true}],
+        }))?)
+    };
+    let (_, old) = sleepers::service(&mut store, version("old")?)?;
+    assert_eq!(asks(&mut store, &old, ledger, &[], 1)?, [ShardRole::Hold]);
+    claims(&mut store, &shard, &old, 1)?;
+
+    let spec = Valid::create(version("new")?)?;
+    let workload = store.deploy_workload(RequestId::new(), spec, NOW)?;
+    let new = sleepers::candidate(&mut store, &workload)?;
+    assert!(!store.takes_shards(old.id, &new, false, NOW)?);
+    assert_eq!(asks(&mut store, &new, ledger, &[], 1)?, []);
+    assert_eq!(asks(&mut store, &old, ledger, &[], 2)?, [ShardRole::Hold]);
+
+    assert!(!store.takes_shards(old.id, &new, false, NOW)?);
+    assert_eq!(asks(&mut store, &new, ledger, &[], 2)?, [ShardRole::Follow]);
+    assert_eq!(asks(&mut store, &new, ledger, &[0], 3)?, [ShardRole::Hold]);
+    // The old replica writes until the new one claims the shard.
+    assert!(!store.takes_shards(old.id, &new, false, NOW)?);
+    claims(&mut store, &shard, &new, 2)?;
+    assert_eq!(asks(&mut store, &old, ledger, &[], 3)?, []);
+    assert!(store.takes_shards(old.id, &new, false, NOW)?);
+    Ok(())
 }
 
 #[test]
@@ -404,11 +478,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
 }
 
 fn binding(name: &str, access: Access) -> Binding {
-    Binding {
-        name: valid_name(name),
-        access,
-        ledger: None,
-    }
+    Binding::new(valid_name(name), access)
 }
 
 #[test]

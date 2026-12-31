@@ -242,6 +242,31 @@ After a restore of the controllers, it removes nothing until you accept the rest
 
 A test tries every order of splits, ends, snapshots, removals, and restores among four shards, and checks that no key is without its data and none has two shards that take writes.
 
+## Which replica of a service gets a shard
+
+For a ledger that a service binds with [`assign`](/docs/concepts/ledgers#divide-the-shards-among-replicas), the leader decides four times a second who holds and who follows each shard.
+The replicas that count are those that asked for their shards in the last 10 seconds and whose readiness check passes.
+A paused VM or a program that hangs doesn't ask, and an open request doesn't count, which is why a request waits for at most 3 seconds.
+
+| What happens                                     | What the leader does                                                                                                         |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| A holder stopped asking, or its worker is silent | Makes a follower the holder, or else the replica with the fewest shards                                                      |
+| A holder doesn't claim its shard for 10 seconds  | Gives the shard to another replica, and that one gets no others while there is a choice                                      |
+| A replica is to stop                             | Picks a new holder for each of its shards. It becomes the holder once it has the entries, and the old one is told to release |
+| One replica has at least two shards more         | Moves shards the same way, at most eight of a ledger at a time, and none while an update runs                                |
+| A shard ended                                    | Gives its successors the same holder and followers, or, as the holder, whoever claimed them                                  |
+| The leader itself is new                         | Waits 10 seconds for each replica to ask before it takes anything away                                                       |
+
+Followers are on other workers than the holder and in other zones, by the label `zone` of their nodes, as far as there are some.
+A new holder waits up to 5 seconds for the release of the old one, and then claims without it.
+
+A worker counts as silent after 6 seconds, the same time after which its sequencers move.
+A stop waits until the replica has no shards left, for up to `handover_ms`, or 30 seconds if that is 0.
+In an update, the leader takes them away once the new replica serves and has asked for its own, and calls to the service's name move after that.
+
+None of this has to be right for the data to be.
+The list says who should claim, and the shard's sequencer refuses everyone else.
+
 ## When a worker is lost
 
 The leader hears from each worker every 2 seconds.
@@ -312,12 +337,12 @@ With three or more workers, no acknowledged entry is lost with any one of them.
 
 ## Where the code is
 
-| Crate                   | What it holds                                                                                                                                                                                                    |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with a simulation of crashes, the messages in `src/protocol.rs`                              |
-| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                |
-| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing/`, with a simulation of writers that race and retry                                                  |
-| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                                                                |
-| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs` and `src/gateway/many_shards.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                        |
-| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                                                               |
-| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, failover, and stopped ledgers in `segments.rs`, the routes that workers get in `routes.rs`, what goes after a split in `lineage/`, and the keys in `keys.rs` |
+| Crate                   | What it holds                                                                                                                                                                                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with a simulation of crashes, the messages in `src/protocol.rs`                                                                     |
+| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                                                       |
+| `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing/`, with a simulation of writers that race and retry                                                                                         |
+| `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                                                                                                       |
+| `capsid-guest-gateway`  | The guest API's ledger routes in `src/gateway/ledgers.rs` and `src/gateway/many_shards.rs`, and the HTTP form that they share with the operator's API in `src/ledgers.rs`                                                                               |
+| `capsid-host`           | The encryption of entries and snapshots, in `src/secret/ledger.rs`                                                                                                                                                                                      |
+| `capsid-store`          | In `src/controller/ledgers/`: sequencers, replicas, failover, and stopped ledgers in `segments.rs`, the routes that workers get in `routes.rs`, what goes after a split in `lineage/`, who gets which shard in `assignment/`, and the keys in `keys.rs` |

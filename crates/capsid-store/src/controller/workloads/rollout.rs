@@ -95,6 +95,7 @@ pub(crate) fn abort_rollout(
         return Ok(());
     }
 
+    handover::cancel(connection, rollout.previous_instance, now)?;
     restore_previous(connection, replica, &rollout, now)?;
     replica.rollout = Some(Rollout {
         phase: UpdatePhase::Aborting {
@@ -226,11 +227,7 @@ fn migration_target(
     workload: &Workload,
     now: UnixMillis,
 ) -> Result<Option<MigrationTarget>> {
-    // The holder of the workload's ledger moves after the others.
-    let holder = handover::holder(connection, workload)?;
-    let mut order: Vec<&Replica> = workload.replicas.iter().collect();
-    order.sort_by_key(|replica| handover::holds(replica, holder));
-    for replica in order {
+    for replica in &workload.replicas {
         if replica.revision != workload.revision
             || replica.generation != workload.template_generation
         {

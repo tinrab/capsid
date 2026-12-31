@@ -1,3 +1,4 @@
+mod assignment;
 mod call;
 mod many;
 mod shard;
@@ -11,6 +12,10 @@ use capsid_core::{
 use serde::{Deserialize, Serialize};
 
 pub use self::{
+    assignment::{
+        AssignedShard, AssignedShards, Assignment, AssignmentRequest, MAX_ASSIGNMENT_WAIT_MS,
+        ShardRole,
+    },
     call::{
         Answer, Append, Appended, Call, Cause, Claimant, Claimed, Done, End, EntryHeader,
         EntryKind, Holder, HolderState, PageHeader, Tail, Trimmed, WriteFailure, Writer,
@@ -32,6 +37,7 @@ use crate::{
     binding::{check_bindings, parse_binding},
     cluster::valid_key,
     error::{Error, Result},
+    workload::MAX_REPLICAS,
 };
 
 // Ledgers in the whole cluster.
@@ -44,7 +50,7 @@ pub const MAX_CLUSTER_SHARDS: u64 = 16_384;
 // the most that a spec may allow.
 pub const DEFAULT_MAX_SHARDS: u32 = 256;
 
-const MAX_MAX_SHARDS: u32 = 8192;
+pub(crate) const MAX_MAX_SHARDS: u32 = 8192;
 
 // The workers that keep a shard's entries.
 pub const REPLICAS: usize = 3;
@@ -137,6 +143,15 @@ pub struct Binding {
 
     pub access: Access,
 
+    // Capsid says which replica of the service holds each shard, and which
+    // follow it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub assign: bool,
+
+    // How many replicas follow each shard beside its holder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followers: Option<u16>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<LedgerId>,
 }
@@ -146,17 +161,56 @@ impl FromStr for Binding {
 
     fn from_str(value: &str) -> Result<Self> {
         let (name, access) = parse_binding(value)?;
-        Ok(Self {
-            name,
-            access,
-            ledger: None,
-        })
+        Ok(Self::new(name, access))
     }
 }
 
 impl Binding {
+    pub fn new(name: Name, access: Access) -> Self {
+        Self {
+            name,
+            access,
+            assign: false,
+            followers: None,
+            ledger: None,
+        }
+    }
+
+    pub fn followers(&self) -> u16 {
+        self.followers.unwrap_or(assignment::DEFAULT_FOLLOWERS)
+    }
+
+    // Refuses `assign` for what isn't a replica of a service.
+    pub fn check_unassigned<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        if bindings.into_iter().any(|binding| binding.assign) {
+            return Err(Error::invalid(
+                "the shards of a ledger are assigned only to the replicas of a service",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
-        check_bindings("ledger", bindings.into_iter().map(|binding| &binding.name))
+        let bindings: Vec<_> = bindings.into_iter().collect();
+        check_bindings("ledger", bindings.iter().map(|binding| &binding.name))?;
+        for binding in bindings {
+            if binding.assign && binding.access != Access::Append {
+                return Err(Error::invalid(format!(
+                    "ledger {} is assigned to replicas that can't append to it",
+                    binding.name
+                )));
+            }
+
+            if binding.followers.is_some() && !binding.assign {
+                return Err(Error::invalid(format!(
+                    "followers of ledger {} require assign = true",
+                    binding.name
+                )));
+            }
+
+            range::check("followers", binding.followers(), 0..=MAX_REPLICAS)?;
+        }
+        Ok(())
     }
 }
 

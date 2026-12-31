@@ -125,6 +125,22 @@ pub enum GuestOperation {
         name: String,
     },
 
+    // Which shards of the ledger `ledger` the replica should have, whose binding
+    // sets `assign`; waits while the list's version is still `after`. The time
+    // is of the clock that counts since its host started.
+    Shards {
+        ledger: Name,
+
+        #[serde(default)]
+        after: Option<String>,
+
+        ready: BTreeSet<u32>,
+
+        asked_ms: u64,
+
+        wait_ms: u64,
+    },
+
     // New shards of a ledger that the caller binds to append.
     CreateLedgerShards {
         ledger: LedgerId,
@@ -435,6 +451,7 @@ impl GuestOperation {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(DECISION_TIMEOUT)
             }
             Self::Service { wait_ms, .. }
+            | Self::Shards { wait_ms, .. }
             | Self::Kind(KindOperation::Work {
                 claim: WorkClaim { wait_ms, .. },
                 ..

@@ -10,7 +10,7 @@ use capsid_model::{
     pool::MemberState,
     time::UnixMillis,
     volume::Volume,
-    workload::{HANDOVER_REASON, Lifecycle, Migration, UpdatePhase, Workload},
+    workload::{HANDOVER_REASON, HandoverStage, Lifecycle, Migration, UpdatePhase, Workload},
 };
 use capsid_protocol::reason;
 use rusqlite::{Connection, params};
@@ -435,10 +435,15 @@ impl ControllerStore {
             }
         }
 
-        if let Some(handover) = instance.handover.filter(|handover| !handover.answered) {
+        let waits = instance.handover.and_then(|handover| match handover.stage {
+            HandoverStage::Shards => Some(("others to take its shards", handover.deadline_at)),
+            HandoverStage::Told => Some(("the replica to answer", handover.deadline_at)),
+            HandoverStage::Answered => None,
+        });
+        if let Some((what, deadline_at)) = waits {
             reason = format!(
-                "{HANDOVER_REASON}: waiting for the replica to answer until {}",
-                handover.deadline_at.timestamp()
+                "{HANDOVER_REASON}: waiting for {what} until {}",
+                deadline_at.timestamp()
             );
         }
         Ok(Blocker::Service {

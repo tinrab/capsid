@@ -25,10 +25,9 @@ kind = "http"
 port = 8080
 path = "/health"
 
-# A replica that stops hands its claim over first, and the holder stops last.
+# A replica that stops hands its claim over first.
 [disruption]
 handover_ms = 30000
-ledger = "kv"
 
 [private_network]
 network = "store"

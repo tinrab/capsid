@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     action::{ActionRequest, ActionStarted, ActionStatusQuery},
     disruption::{
-        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, StopReason,
+        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, HandoverStage,
+        StopReason,
     },
     inspection::{
         Acquisition, AcquisitionState, AcquisitionStateKind, Inspection, ReplicaInspection,
@@ -33,6 +34,7 @@ use crate::{
     error::{Error, Result},
     failure::Retirement,
     job::{Settings, schedule},
+    ledger,
     placement::Blocked,
     publication::Tcp,
     script::HostSettings,
@@ -218,19 +220,6 @@ impl Validate for Spec {
         }
 
         self.disruption.validate()?;
-        if let Some(ledger) = &self.disruption.ledger
-            && !self
-                .template
-                .launch
-                .ledgers
-                .iter()
-                .any(|binding| &binding.name == ledger)
-        {
-            return Err(Error::invalid(format!(
-                "[disruption] ledger {ledger} is not one the replicas bind"
-            )));
-        }
-
         if self.template.kind == Kind::Job && self.replicas != 1 {
             return Err(Error::invalid("finite jobs require exactly one replica"));
         }
@@ -503,6 +492,10 @@ impl Validate for Template {
             return Err(Error::invalid(
                 "only a service takes sleep_after_ms, standby, and memory_reserve_mib",
             ));
+        }
+
+        if self.kind != Kind::Service {
+            ledger::Binding::check_unassigned(&launch.ledgers)?;
         }
 
         if launch.placement.avoid.contains(&self.name) {

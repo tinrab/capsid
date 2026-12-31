@@ -142,8 +142,6 @@ fn service(options: &Options) -> Result<workload::Spec> {
     });
     if let Some(program) = &options.program {
         spec["argv"] = json!(program.argv);
-        // The holder stops last.
-        spec["disruption"]["ledger"] = json!(options.ledgers.first());
     }
 
     if let Some(service) = options.service()? {
@@ -173,7 +171,7 @@ fn network(options: &Options, service: ServicePort) -> Result<NetworkSpec> {
 }
 
 fn binding(ledger: &Name) -> serde_json::Value {
-    json!({ "name": ledger, "access": "append" })
+    json!({ "name": ledger, "access": "append", "assign": true })
 }
 
 // `None` while the API, the leader, or a sequencer starts.

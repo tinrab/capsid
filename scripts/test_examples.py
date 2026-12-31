@@ -530,7 +530,6 @@ def databases(report, state, args):
         ledgers=[{"name": "sql-copy", "access": "append"}],
         environment={"SQL_LEDGER": "sql-copy"},
     )
-    manifest["disruption"]["ledger"] = "sql-copy"
     manifest["private_network"]["network"] = "preview"
     deploy(manifest)
     copy = session.wait(

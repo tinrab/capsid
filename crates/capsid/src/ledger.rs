@@ -17,7 +17,7 @@ use capsid_model::{
     ledger::{
         Appended, Claimed, CreateRequest, EntryHeader, ForkRequest, Ledger, LedgerStatus,
         MAX_ENTRY_KIB, MAX_WAIT_MS, PageHeader, SetRequest, Shard, ShardState, ShardStatus,
-        SnapshotRef, Spec, Tail, Target, Trimmed, check_claim_data,
+        SnapshotRef, Spec, Tail, Target, Trimmed, Writer, check_claim_data,
     },
     project::parse_mib,
 };
@@ -511,6 +511,14 @@ fn standing(shard: &Shard) -> &str {
     }
 }
 
+fn holder(shard: &Shard) -> String {
+    match shard.holder.as_ref().map(|holder| holder.writer) {
+        Some(Writer::Attempt { instance, .. }) => instance.to_string(),
+        Some(Writer::Operator) => "operator".to_owned(),
+        None => "-".to_owned(),
+    }
+}
+
 async fn list_shards(client: &Client, target: &Target, output: Output) -> Result<()> {
     let mut shards: Vec<ShardStatus> = Vec::new();
     loop {
@@ -525,12 +533,16 @@ async fn list_shards(client: &Client, target: &Target, output: Output) -> Result
         shards.extend(page);
     }
 
-    let mut table = Table::new("SHARD\tSTATE\tEPOCH\tNEXT\tBYTES\tSEQUENCER\tNOTE");
-    for ShardStatus { shard, position } in &shards {
+    let mut table = Table::new("SHARD\tSTATE\tHOLDER\tEPOCH\tNEXT\tBYTES\tSEQUENCER\tNOTE");
+    for ShardStatus {
+        shard, position, ..
+    } in &shards
+    {
         table.row(format_args!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             shard.number,
             standing(shard),
+            holder(shard),
             shard.epoch,
             position.map_or(1, |position| position.next),
             position.map_or(0, |position| position.stored_bytes),

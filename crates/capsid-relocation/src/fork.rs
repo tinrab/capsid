@@ -136,6 +136,9 @@ fn limit_ledgers(bindings: &mut [ledger::Binding], append: &[Name]) -> Result<()
     }
 
     for binding in bindings {
+        // A fork is no replica of the service.
+        binding.assign = false;
+        binding.followers = None;
         if !append.contains(&binding.name) {
             binding.access = ledger::Access::Read;
         }

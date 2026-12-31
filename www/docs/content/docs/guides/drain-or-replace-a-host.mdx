@@ -111,6 +111,7 @@ pool member 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88 is claimed until its lease ends
 - A claimed sandbox of a pool stays until its lease ends.
 - A job or a function call stays until it's done.
 - A replica with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) stays until it has answered its `stopping` event.
+- A replica with [shards of a ledger](/docs/concepts/ledgers#divide-the-shards-among-replicas) stays until others have claimed them, for up to 30 seconds, or `handover_ms`.
 - A ledger's replica stays while most of the ledger's other replicas don't answer.
   `capsid ledger inspect NAME` says why under `waiting`.
 - A volume, a sandbox, or objects of buckets that are still moving need more time.

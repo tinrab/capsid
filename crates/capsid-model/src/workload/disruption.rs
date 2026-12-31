@@ -4,7 +4,7 @@ use capsid_core::{is_default, named_enum, range, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Name, Validate,
+    Validate,
     error::{Error, Result},
     time::UnixMillis,
     workload::MAX_REPLICAS,
@@ -20,8 +20,7 @@ pub const HANDOVER_REASON: &str = "handover";
 const MAX_HANDOVER_MS: u64 = 10 * MINUTE_MS;
 
 // What a workload asks of the voluntary disruptions of its replicas: a budget
-// of how many may be down, a time for each to hand over before it stops, and
-// the ledger whose holder stops last.
+// of how many may be down, and a time for each to hand over before it stops.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -34,11 +33,6 @@ pub struct Disruption {
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub handover_ms: u64,
-
-    // A ledger the replicas bind; the one whose attempt holds its claim stops
-    // after the others.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger: Option<Name>,
 }
 
 impl Validate for Disruption {
@@ -79,24 +73,29 @@ named_enum! {
     }
 }
 
-// A stop that waits for the replica to answer, until `deadline_at`.
+named_enum! {
+    // What a stop waits for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum HandoverStage {
+        // Other replicas take its shards.
+        Shards = "shards",
+        // The program was told, and may answer.
+        Told = "told",
+        Answered = "answered",
+    }
+}
+
+// A stop that waits for the replica, in each stage until `deadline_at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Handover {
     pub reason: StopReason,
 
+    pub stage: HandoverStage,
+
     pub deadline_at: UnixMillis,
-
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub answered: bool,
-}
-
-impl Handover {
-    // Whether the stop may go on.
-    pub fn over(&self, now: UnixMillis) -> bool {
-        self.answered || self.deadline_at.reached_by(now)
-    }
 }
 
 // How many replicas of a workload voluntary disruptions may take down: drain

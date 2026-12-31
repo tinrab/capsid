@@ -9,11 +9,13 @@ use axum::{
 };
 use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
+use capsid_host::boot_time;
 use capsid_model::{
+    Valid,
     guest_api::BoundLedger,
     ledger::{
-        Access, Binding, CreateShardsRequest, ListedShard, MAX_NEW_SHARDS, MAX_WAIT_MS, ShardList,
-        Writer,
+        Access, AssignedShards, AssignmentRequest, Binding, CreateShardsRequest, ListedShard,
+        MAX_ASSIGNMENT_WAIT_MS, MAX_NEW_SHARDS, MAX_WAIT_MS, ShardList, Writer,
     },
 };
 use serde::Deserialize;
@@ -22,7 +24,7 @@ use crate::{
     GuestOperation,
     gateway::{
         Context, ask,
-        request::{Parameters, json_body, parameters},
+        request::{Parameters, deadline, json_body, long_poll, parameters},
     },
     ledgers::{
         AppendQuery, ClaimQuery, EndQuery, EpochQuery, Ledger, ReadQuery, ShardQuery, TrimQuery,
@@ -30,7 +32,8 @@ use crate::{
     },
 };
 
-// Room for the notes of as many shards as one request creates.
+// Room for the notes of as many shards as one request creates, and for the
+// numbers of all that a ledger may have.
 const MAX_SHARDS_BODY: usize = bytes_usize(128 * KIB);
 
 #[derive(Debug, Default, Deserialize)]
@@ -122,6 +125,36 @@ pub(crate) async fn shards(
     Ok(Json(
         followed.list(ledger.ledger, query.after, limit).await?,
     ))
+}
+
+// Which shards of a ledger the replica should have, once that changes.
+pub(crate) async fn assigned_shards(
+    State(context): State<Arc<Context>>,
+    body: Body,
+) -> Result<Json<AssignedShards>> {
+    let request: AssignmentRequest =
+        json_body(body, MAX_SHARDS_BODY, "invalid request for assigned shards").await?;
+    let request = Valid::create(request)?.into_inner();
+    let asked_ms = boot_time()?.ms;
+    let deadline = deadline(request.wait_ms.unwrap_or(MAX_ASSIGNMENT_WAIT_MS));
+    let context = &*context;
+    let list = long_poll(
+        deadline,
+        Duration::ZERO,
+        |wait_ms| {
+            let operation = GuestOperation::Shards {
+                ledger: request.ledger.clone(),
+                after: request.after.clone(),
+                ready: request.ready.clone(),
+                asked_ms,
+                wait_ms,
+            };
+            ask::<AssignedShards>(context, operation)
+        },
+        |list| request.after.as_ref() != Some(&list.version),
+    )
+    .await?;
+    Ok(Json(list))
 }
 
 pub(crate) async fn create_shards(
@@ -258,6 +291,7 @@ pub(crate) fn bindings(context: &Context) -> Vec<BoundLedger> {
         .map(|binding| BoundLedger {
             name: binding.name.as_str().to_owned(),
             access: binding.access,
+            assign: binding.assign,
         })
         .collect()
 }

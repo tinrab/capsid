@@ -146,6 +146,7 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .route("/ca/{name}/issue", post(ca_issue))
         .route("/ca/{name}/bundle", get(ca_bundle))
         .route("/ca/{name}/sign-host", post(ca_sign_host))
+        .route("/self/shards", post(ledgers::assigned_shards))
         .route("/ledgers", get(ledgers::list))
         .route(
             "/ledgers/{name}/entries",

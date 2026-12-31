@@ -22,6 +22,7 @@ use capsid_model::{
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
+    workload::HandoverStage,
 };
 use capsid_protocol::reason;
 use capsid_runtime::host;
@@ -204,6 +205,7 @@ impl Worker {
 
         // The supervisor tells the guest of a stop that waits for its answer.
         if let Some(handover) = &instance.handover
+            && handover.stage == HandoverStage::Told
             && snapshot.is_some()
             && !directory.handover().try_exists()?
         {

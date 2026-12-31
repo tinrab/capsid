@@ -118,6 +118,8 @@ pub enum GuestReply {
 
     LedgerShards(Vec<ledger::ListedShard>),
 
+    AssignedShards(ledger::AssignedShards),
+
     Handover(Handover),
 
     Done,
@@ -212,6 +214,7 @@ replies! {
     Signed(signed) => ca::Signed = signed;
     Ledger(binding) => ledger::Binding = binding;
     LedgerShards(shards) => Vec<ledger::ListedShard> = shards;
+    AssignedShards(shards) => ledger::AssignedShards = shards;
     Handover(handover) => Handover = handover;
 }
 

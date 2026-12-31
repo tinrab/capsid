@@ -928,6 +928,14 @@ CREATE TABLE IF NOT EXISTS ledger_positions (
     shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
     record TEXT NOT NULL
 );
+-- Which replicas of a service hold and follow each shard, where Capsid divides
+-- them.
+CREATE TABLE IF NOT EXISTS shard_assignments (
+    shard TEXT PRIMARY KEY REFERENCES ledger_shards(id),
+    ledger TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shard_assignments_ledger ON shard_assignments(ledger);
 CREATE TABLE IF NOT EXISTS faults (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,

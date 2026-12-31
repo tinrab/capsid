@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore, events,
-        ledgers::{get, routes::callers, update},
+        ledgers::{assignment, get, routes::callers, update},
         projects::quota,
     },
     conversion::to_u32,
@@ -462,6 +462,7 @@ impl ControllerStore {
             .map(|shard| {
                 Ok(ShardStatus {
                     position: position(&self.connection, shard.id)?,
+                    assignment: assignment::get(&self.connection, shard.id)?,
                     shard,
                 })
             })

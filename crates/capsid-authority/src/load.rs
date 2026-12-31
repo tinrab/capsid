@@ -1,12 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 use capsid_core::sync;
 use capsid_model::{
-    AttemptId, NodeId, VolumeId, WorkloadId,
+    AttemptId, LedgerId, NodeId, VolumeId, WorkloadId,
     autoscale::Status,
     egress,
     image::RuntimeImage,
@@ -66,6 +66,25 @@ struct Busy {
     heard: Instant,
 }
 
+// How long a replica that asked for its shards of a ledger counts as alive.
+const ASK_TTL: Duration = Duration::from_secs(10);
+
+// Longer than a replica that no longer asks keeps its shards.
+const ASK_MEMORY_TTL: Duration = Duration::from_mins(1);
+
+type Asker = (AttemptId, LedgerId);
+
+// The last question of a replica for its shards.
+#[derive(Debug)]
+struct Ask {
+    ready: BTreeSet<u32>,
+
+    // When it asked, by the clock of its host.
+    asked_ms: u64,
+
+    at: Instant,
+}
+
 // The load of every service, as its reporters last told this leader. It is
 // never stored, and its times are those of this host.
 #[derive(Debug, Default)]
@@ -96,6 +115,8 @@ pub struct Loads {
 
     // When each worker last had the table of routes that this leader gives it.
     tables: Mutex<HashMap<NodeId, Instant>>,
+
+    asks: Mutex<HashMap<Asker, Ask>>,
 }
 
 // What an attempt under an egress policy last said through its helper.
@@ -329,6 +350,45 @@ impl Loads {
         Some(now.saturating_duration_since(*tables.get(&node)?))
     }
 
+    // Takes a question that `asker` asked `asked_ms` after its host started. One
+    // that waits for its answer is heard again and again, and counts once.
+    pub fn record_ask(&self, asker: Asker, ready: &BTreeSet<u32>, asked_ms: u64, at: Instant) {
+        let mut asks = sync::lock(&self.asks);
+        if asks
+            .get(&asker)
+            .is_some_and(|known| known.asked_ms >= asked_ms)
+        {
+            return;
+        }
+
+        asks.retain(|_, known| at.saturating_duration_since(known.at) < ASK_MEMORY_TTL);
+        asks.insert(
+            asker,
+            Ask {
+                ready: ready.clone(),
+                asked_ms,
+                at,
+            },
+        );
+    }
+
+    // Gives one that has shards the time to ask this leader, which may be new.
+    pub fn expect_ask(&self, asker: Asker, at: Instant) {
+        sync::lock(&self.asks).entry(asker).or_insert(Ask {
+            ready: BTreeSet::new(),
+            asked_ms: 0,
+            at,
+        });
+    }
+
+    // The shards that `asker` has the state of, if it asked lately.
+    pub fn asked(&self, asker: Asker, now: Instant) -> Option<BTreeSet<u32>> {
+        sync::lock(&self.asks)
+            .get(&asker)
+            .filter(|ask| now.saturating_duration_since(ask.at) < ASK_TTL)
+            .map(|ask| ask.ready.clone())
+    }
+
     pub fn status(&self, workload: WorkloadId) -> Option<Status> {
         sync::lock(&self.statuses).get(&workload).cloned()
     }
@@ -351,5 +411,6 @@ impl Loads {
         sync::lock(&self.images).clear();
         sync::lock(&self.egress).clear();
         sync::lock(&self.tables).clear();
+        sync::lock(&self.asks).clear();
     }
 }

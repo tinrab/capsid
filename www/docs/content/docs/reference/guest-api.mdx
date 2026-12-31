@@ -133,11 +133,11 @@ It keeps events for a day, and at most the newest 100,000 of the cluster and 25,
 
 The guest agent answers the first two of these routes in the sandbox.
 
-| Route                 | Input                              | Returns                                                                       |
-| --------------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after`    |
-| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold             |
-| `POST /v1/self/stop`  | No body                            | `reason`, `deadline_at`, and `answered`. Tells Capsid to stop the sandbox now |
+| Route                 | Input                              | Returns                                                                    |
+| --------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after` |
+| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold          |
+| `POST /v1/self/stop`  | No body                            | `reason`, `stage`, and `deadline_at`. Tells Capsid to stop the sandbox now |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
 
@@ -180,6 +180,8 @@ The replica keeps running and serving.
 It finishes or passes on its work, for example by releasing a ledger's claim, and then calls `POST /v1/self/stop`.
 Capsid stops the replica after that call, or at `deadline_at`.
 If no stop is pending, the status is 409.
+
+A replica with [shards that Capsid assigned](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses these before it gets `stopping`, so it only has to follow its list.
 
 ## Private services
 

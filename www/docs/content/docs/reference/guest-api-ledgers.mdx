@@ -22,7 +22,7 @@ Every route in this table also takes `shard`, which is 0 by default.
 
 | Route                                  | Input                                                   | Returns                                                               |
 | -------------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------- |
-| `GET /v1/ledgers`                      |                                                         | The sandbox's ledgers, each with `name` and `access`                  |
+| `GET /v1/ledgers`                      |                                                         | The sandbox's ledgers, each with `name`, `access`, and `assign`       |
 | `POST /v1/ledgers/NAME/entries`        | **ID.** The entry; optionally `expect_next` and `epoch` | `index`, `epoch`, and `generation`                                    |
 | `GET /v1/ledgers/NAME/entries`         | Optionally `from`, `limit`, and `wait_ms`               | A page of [entries](#entries)                                         |
 | `GET /v1/ledgers/NAME/tail`            |                                                         | [Where the ledger stands](#tail)                                      |
@@ -53,6 +53,7 @@ These routes are for ledgers with several shards:
 | `POST /v1/ledgers/NAME/read`   | `shards`, a list with `shard` and `from`; optionally `wait_ms` and `limit` | [A page of each shard](#many-shards-in-one-request) that has something new                            |
 | `POST /v1/ledgers/NAME/tail`   | `shards`, a list of numbers                                                | A list with the `shard` and the `tail` of each, or the `failure` of one that didn't answer            |
 | `POST /v1/ledgers/NAME/append` | Up to 1,000 entries, each with its shard                                   | [What came of each entry](#many-shards-in-one-request), in a line of JSON as soon as that one is done |
+| `POST /v1/self/shards`         | `ledger`; optionally `after`, `ready`, and `wait_ms`                       | [The shards that this replica should have](#the-shards-of-each-replica)                               |
 
 A ledger that the sandbox doesn't bind gets 404, and a write through a `read` binding gets 403.
 
@@ -259,6 +260,51 @@ A successor starts without entries.
 What it takes over from its parent comes from the parent's snapshot and entries, which stay until every successor has a snapshot of its own.
 A successor needs that snapshot before it can end.
 Capsid removes an ended shard an hour after its successors have their snapshots, and in a cluster with backups once one of them has these too.
+
+### The shards of each replica
+
+If a service binds the ledger with [`assign = true`](/docs/reference/manifest#access-to-capsid-from-inside), Capsid divides its shards among the replicas.
+Each replica asks which are its own:
+
+```sh
+curl -s http://127.0.0.1:7377/v1/self/shards -d '{"ledger": "orders", "ready": [0, 3]}'
+```
+
+```json
+{
+  "version": "sha256:5d1c0e4b7a92f36881b0c27d94ea6f1350c8b7e2a9d64f03b17e58c2d0a4f961",
+  "shards": [
+    { "shard": 0, "role": "hold" },
+    { "shard": 2, "role": "hold", "release_ms": 4210 },
+    { "shard": 3, "role": "follow" }
+  ]
+}
+```
+
+| Input     | Default | Range      | Meaning                                                                                    |
+| --------- | ------- | ---------- | ------------------------------------------------------------------------------------------ |
+| `ledger`  |         |            | The name of the ledger                                                                     |
+| `after`   | none    |            | The `version` of the last answer. The request waits until the list is another              |
+| `ready`   | none    | shards     | The shards whose entries the replica has applied, so that it could serve them from this on |
+| `wait_ms` | 3,000   | 0 to 3,000 | How long to wait                                                                           |
+
+The answer always has the whole list, so drop what isn't in it.
+
+| `role`   | What the replica does                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `hold`   | Claims the shard whenever it doesn't have the claim. With `release_ms`, it first waits that long for the last holder's release |
+| `follow` | Applies the shard's entries, and names it in `ready` once it has all of them. If it has the claim, it releases it              |
+
+- Ask again as soon as you have an answer.
+  A replica that didn't ask for 10 seconds counts as gone, and others get its shards.
+- Ask only once the program can serve.
+  Capsid gives no shards to a replica that isn't [ready](/docs/reference/manifest#checks), so a readiness check must not wait for them.
+- A replica that should hold a shard has 10 seconds to claim it.
+  After that, Capsid gives the shard to another one.
+- The list only says who should serve a shard.
+  Who may write is decided by the shard's claim, as [above](#claims), so two replicas with different lists do no harm.
+
+A sandbox that isn't a replica of such a service gets 403.
 
 ### Many shards in one request
 

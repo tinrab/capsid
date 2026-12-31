@@ -313,6 +313,15 @@ pub enum Detail {
         generation: u64,
     },
 
+    // A replica of a service is to hold a ledger's shard in place of another.
+    ShardAssigned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<InstanceId>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<InstanceId>,
+    },
+
     // A worker's copy of a ledger's shard is damaged, and gets replaced by
     // another's.
     ReplicaDamaged {
@@ -454,6 +463,17 @@ impl fmt::Display for Detail {
                     write!(formatter, "from={from} ")?;
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
+            }
+            Self::ShardAssigned { from, to } => {
+                formatter.write_str("holder")?;
+                if let Some(from) = from {
+                    write!(formatter, " from={from}")?;
+                }
+
+                match to {
+                    Some(to) => write!(formatter, " to={to}"),
+                    None => formatter.write_str(" to=none"),
+                }
             }
             Self::ReplicaDamaged { worker } => {
                 write!(formatter, "the copy of worker {worker} is damaged")

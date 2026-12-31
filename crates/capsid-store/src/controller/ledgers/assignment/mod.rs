@@ -1,0 +1,424 @@
+// The shards of ledgers that Capsid divides among the replicas of a service.
+// The list only advises: who may write is decided by the claim of each shard.
+
+mod balance;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
+
+use capsid_authority::Loads;
+use capsid_core::millis;
+use capsid_database::{Result, StoreError, records};
+use capsid_model::{
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, ProjectId, ShardId, WorkloadId,
+    cluster::ZONE_LABEL,
+    event::Detail,
+    ledger::{
+        AssignedShard, AssignedShards, Assignment, Binding, Ledger, Shard, ShardRole, State, Writer,
+    },
+    private_network::ReplicaState,
+    time::UnixMillis,
+    workload::{Lifecycle, Replica, Workload},
+};
+use capsid_protocol::ContentDigest;
+use rusqlite::{Connection, params};
+
+use self::balance::{Group, Member, Slot, Slots, balance};
+use crate::{
+    controller::{
+        ControllerStore, WorkerContact, events, instances, leaving,
+        ledgers::{
+            segments::{PATIENCE, settled},
+            shards::active_shards,
+        },
+        private_network::part,
+        reach::{Reach, Workers},
+        workloads,
+    },
+    named,
+};
+
+const LIST_ASSIGNED: &str = "
+    SELECT w.id, b.value FROM workloads w
+    JOIN workload_revisions r ON r.id = w.revision, json_each(r.record, '$.spec.ledgers') b
+    WHERE w.name IS NOT NULL AND json_extract(b.value, '$.assign')";
+
+const OTHER_ASSIGNED: &str = "
+    SELECT w.name FROM workloads w
+    JOIN workload_revisions r ON r.id = w.revision, json_each(r.record, '$.spec.ledgers') b
+    WHERE w.name IS NOT NULL AND w.project = ?1 AND w.id <> ?2
+        AND json_extract(b.value, '$.assign') AND json_extract(b.value, '$.name') = ?3
+    LIMIT 1";
+
+const LIST_ASSIGNMENTS: &str = "SELECT shard, record FROM shard_assignments";
+
+const ASSIGNMENT: &str = "SELECT record FROM shard_assignments WHERE shard = ?1";
+
+const LIST_ASSIGNMENTS_OF_LEDGER: &str = "
+    SELECT s.number, a.record FROM shard_assignments a
+    JOIN ledger_shards s ON s.id = a.shard
+    WHERE a.ledger = ?1
+    ORDER BY s.number";
+
+const COUNT_HELD: &str = "
+    SELECT COUNT(*) FROM shard_assignments WHERE json_extract(record, '$.holder') = ?1";
+
+// Whether an instance has a part in a shard, by the list or by its claim.
+const HAS_SHARD: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM shard_assignments a
+        JOIN ledger_shards s ON s.id = a.shard
+        WHERE json_extract(a.record, '$.holder') = ?1
+            OR json_extract(s.record, '$.holder.writer.instance') = ?1
+            OR EXISTS(SELECT 1 FROM json_each(a.record, '$.followers') f WHERE f.value = ?1)
+    )";
+
+const PUT_ASSIGNMENT: &str = "
+    INSERT INTO shard_assignments (shard, ledger, record) VALUES (?1, ?2, ?3)
+    ON CONFLICT(shard) DO UPDATE SET record = excluded.record";
+
+const DELETE_ASSIGNMENT: &str = "DELETE FROM shard_assignments WHERE shard = ?1";
+
+pub(crate) fn get(connection: &Connection, shard: ShardId) -> Result<Option<Assignment>> {
+    records::get(connection, ASSIGNMENT, [shard])
+}
+
+pub(crate) fn delete(connection: &Connection, shard: ShardId) -> Result<()> {
+    records::execute(connection, DELETE_ASSIGNMENT, [shard])?;
+    Ok(())
+}
+
+// Whether `instance` still has shards to give away.
+pub(crate) fn has_shards(connection: &Connection, instance: InstanceId) -> Result<bool> {
+    records::exists(connection, HAS_SHARD, [instance])
+}
+
+pub(crate) fn held(connection: &Connection, instance: InstanceId) -> Result<u64> {
+    records::one(connection, COUNT_HELD, [instance])
+}
+
+// Refuses a workload that asks for the shards of a ledger that Capsid divides
+// among the replicas of another.
+pub(crate) fn check_alone(
+    connection: &Connection,
+    project: ProjectId,
+    workload: WorkloadId,
+    bindings: &[Binding],
+) -> Result<()> {
+    for binding in bindings.iter().filter(|binding| binding.assign) {
+        let other: Vec<String> = records::rows(
+            connection,
+            OTHER_ASSIGNED,
+            params![project, workload, binding.name],
+            |row| row.get(0),
+        )?;
+        if let Some(other) = other.first() {
+            return Err(StoreError::conflict(format!(
+                "the shards of ledger {} are assigned to workload {other} already",
+                binding.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+struct Assigner<'a> {
+    connection: &'a Connection,
+
+    loads: &'a Loads,
+
+    contacts: &'a [WorkerContact],
+
+    workers: Workers,
+
+    instant: Instant,
+}
+
+impl Assigner<'_> {
+    // The replicas of `workload` that live, with the attempt of each. `assigned`
+    // are those with a part in the ledger's shards already.
+    fn group(
+        &self,
+        workload: &Workload,
+        ledger: LedgerId,
+        followers: u16,
+        assigned: &BTreeSet<InstanceId>,
+    ) -> Result<(Group, BTreeMap<InstanceId, AttemptId>)> {
+        let mut group = Group {
+            members: BTreeMap::new(),
+            followers: usize::from(followers),
+            updating: workload
+                .replicas
+                .iter()
+                .any(|replica| replica.active_rollout().is_some()),
+        };
+        let mut attempts = BTreeMap::new();
+        for replica in &workload.replicas {
+            for (instance, state) in self.instances(replica)? {
+                if instance.observed.ended() || self.workers.reach(instance.worker) == Reach::Gone {
+                    continue;
+                }
+
+                let key = (instance.attempt, ledger);
+                if assigned.contains(&instance.id) {
+                    self.loads.expect_ask(key, self.instant);
+                }
+
+                let Some(ready) = self.loads.asked(key, self.instant) else {
+                    continue;
+                };
+                let leaving = state == ReplicaState::Stopping
+                    || instance.handover.is_some()
+                    || instance.desired != DesiredState::Running
+                    || leaving::get(self.connection, instance.worker)?.is_some();
+                let rollout = replica
+                    .active_rollout()
+                    .filter(|_| state == ReplicaState::Starting);
+                attempts.insert(instance.id, instance.attempt);
+                group.members.insert(
+                    instance.id,
+                    Member {
+                        node: instance.worker,
+                        zone: self.zone(&instance),
+                        ready,
+                        leaving,
+                        replaces: rollout.map(|rollout| rollout.previous_instance),
+                    },
+                );
+            }
+        }
+        Ok((group, attempts))
+    }
+
+    // A replica that is being replaced has two instances.
+    fn instances(&self, replica: &Replica) -> Result<Vec<(Instance, ReplicaState)>> {
+        let mut requests = vec![replica.run_request];
+        if let Some(rollout) = replica.active_rollout() {
+            requests.extend([rollout.selection.run_request, rollout.previous.run_request]);
+        }
+
+        requests.sort_unstable();
+        requests.dedup();
+
+        let mut instances = Vec::new();
+        for request in requests {
+            if let Some(instance) = instances::get_created(self.connection, request)?
+                && let Some(state) = part(replica, instance.id, request)
+            {
+                instances.push((instance, state));
+            }
+        }
+        Ok(instances)
+    }
+
+    fn zone(&self, instance: &Instance) -> Option<String> {
+        self.contacts
+            .iter()
+            .find(|contact| contact.node == instance.worker)
+            .and_then(|contact| contact.labels.get(ZONE_LABEL))
+            .map(ToOwned::to_owned)
+    }
+
+    fn assign(
+        &self,
+        workload: &Workload,
+        followers: u16,
+        ledger: LedgerId,
+        shards: &[Shard],
+        before: &mut BTreeMap<ShardId, Assignment>,
+        now: UnixMillis,
+    ) -> Result<()> {
+        let before: Vec<Assignment> = shards
+            .iter()
+            .map(|shard| before.remove(&shard.id).unwrap_or_default())
+            .collect();
+        let assigned = before
+            .iter()
+            .flat_map(|assignment| assignment.holder.iter().chain(&assignment.followers))
+            .copied()
+            .collect();
+        let (group, attempts) = self.group(workload, ledger, followers, &assigned)?;
+        let mut slots: Slots = shards
+            .iter()
+            .zip(&before)
+            .map(|(shard, assignment)| {
+                let slot = Slot {
+                    parent: shard.parent.map(|parent| parent.shard),
+                    current: shard.is_current(),
+                    claimant: claimant(shard, &attempts),
+                    claimable: settled(shard) && shard.waiting.is_none() && !shard.restoring,
+                    assignment: assignment.clone(),
+                };
+                (shard.number, slot)
+            })
+            .collect();
+        balance(&group, &mut slots, now);
+        for (shard, before) in shards.iter().zip(before) {
+            let after = slots
+                .remove(&shard.number)
+                .map_or_default(|slot| slot.assignment);
+            self.write(shard, &before, &after, now)?;
+        }
+        Ok(())
+    }
+
+    fn write(
+        &self,
+        shard: &Shard,
+        before: &Assignment,
+        after: &Assignment,
+        now: UnixMillis,
+    ) -> Result<()> {
+        if after == before {
+            return Ok(());
+        }
+
+        if *after == Assignment::default() {
+            delete(self.connection, shard.id)?;
+        } else {
+            records::execute(
+                self.connection,
+                PUT_ASSIGNMENT,
+                params![shard.id, shard.ledger, records::encode(after)?],
+            )?;
+        }
+
+        if after.holder != before.holder && shard.is_current() {
+            let detail = Detail::ShardAssigned {
+                from: before.holder,
+                to: after.holder,
+            };
+            events::noted(self.connection, shard, detail, now)?;
+        }
+        Ok(())
+    }
+}
+
+// Whose claim a shard has: one of an attempt before the instance's own is as
+// good as none.
+fn claimant(shard: &Shard, attempts: &BTreeMap<InstanceId, AttemptId>) -> Option<InstanceId> {
+    match shard.holder.as_ref()?.writer {
+        Writer::Attempt { instance, attempt } => attempts
+            .get(&instance)
+            .is_none_or(|current| *current == attempt)
+            .then_some(instance),
+        Writer::Operator => None,
+    }
+}
+
+impl ControllerStore {
+    // Divides the shards of every ledger that a service binds with `assign`
+    // among its replicas.
+    pub fn assign_shards(
+        &mut self,
+        now: UnixMillis,
+        instant: Instant,
+        contacts: &[WorkerContact],
+    ) -> Result<()> {
+        let commits = self.commits();
+        let tx = self.connection.write()?;
+        let bound: Vec<(WorkloadId, String)> =
+            records::rows(&tx, LIST_ASSIGNED, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut before: BTreeMap<ShardId, Assignment> =
+            records::rows(&tx, LIST_ASSIGNMENTS, [], |row| {
+                Ok((row.get(0)?, row.get::<_, String>(1)?))
+            })?
+            .into_iter()
+            .map(|(shard, record)| Ok((shard, records::decode(&record)?)))
+            .collect::<Result<_>>()?;
+        if bound.is_empty() && before.is_empty() {
+            return Ok(());
+        }
+
+        let assigner = Assigner {
+            connection: &tx,
+            loads: commits.loads(),
+            contacts,
+            workers: Workers::observe(&tx, contacts, PATIENCE, [])?,
+            instant,
+        };
+        let shards = active_shards(&tx)?;
+        for (workload, binding) in bound {
+            let workload = workloads::find(&tx, workload)?;
+            let binding: Binding = records::decode(&binding)?;
+            let Some(ledger) = named::get_in::<Ledger>(&tx, workload.project, &binding.name)?
+                .filter(|ledger| ledger.state == State::Active && ledger.source.is_none())
+                .filter(|_| workload.state == Lifecycle::Active)
+            else {
+                continue;
+            };
+            let shards: Vec<Shard> = shards
+                .iter()
+                .filter(|shard| shard.ledger == ledger.id)
+                .cloned()
+                .collect();
+            assigner.assign(
+                &workload,
+                binding.followers(),
+                ledger.id,
+                &shards,
+                &mut before,
+                now,
+            )?;
+        }
+
+        // What is left belongs to ledgers that nobody divides any more.
+        for shard in before.keys() {
+            delete(&tx, *shard)?;
+        }
+        tx.commit()
+    }
+
+    // Takes the question of a replica that serves for its shards, which it asked
+    // `asked_ms` after its host started, and says which it should have.
+    pub fn assigned_shards(
+        &self,
+        instance: &Instance,
+        ledger: LedgerId,
+        ready: &BTreeSet<u32>,
+        asked_ms: u64,
+        now: UnixMillis,
+    ) -> Result<AssignedShards> {
+        if instance.serves_traffic() {
+            let key = (instance.attempt, ledger);
+            self.commits()
+                .loads()
+                .record_ask(key, ready, asked_ms, Instant::now());
+        }
+
+        let rows: Vec<(u32, String)> = records::rows(
+            &self.connection,
+            LIST_ASSIGNMENTS_OF_LEDGER,
+            [ledger],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut shards = Vec::new();
+        for (shard, record) in rows {
+            let assignment: Assignment = records::decode(&record)?;
+            let Some(role) = assignment.role(instance.id) else {
+                continue;
+            };
+            let release_ms = assignment
+                .release_by
+                .filter(|by| role == ShardRole::Hold && !by.reached_by(now))
+                .map(|by| millis(by.duration_since(now)));
+            shards.push(AssignedShard {
+                shard,
+                role,
+                release_ms,
+            });
+        }
+
+        // The rest follows from when the question is asked.
+        let roles: Vec<_> = shards.iter().map(|row| (row.shard, row.role)).collect();
+        Ok(AssignedShards {
+            version: ContentDigest::of(records::encode(&roles)?.as_bytes()).to_string(),
+            shards,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

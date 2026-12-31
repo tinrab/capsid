@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use crate::controller::{
     ControllerStore,
     ledgers::{
-        objects,
+        assignment, objects,
         shards::{count_past, delete_position, get_numbered, update_shard},
     },
     offsite,
@@ -179,6 +179,7 @@ pub(crate) fn is_named(
 fn remove(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result<()> {
     objects::release(connection, shard.id)?;
     delete_position(connection, shard.id)?;
+    assignment::delete(connection, shard.id)?;
     shard.state = ShardState::Removed;
     shard.holder = None;
     shard.sequencer = None;
