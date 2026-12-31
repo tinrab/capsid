@@ -10,7 +10,8 @@ replicas = 3
 restart = "on_failure"
 egress = "none"
 argv = ["python", "/app/sql.py"]
-ledgers = [{ name = "sql", access = "append" }]
+# Every replica has a copy to answer queries from.
+ledgers = [{ name = "sql", access = "append", assign = true, followers = 2 }]
 
 [resources]
 vcpus = 1
@@ -21,10 +22,6 @@ writable_mib = 256
 kind = "http"
 port = 8080
 path = "/health"
-
-# A replica that stops hands its claim over first.
-[disruption]
-handover_ms = 30000
 
 [private_network]
 network = "store"
