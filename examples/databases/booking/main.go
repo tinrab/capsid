@@ -116,6 +116,8 @@ func (s *Service) restore(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.bookings = bookings
+	close(s.changed)
+	s.changed = make(chan struct{})
 	s.mu.Unlock()
 	return nil
 }

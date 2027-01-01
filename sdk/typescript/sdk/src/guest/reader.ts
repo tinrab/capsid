@@ -22,15 +22,15 @@
 // The sandbox binds the ledger with `access = "read"` and a name in `reader`.
 // The view is then the only one of that name.
 
-import type { CapsidError } from '../errors.ts';
 import { now, sleep } from '../time.ts';
-import type {
-  Entry,
-  Ledger,
-  LedgerShardList,
-  ListedLedgerShard,
-  Page,
-  Snapshot,
+import {
+  type Entry,
+  type Ledger,
+  type LedgerShardList,
+  type ListedLedgerShard,
+  MAX_SHARDS,
+  type Page,
+  type Snapshot,
 } from './ledger.ts';
 
 type Awaitable<T> = T | Promise<T>;
@@ -49,8 +49,6 @@ const TURN = 1;
 
 // How often it says how far it is.
 const REPORT_INTERVAL_MS = 1000;
-
-const MAX_SHARDS = 1000;
 
 export class Reader<V extends View> {
   readonly ledger: Ledger;
@@ -137,17 +135,17 @@ export class Reader<V extends View> {
     }
     for (const part of parts) {
       const wait = TURN / parts.length;
-      let failure: CapsidError | undefined;
+      let failed = false;
       for (const read of await this.ledger.readShards(new Map(part), { wait, signal })) {
         const shard = this.listed.get(read.shard);
         if (read.page === undefined) {
-          failure = read.failure;
+          failed = true;
         } else if (shard !== undefined) {
           await this.take(shard, read.page);
         }
       }
       // A shard without an answer ends the wait at once.
-      if (failure !== undefined) {
+      if (failed) {
         await sleep(TURN / 10, signal);
       }
     }

@@ -129,9 +129,9 @@ export class Simulator {
         duration_ms: KILL_MS,
       },
     });
-    const end = Date.now() + RESTART_TIMEOUT_MS;
+    const end = performance.now() + RESTART_TIMEOUT_MS;
     while ((await this.socket(replica)) === before) {
-      if (Date.now() >= end) {
+      if (performance.now() >= end) {
         throw new TimedOut(`replica ${replica} didn't start again`);
       }
       await sleep(RETRY_INTERVAL_MS);
@@ -140,7 +140,7 @@ export class Simulator {
 
   // The replica's socket leads to its attempt's, and to none between two.
   private async socket(replica: number): Promise<string> {
-    const end = Date.now() + RESTART_TIMEOUT_MS;
+    const end = performance.now() + RESTART_TIMEOUT_MS;
     for (;;) {
       try {
         return await realpath(this.replicas[replica]);
@@ -149,7 +149,7 @@ export class Simulator {
           throw error;
         }
       }
-      if (Date.now() >= end) {
+      if (performance.now() >= end) {
         throw new TimedOut(`replica ${replica} doesn't run`);
       }
       await sleep(RETRY_INTERVAL_MS);
@@ -158,7 +158,7 @@ export class Simulator {
 
   async close(): Promise<void> {
     this.client.close();
-    if (this.process.exitCode === null) {
+    if (this.process.exitCode === null && this.process.signalCode === null) {
       const ended = once(this.process, 'exit');
       this.process.stdin?.end();
       await ended;

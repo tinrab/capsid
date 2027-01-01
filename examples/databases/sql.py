@@ -138,7 +138,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(503, {"failure": "busy", "reason": error.reason})
         except capsidpy.TimedOut as error:
             return self.reply(504, {"failure": "timed_out", "reason": error.reason})
-        except sqlite3.Error as error:
+        except (sqlite3.Error, capsidpy.InvalidInput) as error:
             return self.reply(400, {"failure": "invalid_input", "reason": str(error)})
         if holder is None or self.headers.get(FORWARDED):
             # The claim moves; the client tries again.

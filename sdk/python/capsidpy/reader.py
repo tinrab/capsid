@@ -34,7 +34,15 @@ import time
 from collections.abc import Mapping
 from typing import Any, Protocol
 
-from capsidpy.ledger import Entry, Ledger, ListedShard, Page, ShardList, Snapshot
+from capsidpy.ledger import (
+    MAX_SHARDS,
+    Entry,
+    Ledger,
+    ListedShard,
+    Page,
+    ShardList,
+    Snapshot,
+)
 
 # How long work that failed waits before it starts again.
 REST = 1.0
@@ -44,8 +52,6 @@ TURN = 1.0
 
 # How often it says how far it is.
 REPORT_INTERVAL = 1.0
-
-MAX_SHARDS = 1000
 
 
 class View(Protocol):
@@ -144,14 +150,14 @@ class Reader[V: View]:
         if not parts:
             self.closed.wait(TURN)
         for part in parts:
-            failures = []
+            failed = False
             for read in self.ledger.read_shards(part, wait=TURN / len(parts)):
                 if read.page is None:
-                    failures.append(read.failure)
+                    failed = True
                 else:
                     self._take(self._listed[read.shard], read.page)
             # A shard without an answer ends the wait at once.
-            if failures:
+            if failed:
                 self.closed.wait(TURN / 10)
 
     def _done(self, number: int, positions: Mapping[int, int]) -> bool:

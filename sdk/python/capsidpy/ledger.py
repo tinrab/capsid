@@ -52,8 +52,8 @@ RETRY_INTERVAL = 0.5
 # The longest a read waits for entries.
 MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000
 
-# How many shards one report has.
-MAX_POSITIONS = 1000
+# How many shards one request can name.
+MAX_SHARDS = 1000
 
 OCTET_STREAM = "application/octet-stream"
 ENTRIES = "application/x-capsid-entries"
@@ -394,7 +394,11 @@ class Ledger:
                     # With a cause, asking again brings the same answer.
                     if "cause" in failure.details:
                         raise failure
-                elif not isinstance(failure, Busy):
+                # Past the append rate, it says when to ask again.
+                elif (
+                    not isinstance(failure, Busy)
+                    and "retry_after_ms" not in failure.details
+                ):
                     raise failure
             wait = failure.details.get("retry_after_ms", RETRY_INTERVAL * 1000) / 1000
             if (
@@ -619,8 +623,8 @@ class Ledger:
         more. The ledger keeps those after it, within its `hold_mib`."""
         rows = [{"shard": shard, "index": index} for shard, index in positions.items()]
         # An empty report says that this is the reader.
-        for first in range(0, len(rows) or 1, MAX_POSITIONS):
-            body = {"positions": rows[first : first + MAX_POSITIONS]}
+        for first in range(0, len(rows) or 1, MAX_SHARDS):
+            body = {"positions": rows[first : first + MAX_SHARDS]}
             self.client.call("PUT", self._path("/reader"), body=body)
 
     def append_all(self, appends: Iterable[AppendTo]) -> list[ShardAppend]:

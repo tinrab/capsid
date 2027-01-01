@@ -24,7 +24,7 @@ from capsidpy.guest import Client, _client, _request_id, _segment
 from capsidpy.ledger import Ledger
 
 # The most keys that one request removes.
-_MAX_REMOVE = 1_000
+MAX_REMOVE = 1_000
 
 
 @dataclass(frozen=True)
@@ -198,8 +198,8 @@ class Bucket:
         keys = list(keys)
         removed = waiting = 0
         kept = []
-        for start in range(0, len(keys), _MAX_REMOVE):
-            batch = keys[start : start + _MAX_REMOVE]
+        for start in range(0, len(keys), MAX_REMOVE):
+            batch = keys[start : start + MAX_REMOVE]
             deletion = self._call("POST", "delete", body=body | {"keys": batch})
             removed += deletion["deleted"]
             waiting += deletion["waiting"]

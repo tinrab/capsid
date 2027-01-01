@@ -51,6 +51,7 @@ from capsidpy.errors import (
     TimedOut,
 )
 from capsidpy.ledger import (
+    MAX_SHARDS,
     MAX_WAIT,
     Appended,
     AssignedShard,
@@ -75,8 +76,6 @@ TURN = 1.0
 
 # How long a replica that closes waits for a write that is under way.
 CLOSE_TIMEOUT = 5.0
-
-MAX_READ_SHARDS = 1000
 
 
 class State(Protocol):
@@ -610,8 +609,8 @@ class Replica[S: State]:
             self.closed.wait(TICK)
             return
         parts = [
-            dict(starts[first : first + MAX_READ_SHARDS])
-            for first in range(0, len(starts), MAX_READ_SHARDS)
+            dict(starts[first : first + MAX_SHARDS])
+            for first in range(0, len(starts), MAX_SHARDS)
         ]
         failed = False
         for part in parts:
@@ -629,7 +628,8 @@ class Replica[S: State]:
             self.closed.wait(TICK)
 
     def _tend(self) -> None:
-        self.closed.wait(TICK)
+        if self.closed.wait(TICK):
+            return
         for number in list(self._assigned):
             shard = self.shards.get(number)
             if shard is None or not shard.ready:

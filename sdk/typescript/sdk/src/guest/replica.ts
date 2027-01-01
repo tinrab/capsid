@@ -22,6 +22,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
   Busy,
+  CapsidError,
   Conflict,
   InvalidInput,
   NotFound,
@@ -37,6 +38,7 @@ import {
   type Ledger,
   type LedgerEnd,
   type ListedLedgerShard,
+  MAX_SHARDS,
   MAX_WAIT,
   type Page,
   type ShardRead,
@@ -73,8 +75,6 @@ const REST = 1;
 // The longest that a replica waits for a change of its shards, and for new
 // entries. It then says again what it has, and reads the shards that it got.
 const TURN = 1;
-
-const MAX_READ_SHARDS = 1000;
 
 // A write on a replica that doesn't hold the shard's claim. `holder` holds it,
 // or nobody does; its `data` is what it gave with its claim, such as the
@@ -308,13 +308,15 @@ export class ReplicaShard<S extends State> {
 
   // Applies a page of a read that ran outside the lock.
   async follow(start: number, page: Page): Promise<void> {
-    try {
-      await this.locked(() => this.take(start, page));
-    } catch (error) {
-      this.ready = false;
-      this.failing = true;
-      throw error;
-    }
+    await this.locked(async () => {
+      try {
+        await this.take(start, page);
+      } catch (error) {
+        this.ready = false;
+        this.failing = true;
+        throw error;
+      }
+    });
   }
 
   // Applies the entries through `index`, and those that come with them.
@@ -458,7 +460,9 @@ export class ReplicaShard<S extends State> {
   private async act(): Promise<void> {
     const { closed, answered, settings } = this.session;
     if (closed || this.failing || this.role !== 'hold') {
-      await this.release();
+      if (this.holding) {
+        await this.release();
+      }
       return;
     }
     if (this.holding || this.ended !== undefined || answered <= this.doubt) {
@@ -476,11 +480,8 @@ export class ReplicaShard<S extends State> {
     }
   }
 
-  // Gives the claim up once no write is under way.
+  // Gives the claim up once no write is under way, and no entry is applied.
   async release(): Promise<void> {
-    if (!this.holding) {
-      return;
-    }
     await this.locked(async () => {
       if (!this.holding) {
         return;
@@ -502,8 +503,11 @@ export class ReplicaShard<S extends State> {
   async close(): Promise<void> {
     this.closed = true;
     await Promise.all([this.tending, this.storing]);
-    await this.release();
-    await this.state.close?.();
+    try {
+      await this.release();
+    } finally {
+      await this.state.close?.();
+    }
   }
 
   // Stores a snapshot if one is due.
@@ -615,7 +619,16 @@ export class Replica<S extends State> {
     this.session.closed = true;
     this.stop.abort();
     await Promise.allSettled(this.opening.values());
-    await Promise.all(Array.from(this.shards.values(), (shard) => shard.close()));
+    await Promise.all(
+      Array.from(this.shards.values(), (shard) =>
+        shard.close().catch((error) => {
+          // A claim that wasn't released ends with the sandbox.
+          if (!(error instanceof CapsidError)) {
+            throw error;
+          }
+        }),
+      ),
+    );
   }
 
   private readonly report = (error: unknown): void => {
@@ -709,8 +722,8 @@ export class Replica<S extends State> {
       return;
     }
     const parts: Promise<ShardRead[]>[] = [];
-    for (let first = 0; first < starts.length; first += MAX_READ_SHARDS) {
-      const part = new Map(starts.slice(first, first + MAX_READ_SHARDS));
+    for (let first = 0; first < starts.length; first += MAX_SHARDS) {
+      const part = new Map(starts.slice(first, first + MAX_SHARDS));
       parts.push(this.ledger.readShards(part, { wait: TURN, signal: this.stop.signal }));
     }
     const reads = (await Promise.all(parts)).flat();
@@ -731,6 +744,9 @@ export class Replica<S extends State> {
 
   private async tend(): Promise<void> {
     await this.rest(TICK);
+    if (this.session.closed) {
+      return;
+    }
     for (const number of this.assigned.keys()) {
       this.load(number);
     }
@@ -839,13 +855,11 @@ export class Replica<S extends State> {
     });
     const numbers = created.map((each) => each.shard);
     try {
-      await Promise.all(
-        numbers.map(async (number) => {
-          const ledger = this.ledger.shard(number);
-          await ledger.claim({ data: this.session.settings.data });
-          this.adopted.set(number, ledger);
-        }),
-      );
+      for (const number of numbers) {
+        const ledger = this.ledger.shard(number);
+        await ledger.claim({ data: this.session.settings.data });
+        this.adopted.set(number, ledger);
+      }
       await shard.end(numbers);
     } catch (error) {
       for (const number of numbers) {

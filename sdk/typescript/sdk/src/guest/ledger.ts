@@ -56,9 +56,6 @@ const RETRY_TIMEOUT = 30;
 
 const RETRY_INTERVAL = 0.5;
 
-// How many shards one report has.
-const MAX_POSITIONS = 1000;
-
 const ENTRIES = 'application/x-capsid-entries';
 
 // The sandbox has no guest API, or ended.
@@ -81,6 +78,9 @@ export type {
 
 // The longest a read waits for entries.
 export const MAX_WAIT = MAX_LEDGER_WAIT_MS / 1000;
+
+// How many shards one request can name.
+export const MAX_SHARDS = 1000;
 
 // A write that nobody can tell the outcome of: the ledger may hold it, or get
 // it later.
@@ -219,7 +219,8 @@ export class Ledger {
         if (details.cause !== undefined) {
           throw failure;
         }
-      } else if (!(failure instanceof Busy)) {
+        // Past the append rate, it says when to ask again.
+      } else if (!(failure instanceof Busy) && details.retry_after_ms === undefined) {
         throw failure;
       }
       const wait =
@@ -438,8 +439,8 @@ export class Ledger {
   async report(positions: ReadonlyMap<number, number>): Promise<void> {
     const rows = Array.from(positions, ([shard, index]) => ({ shard, index }));
     // An empty report says that this is the reader.
-    for (let first = 0; first < Math.max(rows.length, 1); first += MAX_POSITIONS) {
-      const body: LedgerReaderReport = { positions: rows.slice(first, first + MAX_POSITIONS) };
+    for (let first = 0; first < Math.max(rows.length, 1); first += MAX_SHARDS) {
+      const body: LedgerReaderReport = { positions: rows.slice(first, first + MAX_SHARDS) };
       await this.transport.call('PUT', this.route('/reader'), { body });
     }
   }

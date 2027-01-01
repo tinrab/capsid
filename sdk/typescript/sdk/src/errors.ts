@@ -143,14 +143,14 @@ export function failure(category: string, reason: string, options?: FailureOptio
   return new CLASSES[category in CLASSES ? (category as Category) : 'internal'](reason, options);
 }
 
-// The error a failed response describes: its failure body, or its text and
-// status when it has none.
-// The failure that the fields of a failure body describe.
+// The error that the fields of a failure body describe.
 export function fromFields(fields: Record<string, unknown>, status?: number): CapsidError {
   const { failure: category, reason, ...details } = fields;
   return failure(String(category), String(reason ?? 'Capsid request failed'), { status, details });
 }
 
+// The error a failed response describes: its failure body, or its text and
+// status when it has none.
 export function fromBody(body: Uint8Array, status: number): CapsidError {
   const text = new TextDecoder().decode(body);
   let parsed: unknown;

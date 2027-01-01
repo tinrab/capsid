@@ -18,6 +18,7 @@ import threading
 import time
 
 from acceptance_arguments import suite_parser
+from acceptance_process import wait_until
 from acceptance_suite import suite
 from host_prerequisites import tools
 from repository import REPO
@@ -144,14 +145,6 @@ await sim.close();
 console.log(JSON.stringify(seen));
 process.exit();
 """
-
-
-def until(what, timeout=TIMEOUT):
-    deadline = time.monotonic() + timeout
-    while not (seen := what()):
-        assert time.monotonic() < deadline, "it didn't happen in time"
-        time.sleep(0.02)
-    return seen
 
 
 def refused(write):
@@ -300,11 +293,13 @@ def check_faults(report, sim):
     def during(*fault):
         created = sim.cli.json("fault", *fault, "--for", "2s")
         # The replica's worker has it a moment later.
-        until(
+        wait_until(
             lambda: (
                 ledger.append(b"faulty")
                 and sim.cli.json("fault", "inspect", created["id"]).get("effects")
-            )
+            ),
+            TIMEOUT,
+            description=f"an effect of {fault[0]}",
         )
         return created["id"]
 
@@ -328,7 +323,7 @@ def holder_of(replicas, shard):
             return next((each for each in replicas if each.shards[shard].holding), None)
         return None
 
-    holder = until(find)
+    holder = wait_until(find, TIMEOUT, description=f"the holder of shard {shard}")
     return holder, [replica for replica in replicas if replica is not holder]
 
 
@@ -373,7 +368,11 @@ def check_replica(report, sim):
         )
         report.check(
             "the shards of a split get snapshots of their own",
-            until(lambda: all(each.ledger.tail().snapshot for each in (left, right))),
+            wait_until(
+                lambda: all(each.ledger.tail().snapshot for each in (left, right)),
+                TIMEOUT,
+                description="a snapshot of each shard",
+            ),
         )
 
         # Its program ends with the sandbox.
@@ -381,7 +380,11 @@ def check_replica(report, sim):
         sim.kill(replicas.index(holder))
         totals = []
         for number in (left.number, right.number):
-            until(lambda number=number: other.shards[number].holding)
+            wait_until(
+                lambda number=number: other.shards[number].holding,
+                TIMEOUT,
+                description="the claim at the other replica",
+            )
             shard = other.shards[number]
             shard.wait_for(shard.propose(b"40"))
             totals.append(shard.state.total)
@@ -476,7 +479,11 @@ def check_handover(report, sim):
         )
         capsidpy.handed_over(sim.guest(stopping))
         scaled.join(TIMEOUT)
-        until(lambda: len(sim.cli.json("ps")) == 1)
+        wait_until(
+            lambda: len(sim.cli.json("ps")) == 1,
+            TIMEOUT,
+            description="the end of one replica",
+        )
         report.check(
             "a replica that handed over stops at once", time.monotonic() - started < 15
         )
