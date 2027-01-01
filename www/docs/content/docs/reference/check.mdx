@@ -99,7 +99,7 @@ After each step, the check waits until every replica answers a read and one take
 - In the simulator, `pause` works as it does on a cluster, while `clock` and the faults of disks aren't possible.
 - A quarter of the `kill` and `lose_writes` steps hit all replicas at once, like a power cut, if the database has a ledger or a volume.
 - If the replicas claim their ledger, most steps hit one that holds a claim.
-  Otherwise each replica has its turn, also when all of them append to a ledger that [nobody ever claimed](/docs/guides/choose-how-to-replicate-a-database#a-ledger-that-nobody-claims).
+  Otherwise each replica has its turn, also when all of them append to a ledger that [nobody ever claimed](/docs/guides/choose-how-to-replicate-a-database#a-shared-log-without-a-leader).
 - If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
 - With a [follower](#a-service-that-follows-the-database), every third step hits that service, with a `kill` or an `api_partition`.

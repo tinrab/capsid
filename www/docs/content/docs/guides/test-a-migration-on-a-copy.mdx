@@ -1,61 +1,88 @@
 ---
 title: Test a database migration on a copy of live data
-description: Copy a database on a ledger as it was at some write, with capsid ledger fork, and run the copy beside the original.
+description: Copy a live SQLite database, run a schema migration on the copy, find what it breaks, then apply it to the original, with a way back.
 ---
 
-In this guide, you copy a database that uses a [ledger](/docs/concepts/ledgers), and run the copy as a service of its own.
-You can then try a migration or a bad query on it, and the original doesn't change.
+A migration that passes every test can still fail on the real data: a price with a comma, a name that occurs twice, a table that takes longer than expected.
+The only data that has all these cases is the live one, and nobody wants to try things there.
 
-Everything that such a database stores is in its ledger, as entries and snapshots.
-A **fork** is a new ledger with the entries up to an index, so a service that follows it has the database as it was after that write.
+In this guide, you run a small SQL service with live orders, and copy its whole database with one command, without stopping it.
+You run a migration on the copy, and find that it ruins one of the prices.
+Then you correct it, try it on a fresh copy, and apply it to the original, with a copy from right before in case you need to go back.
 
 ## Before you start
 
-Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up.
-You need its `sql` service, the image `database-examples`, and a shell with `jq`.
+- A Linux host with [Capsid](/docs/installation).
+- 5 vCPUs and 2 GiB of free memory, and 4 GiB of memory and 40 GiB of disk while the image is built.
 
-## Fork the ledger
-
-Choose the index of the last write that the copy should have.
-Here it's 2, the index that the first write in `sql` answered with:
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
 
 ```sh
-capsid ledger fork sql sql-preview --at 2
+mkdir orders && cd orders
 ```
 
-Without `--at`, the fork has everything that's in the ledger now.
-`capsid ledger tail sql` shows the index that the next entry gets, as `next`.
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in both manifests.
+The databases then run in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of VMs.
 
-The fork has the same entries at the same indexes, and one more at its end that releases the claim that the source had.
-From then on, the two ledgers are separate.
+## How the copy works
 
-You can't fork at an index before the oldest snapshot that the ledger keeps, because the entries before it are gone.
-A ledger made with `capsid ledger create --keep-snapshots 8` keeps eight snapshots, so you can go further back.
+The database of this guide is SQLite, kept in three VMs.
+The VMs don't own the data.
+Each transaction goes into a **ledger**, a list of entries that Capsid stores, and the database in a VM is what these entries add up to.
 
-## Run the copy
+So a copy of the ledger is a copy of the database.
+`capsid ledger fork` makes one: a new ledger with the same entries up to some point, from where on the two are separate.
+A second service that reads the new ledger has the same tables, and what you change there never reaches the first.
 
-The copy gets a network of its own, so nothing that calls `sql` reaches it:
+This works for every database that keeps its changes in a ledger.
+For PostgreSQL or another database with its data on a disk, copy the disk's backup instead, as in [Run PostgreSQL](/docs/guides/run-postgresql).
+
+## Write the service
+
+Save this as `sql.py`.
+It's a server that runs SQL over HTTP, at `/exec` for writes and `/query` for queries:
+
+<include cwd lang="python" meta='title="sql.py"'>
+  ../../examples/databases/sql.py
+</include>
+
+[Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) explains it.
+For this guide, one line matters: `SQL_LEDGER` in the environment says which ledger the service reads and writes.
+
+Put it into an image:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+RUN pip install --no-cache-dir capsidpy
+COPY sql.py /app/
+```
 
 ```sh
-capsid network create preview --service sql:8080
+capsid build . -t sql
 ```
 
-```toml title="sql-preview.toml"
-name = "sql-preview"
+`capsidpy` is the Python package for programs that run on Capsid.
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need no Docker.
+
+## Run the live database
+
+A **manifest** describes the service for Capsid:
+
+```toml title="orders.toml"
+name = "orders"
 kind = "service"
-image = "database-examples"
-replicas = 1
+image = "sql"
+replicas = 3
+restart = "on_failure"
 egress = "none"
 argv = ["python", "/app/sql.py"]
-ledgers = [{ name = "sql-preview", access = "append", assign = true }]
-
-[environment]
-SQL_LEDGER = "sql-preview"
+environment = { SQL_LEDGER = "orders" }
+ledgers = [{ name = "orders", access = "append", assign = true, followers = 2 }]
 
 [resources]
 vcpus = 1
 memory_mib = 256
-writable_mib = 256
+writable_mib = 1024
 
 [readiness]
 kind = "http"
@@ -63,62 +90,231 @@ port = 8080
 path = "/health"
 
 [private_network]
-network = "preview"
-provide = ["sql:8080"]
-allow = ["sql:8080"]
+network = "shop"
+provide = ["orders:8080"]
+allow = ["orders:8080"]
 ```
 
-`SQL_LEDGER` tells the program which ledger to follow.
+Create the ledger and a private network, over which applications reach the database, and start the service.
+The network has a second name, `orders-copy`, for later:
 
 ```sh
-capsid deploy sql-preview.toml
+capsid ledger create orders
+capsid network create shop --service orders:8080 --service orders-copy:8080
+capsid deploy orders.toml
 ```
 
-The replica starts with an empty disk, and builds the database from the fork.
-
-## Change the copy
-
-Get the instance of the copy, and change the row that the build guide wrote:
+Only sandboxes on the network reach the database.
+Start one with `curl`, and define a function that runs `curl` in it:
 
 ```sh
-PREVIEW=$(capsid --json workload inspect sql-preview | jq -r '.replicas[0].instance.id')
-capsid exec $PREVIEW -- curl -s http://localhost:8080/exec \
-  -d '{"statements": [["UPDATE t SET v = ?", ["changed"]]]}'
+capsid run -d --name client --network shop \
+  --allow-service orders:8080 --allow-service orders-copy:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+Create a table with three orders:
+
+```sh
+ask http://orders:8080/exec -d '{"statements": [
+  ["CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, price TEXT)", []],
+  ["INSERT INTO orders (customer, price) VALUES (?, ?), (?, ?), (?, ?)",
+   ["Ana", "12.50", "Ben", "8", "Cleo", "1,200.00"]]
+]}'
+```
+
+```txt
+{"index": 2}
+```
+
+## Write the migration
+
+The prices are text, and the shop wants to calculate with them.
+The migration adds a column with the price in cents:
+
+```json title="migration.json"
+{
+  "statements": [
+    ["ALTER TABLE orders ADD COLUMN cents INTEGER", []],
+    ["UPDATE orders SET cents = CAST(round(price * 100) AS INTEGER)", []]
+  ]
+}
+```
+
+Both statements run in one transaction, so either all of it happens or nothing.
+
+## Copy the database
+
+Fork the ledger, which takes a second or two while the original keeps working:
+
+```sh
+capsid ledger fork orders orders-copy
+```
+
+The copy needs a service that reads it.
+Its manifest is that of `orders` with one replica, and with `orders-copy` in place of `orders`:
+
+```sh
+sed -e 's/"orders/"orders-copy/g' -e 's/replicas = 3/replicas = 1/' \
+  orders.toml > orders-copy.toml
+capsid deploy orders-copy.toml
+```
+
+The service starts with an empty disk, and builds the database from the fork.
+
+## Run the migration on the copy
+
+```sh
+ask http://orders-copy:8080/exec -d "$(cat migration.json)"
+ask http://orders-copy:8080/query -d '{"sql": "SELECT price, cents FROM orders"}'
 ```
 
 ```txt
 {"index": 5}
+{"rows": [["12.50", 1250], ["8", 800], ["1,200.00", 100]], "index": 5}
 ```
 
-Entry 3 is the release at the end of the fork, and entry 4 the replica's claim.
-If the answer contains `"failure": "busy"`, the replica hasn't claimed the ledger yet.
-Run the command again.
+If the first answer has `"failure": "busy"`, the service is still starting, and you run it again.
 
-Read the row in both databases:
+The migration ran without an error, and Cleo's order of 1,200.00 costs 1.00.
+SQLite reads `1,200.00` as the number 1, because it stops at the comma.
+The tests of the shop had no price above 999.
+
+With three rows, you can see that.
+With thousands, let a query look for it, which writes each price again from its cents and lists those that differ:
+
+```json title="check.json"
+{ "sql": "SELECT price, cents FROM orders WHERE printf('%,.2f', cents / 100.0) <> price" }
+```
 
 ```sh
-SQL=$(capsid --json workload inspect sql | jq -r '.replicas[0].instance.id')
-for instance in $PREVIEW $SQL; do
-  capsid exec $instance -- curl -s http://localhost:8080/query -d '{"sql": "SELECT v FROM t"}'
-  echo
-done
+ask http://orders-copy:8080/query -d "$(cat check.json)"
 ```
 
-The first line has `changed`, and the second still `hello`.
+```txt
+{"rows": [["8", 800], ["1,200.00", 100]], "index": 5}
+```
+
+The first one is fine, since 8 and 8.00 are the same price, and the second one isn't.
+
+The original has no new column:
+
+```sh
+ask http://orders:8080/query -d '{"sql": "SELECT * FROM orders"}'
+```
+
+```txt
+{"rows": [[1, "Ana", "12.50"], [2, "Ben", "8"], [3, "Cleo", "1,200.00"]], "index": 2}
+```
+
+## Correct it and try again
+
+Remove the comma before the multiplication:
+
+```json title="migration.json"
+{
+  "statements": [
+    ["ALTER TABLE orders ADD COLUMN cents INTEGER", []],
+    ["UPDATE orders SET cents = CAST(round(replace(price, ',', '') * 100) AS INTEGER)", []]
+  ]
+}
+```
+
+The copy has the column already, so make a new one.
+That also gives you the orders that came in meanwhile:
+
+```sh
+capsid workload rm orders-copy
+capsid ledger rm orders-copy --yes
+capsid ledger fork orders orders-copy
+capsid deploy orders-copy.toml
+```
+
+```sh
+ask http://orders-copy:8080/exec -d "$(cat migration.json)"
+ask http://orders-copy:8080/query -d '{"sql": "SELECT price, cents FROM orders"}'
+```
+
+```txt
+{"index": 5}
+{"rows": [["12.50", 1250], ["8", 800], ["1,200.00", 120000]], "index": 5}
+```
+
+This is also the moment to start the new version of your application against `orders-copy:8080`, and to see how long the migration takes.
+If it changes more than fits into one transaction, which is 1 MiB of changed pages after compression, the copy refuses it with an error, and you divide it into steps.
+
+## Apply it to the live database
+
+Make one more copy, from right before the migration, and keep it:
+
+```sh
+capsid ledger fork orders orders-before
+```
+
+Then run the migration on the original:
+
+```sh
+ask http://orders:8080/exec -d "$(cat migration.json)"
+ask http://orders:8080/query -d '{"sql": "SELECT price, cents FROM orders"}'
+```
+
+```txt
+{"index": 3}
+{"rows": [["12.50", 1250], ["8", 800], ["1,200.00", 120000]], "index": 3}
+```
+
+## Go back if you have to
+
+If the shop has problems after the migration, let its service read the copy from before:
+
+```sh
+sed -e 's/SQL_LEDGER = "orders"/SQL_LEDGER = "orders-before"/' \
+  -e 's/ledgers = \[{ name = "orders"/ledgers = [{ name = "orders-before"/' \
+  orders.toml > orders-before.toml
+capsid deploy orders-before.toml
+```
+
+The service keeps its name, and its replicas are replaced one after the other, so stop the writes of your application during this time.
+Orders that came in after the copy aren't in it.
+They're still in the ledger `orders`, where you can look them up with a service like `orders-copy`.
+
+`capsid deploy orders.toml` leads back to the migrated database.
+
+## Copy an earlier state
+
+`--at` copies the database as it was after a certain write, for example to look at the rows before somebody deleted them:
+
+```sh
+capsid ledger fork orders orders-earlier --at 2
+```
+
+The number is the `index` that each write answers with.
+`capsid ledger tail orders` shows the next one.
+
+A ledger removes old entries once it has a newer snapshot, so you can't go back further than its oldest snapshot.
+With `capsid ledger create --keep-snapshots 8`, it keeps eight.
 
 ## Clean up
 
 ```sh
-capsid workload rm sql-preview
-capsid ledger rm sql-preview --yes
-capsid network rm preview
-rm sql-preview.toml
+capsid rm --force client
+capsid workload rm orders-copy
+capsid workload rm orders
+for ledger in orders orders-copy orders-before orders-earlier; do
+  capsid ledger rm $ledger --yes
+done
+capsid network rm shop
+capsid image rm sql --yes
 ```
 
-The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes the rest.
+This deletes the databases.
 
 ## Next
 
-- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): break the replicas of `kv` and check its answers
-- [Ledgers](/docs/concepts/ledgers): claims, snapshots, and trims
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): how the service works, and what happens when a replica fails
+- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): test a change to the server itself
+- [Ledgers](/docs/concepts/ledgers): snapshots, trims, and forks
 - [`capsid ledger fork`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-fork)

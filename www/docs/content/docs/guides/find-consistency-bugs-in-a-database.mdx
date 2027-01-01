@@ -1,160 +1,556 @@
 ---
 title: Find consistency bugs in a distributed database
-description: Break the replicas of a store on a ledger while clients use it, check that every client saw correct data, and find a mistake in the store.
+description: Test a replicated database for stale reads and lost writes while Capsid cuts its network and kills its replicas, first on your machine, then on a cluster.
 ---
 
-In this guide, you test the `kv` store with `capsid check`.
-Clients put, get, and delete keys at all of its replicas while Capsid breaks one thing after another.
-At the end, the check looks for one order of all these operations in which each read returns the latest value.
-A store that has such an order is called **linearizable**.
+A replicated database usually works when you try it by hand.
+Its mistakes show when a replica is cut off for some seconds, or when two replicas both think that they're in charge: a client reads a value that was replaced long ago, or a write that the database confirmed is gone.
 
-Then you make a mistake in the store, and see how the check finds it, on the cluster and on your machine.
+In this guide, you write a small replicated key-value store in Python, with two mistakes that are easy to make.
+Then `capsid check` finds both.
+It's a test in the manner of Jepsen: eight clients read and write at every replica, one fault after another hits the store, and at the end a program looks for an order of all operations that explains every answer.
+If there's none, it shows you the few operations that contradict each other.
+
+Everything up to [Check it on a cluster](#check-it-on-a-cluster) runs on your machine, without a VM, a container, or root.
+To test a database that you already have, start at [Test your own database](#test-your-own-database).
 
 ## Before you start
 
-- Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up, on a cluster with three workers.
-  You need its `kv` service, and its directory, `capsid-source`.
-- For the last part, Node.js 22.6 or later and pnpm on your machine, which runs Linux.
-
-Run the commands in `capsid-source`, in `bash`.
-
-## Check the store
+On a Linux machine, install the `capsid` command, which has the test and a simulated cluster:
 
 ```sh
-capsid check run kv:8080
+curl -fsSL https://capsid.rabzelj.com/install.sh | sh
 ```
 
-The check finds the three replicas of `kv` and the ledger that they append to.
-It takes 2 minutes, and prints each fault when it starts:
+You also need Python 3.12 or later.
+Make a directory with a virtual environment that has `capsidpy`, the Python package for programs that run on Capsid:
+
+```sh
+mkdir store && cd store
+python3 -m venv .venv
+.venv/bin/pip install capsidpy
+```
+
+On Ubuntu 24.04 and later, ordinary users can't create the namespaces that the simulated cluster needs.
+[Allow it for `capsid`](/docs/guides/run-capsid-without-root#allow-user-namespaces-on-ubuntu), with `@{HOME}/.local/bin/capsid` as the path in the profile.
+
+## How the store works
+
+The store runs as three **replicas**, copies of one program, each with all keys in memory.
+So that the copies stay the same, all of them apply the same changes in the same order.
+
+The order comes from a **ledger**, a list of entries that Capsid keeps on the disks of up to three hosts.
+Each change is an entry, such as `{"op": "put", "key": "greeting", "value": "hello"}`, and once an append to the ledger is answered, the entry can't get lost or move.
+
+One replica at a time has the **claim** of the ledger, and only this one, the **holder**, may append.
+Capsid picks the holder, and picks another one when it fails.
+A second replica follows the ledger, so that it can take over at once.
+A replica that can't do what a client asks sends the request to the holder.
+
+`capsidpy.Replica` does most of this.
+The program gives it a class with the state, here `Items`, which applies entries to a dictionary.
+It also turns the state into a snapshot and back, so that a replica that starts doesn't have to read every change that was ever made.
+
+Save this as `store.py`:
+
+```python title="store.py"
+"""A key-value store whose replicas keep their data in memory and in a ledger.
+
+The ledger is an ordered log that Capsid stores on several workers. One replica
+at a time, the holder, appends the writes, and every replica that has a copy
+applies them in the same order. A replica forwards what it can't do itself to the
+holder.
+
+    GET /kv/KEY      the value, or 404
+    PUT /kv/KEY      stores the body
+    POST /kv/KEY     adds the body to the value, as a line
+    DELETE /kv/KEY
+
+503 says that the store can't do it at the moment.
+"""
+
+import http.client
+import http.server
+import json
+import os
+import signal
+import sys
+import urllib.parse
+
+import capsidpy
+
+NAME = os.environ.get("STORE_NAME", "store")
+PORT = 8080
+# Less than the clients of the store wait.
+TIMEOUT = 1.5
+# Marks a request that another replica forwarded, which isn't forwarded again.
+FORWARDED = "x-store-forwarded"
+
+
+class Items:
+    """A copy of the data: what the entries of the ledger add up to."""
+
+    def __init__(self) -> None:
+        self.index = 0
+        self.values: dict[str, str] = {}
+
+    def applied(self) -> int:
+        return self.index
+
+    def apply(self, entries: list[capsidpy.Entry], index: int) -> None:
+        for entry in entries:
+            change = entry.json()
+            key, value = change["key"], change["value"]
+            if change["op"] == "put":
+                self.values[key] = value
+            elif change["op"] == "add":
+                self.values[key] = self.values.get(key, "") + value
+            else:
+                self.values.pop(key, None)
+        self.index = index
+
+    def snapshot(self) -> bytes:
+        items = [{"key": key, "value": value} for key, value in self.values.items()]
+        return json.dumps({"items": items}).encode()
+
+    def restore(self, snapshot: capsidpy.Snapshot) -> None:
+        items = json.loads(snapshot.data)["items"]
+        self.values = {item["key"]: item["value"] for item in items}
+        self.index = snapshot.index
+
+
+replica = capsidpy.Replica(capsidpy.Ledger(NAME), lambda shard, parent: Items())
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/health":
+            return self.reply(200, "ok")
+        if not self.path.startswith("/kv/"):
+            return self.reply(404)
+        shard = self.copy()
+        if shard is None:
+            return self.forward()
+        value = shard.state.values.get(self.key())
+        self.reply(404) if value is None else self.reply(200, value)
+
+    def do_PUT(self) -> None:
+        self.write("put")
+
+    def do_POST(self) -> None:
+        self.write("add")
+
+    def do_DELETE(self) -> None:
+        self.write("delete")
+
+    def write(self, op: str) -> None:
+        sent = self.rfile.read(int(self.headers.get("content-length", "0"))).decode()
+        conditional = self.headers.get("if-match") or self.headers.get("if-none-match")
+        if conditional or not self.path.startswith("/kv/"):
+            return self.reply(501, "this store can't do that")
+        shard = self.copy()
+        if shard is None:
+            return self.forward(sent)
+        value = f"{sent}\n" if op == "add" else sent
+        try:
+            shard.propose(json.dumps({"op": op, "key": self.key(), "value": value}))
+        except capsidpy.NotHolder:
+            return self.forward(sent)
+        except (capsidpy.CapsidError, OSError) as error:
+            return self.reply(503, str(error))
+        self.reply(204)
+
+    def copy(self) -> capsidpy.ReplicaShard[Items] | None:
+        shard = replica.shards.get(0)
+        return shard if shard and shard.ready else None
+
+    def key(self) -> str:
+        return urllib.parse.unquote(self.path.removeprefix("/kv/"))
+
+    def forward(self, sent: str = "") -> None:
+        """Has the holder answer."""
+        if self.headers.get(FORWARDED):
+            return self.reply(503, "the holder changes, try again")
+        holder = http.client.HTTPConnection(f"holder.{NAME}", PORT, timeout=TIMEOUT)
+        try:
+            holder.request(self.command, self.path, sent, {FORWARDED: "1"})
+            answer = holder.getresponse()
+            self.reply(answer.status, answer.read().decode())
+        except (http.client.HTTPException, OSError) as error:
+            self.reply(503, f"the holder gives no answer: {error}")
+        finally:
+            holder.close()
+
+    def reply(self, status: int, text: str = "") -> None:
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+with replica:
+    http.server.ThreadingHTTPServer(("", PORT), Handler).serve_forever()
+```
+
+Every handler looks reasonable:
+
+- `do_GET` answers from the copy in memory.
+- `write` appends the change with `propose`, which returns once the ledger has the entry and this copy has applied it.
+- If anything fails, the client gets a 503.
+
+## Run it in a simulated cluster
+
+`capsid sim` starts a cluster in one process, and your program as three processes that have their own network and the names that they'd have on a real one:
+
+```sh
+capsid sim --name store --replicas 3 --ledger store --port 8080 -- .venv/bin/python store.py
+```
+
+It prints an address of your machine for each replica:
 
 ```txt
-seed 7
-step 1: take_claim of holder, replica 1
-step 2: partition of 0, replica 0
-…
-step 6: clock of holder, replica 0
-step 6: a shard was split
-step 7: take_claim of holder, replica 0
-reading every key from every replica
-seed 7: pass
-pass: no violation in 6967 operations with 7 faults
-seed 7, 107 s, 8 clients, 41 keys, 5570 ok, 1335 refused, 62 unknown
-
-step 1 at 5.0 s: take_claim of replica 1, the holder, for 15.5 s, 1002 calls, served again after 0.2 s
-step 2 at 23.5 s: partition of replica 0, without the split: HTTP 504: nobody knows whether the write went in, for 5.0 s, 183 calls, served again after 0.2 s
-…
-step 6 at 71.8 s: clock of replica 0, the holder, with a split, for 6.7 s, served again after 0.2 s
-step 7 at 82.1 s: take_claim of replica 0, the holder, for 15.0 s, 971 calls, served again after 0.2 s
+port	127.0.0.1:34609
+port	127.0.0.1:44151
+port	127.0.0.1:35317
 ```
 
-- `step` lines say what happened to which replica, and how long after it all three answered again.
-  The **holder** is the replica that has the claim of a shard and takes its writes.
-- `with a split` means that the store split a shard during the fault, since `kv` [can do that](/docs/guides/build-a-sharded-key-value-store).
-  In step 2 it couldn't, since the replica that was asked had no connection to the holder.
-- `take_claim` is the case that databases often get wrong: the holder is cut off from the ledger while another replica takes over, but still answers its clients.
-- `refused` operations did nothing, such as a write while no replica held the claim, or one whose condition wasn't met.
-  Of the `unknown` ones, nobody can tell whether they were done, because their answer was lost.
-
-`pass` means that this run found nothing.
-Another seed makes other faults and other operations, and `--seeds` runs one after another until one finds something:
+In another terminal, write at the first one and read at the third, with the ports that you got:
 
 ```sh
-capsid check run kv:8080 --seeds 10
+curl -X PUT -d hello http://127.0.0.1:34609/kv/greeting
+curl http://127.0.0.1:35317/kv/greeting
 ```
-
-## Make a mistake
-
-`kv` waits before each read until its replica has everything that the ledger had when the read began.
-Take away the line that does this: copy `examples/databases/kv.toml` to `mistaken.toml`, and replace its `argv` with one that removes the line before the program starts:
-
-```toml title="mistaken.toml"
-argv = ["sh", "-c", "sed -i '/await shard.barrier/d' /app/kv.ts && exec node --experimental-strip-types /app/kv.ts"]
-```
-
-```sh
-capsid deploy mistaken.toml
-capsid check run kv:8080 --seed 1
-```
-
-The store still works when you try it by hand, since a replica is usually only milliseconds behind.
-The check fails, exits with 20, and shows the operations that contradict each other:
 
 ```txt
-violation: violations of 3 kinds in 7920 operations with 9 faults
-seed 1, 109 s, 8 clients, 44 keys, 6243 ok, 1675 refused, 2 unknown
+hello
+```
+
+The store works, and you could find nothing wrong with it this way.
+Stop the simulator with Ctrl+C.
+
+## Find the first mistake
+
+`capsid check sim` starts the same cluster and tests the store in it:
+
+```sh
+capsid check sim --name store --port 8080 --ledger store --seed 1 --for 1m \
+  -- .venv/bin/python store.py
+```
+
+The seed decides which faults come and what the clients ask.
+How their requests interleave is different in each run, so your numbers will be others.
+After a minute, the command exits with 20 and prints this:
+
+```txt
+violation: violations of 2 kinds in 4607 operations with 3 faults
+seed 1, 50 s, 8 clients, 38 keys, 3768 ok, 839 refused, 0 unknown
+
+a stale read: 189844be-0d0981e8c1fa7be4 (and 15 more)
+
+  4.000–4.047    process 5  1  write 956a768736c77348  ok                line 939
+  14.929–14.972  process 4  2  write 0f66a8bf5b02aaa6  ok                line 3700
+  16.065–16.073  process 3  1  read                    0f66a8bf5b02aaa6  line 3990
+  16.693–16.701  process 2  0  read                    956a768736c77348  line 4144
+
+The value that the last read returned was replaced before the read started.
+At the time: step 1, take_claim of holder (replica 0), from 5.110 to 18.908
+
+a lost write: 189844be-3681da7f6993082d (and 9 more)
 …
-
-a lost write: 2da61c18-3681da7f6993082d (and 11 more)
-
-  15.110–15.129  process 6  2  add 8de3c4f68dd40364  ok                                                                                          line 1574
-  18.507–18.511  process 7  0  read                  [ca0e1e07fda76f54, 6c7e1ae280ba6276, 644b3cd7fd7f6722, 2c6aa2872ebfed5a, 6a5a78997ba24e1c]  line 1946
-
-The write was over before the read that doesn't show it started.
-At the time: step 1, take_claim of holder (replica 0), from 5.053 to 18.357
 ```
 
-The columns are the seconds from the start to the end of an operation, the client, the replica, what it asked, and what it got.
-The key holds a set, to which clients add values.
-Replica 2 acknowledged the value `8de3…` at 15.129.
-Replica 0 was cut off from the ledger while replica 2 held the claim, and it answered a read before it had caught up, 3 seconds later, without that value.
-`At the time` names the fault that was active then or shortly before, and `line` is the place in the history, the file with everything that the clients did.
+Each line is one operation on the same key: when it started and ended in seconds, which client made it, which replica it asked, what it asked, and what it got.
+Read them from the top:
 
-The last line of the output names the directory of the history and the steps.
-To see whether a fix works, repeat the same faults with [`--steps`](/docs/reference/check#faults) and the `steps-1.jsonl` from there.
+1. At 4.0 s, a client wrote `956a…` at replica 1.
+2. At 14.9 s, another one wrote `0f66…` at replica 2, and got its confirmation.
+3. At 16.0 s, replica 1 returned the new value, as it should.
+4. At 16.7 s, replica 0 returned the old one, 1.7 seconds after it had been replaced.
 
-Deploy the correct store again:
+`At the time` names the fault that was active.
+`take_claim` cuts the holder off from Capsid, while its clients still reach it.
+Capsid gives the claim to another replica, which takes writes from then on.
+Replica 0 can't hear of them, and still answers every `GET` from its memory.
+
+The lost write is the same mistake with a list: a value that was added successfully is missing in a later read.
+
+So before a replica answers a read, it has to find out whether its copy is complete.
+`barrier` asks the ledger for the index of its last entry, and waits until this copy has applied it:
+
+```python
+        try:
+            shard.barrier(TIMEOUT)
+        except (capsidpy.CapsidError, OSError) as error:
+            return self.reply(503, str(error))
+```
+
+Put these lines in `do_GET`, before the line `value = shard.state.values.get(self.key())`.
+A replica that is cut off now gives no answer instead of a wrong one.
+
+Run the same command again:
+
+```txt
+pass: no violation in 5526 operations with 3 faults
+```
+
+`pass` says that this run found nothing, not that there's nothing to find.
+
+## Find the second mistake
+
+The first run tested the store with what usually goes wrong, a holder that lost its claim.
+You can also choose the faults yourself, for a part of the code that you're unsure about.
+In this store, that's `forward`: what happens when the holder can't answer a request that another replica sent it?
+
+Write a file with one fault on each line:
 
 ```sh
-capsid deploy examples/databases/kv.toml
+for n in 1 2 3 4 5 6; do
+  echo '{"quiet_ms": 1500, "kind": "partition", "target": "holder", "duration_ms": 4000}'
+done > cuts.jsonl
 ```
 
-## Check a change on your machine
-
-`capsid check sim` tests a program before you build an image or deploy anything.
-It starts a cluster in one process, with your program as three replicas:
+Each one waits 1.5 seconds, and then cuts the network between the holder and the other two replicas for 4 seconds.
+Capsid still reaches all three, so the claim stays where it is.
 
 ```sh
-pnpm install
-pnpm --filter @capsidjs/sdk build
-capsid check sim --name kv --port 8080 --ledger kv \
-  -- node --experimental-strip-types examples/databases/kv.ts
+capsid check sim --name store --port 8080 --ledger store --steps cuts.jsonl \
+  -- .venv/bin/python store.py
 ```
 
-The report looks like the one from the cluster.
-The faults are the same, except that a process has the clock of your machine, so no `clock` step is possible.
+```txt
+violation: a violation in 4109 operations with 6 faults
+seed 579087, 48 s, 8 clients, 34 keys, 3023 ok, 1086 refused, 0 unknown
 
-Remove the line with `await shard.barrier` in `examples/databases/kv.ts` and run it again to see the same violation, then put the line back.
+a refused write that took effect: 98e76ebf-28c05ce56d934f38 (and 7 more)
+
+  7.989–8.005  process 8  2  write 1a4b11910461ec17  refused           line 1737
+  8.110–8.129  process 1  1  read                    1a4b11910461ec17  line 1755
+
+The database answered that this write hadn't happened, and later returned its value.
+At the time: step 2, partition of holder (replica 1), from 7.794 to 12.300
+```
+
+Replica 2 sent the write to the holder, replica 1.
+The holder stored it, but its answer didn't get back.
+Replica 2 then said 503, which a client understands as "this didn't happen, try again".
+If the client does so with a payment, it pays twice.
+
+Nobody can tell in this moment whether the write was stored, and the store has to say so.
+A 503 is right only if the request can't have reached the holder.
+In all other cases the answer is a 504, and the client has to look before it repeats the write.
+
+The same is true of an append to the ledger.
+When its answer is lost, `propose` raises `UnknownOutcome`, and that isn't a 503 either.
+This is the store with both corrections, and the one from before:
+
+<include cwd lang="python" meta='title="store.py"'>
+  ../../examples/databases/store.py
+</include>
+
+Save it, and repeat both checks:
+
+```sh
+capsid check sim --name store --port 8080 --ledger store --steps cuts.jsonl \
+  -- .venv/bin/python store.py
+capsid check sim --name store --port 8080 --ledger store --seed 1 --for 1m \
+  -- .venv/bin/python store.py
+```
+
+```txt
+pass: no violation in 4000 operations with 6 faults
+seed 239204, 47 s, 8 clients, 32 keys, 2925 ok, 436 refused, 639 unknown
+
+The database doesn't offer cas, delete_if, range, split, retry, so that wasn't tested.
+```
+
+639 operations are `unknown`, which were `refused` before.
+The check doesn't count them as mistakes: it accepts that such a write happened, or that it didn't.
+The last line names what this store can't do, such as a write that depends on a key's version.
+
+To look for more, let the check run with one seed after another until it finds something, here for up to an hour:
+
+```sh
+capsid check sim --name store --port 8080 --ledger store --seeds 30 \
+  -- .venv/bin/python store.py
+```
+
+## Check it on a cluster
+
+The simulator has no VMs, so it can't stop one, set its clock wrong, or make its disk slow.
+On a cluster, `capsid check` does this to the real service.
+
+You need a [host with Capsid](/docs/installation), and for a store that survives the loss of a host, [three of them](/docs/guides/add-workers).
+Run the commands on the host in a root shell, in a directory with `store.py`.
+
+Put the program into an image:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+RUN pip install --no-cache-dir capsidpy
+COPY store.py /app/
+```
+
+```sh
+capsid build . -t store
+```
+
+`capsid build` runs the Dockerfile in a sandbox, a VM of its own, which needs 4 GiB of memory and 40 GiB of disk while it works, half of that for a cache.
+
+The **manifest** describes the service:
+
+```toml title="store.toml"
+name = "store"
+kind = "service"
+image = "store"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["python", "/app/store.py"]
+ledgers = [{ name = "store", access = "append", assign = true }]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "store"
+provide = ["store:8080"]
+allow = ["store:8080"]
+```
+
+- `ledgers` lets the replicas append to the ledger, and with `assign`, Capsid says which of them holds the claim.
+- On the **private network**, the replicas reach each other by name.
+  `holder.store`, to which the store forwards requests, always leads to the replica that has the claim.
+
+Create the ledger and the network, and start the service:
+
+```sh
+capsid ledger create store
+capsid network create store --service store:8080 --holder store=store
+capsid deploy store.toml
+```
+
+`--holder store=store` makes the name `holder.store`, for the service `store` and the holder of the ledger `store`.
+
+Then check it, with the service's name and port in place of the program:
+
+```sh
+capsid check run store:8080
+```
+
+It takes 2 minutes, and ends with a list of what happened to the replicas:
+
+```txt
+pass: no violation in 5103 operations with 2 faults
+seed 947173, 52 s, 8 clients, 39 keys, 2884 ok, 1611 refused, 608 unknown
+
+The database doesn't offer cas, delete_if, range, split, retry, so that wasn't tested.
+
+step 1 at 5.0 s: take_claim of replica 1, the holder, for 16.1 s, 610 calls, served again after 0.1 s
+step 2 at 25.3 s: take_claim of replica 2, the holder, for 16.1 s, 620 calls, served again after 0.2 s
+```
+
+`served again after` is the time from the end of a fault until all three replicas answered again.
+
+The check writes keys with random names to your service and breaks its replicas, so run it on a copy for tests, not on the one that your users have.
+
+## Run it on every change
+
+Exit codes make the check useful in a build:
+
+| Exit code | Meaning                                                           |
+| --------- | ----------------------------------------------------------------- |
+| 0         | The run found nothing                                             |
+| 20        | Some answers can't come from a correct database                   |
+| 21        | The database didn't serve again within a minute after a fault     |
+| 22        | Too little happened to tell, and the report says what was missing |
+
+In GitHub Actions, for example:
+
+```yaml title=".github/workflows/check.yml"
+name: check
+on: [push]
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          curl -fsSL https://capsid.rabzelj.com/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pip install capsidpy
+      - run: |
+          capsid check sim --name store --port 8080 --ledger store --seeds 3 \
+            --out check -- python3 store.py
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check
+          path: check
+```
+
+`--out` keeps the history of each run, all operations with their answers, and the steps that the faults took.
+Repeat a run that failed with the steps from there, such as `--steps check/steps-1.jsonl`, to see whether your fix works.
 
 ## Test your own database
 
-The clients of `capsid check` know only HTTP: `GET` and `PUT` of `/kv/KEY`, and a few more requests for what else a database offers, such as splits.
-If yours answers [these requests](/docs/reference/check#requests), the check works with it in any language.
-A database that keeps its data in volumes and not in a ledger works too, and so does one whose replicas all append to a ledger without a claim.
-The faults then hit each replica in turn.
+The clients know only HTTP, so a database in any language can be tested.
+Two requests are required, and each of the others tests more if your database answers it:
 
-A compiled program needs no image of its own on a cluster.
-[Run a compiled program without a build](/docs/guides/build-an-image-from-a-dockerfile#run-a-compiled-program-without-a-build) puts it on a small public image.
+| Request                        | What it does                                                             |
+| ------------------------------ | ------------------------------------------------------------------------ |
+| `GET /kv/KEY`                  | Answers the value, or 404                                                |
+| `PUT /kv/KEY`                  | Stores the body                                                          |
+| `DELETE /kv/KEY`               | Removes the key                                                          |
+| `POST /kv/KEY`                 | Adds the body to a list, which a `GET` answers as lines                  |
+| `PUT` with `If-Match: VERSION` | Writes only if the key still has the version that a `GET` gave in `ETag` |
+| `GET /kv?from=A&to=B&limit=N`  | Answers the keys of a range                                              |
+| `POST /kv-test/split?key=KEY`  | Splits the shard that has the key                                        |
 
-If you already have clients, let them write what they do in the format of a [history](/docs/reference/check#histories), and check that:
+Answer the ones that you don't offer with 404, 405, or 501.
+A 503 and every status from 400 to 499 have to mean that nothing was done.
+[Requests](/docs/reference/check#requests) has the details, such as how to answer a repeated write.
 
-```sh
-capsid check history history.jsonl
-```
+If your database speaks another protocol, write a small program that translates these requests to it, and run that beside each replica.
 
-To break one thing yourself while they run, use [`capsid fault`](/docs/reference/faults).
+- A database with a ledger is started as in this guide, in any language: replace `.venv/bin/python store.py` with your command.
+- One that keeps its data in files gets a directory for each replica with [`--volume`](/docs/reference/simulator#volumes).
+  The faults then also take away a replica's files.
+- One that runs somewhere else can't get faults from Capsid, but you can check what its clients saw.
+  Write their operations to a file in the format of a [history](/docs/reference/check#histories), and run `capsid check history history.jsonl`.
+
+To break one thing by hand while your own tests run, use [`capsid fault`](/docs/reference/faults), such as `capsid fault kill workload/store/0`.
 
 ## Clean up
 
+On the cluster:
+
 ```sh
-rm mistaken.toml
+capsid workload rm store
+capsid ledger rm store --yes
+capsid network rm store
+capsid image rm store --yes
 ```
 
-The histories of failed runs are in directories named `capsid-check-` in `/tmp`.
-The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes the rest.
+On your machine, delete the directory `store`.
+Without `--out`, the history of a run that found something is in a directory in `/tmp` whose name starts with `capsid-check-`.
 
 ## Next
 
-- [Check](/docs/reference/check): the requests, the faults, the verdicts, and the format of a history
-- [Simulator](/docs/reference/simulator): what else runs in one process
-- [What fails and what happens](/docs/architecture/failures): what Capsid does when a worker or a controller is lost
-- [How ledgers work](/docs/architecture/segment-log): sequencers, copies, and majorities
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): other designs, and what each one gives up
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): the same idea with SQL
+- [Check](/docs/reference/check): all faults, verdicts, and the format of a history
+- [Simulator](/docs/reference/simulator): the simulated cluster, and how to use it in your own tests

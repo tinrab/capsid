@@ -1,87 +1,179 @@
 ---
 title: Build a key-value store with quorum reads and writes
-description: Run a key-value store whose three replicas each keep every key on a volume, cut one off, take its disk away, and see how the others make up for it.
+description: Write a leaderless key-value store in Python, like Dynamo or Cassandra, with quorum reads and writes, read repair, and recovery from an empty disk.
 ---
 
-In this guide, you run a key-value store that needs any two of its three replicas.
-You cut one of them off, and then delete its disk, while the store keeps working.
-Then you follow how the program does it, so that you can build a store of your own this way.
+Most replicated databases have a leader: one copy takes all writes, and when it's lost, writes wait until another copy takes over.
+A store with **quorums** has no leader.
+It keeps three copies, and every read and every write needs any two of them.
+So each copy can fail at any time, and nobody waits for a new leader.
+Amazon's Dynamo made this design known, and Cassandra and Riak use it too.
 
-A database on a [ledger](/docs/concepts/ledgers) has one writer for each shard, and waits for another one when that writer is lost.
-This store has no writer to wait for, and no ledger.
-In return, your program has to compare versions, repair old copies, and sync its own files.
-[Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database) says when that is worth it.
+In this guide, you build such a store in Python, with the values in SQLite on the disks of three VMs.
+You cut one copy off from the others, delete its disk, and cut the power of all three, and each time, every confirmed write is still there.
+
+The price is that the program has more to do: it compares versions, repairs old copies, and makes sure that data is on the disk.
+It also can't offer writes with a condition, such as "only if the key is absent".
+If you need these, [build a store with a leader for each shard](/docs/guides/build-a-sharded-key-value-store).
+[Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database) compares the two.
 
 ## Before you start
 
-- A cluster with [three workers](/docs/guides/add-workers), so that the store survives the loss of one.
-  The steps also work on a single host.
-- Workers with KVM, and 3 vCPUs, 1 GiB of memory, and 4 GiB of disk in total.
-- The image `database-examples` and the directory `capsid-source`, from [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database#build-the-image).
-  You need none of its services.
-- `jq` and `bash` on the machine where you run `capsid`.
+- A Linux host with [Capsid](/docs/installation) and KVM.
+  All steps work on one host, but the store survives the loss of a host only on a cluster with [three of them](/docs/guides/add-workers).
+- 4 vCPUs, 2 GiB of memory, and 4 GiB of disk for the store, and 4 GiB of memory and 40 GiB of disk while the image is built.
 
-Run the commands in `capsid-source`.
-
-## Deploy the store
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
 
 ```sh
-capsid network create quorum --service quorum:8080
-capsid deploy examples/databases/quorum.toml
+mkdir quorum && cd quorum
 ```
 
-These are the parts of the manifest that matter here:
+## How quorums work
 
-```toml title="examples/databases/quorum.toml"
+The store has three **replicas**, which are copies of one program in VMs of their own.
+Each has every key, and a client can ask any of them.
+
+For a write, the replica that got the request does this:
+
+1. It asks all three which version of the key they have, and waits for two answers.
+2. It makes a version that is higher than both.
+3. It sends the value with this version to all three, and answers the client once two of them have it on their disks.
+
+For a read, it asks all three, waits for two answers, and returns the value with the higher version.
+
+This works because of a simple count.
+The last write is on at least two of three replicas, and a read hears from at least two, so at least one of these has the last write.
+In general, with N copies, of which W confirm a write and R answer a read, a read finds the last write if R + W > N.
+Here, that's 2 + 2 > 3.
+
+## Write the store
+
+Save this as `quorum.py`:
+
+<include cwd lang="python" meta='title="quorum.py"'>
+  ../../examples/databases/quorum.py
+</include>
+
+`ask` sends a request to all replicas and returns the first two answers that count, and the rest is built on it.
+The replicas find each other by name: `0.quorum`, `1.quorum`, and `2.quorum`.
+`capsidpy`, the Python package for programs that run on Capsid, only tells the program which of the three it is, and about its volume.
+
+The parts that are easy to get wrong each have a section below: [why a read writes](#why-a-read-writes), [what happens to an empty disk](#when-a-disk-is-lost), and [when data is on the disk](#when-the-power-fails).
+
+## Build and deploy it
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/python:3.13-alpine
+RUN pip install --no-cache-dir capsidpy
+COPY quorum.py /app/
+```
+
+```sh
+capsid build . -t quorum
+```
+
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need no Docker.
+
+A **manifest** describes the service for Capsid:
+
+```toml title="quorum.toml"
+name = "quorum"
+kind = "service"
+image = "quorum"
 replicas = 3
 restart = "unless_stopped"
 failover = "replace_unreachable"
+egress = "none"
+argv = ["python", "/app/quorum.py"]
 
 [volumes.data]
 path = "/data"
 size_mib = 1024
 rebuild = true
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "quorum"
+provide = ["quorum:8080"]
+allow = ["quorum:8080"]
 ```
 
-- Each replica has a volume, and finds the same one again after a restart or a move.
-- With `rebuild` and `failover`, a replica whose worker is lost [starts on another one with an empty volume](/docs/reference/manifest#volumes-that-start-empty).
-- On a cluster with three workers, add `max_per_worker = 1` under `[placement]`.
-  Two replicas on one worker would be lost together, and then the store can't continue.
+- `[volumes.data]` gives each replica a **volume**, a disk that it finds again after a restart.
+- `failover` starts a replica on another host when its own host is lost.
+  Its volume is lost with the host, and `rebuild = true` says that the program can start with an empty one.
+- The **private network** is how the replicas and your application reach the store.
+  Nothing else can, and `egress = "none"` keeps the replicas off the internet.
+
+On a cluster with three hosts or more, add these lines, so that no two replicas are on one host and get lost together:
+
+```toml
+[placement]
+max_per_worker = 1
+```
+
+Create the network, and start the service:
+
+```sh
+capsid network create quorum --service quorum:8080
+capsid deploy quorum.toml
+```
 
 ## Write and read
 
-Keep the instance of each replica in a variable, write through the first, and read from the last:
+Only sandboxes on the network reach the store, so start one with `curl`, in the place of your application:
 
 ```sh
-read Q0 Q1 Q2 < <(capsid --json workload inspect quorum \
-  | jq -r '[.replicas | sort_by(.replica.ordinal)[].instance.id] | join(" ")')
-capsid exec $Q0 -- curl -s -X PUT -d hello http://localhost:8080/kv/greeting
-capsid exec $Q2 -- curl -s http://localhost:8080/kv/greeting
+capsid run -d --name client --network quorum --allow-service quorum:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+```
+
+This function runs `curl` in it, and the guide uses it for all requests:
+
+```sh
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+Write at replica 0, and read at replica 2:
+
+```sh
+ask -X PUT -d hello http://0.quorum:8080/kv/greeting
+ask http://2.quorum:8080/kv/greeting
 ```
 
 ```txt
 hello
 ```
 
-Any replica takes any request.
-For a write, it asks the others which version the key has, makes a higher one, and sends the value to all three.
-It answers once two of them have the value on their disks.
-For a read, it asks all three, waits for two, and returns the value with the higher version.
-
-Every write is on two replicas, and every read asks two, so at least one of those two has the last write.
+Your application can use `quorum:8080`, which is any of the three.
 
 ## Cut a replica off
 
-Separate replica 2 from the others, and write again:
+Cut the network between replica 2 and the two others, and keep the ID of this fault in a variable:
 
 ```sh
 fault=$(capsid fault partition --between workload/quorum/2 \
   --and workload/quorum/0 workload/quorum/1 --for 5m)
 sleep 3
-capsid exec $Q0 -- curl -s -X PUT -d "good evening" http://localhost:8080/kv/greeting
-capsid exec $Q1 -- curl -s http://localhost:8080/kv/greeting
-echo
-capsid exec $Q2 -- curl -s http://localhost:8080/kv/greeting
+```
+
+Then write at replica 0, and read at the two others:
+
+```sh
+ask -X PUT -d 'good evening' http://0.quorum:8080/kv/greeting
+ask http://1.quorum:8080/kv/greeting
+ask http://2.quorum:8080/kv/greeting
 ```
 
 ```txt
@@ -89,36 +181,35 @@ good evening
 fewer than two replicas answer
 ```
 
-The two that reach each other work as before, and nothing had to take over.
+Replicas 0 and 1 reach each other, and work as before.
 Replica 2 is alone and refuses with a 503, because its own copy could be old.
 
 It is old.
-End the partition, and ask replica 2 for its copy before and after a read:
+End the partition, and look at the copy of replica 2 before and after a read.
+`/copy/get` is a request that the replicas send each other, which answers with what one of them has:
 
 ```sh
 capsid fault rm $fault
 sleep 3
-capsid exec $Q2 -- curl -s -d '{"key": "greeting"}' http://localhost:8080/copy/get
-echo
-capsid exec $Q2 -- curl -s http://localhost:8080/kv/greeting
-echo
-capsid exec $Q2 -- curl -s -d '{"key": "greeting"}' http://localhost:8080/copy/get
+ask -d '{"key": "greeting"}' http://2.quorum:8080/copy/get
+ask http://2.quorum:8080/kv/greeting
+ask -d '{"key": "greeting"}' http://2.quorum:8080/copy/get
 ```
 
 ```txt
-{"key": "greeting", "version": "0000000000000001.05f8b9b34d4d4c8a9c6c63e5f2dd6ac4", "value": "hello", "replica": 2, "life": 0, "lives": [[2, 0]]}
+{"key": "greeting", "version": "0000000000000001.271d902bd1444045aa45b1f95dc39e2e", "value": "hello", "replica": 2, "life": 0, "lives": [[2, 0]]}
 good evening
-{"key": "greeting", "version": "0000000000000002.57b8d40d5fb14a96a7918a74a7eadbe7", "value": "good evening", "replica": 2, "life": 0, "lives": [[2, 0]]}
+{"key": "greeting", "version": "0000000000000002.b6d36622385442019b8d3f69f2778fd8", "value": "good evening", "replica": 2, "life": 0, "lives": [[2, 0]]}
 ```
 
-`/copy/get` is the request that the replicas send each other.
-The read between the two found both versions, returned the newer one, and wrote it to the replica that lacked it.
+The read found both versions, returned the newer one, and wrote it to the replica that lacked it.
+This is called **read repair**.
 
 ## Why a read writes
 
 The read writes the newer value back before it answers, and waits until two replicas have it:
 
-```python title="quorum.py"
+```python
 def read(key: str) -> str | None:
     answers = ask("get", key=key)
     newest = max(answers, key=lambda answer: answer["version"])
@@ -142,37 +233,35 @@ No clock is involved, so a wrong one does no harm.
 
 ## When a disk is lost
 
-Take the volume of replica 1 away:
+Take the volume of replica 1 away, and give the replica some seconds to start again:
 
 ```sh
 capsid fault lose-volumes workload/quorum/1
-sleep 15
-read Q0 Q1 Q2 < <(capsid --json workload inspect quorum \
-  | jq -r '[.replicas | sort_by(.replica.ordinal)[].instance.id] | join(" ")')
-for q in $Q0 $Q1 $Q2; do
-  capsid exec $q -- curl -s -d '{"key": "greeting"}' http://localhost:8080/copy/get
-  echo
+sleep 10
+for n in 0 1 2; do
+  ask -d '{"key": "greeting"}' http://$n.quorum:8080/copy/get
 done
 ```
 
 ```txt
-{"key": "greeting", "version": "0000000000000002.57b8d40d5fb14a96a7918a74a7eadbe7", "value": "good evening", "replica": 0, "life": 0, "lives": [[0, 0], [1, 1]]}
-{"key": "greeting", "version": "0000000000000002.57b8d40d5fb14a96a7918a74a7eadbe7", "value": "good evening", "replica": 1, "life": 1, "lives": [[1, 1]]}
-{"key": "greeting", "version": "0000000000000002.57b8d40d5fb14a96a7918a74a7eadbe7", "value": "good evening", "replica": 2, "life": 0, "lives": [[1, 1], [2, 0]]}
+{"key": "greeting", "version": "0000000000000002.b6d36622385442019b8d3f69f2778fd8", "value": "good evening", "replica": 0, "life": 0, "lives": [[0, 0], [1, 1]]}
+{"key": "greeting", "version": "0000000000000002.b6d36622385442019b8d3f69f2778fd8", "value": "good evening", "replica": 1, "life": 1, "lives": [[1, 1]]}
+{"key": "greeting", "version": "0000000000000002.b6d36622385442019b8d3f69f2778fd8", "value": "good evening", "replica": 2, "life": 0, "lives": [[1, 1], [2, 0]]}
 ```
 
-Replica 1 is another instance with an empty volume, as after the loss of its worker, and has all keys again.
-It can't answer before that.
-An acknowledged write may be on replica 1 and on one other, and if replica 1 forgets it, the two that lack it could answer a read.
+Replica 1 started with an empty volume, as after the loss of its host, and has the key again.
+It may not answer before it has everything.
+A confirmed write can be on replica 1 and on one other.
+If replica 1 forgets it and still answers, a read can hear from the two that don't have it.
+
 So at its start, the program looks at what Capsid says about the volume:
 
-```python title="quorum.py"
+```python
 # The first volume of a replica has life 0, and nothing is missing on it.
 if NUMBER not in copy.lives():
     if VOLUME["replaced"]:
         fill(VOLUME["replaced"])
     copy.db.execute(PUT_LIFE, (NUMBER, VOLUME["replaced"]))
-http.server.ThreadingHTTPServer(("", PORT), Handler).serve_forever()
 ```
 
 - [`replaced`](/docs/reference/guest-api#identity) is how many volumes the replica had before this one.
@@ -185,7 +274,7 @@ The old replica 1 can have answered a request shortly before its disk was lost, 
 It says that two replicas have a value, and one of them doesn't.
 So `fill` first tells the others the new life, each answer contains all the lives that its replica knows, and an answer from an earlier life doesn't count:
 
-```python title="quorum.py"
+```python
 def counts(answer: dict[str, Any], answers: list[dict[str, Any]]) -> bool:
     """Whether none of `answers` knows a later life of the replica."""
     return all(
@@ -199,23 +288,30 @@ That is on purpose: nobody can tell whether the third replica has the last write
 
 ## When the power fails
 
-A ledger syncs its entries for you.
-Here, nobody else has the data, so each replica has to have a value on its disk before it says so:
+A program that writes a file hands it to the operating system, which puts it on the disk some seconds later.
+If the power fails in between, the data is gone.
+For a store with three copies, that sounds harmless, but one power cut can hit all three.
 
-```python title="quorum.py"
+So each replica has to have a value on its disk before it says so:
+
+```python
 self.db.execute("PRAGMA journal_mode = wal")
 # A commit returns once it is on the disk.
 self.db.execute("PRAGMA synchronous = full")
 ```
 
-Without the second line, SQLite syncs only now and then.
-The store would pass every test in which one replica fails at a time, and lose acknowledged writes when all three hosts lose power.
+Without the second setting, SQLite waits for the disk only now and then.
+The store would pass every test in which one replica fails at a time, and lose confirmed writes when all three hosts lose power.
 [What a sync promises](/docs/architecture/syncs) explains what else can go wrong between a program and its disk.
 
 If the disk fails, the program exits, because after a failed sync nobody knows what the disk has.
 A full disk is different: the replica refuses the write, and the other two can still take it.
 
-## Test the store
+## Test it under faults
+
+You've tried three faults by hand, one at a time.
+`capsid check` tries many, at bad moments, while eight clients read and write at every replica.
+At the end, it looks for an order of all operations that explains every answer:
 
 ```sh
 capsid check run quorum:8080
@@ -231,31 +327,38 @@ step 4: disk_fail of 0, replica 0
 pass: no violation in 2670 operations with 4 faults
 ```
 
-For the power failure, write the steps yourself.
+For the power cut, choose the faults yourself.
 `lose_writes` with the target `all` takes from all three VMs what they haven't synced, and ends them at the same moment:
 
 ```sh
-for n in 1 2 3; do
+for n in 1 2; do
   echo '{"quiet_ms": 2000, "kind": "lose_writes", "target": "all", "duration_ms": 4000}'
 done > power.jsonl
 capsid check run quorum:8080 --steps power.jsonl
 ```
 
 ```txt
-…
-pass: no violation in 4532 operations with 3 faults
+pass: no violation in 2502 operations with 2 faults
 ```
 
-On your machine, the store runs in [the simulator](/docs/reference/simulator), with Python 3.12 or later.
-The faults of disks don't work there, and the others do:
+To see it fail, change `full` to `normal` in `quorum.py`, build and deploy it again, and repeat the last command.
+It can take a few runs, because SQLite does sync from time to time.
+
+While you work on the program, you can test it on your machine, without an image or a VM.
+On Linux, with the [`capsid` command](/docs/installation#install-only-the-command) and Python 3.12 or later:
 
 ```sh
+python3 -m venv .venv
+.venv/bin/pip install capsidpy
 mkdir -p data
-capsid check sim --name quorum --port 8080 --volume "$PWD/data" -- \
-  env PYTHONPATH="$PWD/sdk/python" python3 examples/databases/quorum.py
+capsid check sim --name quorum --port 8080 --volume "$PWD/data" \
+  -- .venv/bin/python quorum.py
 ```
 
-[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the report.
+The three replicas are then processes, and each finds a directory of its own at `data`.
+The faults of disks don't work there, and the others do.
+
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the reports, and how to run this test on every change.
 
 ## What goes wrong otherwise
 
@@ -271,7 +374,7 @@ capsid check sim --name quorum --port 8080 --volume "$PWD/data" -- \
 For the fifth one, the store distinguishes two failures.
 It answers 503 if it couldn't learn the version, since nothing was written by then, and 504 if it sent the value and heard from fewer than two.
 
-## What the example leaves out
+## What the store leaves out
 
 - **Conditions**, such as "only if the key is absent".
   Two writers can each find the key absent, and both would succeed.
@@ -289,14 +392,17 @@ It answers 503 if it couldn't learn the version, since nothing was written by th
 ## Clean up
 
 ```sh
+capsid rm --force client
 capsid workload rm quorum --volumes --yes
 capsid network rm quorum
-rm -rf power.jsonl data
+capsid image rm quorum --yes
 ```
+
+This deletes the data.
 
 ## Next
 
-- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): this design beside those with a ledger
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): this design beside those with a leader
 - [What a sync promises](/docs/architecture/syncs): where written data is at each moment
 - [Volumes that start empty](/docs/reference/manifest#volumes-that-start-empty): when Capsid replaces a replica with its volume
 - [Faults](/docs/reference/faults#disks): what else you can do to a replica and its disks

@@ -1,11 +1,14 @@
 ---
 title: Choose how to replicate and shard your database
-description: Three questions that lead to a durable, a ledger with one shard or many, or replicas without a leader, and what each design leaves to you.
+description: Compare a single leader, a leader for each shard, quorums, and a shared log, with what each costs in writes, failover, and transactions, and a program for each.
 ---
 
-In this guide, you decide what your database is built from, before you write any of it.
-Capsid gives you the parts that are hard to get right on several hosts: an ordered log with one writer, copies of it, and a choice of who does what.
-Your program decides what an entry means, how the data looks in memory or on a disk, and what a query is.
+A database that has to survive the loss of a host needs copies, and as soon as there are two copies, somebody has to decide which of them is right.
+Every replicated database is one of a few answers to that question.
+This guide compares them, so that you can choose one before you write any code, and leads to a complete program for each.
+
+All of the programs run on Capsid, which has the parts that are hard to get right on several hosts.
+Yours is what makes the database special: how the data looks in memory or on a disk, and what a query is.
 
 Look for an existing database first.
 [PostgreSQL runs in a sandbox](/docs/guides/run-postgresql) as it does anywhere else.
@@ -15,107 +18,150 @@ Build your own if you need a kind of query, a kind of state, or a place for the 
 
 **What does one transaction change?**
 This decides most.
-An entry in a ledger is stored whole or not at all, so what changes together has to be in one shard.
+If a transaction can change anything in the database, one place has to decide about all transactions.
+If it changes only one key, or one customer's data, you can divide the database into parts that don't know each other.
 
-**What may be lost, and when may it refuse?**
-A write in a ledger is on two of three workers before you acknowledge it.
-While two of the three are gone, or no replica holds the claim, the database refuses writes.
-Replicas without a leader can take a write as long as any two of them answer.
+**What should happen while a host fails?**
+With a leader, writes stop for some seconds, until another copy takes over.
+Without one, they continue, and you give something else up for that.
 
 **How old may a read be?**
-A replica that follows a ledger is usually milliseconds behind, and can be seconds behind after a fault.
-It can wait until it has everything, which costs a request to the ledger for each read.
+A copy is usually milliseconds behind, and can be seconds behind after a fault.
+It can find out before each read whether it has everything, which costs a round trip.
+For many reads, old data is fine, and for some, such as a balance, it isn't.
 
 ## Pick a design
 
-| What a transaction changes                  | Design                                                            | Example                                             |
-| ------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------- |
-| The data of one user, room, or document     | [A durable for each key](#a-durable-for-each-key)                 | A chat room, a shopping cart, a tenant's own SQLite |
-| Anything, and it fits on one host           | [A ledger with one shard](#a-ledger-with-one-shard)               | A SQL service, a configuration store, a queue       |
-| Anything, and many writes don't take effect | [A ledger that nobody claims](#a-ledger-that-nobody-claims)       | Seats to reserve, usernames, a schedule             |
-| One key, or keys that you can keep together | [A ledger with many shards](#a-ledger-with-many-shards)           | A key-value store, an event log, orders by customer |
-| One key, and it must work while hosts fail  | [Replicas without a leader](#replicas-without-a-leader)           | Sessions, sensor values, a shopping cart            |
-| Nothing: everything can be computed again   | [A follower of another database](#a-follower-of-another-database) | A search index, a cache, a report                   |
+| What a transaction changes              | Design                                                            | Good for                                |
+| --------------------------------------- | ----------------------------------------------------------------- | --------------------------------------- |
+| Anything, and the data fits on one host | [One leader](#one-leader)                                         | SQL, configuration, a queue             |
+| One key, or keys that belong together   | [A leader for each shard](#a-leader-for-each-shard)               | A key-value store, an event log, orders |
+| Anything, and many requests are refused | [A shared log without a leader](#a-shared-log-without-a-leader)   | Seats, user names, appointments         |
+| One key, without conditions             | [Quorums](#quorums)                                               | Sessions, sensor values, carts          |
+| The data of one user, room, or document | [A small database for each user](#a-small-database-for-each-user) | Chat rooms, documents, tenants          |
+| Nothing: it's computed from other data  | [A follower](#a-follower-of-another-database)                     | A search index, a cache, a report       |
 
-### A durable for each key
+This is what you get, and what you give up:
 
-A [durable](/docs/concepts/durables) runs at one place for each key, and can have a SQLite database that is stored on three workers.
-Requests for one key are handled one after another.
-You write only the code for one key, and Capsid finds, starts, and moves it.
+| Design                         | More hosts give you   | While a host is lost                       | Conditions, such as "only if absent" |
+| ------------------------------ | --------------------- | ------------------------------------------ | ------------------------------------ |
+| One leader                     | More reads            | Writes wait for a new leader, some seconds | Yes, over all data                   |
+| A leader for each shard        | More reads and writes | The same, for its shards only              | Yes, inside one shard                |
+| A shared log without a leader  | More reads            | The others continue                        | Yes, over all data                   |
+| Quorums                        | Nothing: all have all | The others continue                        | No                                   |
+| A small database for each user | More users            | That user waits some seconds               | Yes, for one user                    |
 
-Use something else if a query covers many keys, since each durable knows only its own.
+## The ledger
 
-### A ledger with one shard
+All designs but quorums are built on a **ledger**.
+That's a list of entries which Capsid stores, each on the disks of up to three hosts.
+An entry is confirmed once a majority of these disks has it, and from then on it can't get lost or change its place.
+This is what a consensus protocol such as Raft gives other databases.
 
-Every replica applies the same entries in the same order, so each has the whole database.
-One of them writes, and all of them can answer reads.
-Any transaction works, because there is only one place where writes are decided.
+Your program writes its changes as entries, and the database is what all the entries add up to.
+A copy that reads the same entries in the same order has the same data.
+So that the list doesn't grow forever, a copy stores the whole state now and then as a **snapshot**, and the entries before it are removed.
 
-The data has to fit into one replica, and one replica does all the writes, up to 200 entries a second [unless you raise the limit](/docs/concepts/ledgers).
+A ledger can have a **claim**, which makes one sandbox the only one that can append.
+If another takes the claim over, the entries of the old one are refused from that moment, even if it doesn't know yet.
+That's how a leader is made, without the danger that two of them write.
+[Ledgers](/docs/concepts/ledgers) has the details.
+
+## One leader
+
+One copy takes all writes, and the others follow it and can answer reads.
+PostgreSQL with replicas, MySQL, etcd, and rqlite work this way.
+
+Any transaction is possible, because one place decides.
+The leader can read, compare, and write, and nobody interferes.
+The limits are also those of one place: all the data has to fit into each copy, and one copy does all the writes, up to 200 entries a second unless you raise `ledger_append_rate` in the project's [profile](/docs/reference/profiles).
 Put several changes into one entry to write more.
 
-[Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) runs two of these, one with keys in memory and one with SQLite.
+Capsid chooses the leader, moves the claim before an update stops it, and chooses another one when its host fails.
 
-### A ledger that nobody claims
+[Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) is this design, with SQL, in 160 lines.
 
-Here every replica appends what its clients ask for, and nobody is in charge.
-Each replica applies the entries in their order, and decides every request when it comes to it: of two requests for one seat, the earlier entry gets it.
-The replica that appended a request waits until it has applied that entry, and then knows what to answer.
+## A leader for each shard
 
-When a replica is lost, the others continue at once, since no claim has to pass on, and no replica ever forwards a request.
-Your program follows the ledger itself, without `Replica` of the SDKs, which claims shards.
+The data is divided into **shards**, such as ranges of keys, and each one is a small database with a leader of its own.
+CockroachDB, TiKV, and Kafka's partitions work this way.
 
-- Every replica has to decide alike, so a decision can depend only on the entries so far, never on a clock or a random number.
-- Requests that are refused take room in the ledger too.
-- The ledger must never be claimed.
-  After a single [claim](/docs/concepts/ledgers#one-writer-at-a-time), also one by `capsid ledger claim`, it takes entries only from a holder, and the database can't write any more.
-
-### A ledger with many shards
-
-Each shard is a small database with one shard's rules, and each replica holds some of them.
-More replicas then mean more writes and more data.
-Capsid divides the shards among the replicas, and your program decides which key is in which shard, and when to split one.
+Each host leads some shards and follows others, so more hosts take more writes and hold more data.
+Capsid divides the shards among the copies.
+Your program decides which key is in which shard, and when to split one that has grown too large.
 
 A transaction can't cover two shards, and a query over many shards sees each at a slightly different moment.
 Choose what the key begins with accordingly: with `customer/order`, all orders of a customer are next to each other.
 
-[Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store) shows how.
+[Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store) is this design, with splits while clients write.
 
-### Replicas without a leader
+## A shared log without a leader
 
-Each value has a version and is stored by three replicas on [volumes](/docs/concepts/storage).
-A write waits for two of them, and a read asks two and takes the newest version.
-There's no ledger and no claim, so nothing has to be chosen again when a host is lost.
+Every copy appends what its clients ask for, and nobody is in charge.
+Each copy reads the log, and decides about every request when it comes to it: of two requests for one seat, the earlier entry gets it.
+The copy that appended a request waits until it has read it back, and then knows what to answer.
+Systems with a shared log, such as Corfu and Delos, work this way.
 
-You write more of it yourself: comparing versions, repairing a replica that missed writes, and copying to a replica whose disk was lost.
-With [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), Capsid starts such a replica on another host and tells it that its volume is a new one.
-Conditions such as "only if the key is absent" need a protocol of their own, and are simpler with a ledger.
+When a host is lost, the others continue at once, and no request is ever forwarded.
+These rules come with it:
 
-[Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store) runs such a store, and takes the disk of a replica away.
+- Every copy has to decide alike, so a decision depends only on the entries so far, never on a clock or a random number.
+- Requests that are refused take room in the ledger too.
+- Nobody may ever claim the ledger, also not with `capsid ledger claim` to try it.
+  After one claim, it takes entries only from the one that has it.
 
-### A follower of another database
+[Build a booking service in Go without double bookings](/docs/guides/build-a-booking-service-in-go) is this design, and its program uses only HTTP, so you can write it in any language.
 
-A search index or a cache has nothing of its own to lose.
+## Quorums
+
+Each value has a version and is stored by three copies, each on a disk.
+A write waits for two of them, and a read asks two and takes the newest version, so it always meets the last write.
+Cassandra, Riak, and Amazon's Dynamo work this way.
+
+There's no leader and no ledger, so nothing has to be chosen when a host is lost.
+You write more yourself: comparing versions, repairing a copy that missed writes, waiting for the disk, and filling an empty one.
+Capsid starts a lost copy on another host, and [tells it that its disk is a new one](/docs/reference/manifest#volumes-that-start-empty).
+Conditions such as "only if the key is absent" would need a protocol in which the copies agree, and are simpler in the other designs.
+
+[Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store) is this design, and deletes the disk of a copy while you use it.
+
+## A small database for each user
+
+If no query ever needs the data of two users, each can have a database alone.
+A [durable](/docs/concepts/durables) is a program that runs once for each key, such as a user's name, at one place at a time.
+It can have a SQLite database that Capsid keeps on three hosts.
+
+Requests for one key are handled one after another, so your code never sees two at once.
+Capsid finds the durable for a request, starts it when it's needed, and stops it when nobody uses it.
+Use something else if a query covers many keys, since each durable knows only its own.
+
+[Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox) uses any program, and [Build a chat room with WebSockets and SQLite](/docs/guides/build-a-chat-room) a JavaScript class.
+
+## A follower of another database
+
+A search index or a cache has nothing that can get lost.
 It reads the ledger of the database that it belongs to, and keeps its position beside its data, in the same write.
-If the index is lost, it's built again from the ledger's snapshot and the entries after it.
+If it's lost, it's built again from the newest snapshot and the entries after it.
 
-## Where the data is
+[Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync) builds one.
 
-| Place                                          | Use it for                                                                            |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Memory                                         | Data that fits there. A replica that starts reads a snapshot and the entries after it |
-| The sandbox's disk                             | The same with more data than memory. It's empty after a move to another host          |
-| [Volumes](/docs/concepts/storage)              | Data that no ledger has, and copies that take long to build                           |
-| [Buckets](/docs/concepts/buckets)              | Large files that don't change, such as sorted tables, segments, and big snapshots     |
-| A ledger's [snapshots](/docs/concepts/ledgers) | The state of a shard at an index, so that the entries before it can be removed        |
+## Where to keep the data
 
-A ledger's entries are the truth in every design with a ledger, and everything else can be built from them.
-So your program never has to sync a file before it acknowledges a write.
-Without a ledger, it has to.
+| Place                             | Use it for                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| Memory                            | Data that fits there. A copy that starts reads a snapshot and the entries after it |
+| The sandbox's disk                | The same with more data than memory. It's empty after a move to another host       |
+| [Volumes](/docs/concepts/storage) | Data that no ledger has, and copies that take long to build                        |
+| [Buckets](/docs/concepts/buckets) | Large files that don't change, such as sorted tables, segments, and big snapshots  |
 
-## What a database like TiKV would be
+With a ledger, the entries are the truth, and everything else can be built from them.
+So your program never has to wait for its own disk before it confirms a write.
+Without a ledger, [it has to](/docs/guides/build-a-quorum-key-value-store#when-the-power-fails).
 
-[TiKV](https://tikv.org) is a key-value store with transactions over many hosts, below the SQL database TiDB.
+## Transactions over many shards, as in TiKV
+
+TiKV, CockroachDB, and FoundationDB offer transactions over keys in different shards.
+If you want to go that far, [TiKV](https://tikv.org), the store below the SQL database TiDB, is a good model.
 Most of its lower half has a counterpart in Capsid:
 
 | TiKV                                       | On Capsid                                                 |
@@ -142,16 +188,17 @@ Start with the store that splits its data, and add versions first.
 
 ## Decide how you'll know that it works
 
-Whichever design you choose, decide what the database promises before you write it, and test that while things fail:
+Each design has mistakes that show only while something fails at a bad moment, and that you won't find by trying it out.
+Decide what the database promises before you write it, and let a program test that:
 
-- `capsid check` tests whether single keys and ranges are **linearizable**, for any database that answers [a few HTTP requests](/docs/reference/check#requests).
-- [The simulator](/docs/reference/simulator) runs your program with a real ledger on your machine, and the same check runs there.
-- For other promises, record what clients do as a [history](/docs/reference/check#histories), or write a check of your own while [`capsid fault`](/docs/reference/faults) breaks things.
+- `capsid check` runs clients against every copy while faults hit them, and finds out whether any answer was wrong.
+  It works for any database that answers [a few HTTP requests](/docs/reference/check#requests), also on your machine.
+  [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) starts with a database that looks right and isn't.
+- For other promises, record what your own clients do as a [history](/docs/reference/check#histories), or write a check of your own while [`capsid fault`](/docs/reference/faults) breaks things.
 
 ## Next
 
-- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): one shard, in memory or with SQLite
-- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): many shards
-- [Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store): three volumes, of which any two are enough
-- [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox): a durable for each key
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): the design to start with if you don't know which one you need
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy): what a ledger makes easy later
 - [Ledgers](/docs/concepts/ledgers): entries, claims, snapshots, and shards
+- [The segment log](/docs/architecture/segment-log): how Capsid keeps a ledger on three hosts
