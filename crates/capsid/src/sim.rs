@@ -9,6 +9,7 @@ use std::{
     thread,
 };
 
+use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
 use capsid_model::Name;
 use capsid_sim::{Options, Program, Stage};
@@ -124,6 +125,7 @@ struct Ready {
 }
 
 pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
+    diagnostic::only_trouble();
     // Kept until the simulator ends, which removes it.
     let temporary = args
         .dir

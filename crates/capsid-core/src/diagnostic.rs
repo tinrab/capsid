@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fmt, hash::Hash};
+use std::{
+    collections::HashMap,
+    fmt,
+    hash::Hash,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +19,20 @@ named_enum! {
     }
 }
 
+static ONLY_TROUBLE: AtomicBool = AtomicBool::new(false);
+
+// Leaves out what is no failure, for a command that runs the daemon inside it.
+pub fn only_trouble() {
+    ONLY_TROUBLE.store(true, Ordering::Relaxed);
+}
+
 // Every background failure goes through here, in host and guest programs
 // alike, so a switch to a structured logger changes one place.
 pub fn emit(level: Level, message: fmt::Arguments<'_>) {
+    if level == Level::Info && ONLY_TROUBLE.load(Ordering::Relaxed) {
+        return;
+    }
+
     // no-slop-allow: no-library-printing -- the one place library diagnostics reach stderr
     eprintln!("{level}: {message}");
 }

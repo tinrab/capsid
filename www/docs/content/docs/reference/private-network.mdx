@@ -51,6 +51,8 @@ When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the
 The ledger `kv-log` has to exist when you create the network.
 
 `holder.kv` leads to the replica whose attempt holds the claim on `kv-log`.
+If the ledger has several shards, that's the claim of shard 0.
+A store that splits puts the address of each holder into its claims instead.
 While no ready replica holds it, the name leads to none, and a call doesn't wake one.
 
 When another replica claims the ledger, the name follows it a few seconds later, because the ledger's worker reports its holder every 2 seconds.

@@ -7,6 +7,7 @@ use std::{
 
 use capsid_check::{Kind, Service};
 use capsid_client::Client;
+use capsid_core::diagnostic;
 use capsid_error::{Error, Result};
 use capsid_model::Name;
 use capsid_sim::{Options, Program};
@@ -72,6 +73,7 @@ pub(crate) struct SimArgs {
 
 // Runs the simulator beside the check, and ends it afterwards.
 pub(crate) async fn run(args: SimArgs, output: Output) -> Result<ExitCode> {
+    diagnostic::only_trouble();
     let state = temporary("capsid-sim-")?;
     let files = Files::create(args.check.out())?;
     let options = Options {
