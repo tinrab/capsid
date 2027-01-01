@@ -34,7 +34,7 @@ for entry in events.read().entries:
 | Several sandboxes that must agree on an order, or a store that you replicate | A ledger                                   |
 
 A ledger is what you build on: a queue of tasks that workers take in turn, the history that an agent resumes from, or a database whose replicas each apply the same entries.
-[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) two databases.
+[`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) databases, and a search index that follows one.
 
 ## One writer at a time
 
