@@ -1,5 +1,5 @@
 ---
-title: Build a database that splits its data
+title: Build a sharded key-value store in TypeScript
 description: Spread the keys of a store over the shards of a ledger, split a shard while it takes writes, and see what goes wrong when a step is left out.
 ---
 
@@ -12,7 +12,7 @@ It can start with one shard, and split when there is more data.
 
 ## Before you start
 
-Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up.
 You need its `kv` service, its directory `capsid-source`, and a shell with `jq`.
 
 ## Write some keys
@@ -200,7 +200,7 @@ step 2: a shard was split
 pass: no violation in 4222 operations with 6 faults
 ```
 
-[Test a database under faults](/docs/guides/test-a-database-under-faults) explains the report.
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the report.
 A database of your own gets the same test if it answers [`POST /kv-test/split`](/docs/reference/check#requests).
 
 ## What the example leaves out
@@ -214,11 +214,11 @@ A database of your own gets the same test if it answers [`POST /kv-test/split`](
 
 ## Clean up
 
-The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes everything.
+The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes everything.
 
 ## Next
 
-- [Add search to a database](/docs/guides/add-search-to-a-database): a service that follows the store, also through splits
-- [Choose a design for your database](/docs/guides/choose-a-design-for-your-database): when to use shards, and what to use instead
+- [Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync): a service that follows the store, also through splits
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): when to use shards, and what to use instead
 - [Split a shard](/docs/reference/typescript-in-a-sandbox#split-a-shard) in TypeScript, [in Python](/docs/reference/python-in-a-sandbox#split-a-shard), and [over HTTP](/docs/reference/guest-api-ledgers#split-a-shard)
 - [Shards](/docs/concepts/ledgers#shards): what a ledger does with them

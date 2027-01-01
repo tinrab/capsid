@@ -72,11 +72,11 @@ The other options are:
 
 ## Access
 
-| `--access` | Who can call the route                                                                                                                         |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`      | A client with an [API key](#keys) of the project, and a sandbox of the project with its [identity token](/docs/guides/verify-sandbox-identity) |
-| `people`   | The same clients, and the browsers of [people](#people) who hold [`route.act`](/docs/reference/roles#actions)                                  |
-| `public`   | Anyone                                                                                                                                         |
+| `--access` | Who can call the route                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`      | A client with an [API key](#keys) of the project, and a sandbox of the project with its [identity token](/docs/guides/sign-in-to-aws-from-a-sandbox) |
+| `people`   | The same clients, and the browsers of [people](#people) who hold [`route.act`](/docs/reference/roles#actions)                                        |
+| `public`   | Anyone                                                                                                                                               |
 
 **Rules**
 
@@ -200,7 +200,7 @@ capsid route put screens --screens --access people
 capsid open https://screens.acme.example/studio
 ```
 
-A route with `--screens` shows the [screen](/docs/guides/give-a-sandbox-a-screen) of each sandbox at the sandbox's name below the route's path.
+A route with `--screens` shows the [screen](/docs/guides/run-a-desktop-app-in-a-sandbox) of each sandbox at the sandbox's name below the route's path.
 In your browser, you see the screen and control it with your mouse and keyboard.
 
 **Rules**

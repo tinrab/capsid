@@ -1,5 +1,5 @@
 ---
-title: Let idle sandboxes sleep
+title: Put idle sandboxes to sleep and wake them on demand
 description: Make a Capsid sandbox give its memory back after it sits idle, and wake it with the next command, file operation, SSH session, or connection.
 ---
 
@@ -127,7 +127,7 @@ Any use of the service wakes it: a request through a [route](/docs/reference/rou
 A client that stops waiting before the replica answers has to try again.
 
 The replica keeps its volumes and its place in the service while it sleeps, and nothing starts another one for it.
-To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) instead.
+To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/autoscale-a-service#stop-it-when-nobody-uses-it) instead.
 
 ## Survive the loss of its host
 

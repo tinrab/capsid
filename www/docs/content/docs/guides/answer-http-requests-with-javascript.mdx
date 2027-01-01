@@ -1,5 +1,5 @@
 ---
-title: Answer HTTP requests with JavaScript
+title: Deploy a JavaScript function that answers HTTP requests
 description: Deploy a JavaScript handler for HTTP requests and a cron schedule, call it through a route, update it, and size the host that runs it.
 ---
 
@@ -204,7 +204,7 @@ If the client disconnects, the stream is cancelled, and the generator stops at i
 A stream may take 10 minutes, unless you change [`stream_ms`](/docs/reference/script#limits).
 
 To pass on another server's answer, return its response with `return fetch(url)`, or pipe `response.body` through a `TransformStream` to change it.
-[Serve an AI model from Python](/docs/guides/serve-an-ai-model#put-a-script-in-front) has a script that streams what a function yields.
+[Serve an AI model on a GPU from Python](/docs/guides/serve-an-ai-model#put-a-script-in-front) has a script that streams what a function yields.
 
 ## The script host
 
@@ -264,4 +264,4 @@ The last command matters because a project keeps the host's settings for its nex
 
 - [Script bindings](/docs/reference/script-bindings) lets scripts call the project API, Python functions, and sandboxes.
 - [Script runtime](/docs/reference/script-runtime) lists the handlers and Web APIs.
-- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts) keeps state for each key.
+- [Build a chat room with WebSockets and SQLite](/docs/guides/build-a-chat-room) keeps state for each key.

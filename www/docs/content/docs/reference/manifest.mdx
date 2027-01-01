@@ -667,7 +667,7 @@ A deploy that replaces replicas fails with `conflict` while an earlier update ru
 - Without a `source`, the service scales by connections, 8 for each replica.
 - `http` needs `exposed_ports`.
 - `cpu_percent` can't be used with a `queue` source.
-- A `queue` source needs a program that [reports the queue's length](/docs/guides/scale-workers-on-a-queue#write-the-program-that-reports).
+- A `queue` source needs a program that [reports the queue's length](/docs/guides/autoscale-workers-on-a-queue#write-the-program-that-reports).
   It registers with `capsid workload autoscale queue control`, and again after a deploy with another `[autoscale]` table.
 - A service that scales by connections and has no published or provided port needs `cpu_percent`, and `min_replicas` of at least 1.
 

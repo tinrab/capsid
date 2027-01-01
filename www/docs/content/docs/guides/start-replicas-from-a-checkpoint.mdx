@@ -1,5 +1,5 @@
 ---
-title: Start replicas from a checkpoint
+title: Start replicas faster from a checkpoint
 description: Give a service a checkpoint as its seed, so that new replicas continue a program that is already running and skip a slow start.
 ---
 
@@ -82,6 +82,6 @@ capsid workload rm pages
 
 ## Next
 
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): copies of a single sandbox.
-- [Scale a service with its load](/docs/guides/scale-a-service): replicas that come and go with the load.
-- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): running sandboxes that wait for whoever needs one.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): copies of a single sandbox.
+- [Autoscale a service with its load](/docs/guides/autoscale-a-service): replicas that come and go with the load.
+- [Avoid cold starts with a pool of warm sandboxes](/docs/guides/avoid-cold-starts-with-a-pool): running sandboxes that wait for whoever needs one.

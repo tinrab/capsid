@@ -1,5 +1,5 @@
 ---
-title: Test a web app with Playwright
+title: Run Playwright tests in parallel, each in its own VM
 description: Sign in once, start every Playwright test in its own copy of the browser and the app, and open the browser of a test that failed.
 ---
 
@@ -217,7 +217,7 @@ capsid stop todo-a355aac3c97e-0 && capsid rm todo-a355aac3c97e-0
 ## Test your own app
 
 If your app is one program with its files, copy it into the sandbox as `setup.ts` does.
-If it needs packages or a database, install them into a sandbox of the image `browser` once, [save that as an image](/docs/guides/run-a-browser-agent-as-a-job#make-the-image), and pass its name as `image` to `startBrowser`.
+If it needs packages or a database, install them into a sandbox of the image `browser` once, [save that as an image](/docs/guides/run-browser-use-as-a-job#make-the-image), and pass its name as `image` to `startBrowser`.
 The setup then has to start your programs, fill in test data, and sign in.
 
 An app that runs in other sandboxes can be on a [private network](/docs/guides/connect-services).
@@ -254,6 +254,6 @@ Each run keeps the browsers of tests that failed: find them with `capsid ps`, an
 
 ## Next
 
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): the same for programs without a browser.
-- [Branch a database on a ledger](/docs/guides/branch-a-database): a copy of a larger database for each test.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): the same for programs without a browser.
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy): a copy of a larger database for each test.
 - [TypeScript SDK](/docs/reference/typescript-sdk#browsers): every option of `startBrowser`.

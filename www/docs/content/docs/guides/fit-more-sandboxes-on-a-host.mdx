@@ -1,5 +1,5 @@
 ---
-title: Fit more sandboxes on a host
+title: Overcommit memory to fit more sandboxes on a host
 description: Let a Capsid worker promise its memory more than once, choose how often, and see what happens when sandboxes want more than there is.
 ---
 
@@ -115,5 +115,5 @@ sudo capsid install
 ## Next
 
 - [Memory on a worker](/docs/architecture/workers#promising-memory-more-than-once): how grants work.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): give memory back before anybody needs it.
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep): give memory back before anybody needs it.
 - [Checkpoint and fork](/docs/guides/checkpoint-and-fork#start-copies-from-the-checkpoint): start more forks than fit at once.

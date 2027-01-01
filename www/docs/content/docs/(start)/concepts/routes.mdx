@@ -25,7 +25,7 @@ Programs written for OpenAI's API send their key the same way, so they work with
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `--service NAME`  | The ready replica with the fewest requests in progress, on the port of `--port`                                                           |
 | `--sandbox NAME`  | One [sandbox](/docs/concepts/instances), on the port of `--port`                                                                          |
-| `--screens`       | The [screen](/docs/guides/give-a-sandbox-a-screen) of the sandbox that the path names                                                     |
+| `--screens`       | The [screen](/docs/guides/run-a-desktop-app-in-a-sandbox) of the sandbox that the path names                                              |
 | `--function NAME` | A new call of the [function](/docs/concepts/functions), with the JSON object of the body as its arguments                                 |
 | `--script NAME`   | The `fetch` handler of the [script](/docs/concepts/scripts)                                                                               |
 | `--durable NAME`  | One [durable](/docs/concepts/durables) of a class that a script backs. The first segment of the path is its key, unless you name a header |
@@ -33,7 +33,7 @@ Programs written for OpenAI's API send their key the same way, so they work with
 
 A service lists the port under `exposed_ports`, and doesn't have to publish it on a host.
 A replica never gets more requests at once than `--concurrency`, also with several edges.
-The rest wait at the edge, which also makes a service with [autoscaling](/docs/guides/scale-a-service) grow, or start when it has no replicas.
+The rest wait at the edge, which also makes a service with [autoscaling](/docs/guides/autoscale-a-service) grow, or start when it has no replicas.
 
 ## The edge
 
@@ -62,7 +62,7 @@ Capsid stores only the key's hash.
 A key that you remove stops working within a few seconds, as long as the edges reach the leader.
 
 Sandboxes of the same project need no key.
-They send an [identity token](/docs/guides/verify-sandbox-identity) made for `https://` and the route's host.
+They send an [identity token](/docs/guides/sign-in-to-aws-from-a-sandbox) made for `https://` and the route's host.
 
 A route with `--access people` also lets in the browsers of people who may open it, such as teammates looking at what you're building.
 `capsid open URL` gives a browser [a pass](/docs/reference/route#people) for 12 hours.
@@ -108,8 +108,8 @@ A host belongs to one project, whose routes can share it with different values o
 
 ## Next
 
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https) starts an edge with certificates.
-- [Deploy a web service](/docs/guides/deploy-a-web-service) gives you a service to route to.
+- [Serve a web service over HTTPS with Let's Encrypt](/docs/guides/serve-routes-over-https) starts an edge with certificates.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service) gives you a service to route to.
 - The [route reference](/docs/reference/route) has every option, limit, and answer.
 - The [edge reference](/docs/reference/edge) has the flags of an edge.
 - [The edge](/docs/architecture/edge) explains how requests are balanced and counted.

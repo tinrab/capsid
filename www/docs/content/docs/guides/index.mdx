@@ -11,97 +11,97 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 
 - [Run a Docker image in a microVM](/docs/guides/run-docker-image-in-microvm): start here if you know Docker.
 - [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): code from users or AI agents, from the CLI or Python.
-- [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile): with BuildKit in a sandbox, without Docker.
-- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image): versions of an image, rollback, and removal.
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): save a running sandbox, and start copies of it.
-- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): start sandboxes before anyone asks for them.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): give memory back while a sandbox waits.
+- [Build a Dockerfile without Docker](/docs/guides/build-an-image-from-a-dockerfile): with BuildKit in a sandbox, without Docker.
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image): versions of an image, rollback, and removal.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): save a running sandbox, and start copies of it.
+- [Avoid cold starts with a pool of warm sandboxes](/docs/guides/avoid-cold-starts-with-a-pool): start sandboxes before anyone asks for them.
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep): give memory back while a sandbox waits.
 - [Keep a sandbox running when its host dies](/docs/guides/survive-the-loss-of-a-host): it continues on another worker from its last save.
 - [Share a directory between sandboxes](/docs/guides/share-a-directory-between-sandboxes): one sandbox writes, and others read.
 - [Share files between sandboxes with a bucket](/docs/guides/share-files-with-a-bucket): sandboxes that claim work and leave reports in one bucket.
-- [Give a sandbox a screen](/docs/guides/give-a-sandbox-a-screen): use a desktop program such as Blender from your browser.
-- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu): pick a kind and a runtime, and allow GPUs in a project.
+- [Run a desktop app in a sandbox and use it in your browser](/docs/guides/run-a-desktop-app-in-a-sandbox): use a desktop program such as Blender from your browser.
+- [Run a sandbox with an NVIDIA GPU](/docs/guides/give-a-sandbox-a-gpu): pick a kind and a runtime, and allow GPUs in a project.
 - [Share an AI model between sandboxes](/docs/guides/share-an-ai-model): one copy of a model's files for any number of sandboxes.
 - [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh): `ssh`, `scp`, and `sftp` without a server in the sandbox.
-- [Run an image on your own machine without root](/docs/guides/run-image-locally): in a VM of its own, with no daemon to manage.
-- [Find out why something won't start](/docs/guides/find-out-why-it-wont-start): where to look, and what the messages mean.
+- [Run a Docker image in a VM without root or a daemon](/docs/guides/run-image-locally): in a VM of its own, with no daemon to manage.
+- [Troubleshoot a sandbox or service that won't start](/docs/guides/troubleshoot-a-sandbox-that-wont-start): where to look, and what the messages mean.
 
 ## Agents and development
 
-- [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget that you set.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): sandboxes, files, and checkpoints as MCP tools.
-- [Let an agent push to GitHub without the token](/docs/guides/let-an-agent-push-to-github): Git, `gh`, and npm with your login, which stays outside the sandbox.
-- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): Chromium that code drives, and that you can watch and take over.
-- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords that the agent can't read, and a list of allowed sites.
+- [Let an AI agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget that you set.
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp): sandboxes, files, and checkpoints as MCP tools.
+- [Let a coding agent push to GitHub without your token](/docs/guides/let-an-agent-push-to-github): Git, `gh`, and npm with your login, which stays outside the sandbox.
+- [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent): Chromium that code drives, and that you can watch and take over.
+- [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in): profiles, passwords that the agent can't read, and a list of allowed sites.
 - [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): sites see the proxy's address, and the sandbox never has its password.
-- [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job): browser-use beside its browser, a task in, and JSON out.
-- [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): an agent works in it, and your user watches and takes over.
-- [Test a web app with Playwright](/docs/guides/test-a-web-app-with-playwright): each test in its own copy of the app and the browser.
+- [Run a browser-use agent as a job](/docs/guides/run-browser-use-as-a-job): browser-use beside its browser, a task in, and JSON out.
+- [Embed a live browser in your web app](/docs/guides/embed-a-browser-in-your-app): an agent works in it, and your user watches and takes over.
+- [Run Playwright tests in parallel, each in its own VM](/docs/guides/test-a-web-app-with-playwright): each test in its own copy of the app and the browser.
 - [Fill in a web form for every row of a CSV file](/docs/guides/fill-in-a-form-for-every-row): several rows at a time, each in its own copy of a browser.
 - [Download a report from a website every morning](/docs/guides/download-a-report-every-morning): a scheduled browser that stays signed in, and a bucket for the files.
-- [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm): an agent that starts a browser for each page.
-- [Set up a development environment](/docs/guides/set-up-a-development-environment): run a repository's commands on the cluster, from `capsid.toml`.
-- [Work in a development box](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database.
+- [Crawl websites with many browsers at once](/docs/guides/crawl-websites-with-many-browsers): an agent that starts a browser for each page.
+- [Set up a remote development environment for a repository](/docs/guides/set-up-a-development-environment): run a repository's commands on the cluster, from `capsid.toml`.
+- [Develop in a remote sandbox with a database](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database.
 - [Share a development environment with a team](/docs/guides/share-a-development-environment): shared services, warm boxes, copies, and a browser.
-- [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have): CUDA tests on a GPU of the cluster.
-- [Let an agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): it writes code, looks at pictures of the scene, and exports a `.glb` file.
+- [Run CUDA tests on a remote GPU](/docs/guides/run-cuda-tests-on-a-remote-gpu): CUDA tests on a GPU of the cluster.
+- [Let an AI agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): it writes code, looks at pictures of the scene, and exports a `.glb` file.
 - [Build many 3D models with a Blender script](/docs/guides/build-3d-models-with-blender): a script and a list of names in, and a `.glb` file for each out.
 - [Render many Blender scenes on a cluster](/docs/guides/render-many-blender-scenes): one job for each `.blend` file, on CPUs or GPUs.
 
 ## Services, jobs, and functions
 
-- [Deploy a web service](/docs/guides/deploy-a-web-service): checks, updates, and rollback.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service): checks, updates, and rollback.
 - [Build and deploy from GitHub Actions](/docs/guides/deploy-from-github-actions): an image and an update for each push.
-- [Scale a service with its load](/docs/guides/scale-a-service): add and remove replicas with the load.
-- [Start replicas from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas that skip a slow start.
-- [Scale workers on a queue](/docs/guides/scale-workers-on-a-queue): replicas that follow the length of a queue.
+- [Autoscale a service with its load](/docs/guides/autoscale-a-service): add and remove replicas with the load.
+- [Start replicas faster from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas that skip a slow start.
+- [Autoscale workers by the length of a queue](/docs/guides/autoscale-workers-on-a-queue): replicas that follow the length of a queue.
 - [Run PostgreSQL with backups](/docs/guides/run-postgresql): a service with its data on a volume.
 - [Schedule cron jobs](/docs/guides/schedule-cron-jobs): run something every night.
-- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): many jobs, a few at a time.
+- [Run a batch of jobs in parallel](/docs/guides/run-a-batch-of-jobs): many jobs, a few at a time.
 - [Deploy Python functions](/docs/guides/deploy-python-functions): call them from any program, each call in a sandbox.
 - [Write a Python workflow that survives restarts](/docs/guides/write-a-python-workflow): a function call that sleeps for days and waits for a message.
-- [Serve an AI model from Python](/docs/guides/serve-an-ai-model): load it once on a GPU, and answer many calls.
-- [Scrape many web pages with Python](/docs/guides/scrape-web-pages): each page in its own VM.
-- [Answer HTTP requests with JavaScript](/docs/guides/answer-http-requests-with-javascript): small scripts behind a route, with secrets and files.
+- [Serve an AI model on a GPU from Python](/docs/guides/serve-an-ai-model): load it once on a GPU, and answer many calls.
+- [Scrape many web pages in parallel with Python](/docs/guides/scrape-web-pages): each page in its own VM.
+- [Deploy a JavaScript function that answers HTTP requests](/docs/guides/answer-http-requests-with-javascript): small scripts behind a route, with secrets and files.
 
 ## Durables and ledgers
 
 - [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox): each with its own data, and on only while it's used.
-- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts): one JavaScript object for each room, with WebSockets and SQLite.
-- [Choose a design for your database](/docs/guides/choose-a-design-for-your-database): a durable, a ledger with one shard or many, or no leader.
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): stores whose three replicas follow one ledger.
-- [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): replicas that share the parts, and split one during writes.
-- [Build a database without a leader](/docs/guides/build-a-database-without-a-leader): three replicas with volumes, of which any two can serve.
-- [Add search to a database](/docs/guides/add-search-to-a-database): a full-text index that follows the ledger of a store.
-- [Branch a database on a ledger](/docs/guides/branch-a-database): a copy as of an earlier write, beside the original.
-- [Test a database under faults](/docs/guides/test-a-database-under-faults): partition, slow, and kill replicas, and check the history.
+- [Build a chat room with WebSockets and SQLite](/docs/guides/build-a-chat-room): one JavaScript object for each room, with WebSockets and SQLite.
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): a durable, a ledger with one shard or many, or no leader.
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): stores whose three replicas follow one ledger.
+- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): replicas that share the parts, and split one during writes.
+- [Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store): three replicas with volumes, of which any two can serve.
+- [Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync): a full-text index that follows the ledger of a store.
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy): a copy as of an earlier write, beside the original.
+- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): partition, slow, and kill replicas, and check the history.
 
 ## Network and secrets
 
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): allow only some hosts, and keep API keys out of the sandbox.
+- [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic): allow only some hosts, and keep API keys out of the sandbox.
 - [Connect services on a private network](/docs/guides/connect-services): let sandboxes call each other by name.
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https): certificates from Let's Encrypt or another ACME CA.
-- [Publish a TCP service through a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy): a fixed address for a service that isn't HTTP.
-- [Share an IP address between edges](/docs/guides/share-an-address-between-edges): clients reach another edge when a host fails.
+- [Serve a web service over HTTPS with Let's Encrypt](/docs/guides/serve-routes-over-https): certificates from Let's Encrypt or another ACME CA.
+- [Give a TCP service a fixed address with a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy): a fixed address for a service that isn't HTTP.
+- [Share one IP address between edges with BGP or keepalived](/docs/guides/share-an-address-between-edges): clients reach another edge when a host fails.
 - [Serve users from several regions](/docs/guides/serve-users-from-several-regions): one address, and each user at the closest edge.
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): and change them without downtime.
 - [Encrypt data without holding the key](/docs/guides/encrypt-data-with-a-kms-key): a sandbox that can encrypt data and can't read it back.
-- [Issue certificates for internal services](/docs/guides/issue-certificates-for-internal-services): TLS from a project's own authority.
-- [Verify a sandbox's identity](/docs/guides/verify-sandbox-identity): sign in to AWS and others without a stored key.
+- [Issue TLS certificates for internal services](/docs/guides/issue-certificates-for-internal-services): TLS from a project's own authority.
+- [Sign in to AWS from a sandbox without a stored key](/docs/guides/sign-in-to-aws-from-a-sandbox): sign in to AWS and others without a stored key.
 - [Give each sandbox its own PostgreSQL user](/docs/guides/give-each-sandbox-a-postgresql-user): Capsid makes it when the sandbox starts, and removes it at the end.
 
 ## Run Capsid
 
 - [Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine): over SSH, with a token, or through a route.
 - [Change the daemon's flags](/docs/guides/change-the-daemons-flags): on a host that is installed already.
-- [Fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host): promise its memory more than once.
+- [Overcommit memory to fit more sandboxes on a host](/docs/guides/fit-more-sandboxes-on-a-host): promise its memory more than once.
 - [Add gVisor or Docker to a host](/docs/guides/add-a-runtime): a second runtime beside Firecracker.
 - [Run Capsid without root](/docs/guides/run-capsid-without-root): the daemon as an ordinary user.
-- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider): people sign in with the accounts they have.
-- [Unlock Capsid with key shares](/docs/guides/unlock-with-key-shares): a restart that needs several people.
+- [Sign in to Capsid with Okta, Entra ID, or Keycloak](/docs/guides/sign-in-with-your-identity-provider): people sign in with the accounts they have.
+- [Require several people to unlock Capsid after a restart](/docs/guides/unlock-with-key-shares): a restart that needs several people.
 - [Set up a cluster from one file](/docs/guides/set-up-a-cluster): install, change, and remove hosts over SSH, from one file.
 - [Add workers to a cluster](/docs/guides/add-workers): join a second host by hand.
-- [Run three controllers](/docs/guides/run-three-controllers): so that you can lose one.
+- [Run three controllers for high availability](/docs/guides/run-three-controllers): so that you can lose one.
 - [Drain or replace a host](/docs/guides/drain-or-replace-a-host): for maintenance, and after a failure.
 - [Back up a cluster and restore it](/docs/guides/back-up-a-cluster): in a bucket, for the day that all hosts are gone.
 - [Recover a cluster that lost its controllers](/docs/guides/recover-a-cluster): from one that survived, or from a backup.
@@ -112,5 +112,5 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 - [Build a platform that sells sandboxes](/docs/guides/build-a-platform): a project, a plan, and a bill for each customer.
 - [Let your customers resell sandboxes](/docs/guides/let-customers-resell): customers of your customers.
 - [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): enforce rules of your own.
-- [Build an operator with a script](/docs/guides/build-an-operator): a kind of your own, reconciled by a script.
-- [Build an operator in Python](/docs/guides/build-an-operator-in-python): the same, reconciled by a Python service.
+- [Build a Kubernetes-style operator in JavaScript](/docs/guides/build-an-operator): a kind of your own, reconciled by a script.
+- [Build a Kubernetes-style operator in Python](/docs/guides/build-an-operator-in-python): the same, reconciled by a Python service.

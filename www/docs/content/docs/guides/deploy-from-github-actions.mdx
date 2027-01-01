@@ -89,7 +89,7 @@ capsid --project shop image history site
 capsid --project shop workload revisions site
 ```
 
-To go back to a commit, name its image in place of `build`, as in `image = "site-1a2b3c4d5e6f"`, or [roll the service back](/docs/guides/go-back-to-an-earlier-image#roll-a-service-back).
+To go back to a commit, name its image in place of `build`, as in `image = "site-1a2b3c4d5e6f"`, or [roll the service back](/docs/guides/roll-back-an-image#roll-a-service-back).
 
 ## Test an image before the deploy
 
@@ -116,6 +116,6 @@ gh secret delete CAPSID_CREDENTIALS_JSON
 
 ## Next
 
-- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image)
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image)
 - [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): refuse images from anywhere but this project.
 - [Roles](/docs/reference/roles): a narrower role for the token.

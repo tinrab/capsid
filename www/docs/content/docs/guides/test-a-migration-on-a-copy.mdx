@@ -1,5 +1,5 @@
 ---
-title: Branch a database on a ledger
+title: Test a database migration on a copy of live data
 description: Copy a database on a ledger as it was at some write, with capsid ledger fork, and run the copy beside the original.
 ---
 
@@ -11,7 +11,7 @@ A **fork** is a new ledger with the entries up to an index, so a service that fo
 
 ## Before you start
 
-Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up.
 You need its `sql` service, the image `database-examples`, and a shell with `jq`.
 
 ## Fork the ledger
@@ -115,10 +115,10 @@ capsid network rm preview
 rm sql-preview.toml
 ```
 
-The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes the rest.
 
 ## Next
 
-- [Test a database under faults](/docs/guides/test-a-database-under-faults): break the replicas of `kv` and check its answers
+- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): break the replicas of `kv` and check its answers
 - [Ledgers](/docs/concepts/ledgers): claims, snapshots, and trims
 - [`capsid ledger fork`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-fork)

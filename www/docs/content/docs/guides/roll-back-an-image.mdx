@@ -1,5 +1,5 @@
 ---
-title: Go back to an earlier image
+title: Roll back an image to an earlier version
 description: See what each version of an image is, run an old one, roll a name or a service back, and keep or remove versions.
 ---
 
@@ -9,7 +9,7 @@ In this guide, a build broke an image, and you go back to the version before it.
 ## Before you start
 
 You need an image with two versions.
-The guide [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile#build-and-run) makes one, `greeting`.
+The guide [Build a Dockerfile without Docker](/docs/guides/build-an-image-from-a-dockerfile#build-and-run) makes one, `greeting`.
 
 ## Find the version
 
@@ -119,5 +119,5 @@ capsid image rm greeting-stable --yes
 ## Next
 
 - [Images](/docs/concepts/images#versions): what gets a version, and how names are looked up.
-- [Deploy a web service](/docs/guides/deploy-a-web-service#go-back-to-an-earlier-version): updates, rollbacks, and canaries.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service#go-back-to-an-earlier-version): updates, rollbacks, and canaries.
 - [Build and deploy from GitHub Actions](/docs/guides/deploy-from-github-actions): a version for each push.

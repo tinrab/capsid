@@ -1,5 +1,5 @@
 ---
-title: Add search to a database
+title: Keep a search index in sync with a database
 description: Run a full-text index beside the example key-value store, kept up to date from its ledger, and check that it never misses a write.
 ---
 
@@ -12,7 +12,7 @@ A cache, a feed of changes, or a table of totals works the same way.
 
 ## Before you start
 
-Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up.
 You need its `kv` service, its image `database-examples`, which also has the search service, and its directory `capsid-source`.
 The new sandbox takes 1 vCPU and 256 MiB of memory.
 
@@ -155,7 +155,7 @@ def restore(self, shard, snapshot):
 The `DELETE` is easy to forget.
 A snapshot has only the keys that exist, so a key that was removed while the service was behind would stay in the results forever.
 
-The store can also [split a shard](/docs/guides/build-a-database-that-splits-its-data).
+The store can also [split a shard](/docs/guides/build-a-sharded-key-value-store).
 The reader reads the old shard to its end before it starts with the new ones, since a new shard can have a later value of the same key.
 The index has nothing to do for a split.
 Both new shards have keys that it already has.
@@ -187,7 +187,7 @@ If a key differs after that, the check fails and shows both values.
 For the comparison, the service answers `GET /kv/KEY` with the value as the index has it, which takes three lines in `search.py`.
 
 Try it with a mistake: store the position before the entries in `moving`, build the image again, deploy, and run the check.
-[Test a database under faults](/docs/guides/test-a-database-under-faults) shows how, for a mistake in the store.
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) shows how, for a mistake in the store.
 
 ## What a follower can't do
 
@@ -202,7 +202,7 @@ capsid workload rm search
 ```
 
 The reader ends with the service, and the ledger keeps nothing for it anymore.
-The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes the rest.
 
 ## Next
 

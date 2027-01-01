@@ -1,5 +1,5 @@
 ---
-title: Run a browser agent as a job
+title: Run a browser-use agent as a job
 description: Run browser-use next to its browser in one sandbox, give it a task, and get back JSON in the shape you ask for, with the model's key kept outside.
 ---
 
@@ -9,7 +9,7 @@ The sandbox ends with the task, and never has the key of the model.
 
 The agent here is [browser-use](https://github.com/browser-use/browser-use), a Python library.
 It runs Python code that the model writes, which here stays inside a VM.
-To drive a browser from an agent that runs elsewhere, see [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent).
+To drive a browser from an agent that runs elsewhere, see [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent).
 
 ## Before you start
 
@@ -240,7 +240,7 @@ With the ID from there, you can look at the browser's screen, and use your mouse
 capsid screen INSTANCE
 ```
 
-For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/give-a-sandbox-a-screen#give-someone-a-link).
+For someone who doesn't have `capsid`, [make a link to the screen](/docs/guides/run-a-desktop-app-in-a-sandbox#give-someone-a-link).
 
 ## Send the browser through a proxy
 
@@ -267,7 +267,7 @@ cd ../../.. && rm -rf capsid-source
 
 ## Next
 
-- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): one browser that stays, for an agent outside
-- [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): an agent of your own, which your users watch
-- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, and passwords that the agent can't read
+- [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent): one browser that stays, for an agent outside
+- [Embed a live browser in your web app](/docs/guides/embed-a-browser-in-your-app): an agent of your own, which your users watch
+- [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in): profiles, and passwords that the agent can't read
 - [Egress](/docs/reference/egress): every field and limit

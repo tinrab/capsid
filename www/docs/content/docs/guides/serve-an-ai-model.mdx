@@ -1,5 +1,5 @@
 ---
-title: Serve an AI model from Python
+title: Serve an AI model on a GPU from Python
 description: Load a model once into a sandbox with a GPU, send it many calls, stream its answers over HTTP, and free the GPU when nobody asks.
 ---
 
@@ -149,7 +149,7 @@ curl -N http://ask.localhost:8000/tell \
 ```
 
 If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-and-keys) with a route to its port.
-[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp and [scales to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it).
+[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp and [scales to zero](/docs/guides/autoscale-a-service#stop-it-when-nobody-uses-it).
 
 ## Put a script in front
 
@@ -264,5 +264,5 @@ The dataset `smollm` stays for other sandboxes.
 ## Next
 
 - [Python functions](/docs/reference/python-functions#classes) lists the options of classes.
-- [Give a sandbox a GPU](/docs/guides/give-a-sandbox-a-gpu) explains kinds, drivers, and limits.
-- [Answer HTTP requests with JavaScript](/docs/guides/answer-http-requests-with-javascript) introduces scripts.
+- [Run a sandbox with an NVIDIA GPU](/docs/guides/give-a-sandbox-a-gpu) explains kinds, drivers, and limits.
+- [Deploy a JavaScript function that answers HTTP requests](/docs/guides/answer-http-requests-with-javascript) introduces scripts.

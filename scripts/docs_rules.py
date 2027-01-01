@@ -7,6 +7,7 @@ import re
 MAX_DESCRIPTION = 160
 LANGUAGES = {
     "dockerfile",
+    "go",
     "http",
     "html",
     "ini",

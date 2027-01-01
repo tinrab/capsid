@@ -1,5 +1,5 @@
 ---
-title: Build an image from a Dockerfile
+title: Build a Dockerfile without Docker
 description: Build a Dockerfile with BuildKit in a sandbox of your project, with a cache, secrets, and private base images, and without Docker on your machine.
 ---
 
@@ -44,7 +44,7 @@ The [command reference](/docs/reference/cli/images#capsid-build) lists every fla
 
 Change the text in `main.py`, and run the same commands again.
 The build uploads only the changed file, runs only the steps after the change, and makes `greeting@2`.
-What already runs keeps its version, and you can [go back to the first one](/docs/guides/go-back-to-an-earlier-image).
+What already runs keeps its version, and you can [go back to the first one](/docs/guides/roll-back-an-image).
 
 If a build gives the same image as the current version, it adds no version.
 
@@ -193,7 +193,7 @@ capsid secret rm registry-password
 
 ## Next
 
-- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image): versions, and what removes them.
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image): versions, and what removes them.
 - [Build and deploy from GitHub Actions](/docs/guides/deploy-from-github-actions): the same build for each push.
-- [Deploy a web service](/docs/guides/deploy-a-web-service#deploy-your-own-code): build in the same command that deploys.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service#deploy-your-own-code): build in the same command that deploys.
 - [Images](/docs/concepts/images): the other ways to make an image, such as from a running sandbox or in cached steps.

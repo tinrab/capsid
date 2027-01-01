@@ -1,5 +1,5 @@
 ---
-title: Choose a design for your database
+title: Choose how to replicate and shard your database
 description: Three questions that lead to a durable, a ledger with one shard or many, or replicas without a leader, and what each design leaves to you.
 ---
 
@@ -54,7 +54,7 @@ Any transaction works, because there is only one place where writes are decided.
 The data has to fit into one replica, and one replica does all the writes, up to 200 entries a second [unless you raise the limit](/docs/concepts/ledgers).
 Put several changes into one entry to write more.
 
-[Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two of these, one with keys in memory and one with SQLite.
+[Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) runs two of these, one with keys in memory and one with SQLite.
 
 ### A ledger that nobody claims
 
@@ -79,7 +79,7 @@ Capsid divides the shards among the replicas, and your program decides which key
 A transaction can't cover two shards, and a query over many shards sees each at a slightly different moment.
 Choose what the key begins with accordingly: with `customer/order`, all orders of a customer are next to each other.
 
-[Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data) shows how.
+[Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store) shows how.
 
 ### Replicas without a leader
 
@@ -91,7 +91,7 @@ You write more of it yourself: comparing versions, repairing a replica that miss
 With [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), Capsid starts such a replica on another host and tells it that its volume is a new one.
 Conditions such as "only if the key is absent" need a protocol of their own, and are simpler with a ledger.
 
-[Build a database without a leader](/docs/guides/build-a-database-without-a-leader) runs such a store, and takes the disk of a replica away.
+[Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store) runs such a store, and takes the disk of a replica away.
 
 ### A follower of another database
 
@@ -150,8 +150,8 @@ Whichever design you choose, decide what the database promises before you write 
 
 ## Next
 
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): one shard, in memory or with SQLite
-- [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): many shards
-- [Build a database without a leader](/docs/guides/build-a-database-without-a-leader): three volumes, of which any two are enough
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): one shard, in memory or with SQLite
+- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): many shards
+- [Build a key-value store with quorum reads and writes](/docs/guides/build-a-quorum-key-value-store): three volumes, of which any two are enough
 - [Give each user or chat room its own sandbox](/docs/guides/give-each-user-a-sandbox): a durable for each key
 - [Ledgers](/docs/concepts/ledgers): entries, claims, snapshots, and shards

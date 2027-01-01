@@ -1,5 +1,5 @@
 ---
-title: Put a browser in your app
+title: Embed a live browser in your web app
 description: Give each user of your web app a browser that an agent works in, show its screen on your page, and let the user take over when it asks.
 ---
 
@@ -25,7 +25,7 @@ npm install @anthropic-ai/sdk zod @capsidjs/sdk
 ## Make a route to the screens
 
 Your page shows the browser in a frame, which loads from a route of your project.
-If the project has no [route to screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens) yet, make one:
+If the project has no [route to screens](/docs/guides/run-a-desktop-app-in-a-sandbox#share-the-screens) yet, make one:
 
 ```sh
 capsid route put screens --host screens.acme.example --screens --access people
@@ -332,6 +332,6 @@ capsid route rm screens
 
 ## Next
 
-- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): passwords that the agent types and can't read, and a list of allowed sites.
+- [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in): passwords that the agent types and can't read, and a list of allowed sites.
 - [Send a browser's traffic through a proxy](/docs/guides/browse-through-a-proxy): another address for each user.
 - [Build a platform that sells sandboxes](/docs/guides/build-a-platform): a project, limits, and usage for each customer.

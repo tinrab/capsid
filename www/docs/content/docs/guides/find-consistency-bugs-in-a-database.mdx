@@ -1,5 +1,5 @@
 ---
-title: Test a database under faults
+title: Find consistency bugs in a distributed database
 description: Break the replicas of a store on a ledger while clients use it, check that every client saw correct data, and find a mistake in the store.
 ---
 
@@ -12,7 +12,7 @@ Then you make a mistake in the store, and see how the check finds it, on the clu
 
 ## Before you start
 
-- Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up, on a cluster with three workers.
+- Do [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) without its clean-up, on a cluster with three workers.
   You need its `kv` service, and its directory, `capsid-source`.
 - For the last part, Node.js 22.6 or later and pnpm on your machine, which runs Linux.
 
@@ -49,7 +49,7 @@ step 7 at 82.1 s: take_claim of replica 0, the holder, for 15.0 s, 971 calls, se
 
 - `step` lines say what happened to which replica, and how long after it all three answered again.
   The **holder** is the replica that has the claim of a shard and takes its writes.
-- `with a split` means that the store split a shard during the fault, since `kv` [can do that](/docs/guides/build-a-database-that-splits-its-data).
+- `with a split` means that the store split a shard during the fault, since `kv` [can do that](/docs/guides/build-a-sharded-key-value-store).
   In step 2 it couldn't, since the replica that was asked had no connection to the holder.
 - `take_claim` is the case that databases often get wrong: the holder is cut off from the ledger while another replica takes over, but still answers its clients.
 - `refused` operations did nothing, such as a write while no replica held the claim, or one whose condition wasn't met.
@@ -150,7 +150,7 @@ rm mistaken.toml
 ```
 
 The histories of failed runs are in directories named `capsid-check-` in `/tmp`.
-The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+The [clean-up of the build guide](/docs/guides/build-a-replicated-sqlite-database#clean-up) removes the rest.
 
 ## Next
 

@@ -70,7 +70,7 @@ No version is removed, and the next build becomes a version after the newest.
 
 What runs keeps the exact image it was created with, whatever happens to the name.
 A workload does too, so deploying the same file again changes nothing.
-To [update a service](/docs/guides/go-back-to-an-earlier-image), name the version in its file, or let `capsid deploy` build the image with [`build`](/docs/reference/manifest).
+To [update a service](/docs/guides/roll-back-an-image), name the version in its file, or let `capsid deploy` build the image with [`build`](/docs/reference/manifest).
 
 A name keeps its newest 16 versions, the current one, and those that something uses.
 To keep one for longer, give it another name:
@@ -168,7 +168,7 @@ A [limit on the project](/docs/concepts/profiles), `image_mib`, bounds what its 
 
 ## Next
 
-- [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile)
-- [Go back to an earlier image](/docs/guides/go-back-to-an-earlier-image)
+- [Build a Dockerfile without Docker](/docs/guides/build-an-image-from-a-dockerfile)
+- [Roll back an image to an earlier version](/docs/guides/roll-back-an-image)
 - [Commands for images](/docs/reference/cli/images)
 - [How an image becomes a disk](/docs/architecture/images)

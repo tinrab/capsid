@@ -150,7 +150,7 @@ The entries that wait for readers take at most a quarter of each shard, or what 
 A reader that is further behind gets the snapshot, as any new reader does.
 
 `Reader` in the [Python](/docs/reference/python-in-a-sandbox#readers) and [TypeScript](/docs/reference/typescript-in-a-sandbox#readers) SDKs follows all shards of a ledger, those of a split in the right order.
-[Add search to a database](/docs/guides/add-search-to-a-database) builds an index with it.
+[Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync) builds an index with it.
 
 ## Forks
 
@@ -184,7 +184,7 @@ While the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed, 
 
 ## Next
 
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs stores whose replicas follow one.
-- [Branch a database on a ledger](/docs/guides/branch-a-database) copies a database at an index.
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database) runs stores whose replicas follow one.
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy) copies a database at an index.
 - The [guest API](/docs/reference/guest-api-ledgers), the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers), and [scripts](/docs/reference/script-bindings#ledgers) have every request, method, and limit.
 - [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.

@@ -1,5 +1,5 @@
 ---
-title: Build a database on a ledger
+title: Build a replicated SQLite database in Python
 description: Run a key-value store and a SQL service whose replicas follow a ledger, with one writer at a time, and crash the writer without losing data.
 ---
 
@@ -61,7 +61,7 @@ return write.index
 
 A ledger can have several shards, each with a holder and a state of its own.
 `sql` uses only shard 0.
-[Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data) shows how `kv` uses more of them.
+[Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store) shows how `kv` uses more of them.
 
 The holder of the claim runs the transaction, and appends the pages of the file that it changed as one entry.
 The transaction is committed once the ledger has the entry.
@@ -88,7 +88,7 @@ On the network, the replicas of each service reach each other.
 ## Build the image
 
 The image has Python, Node.js, both SDKs, and the two programs.
-It also has those of two later guides, a [search index](/docs/guides/add-search-to-a-database) for `kv` and a store [without a leader](/docs/guides/build-a-database-without-a-leader).
+It also has those of two later guides, a [search index](/docs/guides/keep-a-search-index-in-sync) for `kv` and a store [without a leader](/docs/guides/build-a-quorum-key-value-store).
 `capsid build` makes it in a sandbox:
 
 ```sh
@@ -215,7 +215,7 @@ An update of the service and a drain of its host work in the same way.
 ## Test it on your machine
 
 The [simulator](/docs/reference/simulator) runs a whole cluster in one process, without sandboxes.
-It can start a program for each replica: [Test a database under faults](/docs/guides/test-a-database-under-faults#check-a-change-on-your-machine) runs `kv` in it.
+It can start a program for each replica: [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database#check-a-change-on-your-machine) runs `kv` in it.
 
 A test of your own starts it in Python with `capsidpy.testing.Simulator`, and in TypeScript with `Simulator` from `@capsidjs/testing`.
 There the replicas are sockets that answer the guest API, so the test runs the program's side for each of them:
@@ -273,8 +273,8 @@ Then delete the `capsid-source` directory.
 
 ## Next
 
-- [Build a database that splits its data](/docs/guides/build-a-database-that-splits-its-data): more keys than one ledger can take
-- [Add search to a database](/docs/guides/add-search-to-a-database): a service that follows `kv`
-- [Branch a database on a ledger](/docs/guides/branch-a-database): a copy of `sql` that you can change
-- [Test a database under faults](/docs/guides/test-a-database-under-faults): check that `kv` loses nothing
+- [Build a sharded key-value store in TypeScript](/docs/guides/build-a-sharded-key-value-store): more keys than one ledger can take
+- [Keep a search index in sync with a database](/docs/guides/keep-a-search-index-in-sync): a service that follows `kv`
+- [Test a database migration on a copy of live data](/docs/guides/test-a-migration-on-a-copy): a copy of `sql` that you can change
+- [Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database): check that `kv` loses nothing
 - [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#replicas): every method of `Replica`

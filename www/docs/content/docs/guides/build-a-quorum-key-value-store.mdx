@@ -1,5 +1,5 @@
 ---
-title: Build a database without a leader
+title: Build a key-value store with quorum reads and writes
 description: Run a key-value store whose three replicas each keep every key on a volume, cut one off, take its disk away, and see how the others make up for it.
 ---
 
@@ -10,14 +10,14 @@ Then you follow how the program does it, so that you can build a store of your o
 A database on a [ledger](/docs/concepts/ledgers) has one writer for each shard, and waits for another one when that writer is lost.
 This store has no writer to wait for, and no ledger.
 In return, your program has to compare versions, repair old copies, and sync its own files.
-[Choose a design for your database](/docs/guides/choose-a-design-for-your-database) says when that is worth it.
+[Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database) says when that is worth it.
 
 ## Before you start
 
 - A cluster with [three workers](/docs/guides/add-workers), so that the store survives the loss of one.
   The steps also work on a single host.
 - Workers with KVM, and 3 vCPUs, 1 GiB of memory, and 4 GiB of disk in total.
-- The image `database-examples` and the directory `capsid-source`, from [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger#build-the-image).
+- The image `database-examples` and the directory `capsid-source`, from [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database#build-the-image).
   You need none of its services.
 - `jq` and `bash` on the machine where you run `capsid`.
 
@@ -255,7 +255,7 @@ capsid check sim --name quorum --port 8080 --volume "$PWD/data" -- \
   env PYTHONPATH="$PWD/sdk/python" python3 examples/databases/quorum.py
 ```
 
-[Test a database under faults](/docs/guides/test-a-database-under-faults) explains the report.
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the report.
 
 ## What goes wrong otherwise
 
@@ -296,7 +296,7 @@ rm -rf power.jsonl data
 
 ## Next
 
-- [Choose a design for your database](/docs/guides/choose-a-design-for-your-database): this design beside those with a ledger
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): this design beside those with a ledger
 - [What a sync promises](/docs/architecture/syncs): where written data is at each moment
 - [Volumes that start empty](/docs/reference/manifest#volumes-that-start-empty): when Capsid replaces a replica with its volume
 - [Faults](/docs/reference/faults#disks): what else you can do to a replica and its disks

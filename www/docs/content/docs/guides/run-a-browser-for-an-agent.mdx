@@ -1,5 +1,5 @@
 ---
-title: Run a browser for an agent
+title: Run a browser for an AI agent
 description: Start Chromium in a Capsid sandbox, drive it with Playwright code or browser-use, sign in on its screen, and copy it with the sign-in.
 ---
 
@@ -7,7 +7,7 @@ In this guide, you start a browser in a sandbox of its own and drive it from cod
 You sign in to a site yourself on the browser's screen, so that the agent never sees the password.
 Then you copy the browser, and each copy is signed in too.
 
-If you only need the text of many pages, [a swarm of headless browsers](/docs/guides/crawl-with-a-browser-swarm) is simpler.
+If you only need the text of many pages, [a swarm of headless browsers](/docs/guides/crawl-websites-with-many-browsers) is simpler.
 
 ## Before you start
 
@@ -133,7 +133,7 @@ With `capsid screen reader` in a third terminal, you see what the agent does, an
 Playwright connects with `chromium.connectOverCDP(url)`, Puppeteer with `puppeteer.connect({ browserURL: url })`, and Playwright MCP with `--cdp-endpoint`.
 
 To drive the browser from a machine without `capsid`, such as a server of your app, use a link to its DevTools instead of `capsid browser connect`.
-The project needs a [route to its screens](/docs/guides/give-a-sandbox-a-screen#share-the-screens):
+The project needs a [route to its screens](/docs/guides/run-a-desktop-app-in-a-sandbox#share-the-screens):
 
 ```sh
 capsid link create reader --devtools --ttl 8h
@@ -146,7 +146,7 @@ wss://screens.acme.example/reader/devtools?link=…
 Pass it to browser-use as `cdp_url`, to Playwright's `connectOverCDP`, to Puppeteer as `browserWSEndpoint`, or to Playwright MCP as `--cdp-endpoint`.
 It wakes the browser if that sleeps, and keeps it awake while the program is connected.
 
-The agent can also run next to the browser, in the same sandbox: see [Run a browser agent as a job](/docs/guides/run-a-browser-agent-as-a-job).
+The agent can also run next to the browser, in the same sandbox: see [Run a browser-use agent as a job](/docs/guides/run-browser-use-as-a-job).
 
 ## Sign in for the agent
 
@@ -171,7 +171,7 @@ capsid browser ask reader "Please sign in to Hacker News."
 The question shows on the screen with a **Done** button.
 The command returns when you click it, and fails if you don't within 5 minutes.
 
-To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in).
+To keep the sign-in for later browsers, or to have the agent type a password that it can't read, see [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in).
 
 ## Record the screen
 
@@ -225,8 +225,8 @@ rm -r agent.py recordings venv
 
 ## Next
 
-- [Keep a browser signed in](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
-- [Put a browser in your app](/docs/guides/put-a-browser-in-your-app): show the screen to your users while an agent works.
+- [Keep an agent's browser signed in to websites](/docs/guides/keep-a-browser-signed-in): profiles, passwords from secrets, and a list of allowed sites.
+- [Embed a live browser in your web app](/docs/guides/embed-a-browser-in-your-app): show the screen to your users while an agent works.
 - [Fill in a web form for every row of a CSV file](/docs/guides/fill-in-a-form-for-every-row): copies of one signed-in browser, several at a time.
 - [Browser](/docs/reference/browser): the image, what code can use, and the limits.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): give an agent browsers as tools.

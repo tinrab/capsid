@@ -4,7 +4,7 @@ description: The tools that capsid mcp and the API's MCP endpoint give to an age
 ---
 
 `capsid mcp` serves these tools over standard input and output, and the API serves the same ones at `/v1/mcp`.
-[Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp) sets up both.
+[Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp) sets up both.
 
 ## Settings
 
@@ -44,7 +44,7 @@ The server tells the model which hosts the sandboxes reach, and at which of them
 | `browser_ask`                                                                                        | [Asks the person](/docs/reference/browser#questions) on the browser's screen                    |
 | `blender_start`                                                                                      | Starts a [Blender that stays open](/docs/reference/blender#a-blender-that-stays-open)           |
 | `blender_exec`                                                                                       | Runs Python code in it, and can return pictures of the scene                                    |
-| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/give-a-sandbox-a-screen)                 |
+| `screen_shot`                                                                                        | Returns a picture of a sandbox's [screen](/docs/guides/run-a-desktop-app-in-a-sandbox)          |
 | `screen_act`                                                                                         | Clicks, types, presses keys, and scrolls on a screen, and returns a picture of it afterwards    |
 | `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
 | `image_list`                                                                                         | Lists the project's [images](/docs/concepts/images) with their newest versions                  |

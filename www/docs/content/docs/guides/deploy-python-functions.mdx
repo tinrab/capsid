@@ -183,7 +183,7 @@ Don't use it for code that you don't trust.
 When several calls share a sandbox, `capsid function logs` tells their lines apart.
 Lines from threads that your code started, or from other programs, belong to no call, so they show up in the logs of each.
 
-To load something once and use it for many calls, write a class, as in [Serve an AI model from Python](/docs/guides/serve-an-ai-model).
+To load something once and use it for many calls, write a class, as in [Serve an AI model on a GPU from Python](/docs/guides/serve-an-ai-model).
 [`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through a class, up to 64 at a time.
 
 ## Call one function from another
