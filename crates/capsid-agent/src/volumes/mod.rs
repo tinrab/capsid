@@ -1,3 +1,5 @@
+pub(crate) mod faults;
+
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString, c_int},
@@ -35,6 +37,8 @@ use crate::{crypt, platform};
 // A volume whose metadata is damaged takes no more writes, which would damage it
 // further.
 const ON_DAMAGE: &CStr = c"errors=remount-ro";
+
+const MOUNT_FLAGS: MountFlags = MountFlags::NODEV.union(MountFlags::NOSUID);
 
 const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -74,6 +78,9 @@ pub(crate) struct Mounted {
     frozen: Arc<Mutex<BTreeMap<u8, u64>>>,
 
     freezes: u64,
+
+    // What takes the free space of volumes, for a fault.
+    fillers: BTreeMap<u8, OwnedFd>,
 }
 
 // Mounts what the layout names; a failure unmounts what it mounted.
@@ -91,6 +98,7 @@ pub(crate) fn configure(layout: Layout) -> Result<Mounted> {
         mappings: mounts.mappings,
         frozen: Arc::default(),
         freezes: 0,
+        fillers: BTreeMap::new(),
     })
 }
 
@@ -135,7 +143,7 @@ impl Mounts {
 
     fn add_volume(&mut self, root: &OwnedFd, binding: &Mount) -> Result<()> {
         let target = directory(root, &binding.target)?;
-        let mut flags = MountFlags::NODEV | MountFlags::NOSUID;
+        let mut flags = MOUNT_FLAGS;
         if binding.read_only {
             flags |= MountFlags::RDONLY;
         }
@@ -209,12 +217,11 @@ impl Mounts {
             Error::invalid("an overlay's directories hold a NUL byte").with_source(error)
         })?;
         let target = directory(root, &overlay.target)?;
-        let flags = MountFlags::NODEV | MountFlags::NOSUID;
         mount(
             "overlay",
             fd_path(&target),
             "overlay",
-            flags,
+            MOUNT_FLAGS,
             options.as_c_str(),
         )?;
         self.targets.push(visible(&overlay.target));
@@ -235,7 +242,7 @@ impl Mounts {
 
 // The disk of a dataset version, which the host wrote as EROFS.
 fn mount_version(device: u8, target: &Path) -> Result<()> {
-    let flags = MountFlags::NODEV | MountFlags::NOSUID | MountFlags::RDONLY;
+    let flags = MOUNT_FLAGS | MountFlags::RDONLY;
     Ok(mount(
         drive(device)?.as_str(),
         target,
@@ -255,7 +262,7 @@ fn open_encrypted(
 ) -> Result<PathBuf> {
     let drive = PathBuf::from(drive(binding.device)?);
     let untouched = blank(&drive)?;
-    let name = format!("capsid-volume-{}", binding.device);
+    let name = mapping_name(binding.device);
     let mapping = crypt::map(&drive, &name, &encryption.key, binding.read_only)?;
     mappings.push(mapping.name);
     if untouched || blank(&mapping.device)? {
@@ -280,6 +287,10 @@ fn open_encrypted(
         }
     }
     Ok(mapping.device)
+}
+
+fn mapping_name(device: u8) -> String {
+    format!("capsid-volume-{device}")
 }
 
 fn blank(drive: &Path) -> Result<bool> {
@@ -358,7 +369,7 @@ impl Mounted {
             .position(|binding| binding.device == device)
             .ok_or_else(|| Error::not_found("no volume is mounted from that device"))?;
         if self.layout.volumes[index].read_only {
-            return Err(Error::invalid("a read-only volume cannot be frozen"));
+            return Err(Error::invalid("the volume is mounted read-only"));
         }
         self.roots
             .get(index)
@@ -431,6 +442,7 @@ impl Mounted {
             self.thaw(device)?;
         }
 
+        self.fillers.clear();
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(fd_path(&root))?;
             drop(root);

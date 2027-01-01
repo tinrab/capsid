@@ -582,6 +582,10 @@ impl Agent {
                 clock::step(offset_ms)?;
                 Ok(self.state_result())
             }
+            GuestAction::FaultDisk { fault } => {
+                volumes::faults::apply(self.volumes.as_mut(), fault)?;
+                Ok(self.state_result())
+            }
         }
     }
 

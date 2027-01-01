@@ -73,6 +73,10 @@ After each step, the check waits until every replica answers a read and one take
 | `kill`          | The replica's sandbox ends, and starts again by its policy                                  |
 | `pause`         | The VM stands still                                                                         |
 | `clock`         | The VM's clock is wrong by `offset_ms`                                                      |
+| `disk_slow`     | The replica's volume takes `per_second` requests a second                                   |
+| `disk_fail`     | The replica's volume fails every read and write, and the replica starts again at the end    |
+| `disk_full`     | The replica's volume has no free space                                                      |
+| `lose_writes`   | The replica's disks get only what it syncs, and at the end it's killed                      |
 | `partition`     | The replica and the others can't reach each other                                           |
 | `delay`         | What they send each other is late by `ms`                                                   |
 | `api_partition` | The replica can't reach Capsid, but still answers its clients                               |
@@ -84,6 +88,7 @@ After each step, the check waits until every replica answers a read and one take
 - The steps follow from the seed: each seed picks half of the kinds that are possible, and always `take_claim` for a database on a ledger.
 - `pause` and `clock` need Firecracker, `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
   In the simulator, `clock` isn't possible.
+- The [faults of disks](/docs/reference/faults#disks) need Firecracker and a volume, the first that each replica can write to.
 - With a ledger, most steps hit the replica that holds a claim.
   If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.

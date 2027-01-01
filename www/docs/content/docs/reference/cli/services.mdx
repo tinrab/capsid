@@ -614,6 +614,78 @@ capsid fault clock [OPTIONS] --by <BY> <INSTANCE>
 | `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                 |
 | `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
 
+### capsid fault disk-slow
+
+Slow down a volume of a Firecracker instance.
+
+```txt
+capsid fault disk-slow [OPTIONS] --per-second <PER_SECOND> <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default  | Meaning                                                                       |
+| ------------------------- | -------- | ----------------------------------------------------------------------------- |
+| `--volume PATH`           | none     | Where the instance mounts the volume; it can be left out if there is only one |
+| `--per-second PER_SECOND` | required | How many reads, writes, and flushes it takes a second, 1 to 10000             |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                          |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once          |
+
+### capsid fault disk-fail
+
+Fail every read and write of a volume of a Firecracker instance, and then kill its attempt.
+
+```txt
+capsid fault disk-fail [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                                       |
+| ------------------------- | ------- | ----------------------------------------------------------------------------- |
+| `--volume PATH`           | none    | Where the instance mounts the volume; it can be left out if there is only one |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                          |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once          |
+
+### capsid fault disk-full
+
+Take the free space of a volume of a Firecracker instance.
+
+```txt
+capsid fault disk-full [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                                       |
+| ------------------------- | ------- | ----------------------------------------------------------------------------- |
+| `--volume PATH`           | none    | Where the instance mounts the volume; it can be left out if there is only one |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                          |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once          |
+
+### capsid fault lose-writes
+
+Keep what a Firecracker instance's programs don't sync off its disks, and then kill its attempt.
+
+```txt
+capsid fault lose-writes [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
+
 ### capsid fault ledger-move
 
 Give a ledger's shard a new generation with another of its replicas sequencing.

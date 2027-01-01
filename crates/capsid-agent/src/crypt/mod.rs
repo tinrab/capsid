@@ -53,6 +53,9 @@ const TARGET_TYPE_BYTES: usize = 16;
 
 const CRYPT: &[u8] = b"crypt";
 
+// Fails every read and write.
+const ERROR: &[u8] = b"error";
+
 // A request with one target and its parameters, which hold a 128-digit key
 // and a device path.
 const REQUEST_SIZE: u32 = 1024;
@@ -62,6 +65,9 @@ const REQUEST_BYTES: usize = REQUEST_SIZE as usize;
 // Opens the drive under a table read-only, as Firecracker attaches the drive
 // of a read-only mount.
 const READ_ONLY: u32 = 1;
+
+// Suspends the device without writing back what its filesystem has in memory.
+const SKIP_LOCKFS: u32 = 1 << 10;
 
 // Asks the kernel to wipe the buffers that held the request, which carries
 // the key.
@@ -79,6 +85,8 @@ const DEV_CREATE: Opcode = opcode::read_write::<Header>(DM_IOCTL, 3);
 const DEV_REMOVE: Opcode = opcode::read_write::<Header>(DM_IOCTL, 4);
 
 const DEV_SUSPEND: Opcode = opcode::read_write::<Header>(DM_IOCTL, 6);
+
+const DEV_STATUS: Opcode = opcode::read_write::<Header>(DM_IOCTL, 7);
 
 const TABLE_LOAD: Opcode = opcode::read_write::<Header>(DM_IOCTL, 9);
 
@@ -137,6 +145,49 @@ pub(crate) struct Mapping {
     pub(crate) device: PathBuf,
 }
 
+// What a mapped device does with its requests: one target for all of it.
+struct Table<'a> {
+    target: &'a [u8],
+
+    sectors: u64,
+
+    parameters: &'a str,
+
+    flags: u32,
+}
+
+impl Table<'_> {
+    // Has the table wait until `resume` makes it live.
+    fn load(&self, control: &fs::File, name: &str) -> Result<()> {
+        let mut request = Request::create(name)?;
+        request.put_u32(TARGET_COUNT, 1);
+        request.put_u32(FLAGS, self.flags);
+        let target = HEADER_BYTES;
+        request.put_u64(target + TARGET_LENGTH, self.sectors);
+        request.0[target + TARGET_TYPE..target + TARGET_TYPE + TARGET_TYPE_BYTES]
+            [..self.target.len()]
+            .copy_from_slice(self.target);
+        let parameters = self.parameters.as_bytes();
+        let start = target + TARGET_BYTES;
+        if start + parameters.len() >= REQUEST_BYTES {
+            return Err(Error::invalid("a table's parameters are too long"));
+        }
+
+        request.0[start..start + parameters.len()].copy_from_slice(parameters);
+        send::<TABLE_LOAD>(control, &mut request)?;
+        Ok(())
+    }
+}
+
+// Makes the table that waits for the device live, and answers the device's
+// number.
+fn resume(control: &fs::File, name: &str, flags: u32) -> Result<u64> {
+    let mut request = Request::create(name)?;
+    request.put_u32(FLAGS, flags);
+    send::<DEV_SUSPEND>(control, &mut request)?;
+    Ok(request.u64_at(DEV))
+}
+
 // The parameters of a crypt target, as dm-crypt's documentation lists them:
 // the cipher, the key in hex, the IV offset, the device, and the start.
 fn parameters(key: &[u8], drive: &Path) -> Result<Zeroizing<String>> {
@@ -163,28 +214,17 @@ pub(crate) fn map(drive: &Path, name: &str, key: &[u8], read_only: bool) -> Resu
     }
 
     send::<DEV_CREATE>(&control, &mut Request::create(name)?)?;
-    let loaded = (|| {
-        let mut table = Request::create(name)?;
-        table.put_u32(TARGET_COUNT, 1);
-        let access = if read_only { READ_ONLY } else { 0 };
-        table.put_u32(FLAGS, SECURE_DATA | access);
-        let target = HEADER_BYTES;
-        table.put_u64(target + TARGET_LENGTH, sectors);
-        table.0[target + TARGET_TYPE..target + TARGET_TYPE + TARGET_TYPE_BYTES][..CRYPT.len()]
-            .copy_from_slice(CRYPT);
-        let parameters = parameters(key, drive)?;
-        let start = target + TARGET_BYTES;
-        if start + parameters.len() >= REQUEST_BYTES {
-            return Err(Error::invalid("a crypt table's parameters are too long"));
-        }
-
-        table.0[start..start + parameters.len()].copy_from_slice(parameters.as_bytes());
-        send::<TABLE_LOAD>(&control, &mut table)?;
-        // Resuming a device that has a table waiting makes the table live.
-        let mut resume = Request::create(name)?;
-        send::<DEV_SUSPEND>(&control, &mut resume)?;
-        Ok(resume.u64_at(DEV))
-    })();
+    let access = if read_only { READ_ONLY } else { 0 };
+    let loaded = parameters(key, drive).and_then(|parameters| {
+        let table = Table {
+            target: CRYPT,
+            sectors,
+            parameters: &parameters,
+            flags: SECURE_DATA | access,
+        };
+        table.load(&control, name)?;
+        resume(&control, name, 0)
+    });
     let dev = match loaded {
         Ok(dev) => dev,
         Err(error) => {
@@ -194,8 +234,26 @@ pub(crate) fn map(drive: &Path, name: &str, key: &[u8], read_only: bool) -> Resu
     };
     Ok(Mapping {
         name: name.to_owned(),
-        device: PathBuf::from(format!("/dev/dm-{}", minor(dev))),
+        device: device(dev),
     })
+}
+
+// Has the device under `name` fail every request from here on, also those for
+// what its filesystem has not written yet.
+pub(crate) fn fail(name: &str) -> Result<()> {
+    let control = control()?;
+    let mut status = Request::create(name)?;
+    send::<DEV_STATUS>(&control, &mut status)?;
+    let device = device(status.u64_at(DEV));
+    let table = Table {
+        target: ERROR,
+        sectors: files::block_device_bytes(&fs::File::open(device)?)? / SECTOR_BYTES,
+        parameters: "",
+        flags: 0,
+    };
+    table.load(&control, name)?;
+    resume(&control, name, SKIP_LOCKFS)?;
+    Ok(())
 }
 
 // Removes a mapping whose file system is unmounted.
@@ -213,8 +271,9 @@ fn control() -> Result<fs::File> {
     )?))
 }
 
-// The minor number of a device number as the kernel encodes it for
-// userspace (`new_encode_dev`).
-fn minor(dev: u64) -> u64 {
-    (dev & 0xff) | ((dev >> 12) & 0xfff00)
+// The device with a number as the kernel encodes it for userspace
+// (`new_encode_dev`).
+fn device(number: u64) -> PathBuf {
+    let minor = (number & 0xff) | ((number >> 12) & 0xfff00);
+    PathBuf::from(format!("/dev/dm-{minor}"))
 }

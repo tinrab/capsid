@@ -27,6 +27,10 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 | `pause`          | `capsid fault pause T`                                        | Pauses the instance's VM, which answers nothing and isn't ready until the fault ends        |
 | `kill`           | `capsid fault kill T`                                         | Kills the instance's attempt without its `pre_stop`, and it restarts by its policy          |
 | `clock`          | `capsid fault clock T --by 1h`                                | Steps the guest's clock, back with a `-` as in `--by -1h`, and undoes the step at the end   |
+| `disk_slow`      | `capsid fault disk-slow T --per-second 50`                    | Lets a volume do this many reads, writes, and flushes a second                              |
+| `disk_fail`      | `capsid fault disk-fail T`                                    | Fails every read and write of a volume, and kills the attempt at the end                    |
+| `disk_full`      | `capsid fault disk-full T`                                    | Takes a volume's free space                                                                 |
+| `lose_writes`    | `capsid fault lose-writes T`                                  | Keeps off the disks what no program syncs, and kills the attempt at the end                 |
 | `ledger_move`    | `capsid fault ledger-move LEDGER [--shard 3]`                 | Gives the shard a new generation, with another replica as the sequencer                     |
 | `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by 200ms]` | Stops the shard's sequencer sending to the replica on `NODE`, or delays each send by `--by` |
 
@@ -43,9 +47,9 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 
 - Capsid resolves targets when the fault starts.
   The fault doesn't apply to a replica that starts later.
-- A target without an instance is refused, and `pause`, `kill`, and `clock` need a running one.
-- `pause`, `kill`, and `clock` take one instance, which can have only one of these faults at a time.
-- `pause` and `clock` need an instance of the `firecracker` runtime.
+- A target without an instance is refused, and `pause`, `kill`, `clock`, and the faults of [disks](#disks) need a running one.
+  They take one instance, which can have only one of them at a time.
+- Of these, all but `kill` need an instance of the `firecracker` runtime.
 - No instance can be on both sides of a partition or a delay, and neither can `capsid/api`.
 - Between instances, partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
   A sandbox's egress isn't affected.
@@ -57,7 +61,32 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 - A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
 - `--one-in 1`, the default of `lost-answers`, loses the answer of every write.
 - What a killed VM's kernel had written to its disks survives, even without a flush.
-  So a `kill` finds a missing `fsync` only for data that was still in the guest's memory.
+  So a `kill` finds a missing `fsync` only for data that was still in the guest's memory, while `lose_writes` keeps all of it there.
+
+### Disks
+
+`disk_slow`, `disk_fail`, and `disk_full` hit one volume that the instance can write to.
+`--volume /data` names it by its path, and can be left out if the instance has only one.
+
+```sh
+capsid fault lose-writes workload/kv/0 --for 10s
+capsid fault disk-fail workload/kv/0 --volume /data --for 10s
+```
+
+- `lose_writes` applies to the instance's own disk and to all of its volumes.
+  What was written before it starts is synced first.
+  From then on, neither the guest's kernel nor ext4 writes anything after a while, as they usually do, and at the end the VM is killed.
+  A sync of one file still writes the names of all files, and with very little memory left the kernel writes data anyway.
+- Under `disk_fail`, a program can still read what the guest's kernel has in memory.
+  The filesystem doesn't recover, which is why the attempt is killed at the end.
+  If the program exits before, the next attempt has a volume that works, and the fault is `done`.
+- Under `disk_full`, the program can use the room that it makes by deleting its own files.
+- `disk_slow` allows a burst of one second's requests.
+  One sync takes several requests.
+- `disk_slow` and `disk_full` also hit the next attempt, if the instance starts again meanwhile.
+- A checkpoint of the instance waits until its disk fault has ended.
+
+[What a sync promises](/docs/architecture/syncs) says what a program should do in these cases, and what no fault shows.
 
 ### Calls to the guest API
 
@@ -84,6 +113,7 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 | `--for`                                | `1m`    | 1 ms to 1 hour                 |
 | `--by` of `delay` and `ledger-replica` | none    | 1 ms to 10 seconds             |
 | `--by` of `clock`                      | none    | 1 ms to 1 day, forward or back |
+| `--per-second` of `disk-slow`          | none    | 1 to 10,000                    |
 
 **Rules**
 
@@ -92,6 +122,7 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 - A `kill` ends when the instance runs another attempt.
   If its policy doesn't restart it, the fault stays `active` until `--for` ends.
 - `kill` and `ledger_move` aren't undone.
+- `disk_fail` and `lose_writes` end with a kill, also when you remove them.
 - A guest that doesn't answer when its `clock` fault ends keeps the wrong time.
 
 ## Fields
@@ -112,24 +143,27 @@ The SDKs repeat a ledger append with the same request ID, so these faults show l
 
 `spec` also has the fields of its kind:
 
-| Kind             | Fields                                            |
-| ---------------- | ------------------------------------------------- |
-| `partition`      | `between` and `and`, each a list of targets       |
-| `delay`          | `between`, `and`, and the delay in `ms`           |
-| `lost_answers`   | `instance` and `one_in`                           |
-| `pause`, `kill`  | `instance`                                        |
-| `clock`          | `instance` and `offset_ms`, negative to step back |
-| `ledger_move`    | `ledger`                                          |
-| `ledger_replica` | `ledger`, `node`, and `ms` if it delays           |
+| Kind                     | Fields                                                            |
+| ------------------------ | ----------------------------------------------------------------- |
+| `partition`              | `between` and `and`, each a list of targets                       |
+| `delay`                  | `between`, `and`, and the delay in `ms`                           |
+| `lost_answers`           | `instance` and `one_in`                                           |
+| `pause`, `kill`          | `instance`                                                        |
+| `clock`                  | `instance` and `offset_ms`, negative to step back                 |
+| `disk_slow`              | `instance`, `per_second`, and optionally the path of the `volume` |
+| `disk_fail`, `disk_full` | `instance`, and optionally the path of the `volume`               |
+| `lose_writes`            | `instance`                                                        |
+| `ledger_move`            | `ledger`                                                          |
+| `ledger_replica`         | `ledger`, `node`, and `ms` if it delays                           |
 
 A fault ends for one of these reasons:
 
-| `reason`  | Meaning                                                    |
-| --------- | ---------------------------------------------------------- |
-| `expired` | Its time ended                                             |
-| `removed` | You removed it                                             |
-| `done`    | It has done all that it does, for `kill` and `ledger_move` |
-| `gone`    | Its instance or ledger was removed                         |
+| `reason`  | Meaning                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------ |
+| `expired` | Its time ended                                                                                   |
+| `removed` | You removed it                                                                                   |
+| `done`    | It has done all that it does: a `ledger_move`, or a fault that ends with an attempt that is over |
+| `gone`    | Its instance or ledger was removed                                                               |
 
 `effects` counts calls that were refused or cut, pieces that were held, and answers that were lost.
 It's missing while there are none, so a test can see whether its fault hit anything.

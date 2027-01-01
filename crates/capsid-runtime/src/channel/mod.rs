@@ -55,6 +55,8 @@ pub mod label {
 
     pub const STEP_CLOCK: &str = "step-clock";
 
+    pub const FAULT_DISK: &str = "fault-disk";
+
     pub const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
 
     pub const TRUST: &str = "trust";

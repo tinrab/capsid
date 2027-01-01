@@ -18,6 +18,7 @@ It's still there when the instance is gone.
 Both are ext4 filesystems in ordinary files, except under Docker and on [confined gVisor workers](/docs/architecture/runtimes#gvisor).
 Capsid allocates a disk's full size when it creates it, so a 10 GiB volume takes 10 GiB from the start.
 In return, a write in the guest can't fail because the host's disk is full.
+[What a sync promises](/docs/architecture/syncs) follows a write from the program to the drive.
 
 The host has to keep volumes on ext4, XFS, or Btrfs.
 Capsid refuses network filesystems and `tmpfs`, because they can lose data that a program believes is saved.
@@ -207,14 +208,14 @@ If the program exits with another status, there is no new version.
 
 ## Where the code is
 
-| Crate             | What it holds                                                                   |
-| ----------------- | ------------------------------------------------------------------------------- |
-| `capsid-disk`     | Creating, formatting, and claiming disks                                        |
-| `capsid-volume`   | Volumes, backups, and moves                                                     |
-| `capsid-transfer` | Copying files in pieces                                                         |
-| `capsid-offsite`  | The bucket: its S3 client, pieces, indexes, and keys                            |
-| `capsid-cluster`  | Making backups of the cluster and filling hosts from them, in `offsite`         |
-| `capsid-dataset`  | Dataset versions, their trees, and their disks                                  |
-| `capsid-agent`    | dm-crypt in the guest, in `crypt`, and formatting and freezing, in `volumes.rs` |
-| `capsid-host`     | The key derivation and the directory of keys in `/dev/shm`, in `secret`         |
-| `capsid-store`    | The keys of volumes, in `volumes::keys`                                         |
+| Crate             | What it holds                                                                |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `capsid-disk`     | Creating, formatting, and claiming disks                                     |
+| `capsid-volume`   | Volumes, backups, and moves                                                  |
+| `capsid-transfer` | Copying files in pieces                                                      |
+| `capsid-offsite`  | The bucket: its S3 client, pieces, indexes, and keys                         |
+| `capsid-cluster`  | Making backups of the cluster and filling hosts from them, in `offsite`      |
+| `capsid-dataset`  | Dataset versions, their trees, and their disks                               |
+| `capsid-agent`    | dm-crypt in the guest, in `crypt`, and formatting and freezing, in `volumes` |
+| `capsid-host`     | The key derivation and the directory of keys in `/dev/shm`, in `secret`      |
+| `capsid-store`    | The keys of volumes, in `volumes::keys`                                      |

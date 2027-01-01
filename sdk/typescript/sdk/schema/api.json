@@ -7283,6 +7283,93 @@
             "offset_ms"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disk_slow",
+              "type": "string"
+            },
+            "per_second": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "volume": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "volume",
+            "per_second"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "disk_fail",
+              "type": "string"
+            },
+            "volume": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt",
+            "volume"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "disk_full",
+              "type": "string"
+            },
+            "volume": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "volume"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "kind": {
+              "const": "lose_writes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "attempt"
+          ],
+          "type": "object"
         }
       ]
     },

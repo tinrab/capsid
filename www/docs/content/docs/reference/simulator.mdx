@@ -121,6 +121,6 @@ capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
 
 - There's no image, no volume, no egress, and no CPU or memory limit.
 - The service has only ledgers: no durables, buckets, or functions.
-- The fault `clock` has no effect.
+- The faults `clock` and `lose_writes` have no effect, and the other faults of disks are refused.
   Without programs, neither has a `partition` or a `delay` between replicas, because nothing connects them.
 - It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

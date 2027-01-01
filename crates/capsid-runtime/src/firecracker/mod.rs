@@ -10,8 +10,8 @@ use std::{
 };
 
 pub use api::{
-    MemorySource, SnapshotType, VmState, balloon_mib, create_snapshot, listens, load_snapshot,
-    set_balloon, set_state, set_state_within,
+    MemorySource, SnapshotType, VmState, balloon_mib, create_snapshot, limit_volume, listens,
+    load_snapshot, set_balloon, set_state, set_state_within,
 };
 use capsid_core::{files, is_default};
 use capsid_host::{StateRoot, systemd::Units, userfault};
@@ -215,7 +215,7 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
         }
 
         fs::hard_link(backing, root.join(&name))?;
-        let id = format!("volume-{index}");
+        let id = volume_drive(index);
         vm = vm.drive(Drive::cached(&id, guest_path(&name), mount.read_only));
     }
 
@@ -236,7 +236,7 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
         let name = dataset_disk(index);
         fs::hard_link(disk, root.join(&name))?;
         vm = vm.drive(Drive::read_only(
-            &format!("dataset-{index}"),
+            &format!("dataset_{index}"),
             guest_path(&name),
         ));
     }
@@ -320,6 +320,11 @@ impl Firecracker {
 // The VM root's link to the backing file of the instance's volume `index`.
 pub fn volume_disk(index: usize) -> String {
     format!("volume-{index}.ext4")
+}
+
+// Firecracker's API refuses a hyphen in an ID.
+fn volume_drive(index: usize) -> String {
+    format!("volume_{index}")
 }
 
 fn dataset_disk(index: usize) -> String {

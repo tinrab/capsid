@@ -24,6 +24,9 @@ pub(crate) struct Subject {
     // Every replica is a VM.
     pub(crate) virtual_machines: bool,
 
+    // Where each replica mounts its first volume, if it has one that it writes.
+    pub(crate) volume: Option<String>,
+
     // The ledger has another worker to move to.
     pub(crate) movable: bool,
 
@@ -61,6 +64,12 @@ impl Subject {
             virtual_machines: replicas
                 .iter()
                 .all(|(_, instance)| instance.spec.runtime == Runtime::Firecracker),
+            volume: first
+                .spec
+                .mounts
+                .iter()
+                .find(|mount| !mount.read_only)
+                .map(|mount| mount.target.clone()),
             movable,
             without: plan.without.clone(),
         };

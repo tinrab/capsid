@@ -483,6 +483,11 @@ test-usage *args:
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
 
+# Slow, fill, and fail a volume, and lose what no program synced.
+[positional-arguments]
+test-disk-faults *args:
+    {{ python }} scripts/test_disk_faults.py "$@"
+
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]
 test-worker-loss *args:

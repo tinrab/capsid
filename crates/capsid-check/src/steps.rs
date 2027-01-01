@@ -108,6 +108,19 @@ pub enum Action {
     // The VM's clock is wrong.
     Clock { target: Target, offset_ms: i64 },
 
+    // The replica's volume is slow.
+    DiskSlow { target: Target, per_second: u32 },
+
+    // The replica's volume fails every read and write, and the replica starts
+    // again at the end.
+    DiskFail { target: Target },
+
+    // The replica's volume has no free space.
+    DiskFull { target: Target },
+
+    // The replica's disks get only what it syncs, and at the end it's killed.
+    LoseWrites { target: Target },
+
     // The replica and the others can't reach each other.
     Partition { target: Target },
 
@@ -138,6 +151,10 @@ named_enum! {
         Kill = "kill",
         Pause = "pause",
         Clock = "clock",
+        DiskSlow = "disk_slow",
+        DiskFail = "disk_fail",
+        DiskFull = "disk_full",
+        LoseWrites = "lose_writes",
         Partition = "partition",
         Delay = "delay",
         ApiPartition = "api_partition",
@@ -154,6 +171,10 @@ impl Action {
             Self::Kill { .. } => Kind::Kill,
             Self::Pause { .. } => Kind::Pause,
             Self::Clock { .. } => Kind::Clock,
+            Self::DiskSlow { .. } => Kind::DiskSlow,
+            Self::DiskFail { .. } => Kind::DiskFail,
+            Self::DiskFull { .. } => Kind::DiskFull,
+            Self::LoseWrites { .. } => Kind::LoseWrites,
             Self::Partition { .. } => Kind::Partition,
             Self::Delay { .. } => Kind::Delay,
             Self::ApiPartition { .. } => Kind::ApiPartition,
@@ -175,6 +196,10 @@ impl Action {
             Self::Kill { target }
             | Self::Pause { target }
             | Self::Clock { target, .. }
+            | Self::DiskSlow { target, .. }
+            | Self::DiskFail { target }
+            | Self::DiskFull { target }
+            | Self::LoseWrites { target }
             | Self::Partition { target }
             | Self::Delay { target, .. }
             | Self::ApiPartition { target }
@@ -209,6 +234,7 @@ impl Step {
         };
         let instance = follower.clone().unwrap_or_else(|| replica(ordinal));
         let api = || vec![fault::Target::Api];
+        let volume = subject.volume.clone();
         let kind = match self.action {
             Action::Kill { .. } => fault::Kind::Kill { instance },
             Action::Pause { .. } => fault::Kind::Pause { instance },
@@ -216,6 +242,14 @@ impl Step {
                 instance,
                 offset_ms,
             },
+            Action::DiskSlow { per_second, .. } => fault::Kind::DiskSlow {
+                instance,
+                volume,
+                per_second,
+            },
+            Action::DiskFail { .. } => fault::Kind::DiskFail { instance, volume },
+            Action::DiskFull { .. } => fault::Kind::DiskFull { instance, volume },
+            Action::LoseWrites { .. } => fault::Kind::LoseWrites { instance },
             Action::Partition { .. } => fault::Kind::Partition {
                 between: vec![instance],
                 and: others(),
@@ -302,6 +336,9 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
         .filter(|kind| match kind {
             Kind::Kill | Kind::ApiPartition | Kind::ApiDelay | Kind::LostAnswers => true,
             Kind::Pause | Kind::Clock => subject.virtual_machines,
+            Kind::DiskSlow | Kind::DiskFail | Kind::DiskFull | Kind::LoseWrites => {
+                subject.virtual_machines && subject.volume.is_some()
+            }
             Kind::Partition | Kind::Delay => subject.replicas > 1,
             Kind::LedgerMove => subject.movable,
             Kind::TakeClaim => false,
@@ -381,6 +418,13 @@ fn random_step(kind: Kind, target: Target, quiet_ms: u64, random: &mut Rng) -> S
                 },
             }
         }
+        Kind::DiskSlow => Action::DiskSlow {
+            target,
+            per_second: small(between(random, 20, 200)),
+        },
+        Kind::DiskFail => Action::DiskFail { target },
+        Kind::DiskFull => Action::DiskFull { target },
+        Kind::LoseWrites => Action::LoseWrites { target },
         Kind::Partition => Action::Partition { target },
         Kind::Delay => Action::Delay {
             target,

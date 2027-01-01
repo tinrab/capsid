@@ -36,6 +36,7 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
 ```
 
 It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
+What a program [syncs](/docs/architecture/syncs) there survives a crash of the sandbox and of the host.
 Only one sandbox at a time can use it.
 Except in Docker, it takes its full size on the host from the start.
 

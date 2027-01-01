@@ -15,6 +15,7 @@
     "networking",
     "egress-gateway",
     "storage",
+    "syncs",
     "checkpoints",
     "scripts",
     "browsers",

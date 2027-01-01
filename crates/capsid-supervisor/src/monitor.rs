@@ -32,10 +32,14 @@ use capsid_protocol::{
     ExitOutcome, GuestAction, GuestResult, GuestState,
     lifecycle::{MAX_STOP_GRACE_MS, Phase},
     reason,
-    volume::Used,
+    volume::{Fault as DiskFault, Used},
 };
 use capsid_publication::TcpPorts;
-use capsid_runtime::{Channel, Exit, Process, label};
+use capsid_runtime::{
+    Channel, Exit, Process,
+    firecracker::{self, API_SOCKET},
+    label,
+};
 use capsid_transfer::MANIFEST;
 use rustix::process::Signal;
 
@@ -332,6 +336,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
         if self.launched
             && self.deadlines.stop.is_none()
             && self.sealing.is_none()
+            // A capture would keep the fault for whoever restores it.
+            && !self.faulted.is_some_and(|faulted| faulted.action.hits_disks())
             && self.attempt.directory.checkpoint_intent().try_exists()?
             && self.checkpoint()?.is_break()
         {
@@ -614,36 +620,42 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 .as_ref()
                 .is_none_or(|wanted| wanted.fault != faulted.fault)
         {
-            self.undo_fault(faulted.action)?;
             self.faulted = None;
+            if self.undo_fault(faulted.action)?.is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
         }
 
-        let Some(wanted) = wanted.filter(|_| self.faulted.is_none()) else {
+        let own = self.attempt.id();
+        let Some(wanted) = wanted
+            .filter(|wanted| wanted.action.attempt().is_none_or(|attempt| attempt == own))
+            .filter(|_| self.faulted.is_none())
+        else {
             return Ok(ControlFlow::Continue(()));
         };
-        match wanted.action {
-            InstanceAction::Pause => self.gate.fault()?,
-            InstanceAction::Kill { attempt } => {
-                if attempt == self.attempt.id() {
-                    return self.kill(ObservedState::Stopped {
-                        outcome: Some(ExitOutcome::Signal(Signal::KILL.as_raw())),
-                    });
-                }
+        let told = match wanted.action {
+            InstanceAction::Pause => {
+                self.gate.fault()?;
+                true
             }
-            // A guest that doesn't answer yet hears it on a later poll.
+            InstanceAction::Kill { .. } => return self.kill_for_fault(),
+            InstanceAction::DiskSlow { volume, per_second } => {
+                matches!(self.observed(), ObservedState::Running { .. })
+                    && self.limit_volume(volume, Some(per_second)).is_ok()
+            }
             InstanceAction::Clock { offset_ms } => {
-                if !matches!(self.observed(), ObservedState::Running { .. })
-                    || self
-                        .request(
-                            None,
-                            label::STEP_CLOCK,
-                            GuestAction::StepClock { offset_ms },
-                        )
-                        .is_err()
-                {
-                    return Ok(ControlFlow::Continue(()));
-                }
+                self.tell_fault(label::STEP_CLOCK, GuestAction::StepClock { offset_ms })
             }
+            InstanceAction::DiskFail { volume, .. } => {
+                self.fault_disk(DiskFault::Fail { device: volume })
+            }
+            InstanceAction::DiskFull { volume } => {
+                self.fault_disk(DiskFault::Fill { device: volume })
+            }
+            InstanceAction::LoseWrites { .. } => self.fault_disk(DiskFault::HoldWrites),
+        };
+        if !told {
+            return Ok(ControlFlow::Continue(()));
         }
 
         self.faulted = Some(Faulted {
@@ -653,10 +665,43 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn undo_fault(&self, action: InstanceAction) -> Result<()> {
+    // Whether the guest applied a fault. One that doesn't answer yet hears it on a
+    // later poll.
+    fn tell_fault(&self, id: &str, action: GuestAction) -> bool {
+        matches!(self.observed(), ObservedState::Running { .. })
+            && self.request(None, id, action).is_ok()
+    }
+
+    fn fault_disk(&self, fault: DiskFault) -> bool {
+        self.tell_fault(label::FAULT_DISK, GuestAction::FaultDisk { fault })
+    }
+
+    fn limit_volume(&self, volume: u8, per_second: Option<u32>) -> Result<()> {
+        let launch = self.attempt.config.launch();
+        let vm = capsid_runtime::directory(self.attempt.state, &launch);
+        firecracker::limit_volume(&vm.join(API_SOCKET), usize::from(volume), per_second)?;
+        Ok(())
+    }
+
+    fn kill_for_fault(&mut self) -> Result<ControlFlow<()>> {
+        self.kill(ObservedState::Stopped {
+            outcome: Some(ExitOutcome::Signal(Signal::KILL.as_raw())),
+        })
+    }
+
+    fn undo_fault(&mut self, action: InstanceAction) -> Result<ControlFlow<()>> {
         match action {
             InstanceAction::Pause => self.gate.unfault()?,
             InstanceAction::Kill { .. } => {}
+            InstanceAction::DiskSlow { volume, .. } => self.limit_volume(volume, None)?,
+            InstanceAction::DiskFull { volume } => {
+                if !self.fault_disk(DiskFault::Free { device: volume }) {
+                    diagnostic::warning!("a volume stays full after a fault");
+                }
+            }
+            InstanceAction::DiskFail { .. } | InstanceAction::LoseWrites { .. } => {
+                return self.kill_for_fault();
+            }
             InstanceAction::Clock { offset_ms } => {
                 let back = GuestAction::StepClock {
                     offset_ms: -offset_ms,
@@ -669,7 +714,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 }
             }
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     }
 
     fn guest_busy(&self, limit: Option<Instant>) -> bool {

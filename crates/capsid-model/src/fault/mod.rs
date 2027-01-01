@@ -31,6 +31,9 @@ const MAX_TARGETS: usize = 64;
 
 const MAX_ONE_IN: u32 = 1_000;
 
+// A disk that is faster than this isn't slow.
+const MAX_REQUESTS_PER_SECOND: u32 = 10_000;
+
 // Capsid itself, as the instances reach it through the guest API.
 const API: &str = "capsid/api";
 
@@ -138,6 +141,41 @@ pub enum Kind {
         offset_ms: i64,
     },
 
+    // The volume at the path `volume` takes `per_second` reads, writes, and
+    // flushes a second. Like the next two, it's the instance's only volume if
+    // none is named.
+    DiskSlow {
+        instance: Target,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<String>,
+
+        per_second: u32,
+    },
+
+    // The volume fails every read and write. Its filesystem can't recover from
+    // it, so the attempt is killed at the end.
+    DiskFail {
+        instance: Target,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<String>,
+    },
+
+    // The volume has no free space.
+    DiskFull {
+        instance: Target,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<String>,
+    },
+
+    // The instance's disks get only what its programs sync, and at the end the
+    // attempt is killed, so that the rest is gone.
+    LoseWrites {
+        instance: Target,
+    },
+
     // The shard gets a new generation with another sequencer, and the fault
     // ends.
     LedgerMove {
@@ -224,7 +262,19 @@ impl Validate for Spec {
                 Ok(())
             }
             Kind::LedgerReplica { ms, .. } => ms.map_or(Ok(()), check_delay),
-            Kind::Pause { instance } | Kind::Kill { instance } => check_instance(instance),
+            Kind::DiskSlow {
+                instance,
+                per_second,
+                ..
+            } => {
+                range::check("per_second", *per_second, 1..=MAX_REQUESTS_PER_SECOND)?;
+                check_instance(instance)
+            }
+            Kind::Pause { instance }
+            | Kind::Kill { instance }
+            | Kind::DiskFail { instance, .. }
+            | Kind::DiskFull { instance, .. }
+            | Kind::LoseWrites { instance } => check_instance(instance),
             Kind::LedgerMove { .. } => Ok(()),
         }
     }
@@ -337,6 +387,41 @@ pub enum InstanceAction {
     Kill { attempt: AttemptId },
 
     Clock { offset_ms: i64 },
+
+    // `volume` counts from 0 in the instance's mounts.
+    DiskSlow { volume: u8, per_second: u32 },
+
+    // Only for `attempt`, which ends with the fault.
+    DiskFail { attempt: AttemptId, volume: u8 },
+
+    DiskFull { volume: u8 },
+
+    // Only for `attempt`, which ends with the fault.
+    LoseWrites { attempt: AttemptId },
+}
+
+impl InstanceAction {
+    // The attempt that it hits, if it does nothing to a later one.
+    pub fn attempt(self) -> Option<AttemptId> {
+        match self {
+            Self::Kill { attempt }
+            | Self::DiskFail { attempt, .. }
+            | Self::LoseWrites { attempt } => Some(attempt),
+            Self::Pause | Self::Clock { .. } | Self::DiskSlow { .. } | Self::DiskFull { .. } => {
+                None
+            }
+        }
+    }
+
+    pub fn hits_disks(self) -> bool {
+        matches!(
+            self,
+            Self::DiskSlow { .. }
+                | Self::DiskFail { .. }
+                | Self::DiskFull { .. }
+                | Self::LoseWrites { .. }
+        )
+    }
 }
 
 // One end of a call.

@@ -1474,6 +1474,20 @@ export type InstanceAction = {
 } | {
   kind: "clock";
   offset_ms: number;
+} | {
+  kind: "disk_slow";
+  per_second: number;
+  volume: number;
+} | {
+  attempt: AttemptId;
+  kind: "disk_fail";
+  volume: number;
+} | {
+  kind: "disk_full";
+  volume: number;
+} | {
+  attempt: AttemptId;
+  kind: "lose_writes";
 };
 
 export type InstanceFault = {

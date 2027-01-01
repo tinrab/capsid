@@ -100,6 +100,52 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
+    #[command(about = "Slow down a volume of a Firecracker instance")]
+    DiskSlow {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[arg(
+            long,
+            help = "How many reads, writes, and flushes it takes a second, 1 to 10000"
+        )]
+        per_second: u32,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Fail every read and write of a volume of a Firecracker instance, and then kill its attempt"
+    )]
+    DiskFail {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(about = "Take the free space of a volume of a Firecracker instance")]
+    DiskFull {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Keep what a Firecracker instance's programs don't sync off its disks, and then kill its attempt"
+    )]
+    LoseWrites {
+        #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
+        instance: Target,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
     #[command(
         about = "Give a ledger's shard a new generation with another of its replicas sequencing"
     )]
@@ -155,6 +201,19 @@ pub(crate) struct Sides {
 
     #[arg(long, required = true, num_args = 1.., help = "The other side")]
     and: Vec<Target>,
+}
+
+#[derive(Args)]
+pub(crate) struct Disk {
+    #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
+    instance: Target,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Where the instance mounts the volume; it can be left out if there is only one"
+    )]
+    volume: Option<String>,
 }
 
 #[derive(Args)]
@@ -223,6 +282,10 @@ fn kind(fault: &Fault) -> &'static str {
         Kind::Pause { .. } => "pause",
         Kind::Kill { .. } => "kill",
         Kind::Clock { .. } => "clock",
+        Kind::DiskSlow { .. } => "disk-slow",
+        Kind::DiskFail { .. } => "disk-fail",
+        Kind::DiskFull { .. } => "disk-full",
+        Kind::LoseWrites { .. } => "lose-writes",
         Kind::LedgerMove { .. } => "ledger-move",
         Kind::LedgerReplica { .. } => "ledger-replica",
     }
@@ -270,6 +333,36 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 instance,
                 offset_ms: by,
             };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::DiskSlow {
+            disk,
+            per_second,
+            lasting,
+        } => {
+            let kind = Kind::DiskSlow {
+                instance: disk.instance,
+                volume: disk.volume,
+                per_second,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::DiskFail { disk, lasting } => {
+            let kind = Kind::DiskFail {
+                instance: disk.instance,
+                volume: disk.volume,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::DiskFull { disk, lasting } => {
+            let kind = Kind::DiskFull {
+                instance: disk.instance,
+                volume: disk.volume,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LoseWrites { instance, lasting } => {
+            let kind = Kind::LoseWrites { instance };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
         Command::LedgerMove {

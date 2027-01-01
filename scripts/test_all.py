@@ -74,6 +74,7 @@ HOST = [
         ["--cluster"],
     ),
     ("volumes", "core", "test_volumes.py", []),
+    ("disk-faults", "core", "test_disk_faults.py", []),
     ("rollouts", "core", "test_rollouts.py", []),
     ("lifecycle", "core", "test_lifecycle.py", []),
     ("stateful", "core", "test_stateful.py", []),

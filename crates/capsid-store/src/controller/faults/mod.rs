@@ -122,6 +122,7 @@ fn describe(kind: &Kind) -> String {
         };
         format!("between {} and {}", list(between), list(and))
     };
+    let at = |volume: Option<&str>| volume.map_or_default(|volume| format!(" at {volume}"));
     match kind {
         Kind::Partition { between, and } => format!("partition {}", sides(between, and)),
         Kind::Delay { between, and, ms } => format!("delay {ms} ms {}", sides(between, and)),
@@ -134,6 +135,21 @@ fn describe(kind: &Kind) -> String {
             instance,
             offset_ms,
         } => format!("clock {offset_ms:+} ms {instance}"),
+        Kind::DiskSlow {
+            instance,
+            volume,
+            per_second,
+        } => format!(
+            "disk-slow {instance}{} {per_second} a second",
+            at(volume.as_deref())
+        ),
+        Kind::DiskFail { instance, volume } => {
+            format!("disk-fail {instance}{}", at(volume.as_deref()))
+        }
+        Kind::DiskFull { instance, volume } => {
+            format!("disk-full {instance}{}", at(volume.as_deref()))
+        }
+        Kind::LoseWrites { instance } => format!("lose-writes {instance}"),
         Kind::LedgerMove { ledger, shard } => format!("ledger-move {ledger}/{shard}"),
         Kind::LedgerReplica {
             ledger,
@@ -283,11 +299,32 @@ fn target_instance(
 fn firecracker(instance: &Instance, target: &FaultTarget) -> Result<()> {
     if instance.spec.runtime != Runtime::Firecracker {
         return Err(StoreError::invalid(format!(
-            "{target} runs under {}; only a Firecracker instance can be paused or have its clock stepped",
+            "{target} runs under {}; this fault is only for a Firecracker instance",
             instance.spec.runtime
         )));
     }
     Ok(())
+}
+
+// The number of the volume that a fault names, among the instance's mounts.
+fn volume_number(instance: &Instance, target: &FaultTarget, volume: Option<&str>) -> Result<u8> {
+    let mut named = (0..)
+        .zip(&instance.spec.mounts)
+        .filter(|(_, mount)| volume.is_none_or(|volume| mount.target == volume));
+    match (named.next(), named.next()) {
+        (Some((_, mount)), None) if mount.read_only => Err(StoreError::invalid(format!(
+            "{target} mounts the volume at {} read-only",
+            mount.target
+        ))),
+        (Some((number, _)), None) => Ok(number),
+        (Some(_), Some(_)) => Err(StoreError::invalid(format!(
+            "{target} mounts several volumes; name the path of one"
+        ))),
+        (None, _) => Err(StoreError::invalid(match volume {
+            Some(volume) => format!("{target} mounts no volume at {volume}"),
+            None => format!("{target} mounts no volume"),
+        })),
+    }
 }
 
 fn find_shard(
@@ -345,6 +382,11 @@ fn start(
     now: UnixMillis,
 ) -> Result<(Reach, State)> {
     let ends_at = now.after(spec.duration_ms);
+    let vm = |target: &FaultTarget| -> Result<Instance> {
+        let instance = target_instance(connection, project, target)?;
+        firecracker(&instance, target)?;
+        Ok(instance)
+    };
     let mark = |mut instance: Instance, action: InstanceAction| -> Result<(Reach, State)> {
         instance.fault = Some(InstanceFault {
             fault: id,
@@ -377,23 +419,53 @@ fn start(
             },
             State::Active,
         )),
-        Kind::Pause { instance: target } => {
-            let instance = target_instance(connection, project, target)?;
-            firecracker(&instance, target)?;
-            mark(instance, InstanceAction::Pause)
-        }
+        Kind::Pause { instance } => mark(vm(instance)?, InstanceAction::Pause),
         Kind::Clock {
-            instance: target,
+            instance,
             offset_ms,
+        } => mark(
+            vm(instance)?,
+            InstanceAction::Clock {
+                offset_ms: *offset_ms,
+            },
+        ),
+        Kind::DiskSlow {
+            instance: target,
+            volume,
+            per_second,
         } => {
-            let instance = target_instance(connection, project, target)?;
-            firecracker(&instance, target)?;
-            mark(
-                instance,
-                InstanceAction::Clock {
-                    offset_ms: *offset_ms,
-                },
-            )
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskSlow {
+                volume: volume_number(&instance, target, volume.as_deref())?,
+                per_second: *per_second,
+            };
+            mark(instance, action)
+        }
+        Kind::DiskFail {
+            instance: target,
+            volume,
+        } => {
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskFail {
+                attempt: instance.attempt,
+                volume: volume_number(&instance, target, volume.as_deref())?,
+            };
+            mark(instance, action)
+        }
+        Kind::DiskFull {
+            instance: target,
+            volume,
+        } => {
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskFull {
+                volume: volume_number(&instance, target, volume.as_deref())?,
+            };
+            mark(instance, action)
+        }
+        Kind::LoseWrites { instance: target } => {
+            let instance = vm(target)?;
+            let attempt = instance.attempt;
+            mark(instance, InstanceAction::LoseWrites { attempt })
         }
         Kind::Kill { instance: target } => {
             let instance = target_instance(connection, project, target)?;
@@ -470,13 +542,12 @@ fn ending(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<Opt
         Reach::Instance { instance } => match instances::get(connection, instance)? {
             None => Some(EndReason::Gone),
             Some(instance) => match &instance.fault {
-                Some(marked) if marked.fault == fault.id => match marked.action {
-                    // The kill is done once another attempt runs.
-                    InstanceAction::Kill { attempt } if attempt != instance.attempt => {
-                        Some(EndReason::Done)
-                    }
-                    _ => None,
-                },
+                // One that is for a single attempt is done once another runs.
+                Some(marked) if marked.fault == fault.id => marked
+                    .action
+                    .attempt()
+                    .is_some_and(|attempt| attempt != instance.attempt)
+                    .then_some(EndReason::Done),
                 _ => Some(EndReason::Gone),
             },
         },
