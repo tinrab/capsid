@@ -26,7 +26,7 @@ capsid ledger fork sql sql-preview --at 2
 Without `--at`, the fork has everything that's in the ledger now.
 `capsid ledger tail sql` shows the index that the next entry gets, as `next`.
 
-The fork has the same entries at the same indexes, and one more at its end that releases the claim.
+The fork has the same entries at the same indexes, and one more at its end that releases the claim that the source had.
 From then on, the two ledgers are separate.
 
 You can't fork at an index before the oldest snapshot that the ledger keeps, because the entries before it are gone.

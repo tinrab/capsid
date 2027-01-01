@@ -16,7 +16,7 @@
 //
 // A write that answers 503 didn't go in, and one that answers 504 may have. A
 // client that sends either again with the same `idempotency-key` stores its value
-// once: a shard keeps the newest of these keys beside its data.
+// once: a shard remembers such a key for ten minutes, beside its data.
 //
 // A shard with more than `KV_SPLIT_BYTES` is split in the middle. Its two
 // halves start with what each has of its keys and request IDs.
@@ -52,7 +52,7 @@ const FORWARDED = 'x-kv-forwarded';
 const REQUEST = 'idempotency-key';
 // What the holder reads of a request beside its URL and body.
 const PASSED = ['if-match', 'if-none-match', REQUEST];
-const REQUESTS = 10_000;
+const REQUEST_TTL_MS = 10 * 60_000;
 const MAX_LIMIT = 1000;
 const FORWARD_TIMEOUT_MS = 60_000;
 // How often a request that did nothing is tried, while a shard moves.
@@ -83,6 +83,13 @@ interface Item {
   version: string;
 }
 
+// What a request changed, the version it made, and when.
+interface Done {
+  key: string;
+  version: string;
+  at: number;
+}
+
 interface Answer {
   status: number;
   text?: string;
@@ -108,8 +115,8 @@ class Keys implements State {
 
   items = new Map<string, Item>();
 
-  // What each of the newest requests changed, and the version it made.
-  requests = new Map<string, { key: string; version: string }>();
+  // The newest requests, oldest first.
+  requests = new Map<string, Done>();
 
   constructor(listed: ListedLedgerShard, parent?: Keys) {
     this.shard = listed.shard;
@@ -119,7 +126,7 @@ class Keys implements State {
     }
   }
 
-  private fill(items: [string, Item][], requests: [string, { key: string; version: string }][]) {
+  private fill(items: [string, Item][], requests: [string, Done][]) {
     this.items = new Map(items.filter(([key]) => inside(this.range, key)));
     this.requests = new Map(requests.filter(([, { key }]) => inside(this.range, key)));
     this.bytes = 0;
@@ -134,10 +141,12 @@ class Keys implements State {
 
   apply(entries: Entry[], index: number): void {
     for (const entry of entries) {
-      this.change(JSON.parse(entry.data.toString()) as Change, this.version(entry.index));
+      this.change(JSON.parse(entry.data.toString()) as Change, entry);
     }
-    for (const request of this.requests.keys()) {
-      if (this.requests.size <= REQUESTS) {
+    // By the ledger's clock, so that every copy forgets the same.
+    const oldest = (entries.at(-1)?.committed_at ?? 0) - REQUEST_TTL_MS;
+    for (const [request, { at }] of this.requests) {
+      if (at >= oldest) {
         break;
       }
       this.requests.delete(request);
@@ -149,7 +158,8 @@ class Keys implements State {
     return `${this.shard}.${index}`;
   }
 
-  private change({ op, key, value, request }: Change, version: string): void {
+  private change({ op, key, value, request }: Change, { index, committed_at: at }: Entry): void {
+    const version = this.version(index);
     const before = this.items.get(key);
     if (before !== undefined) {
       this.bytes -= key.length + before.value.length;
@@ -162,7 +172,7 @@ class Keys implements State {
       this.bytes += key.length + item.value.length;
     }
     if (request !== undefined) {
-      this.requests.set(request, { key, version });
+      this.requests.set(request, { key, version, at });
     }
   }
 
@@ -173,7 +183,7 @@ class Keys implements State {
   restore(snapshot: Snapshot): void {
     const { items, requests } = JSON.parse(snapshot.data.toString()) as {
       items: [string, Item][];
-      requests: [string, { key: string; version: string }][];
+      requests: [string, Done][];
     };
     this.fill(items, requests);
     this.index = snapshot.index;

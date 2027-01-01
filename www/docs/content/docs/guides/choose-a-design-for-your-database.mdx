@@ -32,6 +32,7 @@ It can wait until it has everything, which costs a request to the ledger for eac
 | ------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------- |
 | The data of one user, room, or document     | [A durable for each key](#a-durable-for-each-key)                 | A chat room, a shopping cart, a tenant's own SQLite |
 | Anything, and it fits on one host           | [A ledger with one shard](#a-ledger-with-one-shard)               | A SQL service, a configuration store, a queue       |
+| Anything, and many writes don't take effect | [A ledger that nobody claims](#a-ledger-that-nobody-claims)       | Seats to reserve, usernames, a schedule             |
 | One key, or keys that you can keep together | [A ledger with many shards](#a-ledger-with-many-shards)           | A key-value store, an event log, orders by customer |
 | One key, and it must work while hosts fail  | [Replicas without a leader](#replicas-without-a-leader)           | Sessions, sensor values, a shopping cart            |
 | Nothing: everything can be computed again   | [A follower of another database](#a-follower-of-another-database) | A search index, a cache, a report                   |
@@ -54,6 +55,20 @@ The data has to fit into one replica, and one replica does all the writes, up to
 Put several changes into one entry to write more.
 
 [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two of these, one with keys in memory and one with SQLite.
+
+### A ledger that nobody claims
+
+Here every replica appends what its clients ask for, and nobody is in charge.
+Each replica applies the entries in their order, and decides every request when it comes to it: of two requests for one seat, the earlier entry gets it.
+The replica that appended a request waits until it has applied that entry, and then knows what to answer.
+
+When a replica is lost, the others continue at once, since no claim has to pass on, and no replica ever forwards a request.
+Your program follows the ledger itself, without `Replica` of the SDKs, which claims shards.
+
+- Every replica has to decide alike, so a decision can depend only on the entries so far, never on a clock or a random number.
+- Requests that are refused take room in the ledger too.
+- The ledger must never be claimed.
+  After a single [claim](/docs/concepts/ledgers#one-writer-at-a-time), also one by `capsid ledger claim`, it takes entries only from a holder, and the database can't write any more.
 
 ### A ledger with many shards
 

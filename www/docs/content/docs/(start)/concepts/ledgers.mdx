@@ -52,6 +52,7 @@ The same holds for a sandbox that went back in time, such as a fork or one resto
 
 Once a ledger has been claimed, it takes writes only under a claim.
 After the block above, which releases the claim, an append without one is refused.
+So don't claim a ledger to which several sandboxes append side by side, not even with `capsid ledger claim` to try it.
 
 If other sandboxes need to reach the holder, a private network can give it [a name](/docs/reference/private-network#reach-the-replica-that-writes), such as `holder.kv`.
 
@@ -162,7 +163,8 @@ capsid ledger fork events events-before-the-bug --at 1200
 Without `--at`, it copies the whole ledger.
 Of a ledger with several shards, it copies each one that hasn't ended, up to where that one stands when its turn comes.
 So the copies of two shards aren't of the same moment, and `--at` works only for a ledger with one shard.
-The source stays as it is, and the first sandbox that writes to the fork has to claim it.
+The source stays as it is.
+If the source was ever claimed, the first sandbox that writes to the fork has to claim it too.
 
 ## When a worker is lost
 

@@ -24,7 +24,7 @@ pub(crate) struct CheckArgs {
         value_name = "TIME",
         value_parser = parse::duration,
         default_value = "2m",
-        help = "About how long each run takes, at most 1h"
+        help = "About how long each run takes, 45s to 1h; with --steps, as long as these say"
     )]
     duration: Duration,
 
@@ -39,7 +39,7 @@ pub(crate) struct CheckArgs {
         value_name = "COUNT",
         default_value = "1",
         value_parser = clap::value_parser!(u16).range(1..=i64::from(MAX_SEEDS)),
-        help = "How many runs to make, each with the next seed; the first that finds something is the last"
+        help = "How many runs to make, each with the next seed; the first that finds a violation or gets stuck is the last"
     )]
     seeds: u16,
 

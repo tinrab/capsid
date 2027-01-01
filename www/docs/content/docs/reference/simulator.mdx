@@ -73,7 +73,7 @@ If it writes files, give each replica a [volume](#volumes) for them.
 The simulator needs user namespaces that an ordinary user can create, like [Capsid without root](/docs/guides/run-capsid-without-root#allow-user-namespaces-on-ubuntu).
 
 From your machine, each replica's port is at a port of `127.0.0.1`, which the simulator prints.
-With `--json`, they're in `ports`, in the order of the replicas.
+With `--json`, `ports` has their addresses, such as `127.0.0.1:40123`, in the order of the replicas.
 [`capsid forward`](/docs/reference/cli/sandboxes#capsid-forward) works too.
 What the programs print goes to standard error, with the name of the replica before each line.
 

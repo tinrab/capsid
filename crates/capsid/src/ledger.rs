@@ -186,7 +186,9 @@ pub(crate) enum Command {
     #[command(about = "Show where a shard ends and who holds its claim")]
     Tail(ShardArgs),
 
-    #[command(about = "Become a shard's only writer, at the next epoch")]
+    #[command(
+        about = "Become a shard's only writer, at the next epoch; a shard that was claimed once takes writes only under a claim"
+    )]
     Claim {
         #[command(flatten)]
         shard: ShardArgs,
@@ -229,7 +231,7 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "Make a new ledger with what each shard of a ledger holds, at the same indexes, then a release, so its first writer claims it"
+        about = "Make a new ledger with what each shard of a ledger holds, at the same indexes, and release the claims that it copied, so the first writer claims it"
     )]
     Fork {
         source: Target,

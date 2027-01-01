@@ -31,6 +31,7 @@ Each replica answers these at its port:
 | `PUT /kv/KEY` with `If-Match`         | Stores it only if the key's version is this `ETag`                               |
 | `PUT /kv/KEY` with `If-None-Match: *` | Stores it only if the key is absent                                              |
 | `DELETE /kv/KEY`                      | Removes the key                                                                  |
+| `DELETE /kv/KEY` with `If-Match`      | Removes it only if the key's version is this `ETag`                              |
 | `POST /kv/KEY`                        | Adds the body to the key's list, which a `GET` answers with one element per line |
 | `GET /kv?from=A&to=B&limit=N`         | Answers up to `N` keys from `A` on and before `B`, in order                      |
 | `POST /kv-test/split?key=KEY`         | Splits the shard that has the key, and answers once the new shards take writes   |
@@ -38,6 +39,7 @@ Each replica answers these at its port:
 The first two are required.
 A database that doesn't offer one of the others answers it with 404, 405, or 501.
 For the conditions, `GET` and `PUT` answer the key's version in `ETag`.
+A `DELETE` of a key that is absent answers with a success or with 404.
 
 If the database does a write only once for each `Idempotency-Key`, half of the writes have that header.
 A client sends such a write again with the same key, up to three times and to other replicas, while it doesn't know whether the write was done.
@@ -46,7 +48,7 @@ A repeat has to change nothing and get a success, and isn't in the history.
 The database has to remember a key for at least a minute.
 The check finds out at the start whether the database can do this.
 
-A range is JSON, where `next` is the first key that this answer left out:
+A range is JSON, where `next` is the first key that this answer left out, and missing or `null` if it left out none:
 
 ```json
 { "items": [{ "key": "a", "value": "1" }], "next": "b" }
@@ -58,6 +60,7 @@ A range is JSON, where `next` is the first key that this answer left out:
   After any other failure, the check assumes that a write may take effect at any later time.
 - A client waits 2 seconds for an answer.
 - Keys are lowercase letters, digits, and dashes, and values are lowercase letters and digits.
+- Your answers can have other headers and JSON fields besides these, which the check ignores.
 - Every run uses keys that no run had before, so the database doesn't have to be empty.
 - Every replica has to answer a `GET` within 2 minutes after the check starts.
 
@@ -66,7 +69,7 @@ A database with another protocol needs a small program that translates these req
 ## Faults
 
 A run starts with 5 quiet seconds.
-Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over.
+Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over, which is at least 45 seconds.
 After each step, the check waits until every replica answers a read and one takes a write.
 
 | `kind`          | What happens                                                                                |
@@ -87,14 +90,17 @@ After each step, the check waits until every replica answers a read and one take
 | `take_claim`    | The holder of a shard's claim can't reach Capsid, and loses the claim without hearing of it |
 | `ledger_move`   | Another worker numbers the shard's entries                                                  |
 
-- The steps follow from the seed: each seed picks half of the kinds that are possible, and always `take_claim` for a database on a ledger.
-- `pause` and `clock` need Firecracker, `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
+- The steps follow from the seed: each seed picks half of the kinds that are possible.
+- The first step is a `take_claim` if the replicas claim their ledger, and otherwise each replica is killed once at the start.
+- On a cluster, `pause` and `clock` need Firecracker.
+- `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
 - The [faults of disks](/docs/reference/faults#disks) need Firecracker and a volume, the first that each replica can write to.
 - `lose_volumes` needs volumes that may [start empty](/docs/reference/manifest#volumes-that-start-empty).
-- In the simulator, `clock` and the faults of disks aren't possible.
+- In the simulator, `pause` works as it does on a cluster, while `clock` and the faults of disks aren't possible.
 - A quarter of the `kill` and `lose_writes` steps hit all replicas at once, like a power cut, if the database has a ledger or a volume.
-- With a ledger, most steps hit the replica that holds a claim.
-  If the ledger has several shards, each step takes another one of those that get entries.
+- If the replicas claim their ledger, most steps hit one that holds a claim.
+  Otherwise each replica has its turn, also when all of them append to a ledger that [nobody ever claimed](/docs/guides/choose-a-design-for-your-database#a-ledger-that-nobody-claims).
+- If the ledger has several shards, each step takes another one of those that get entries.
   `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
 - With a [follower](#a-service-that-follows-the-database), every third step hits that service, with a `kill` or an `api_partition`.
 - If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill` or a `ledger_move`.
@@ -146,8 +152,8 @@ It requires all of these, and otherwise the verdict is `inconclusive`:
 
 - at least 100 reads and 100 writes that succeeded;
 - for each replica, a read that returned what was written at another one;
-- a fault that hit the holder of the claim, and a claim that passed to another replica while its holder was alive;
-- without a ledger, a fault that hit each replica;
+- if the replicas claim their ledger, a fault that hit the holder of a claim, and a claim that passed to another replica while its holder was alive;
+- if they don't, a fault that hit each replica;
 - a split, if the database offers them.
 
 With `--steps`, the rules about the faults don't apply.
@@ -158,6 +164,7 @@ A database that promises less, such as reads that may be old, gets a `violation`
 Each key is checked alone, and a range against the keys that were there, so the check doesn't see the order of writes to different keys.
 
 With `--seeds N`, up to `N` runs follow each other with one seed after another, and the first `violation` or `stuck` is the last.
+The report you see and the exit code are those of the first run that isn't a `pass`, and `--json` has the reports of all.
 
 ## Histories
 
@@ -193,6 +200,24 @@ A history has one JSON object on each line, one for the start of an operation an
 | `delete` | none                                        | none                                             |
 | `add`    | the element                                 | none                                             |
 | `range`  | `{"from": …, "to": …, "limit": …}`          | `{"items": [{"key": …, "value": …}], "next": …}` |
+
+A `cas` writes `to` only if the key has the value `from`.
+With `null` as `to`, it deletes the key.
+A `cas` that failed can have the value that the key had instead in the `value` of its `fail`.
+
+The faults are in the history too, as two lines of the process `nemesis` for the start and the end of each step:
+
+```json
+{
+  "time": 5000000000,
+  "type": "info",
+  "process": "nemesis",
+  "f": "start",
+  "value": { "step": 1, "kind": "kill", "target": "0", "hit": "replica 0" }
+}
+```
+
+They only tell which step an operation that contradicts another one fell into, and you can leave them out.
 
 **Rules**
 

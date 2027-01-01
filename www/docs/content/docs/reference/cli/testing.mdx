@@ -26,9 +26,9 @@ capsid check run [OPTIONS] <SERVICE:PORT>
 | ------------------------- | ------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--ledger LEDGER`         | none    |           | The ledger that the database keeps its data in; without it, the only one that its replicas append to                                         |
 | `--follower SERVICE:PORT` | none    |           | A service that follows the database, such as an index, which has to answer `GET /kv/KEY` as the database does within a minute after each run |
-| `--for TIME`              | `2m`    |           | About how long each run takes, at most 1h                                                                                                    |
+| `--for TIME`              | `2m`    |           | About how long each run takes, 45s to 1h; with `--steps`, as long as these say                                                               |
 | `--seed SEED`             | none    |           | What the operations and the faults follow from; a random one unless set                                                                      |
-| `--seeds COUNT`           | `1`     | 1 to 1000 | How many runs to make, each with the next seed; the first that finds something is the last                                                   |
+| `--seeds COUNT`           | `1`     | 1 to 1000 | How many runs to make, each with the next seed; the first that finds a violation or gets stuck is the last                                   |
 | `--steps FILE`            | none    |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run              |
 | `--clients CLIENTS`       | `8`     | 1 to 64   | How many clients use the database at once                                                                                                    |
 | `--out DIRECTORY`         | none    |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                                       |
@@ -54,9 +54,9 @@ capsid check sim [OPTIONS] --port <PORT> -- <PROGRAM>...
 | `--bucket BUCKET`     | none     |           | A bucket that every replica may read and write; repeat for several                                                              |
 | `--workers WORKERS`   | `3`      | 1 or more | How many workers to simulate                                                                                                    |
 | `--volume PATH`       | none     |           | A directory of this machine in whose place each replica finds a volume of its own, which `capsid fault lose-volumes` empties    |
-| `--for TIME`          | `2m`     |           | About how long each run takes, at most 1h                                                                                       |
+| `--for TIME`          | `2m`     |           | About how long each run takes, 45s to 1h; with `--steps`, as long as these say                                                  |
 | `--seed SEED`         | none     |           | What the operations and the faults follow from; a random one unless set                                                         |
-| `--seeds COUNT`       | `1`      | 1 to 1000 | How many runs to make, each with the next seed; the first that finds something is the last                                      |
+| `--seeds COUNT`       | `1`      | 1 to 1000 | How many runs to make, each with the next seed; the first that finds a violation or gets stuck is the last                      |
 | `--steps FILE`        | none     |           | The faults to inject instead of those of the seed, one JSON object on each line, as in the `steps-SEED.jsonl` of an earlier run |
 | `--clients CLIENTS`   | `8`      | 1 to 64   | How many clients use the database at once                                                                                       |
 | `--out DIRECTORY`     | none     |           | Where the history and the steps of each run go; without it they are kept only if a run finds something                          |

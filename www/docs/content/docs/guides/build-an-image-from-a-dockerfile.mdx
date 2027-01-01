@@ -48,6 +48,33 @@ What already runs keeps its version, and you can [go back to the first one](/doc
 
 If a build gives the same image as the current version, it adds no version.
 
+## Run a compiled program without a build
+
+A program that is one file, such as one in Go or Rust, can run on a public image as it is.
+Compile it into a directory without anything else, for Linux and without shared libraries that the image lacks, and upload the directory as a **bundle**:
+
+```sh
+CGO_ENABLED=0 GOOS=linux go build -o bin/server .
+capsid bundle import bin
+```
+
+The command prints the bundle's ID, `sha256:` and 64 hexadecimal digits.
+`capsid run` mounts it with `--bundle`:
+
+```sh
+capsid run --rm --bundle BUNDLE_ID:/app docker.io/library/alpine:3.22 -- /app/server
+```
+
+In a manifest, [`[[bundles]]`](/docs/reference/manifest#bundles) does the same:
+
+```toml
+image = "docker.io/library/alpine:3.22"
+argv = ["/app/server"]
+bundles = [{ bundle = "BUNDLE_ID", target = "/app" }]
+```
+
+A bundle has an ID of its own for each content, so a new version of the program is a new ID in the manifest.
+
 ## Leave files out
 
 The build gets the whole folder, except for `.git` and what a `.dockerignore` lists:
@@ -159,6 +186,7 @@ A build is stopped after an hour, or the time in `--timeout`.
 ```sh
 capsid image rm greeting --yes
 capsid volume rm build-cache
+capsid bundle rm BUNDLE_ID
 capsid registry logout registry.example.com
 capsid secret rm registry-password
 ```

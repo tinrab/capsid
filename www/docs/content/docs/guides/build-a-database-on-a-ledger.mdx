@@ -251,7 +251,7 @@ with Simulator(ledgers=["sql"], replicas=2) as sim:
 - A transaction in `sql` can change at most 1 MiB of pages after compression, because they have to fit in one entry.
 - A write that gets a 503 wasn't stored, and one that gets a 504 may have been.
   After both, a client can send the same write again with the same ID, which is `request` in `sql` and the header `idempotency-key` in `kv`.
-  The programs remember the last 10,000 IDs.
+  `sql` remembers the last 10,000 IDs, and `kv` each ID for 10 minutes.
 - The holder stores a snapshot every 1,000 entries, and trims the ledger to the oldest one it keeps.
   `SQL_SNAPSHOT_EVERY` and `KV_SNAPSHOT_EVERY` in `[environment]` change that.
 

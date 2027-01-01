@@ -273,7 +273,7 @@ capsid ledger tail [OPTIONS] <TARGET>
 
 ### capsid ledger claim
 
-Become a shard's only writer, at the next epoch.
+Become a shard's only writer, at the next epoch; a shard that was claimed once takes writes only under a claim.
 
 ```txt
 capsid ledger claim [OPTIONS] <TARGET>
@@ -316,7 +316,7 @@ capsid ledger trim [OPTIONS] --through <THROUGH> <TARGET>
 
 ### capsid ledger fork
 
-Make a new ledger with what each shard of a ledger holds, at the same indexes, then a release, so its first writer claims it.
+Make a new ledger with what each shard of a ledger holds, at the same indexes, and release the claims that it copied, so the first writer claims it.
 
 ```txt
 capsid ledger fork [OPTIONS] <SOURCE> <NAME>

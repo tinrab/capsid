@@ -36,6 +36,7 @@ step 6: clock of holder, replica 0
 step 6: a shard was split
 step 7: take_claim of holder, replica 0
 reading every key from every replica
+seed 7: pass
 pass: no violation in 6967 operations with 7 faults
 seed 7, 107 s, 8 clients, 41 keys, 5570 ok, 1335 refused, 62 unknown
 
@@ -115,7 +116,7 @@ It starts a cluster in one process, with your program as three replicas:
 ```sh
 pnpm install
 pnpm --filter @capsidjs/sdk build
-capsid check sim --name kv --port 8080 --ledger kv --for 1m \
+capsid check sim --name kv --port 8080 --ledger kv \
   -- node --experimental-strip-types examples/databases/kv.ts
 ```
 
@@ -128,7 +129,11 @@ Remove the line with `await shard.barrier` in `examples/databases/kv.ts` and run
 
 The clients of `capsid check` know only HTTP: `GET` and `PUT` of `/kv/KEY`, and a few more requests for what else a database offers, such as splits.
 If yours answers [these requests](/docs/reference/check#requests), the check works with it in any language.
-A database that keeps its data in volumes and not in a ledger works too; its faults then hit each replica in turn.
+A database that keeps its data in volumes and not in a ledger works too, and so does one whose replicas all append to a ledger without a claim.
+The faults then hit each replica in turn.
+
+A compiled program needs no image of its own on a cluster.
+[Run a compiled program without a build](/docs/guides/build-an-image-from-a-dockerfile#run-a-compiled-program-without-a-build) puts it on a small public image.
 
 If you already have clients, let them write what they do in the format of a [history](/docs/reference/check#histories), and check that:
 

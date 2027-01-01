@@ -47,13 +47,13 @@ impl Files {
         })
     }
 
-    // Shows the last run; the exit status says what all of them found.
+    // Shows the first run that isn't a pass, or else the last one.
     pub(crate) fn show(self, reports: &[Report], output: Output) -> Result<ExitCode> {
-        let verdict = reports
+        let shown = reports
             .iter()
-            .map(|report| report.verdict)
-            .find(|verdict| *verdict != Verdict::Pass)
-            .unwrap_or(Verdict::Pass);
+            .find(|report| report.verdict != Verdict::Pass)
+            .or_else(|| reports.last());
+        let verdict = shown.map_or(Verdict::Pass, |report| report.verdict);
         let kept = match self.temporary {
             Some(temporary) if verdict == Verdict::Pass => {
                 temporary.close()?;
@@ -67,7 +67,7 @@ impl Files {
             files: kept.as_deref(),
         };
         output.show(&checked, |out| {
-            if let Some(report) = reports.last() {
+            if let Some(report) = shown {
                 write!(out, "{report}")?;
             }
 
