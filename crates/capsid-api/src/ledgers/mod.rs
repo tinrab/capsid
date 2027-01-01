@@ -15,15 +15,18 @@ use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::ledgers::{
     AppendQuery, Calling, ClaimQuery, EpochQuery, Ledger as Calls, LedgerCalls, ReadQuery,
-    TailQuery, TrimQuery, snapshot_index, snapshot_objects,
+    ShardQuery, TrimQuery, Unwritten, snapshot_index, snapshot_objects,
 };
-use capsid_host::net::request_id;
 use capsid_model::{
     IdempotentRequest, LedgerId,
     access::ObjectKind,
     api::route,
-    ledger::{Answer, Call, CreateRequest, ForkRequest, Ledger, State, Writer},
+    ledger::{
+        Answer, Call, CreateRequest, ForkRequest, Ledger, LedgerStatus, SetRequest, Shard,
+        ShardState, ShardStatus, Writer,
+    },
 };
+use serde::Deserialize;
 
 use crate::{
     ApiState,
@@ -31,7 +34,7 @@ use crate::{
     control::ledgers as control,
 };
 
-// The operator's way to a ledger's sequencer: an attachment to the worker
+// The operator's way to a shard's sequencer: an attachment to the worker
 // that the controller says sequences it now, one per call.
 pub(crate) struct Operator {
     pub state: ApiState,
@@ -41,30 +44,29 @@ impl Operator {
     pub(crate) async fn send(
         &self,
         ledger: LedgerId,
+        number: u32,
         call: Call,
         bodies: Vec<Vec<u8>>,
     ) -> Result<(Answer, Vec<Vec<u8>>)> {
-        let found = self
+        let shard = self
             .state
-            .call(control::Get {
-                target: ledger.to_string(),
-            })
+            .call(control::FindShard { ledger, number })
             .await?;
-        if found.state == State::Lost {
+        if shard.state == ShardState::Lost {
             return Err(Error::conflict(format!(
                 "ledger {} is lost: every worker that kept its entries is gone",
-                found.name
+                shard.label()
             )));
         }
 
-        let node = found
+        let node = shard
             .sequencer
-            .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", found.name)))?;
+            .ok_or_else(|| Error::busy(format!("ledger {} has no sequencer yet", shard.label())))?;
         let mut channel = self
             .state
             .cluster
             .attachments
-            .open_worker(found.project, node, Operation::Ledger { ledger })
+            .open_worker(shard.project, node, Operation::Ledger { shard: shard.id })
             .await?;
         // A call that the worker dropped may or may not have gone in, so the
         // client retries it with its request ID.
@@ -81,8 +83,8 @@ impl Operator {
 }
 
 impl LedgerCalls for Operator {
-    fn call(&self, ledger: LedgerId, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
-        Box::pin(self.send(ledger, call, bodies))
+    fn call(&self, ledger: LedgerId, shard: u32, call: Call, bodies: Vec<Vec<u8>>) -> Calling<'_> {
+        Box::pin(self.send(ledger, shard, call, bodies))
     }
 }
 
@@ -101,12 +103,28 @@ async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<J
     state.reply(control::Create { request }).await
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Ledger>>> {
+async fn list(state: ApiState) -> Result<Json<Vec<LedgerStatus>>> {
     state.reply(control::List).await
 }
 
-async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ledger>> {
-    state.reply(control::Get { target }).await
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<LedgerStatus>> {
+    state.reply(control::Status { target }).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShardsQuery {
+    // The number of the last shard of the page before.
+    after: Option<u32>,
+}
+
+async fn shards(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(ShardsQuery { after }): Query<ShardsQuery>,
+) -> Result<Json<Vec<ShardStatus>>> {
+    let ledger = state.call(control::Get { target }).await?.id;
+    state.reply(control::ListShards { ledger, after }).await
 }
 
 async fn remove(
@@ -117,16 +135,31 @@ async fn remove(
     state.reply(control::Remove { target, request }).await
 }
 
+async fn set(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(change): Json<SetRequest>,
+) -> Result<Json<Ledger>> {
+    state.reply(control::Set { target, change }).await
+}
+
+async fn reopen(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(ShardQuery { shard }): Query<ShardQuery>,
+) -> Result<Json<Shard>> {
+    state.reply(control::Reopen { target, shard }).await
+}
+
 async fn append(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<AppendQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&state, target).await?;
-    let request = request_id(&headers)?;
-    Ok(ledger.append(request, query, &headers, body).await)
+    ledger.append(query, &headers, body).await
 }
 
 async fn read(
@@ -134,15 +167,15 @@ async fn read(
     Path(target): Path<String>,
     Query(query): Query<ReadQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&state, target).await?.read(query).await)
+    ledger(&state, target).await?.read(query).await
 }
 
 async fn tail(
     state: ApiState,
     Path(target): Path<String>,
-    Query(query): Query<TailQuery>,
+    Query(query): Query<ShardQuery>,
 ) -> Result<Response> {
-    Ok(ledger(&state, target).await?.tail(query).await)
+    ledger(&state, target).await?.tail(query).await
 }
 
 async fn claim(
@@ -150,9 +183,10 @@ async fn claim(
     Path(target): Path<String>,
     Query(query): Query<ClaimQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
+    body: Body,
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&state, target).await?;
-    Ok(ledger.claim(request_id(&headers)?, query).await)
+    ledger.claim(query, &headers, body).await
 }
 
 async fn release(
@@ -160,19 +194,16 @@ async fn release(
     Path(target): Path<String>,
     Query(query): Query<EpochQuery>,
     headers: HeaderMap,
-) -> Result<Response> {
-    let ledger = ledger(&state, target).await?;
-    Ok(ledger.release(request_id(&headers)?, query).await)
+) -> Result<Response, Unwritten> {
+    ledger(&state, target).await?.release(query, &headers).await
 }
 
 async fn trim(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<TrimQuery>,
-    headers: HeaderMap,
-) -> Result<Response> {
-    let ledger = ledger(&state, target).await?;
-    Ok(ledger.trim(request_id(&headers)?, query).await)
+) -> Result<Response, Unwritten> {
+    ledger(&state, target).await?.trim(query).await
 }
 
 async fn put_snapshot(
@@ -181,7 +212,7 @@ async fn put_snapshot(
     Query(query): Query<EpochQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response> {
+) -> Result<Response, Unwritten> {
     let ledger = ledger(&state, target).await?;
     let (body, objects) = snapshot_objects(&headers, body).await?;
     let kept = objects.is_some();
@@ -189,15 +220,16 @@ async fn put_snapshot(
         state
             .call(control::KeepObjects {
                 ledger: ledger.ledger,
+                shard: query.shard,
                 index,
                 objects,
             })
             .await?;
     }
 
-    Ok(ledger
-        .put_snapshot(request_id(&headers)?, index, query, kept, body)
-        .await)
+    ledger
+        .put_snapshot(index, query, kept, &headers, body)
+        .await
 }
 
 async fn fork(
@@ -209,16 +241,22 @@ async fn fork(
     Ok(Json(fork::fork(&state, source, request).await?))
 }
 
-async fn snapshots(state: ApiState, Path(target): Path<String>) -> Result<Response> {
-    Ok(ledger(&state, target).await?.snapshots().await)
+async fn snapshots(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<ShardQuery>,
+) -> Result<Response> {
+    ledger(&state, target).await?.snapshots(query).await
 }
 
 async fn get_snapshot(
     state: ApiState,
     Path((target, index)): Path<(String, String)>,
+    Query(query): Query<ShardQuery>,
 ) -> Result<Response> {
     let index = snapshot_index(&index)?;
-    Ok(ledger(&state, target).await?.get_snapshot(index).await)
+    let ledger = ledger(&state, target).await?;
+    ledger.get_snapshot(query, index).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -230,9 +268,20 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::LEDGER, record(ObjectKind::Ledger), get(inspect))
         .route(
+            route::LEDGER_SHARDS,
+            record(ObjectKind::Ledger),
+            get(shards),
+        )
+        .route(
             route::LEDGER_REMOVE,
             record(ObjectKind::Ledger),
             post(remove),
+        )
+        .route(route::LEDGER_SET, record(ObjectKind::Ledger), post(set))
+        .route(
+            route::LEDGER_REOPEN,
+            record(ObjectKind::Ledger),
+            post(reopen),
         )
         .route(
             route::LEDGER_ENTRIES,

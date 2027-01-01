@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, StartupStage,
-    failure::{self, ForgetPreview, Loss, LostVolume, LostWorker, Phase, WORKER_LOST},
+    DesiredState, Instance, InstanceId, LedgerId, NodeId, ObservedState, RequestId, StartupStage,
+    failure::{self, ForgetPreview, Loss, LostLedger, LostVolume, LostWorker, Phase, WORKER_LOST},
     time::UnixMillis,
     volume::{self, Volume, backup},
 };
@@ -10,7 +12,9 @@ use rusqlite::{Connection, params};
 use crate::controller::{
     ControllerStore, buckets,
     dispatch::departures,
-    durables, instances, leaving, ledgers, metering, reach, relocations, saves,
+    durables, instances, leaving, ledgers, metering,
+    reach::{self, Remains},
+    relocations, saves,
     volumes::{fail_backup, update_volume},
 };
 
@@ -131,11 +135,25 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let instances: Vec<Instance> = records::list(&tx, LIST_INSTANCES_ON_WORKER, [node])?;
         let volumes: Vec<Volume> = records::list(&tx, LIST_VOLUMES_ON_WORKER, [node])?;
-        let ledgers = ledgers::active(&tx)?
-            .into_iter()
-            .filter(|ledger| reach::keeps_alone(&ledger.replicas, &ledger.previous, node))
-            .map(|ledger| ledger.name)
-            .collect();
+        let mut lost_ledgers: BTreeMap<LedgerId, LostLedger> = BTreeMap::new();
+        for shard in ledgers::active_shards(&tx)? {
+            let remains = reach::remains(&shard.replicas, &shard.previous, node);
+            if remains == Remains::Enough {
+                continue;
+            }
+
+            let ledger = lost_ledgers.entry(shard.ledger).or_insert(LostLedger {
+                name: shard.name,
+                lost: 0,
+                weakened: 0,
+            });
+            if remains == Remains::Nothing {
+                ledger.lost += 1;
+            } else {
+                ledger.weakened += 1;
+            }
+        }
+
         drop(tx);
 
         let mut lost_volumes = Vec::new();
@@ -157,8 +175,8 @@ impl ControllerStore {
                 .map(|instance| instance.spec.name)
                 .collect(),
             volumes: lost_volumes,
-            ledgers,
-            shards: durables::shards_kept_alone(&self.connection, node)?,
+            ledgers: lost_ledgers.into_values().collect(),
+            shards: durables::shards_at_risk(&self.connection, node)?,
             blobs: buckets::holders::held_alone(&self.connection, node)?,
         })
     }

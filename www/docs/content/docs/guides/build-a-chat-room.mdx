@@ -1,0 +1,361 @@
+---
+title: Build a chat room with WebSockets and SQLite
+description: Build chat rooms on your own server in one JavaScript file, with WebSockets, a SQLite database for each room, a rate limit, and no Redis.
+---
+
+In this guide, you build chat rooms that run on your own Linux host.
+People join a room over WebSockets, and everybody in it sees each message at once.
+The room remembers the messages of the last two minutes, and nobody can send more than ten a minute.
+
+Each room is one JavaScript object with a SQLite database of its own, and all connections to the room lead to that object.
+So the room can send a message to everybody itself, and you need no Redis or other server between several processes.
+When nobody writes for a while, the object leaves memory, while the connections stay open.
+A host can therefore have many more rooms than are busy.
+
+Capsid runs the objects, and calls each one a [durable](/docs/concepts/durables).
+If you know Cloudflare's Durable Objects, these are similar.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation).
+On it, you need `curl`, `jq`, and [websocat](https://github.com/vi/websocat), a WebSocket client for the terminal.
+
+Run the commands on the host in a root shell, which `sudo -i` opens.
+Make a directory for the files, and stay in it:
+
+```sh
+mkdir -p rooms/chat
+cd rooms
+```
+
+## Write the room
+
+The program is a [script](/docs/concepts/scripts), JavaScript that Capsid runs in V8, the engine of Chrome, without a server or an image of your own.
+It exports two classes: `Room`, with an object for each chat room, and `RateLimit`, with an object for each API key, which each person gets.
+
+Save this file, and read on for what its parts do:
+
+<include cwd lang="js" meta='title="chat/index.js"'>
+  ../../examples/rooms/chat/index.js
+</include>
+
+### The database of a room
+
+The constructor of `Room` runs each time the object is loaded into memory.
+`ctx` is what Capsid gives the object, and `ctx.storage.sql` runs a statement in the object's own SQLite database.
+`CREATE TABLE IF NOT EXISTS` makes the table the first time, and does nothing later.
+
+`env` has the settings and the other classes from `script.toml`, which you write next.
+
+### Requests and connections
+
+`fetch` gets every HTTP request for the room.
+Joining is a request with the header `upgrade: websocket`, and `ctx.sockets.accept` turns it into an open connection.
+
+The room doesn't keep a list of who is there in a variable, because variables are gone when the object leaves memory.
+Instead, each connection has an `attachment`, which Capsid keeps with it, here the name of the person.
+`ctx.sockets.list()` returns the open connections, and `#broadcast` sends a message to all of them.
+
+`socketMessage` is called for each message that arrives on a connection, and `socketClose` when somebody leaves.
+
+A client chooses its `name` itself, so don't trust it.
+`capsid-caller` is different: Capsid sets this header to the API key that the client used, and removes it from what the client sent.
+
+### Messages
+
+Both ways to send a message, over a WebSocket or with a `POST`, end in `#post`.
+It stores the message, and then sends it to everybody.
+Nobody sees a message that isn't stored yet, because Capsid holds back what an object sends until its writes are on disk.
+
+### Old messages
+
+An object can set one [alarm](/docs/reference/durable-object#alarms), a time at which Capsid calls its `alarm` method, and loads it first if necessary.
+The first message sets it.
+`alarm` deletes what is older than `KEEP_SECONDS`, and sets the alarm again for the oldest message that is left.
+
+### The rate limit
+
+Before `#post` stores a message, it asks `env.LIMITS` whether the sender may send one.
+`env.LIMITS.get(caller)` is the `RateLimit` object of this API key, and `take()` calls its method.
+There's only one such object for a key, even if the person is in several rooms, so it counts all of their messages.
+
+The object has 10 tokens at first, a message takes one, and they come back evenly over a minute.
+`ctx.storage.get` and `put` store the number without SQL.
+
+## Describe the script and its classes
+
+`script.toml` belongs to the code:
+
+<include cwd lang="toml" meta='title="chat/script.toml"'>
+  ../../examples/rooms/chat/script.toml
+</include>
+
+What `[vars]` and `[durables]` name is what the code finds in `env`.
+
+Each class has a file of its own, which names the script and the JavaScript class:
+
+<include cwd lang="toml" meta='title="rooms.toml"'>
+  ../../examples/rooms/rooms.toml
+</include>
+
+<include cwd lang="toml" meta='title="limits.toml"'>
+  ../../examples/rooms/limits.toml
+</include>
+
+`storage_mib` is the most that one object may store.
+`shards` is the number of groups into which Capsid splits the objects, to spread them over several hosts if you have a cluster.
+It can't change later, and 8 is enough here; [Durable class](/docs/reference/durable-class#shards) explains it.
+
+## Deploy the rooms
+
+Create the classes first, because the script names them:
+
+```sh
+capsid durable class create rooms.toml
+capsid durable class create limits.toml
+capsid script deploy chat
+```
+
+```txt
+chat version 1 ready
+```
+
+The first deploy can take a minute, because it also starts the VM in which all your scripts run, the [script host](/docs/reference/script#the-script-host).
+
+There's no room yet.
+Each one begins to exist with the first request for its name.
+
+## Give the rooms an address
+
+Clients come in through an **edge**, a part of Capsid's daemon that accepts HTTP requests and WebSockets, and is off at first.
+Turn it on for this host:
+
+```sh
+capsid install --edge 127.0.0.1:8000
+```
+
+`capsid install` replaces the daemon's flags, so [repeat the ones you use](/docs/guides/change-the-daemons-flags).
+
+A [route](/docs/concepts/routes) tells the edge where to send the requests for a host name, here to the rooms:
+
+```sh
+capsid route put chat --durable rooms
+capsid route inspect chat
+```
+
+The output has the line `url: http://chat.localhost:8000`.
+The first part of the path is the room, so `/lobby` and `/lobby/history` both reach the object `lobby`.
+
+The route lets in only clients with an API key.
+Make one for each person, and keep the secrets in files, since Capsid prints them only once:
+
+```sh
+capsid key create ana --route chat --json | jq -r .secret > ana.key
+capsid key create bob --route chat --json | jq -r .secret > bob.key
+```
+
+## Join the room twice
+
+In one terminal, join as Ana:
+
+```sh
+websocat "ws://chat.localhost:8000/lobby?name=ana" -H "Authorization: Bearer $(cat ana.key)"
+```
+
+In a second one, in the same directory, join as Bob:
+
+```sh
+websocat "ws://chat.localhost:8000/lobby?name=bob" -H "Authorization: Bearer $(cat bob.key)"
+```
+
+Type `hi` in Ana's terminal and `hello, ana` in Bob's.
+Both get each message, and Ana also saw Bob join:
+
+```txt
+{"joined":"ana"}
+{"joined":"bob"}
+{"id":1,"name":"ana","text":"hi","at":1796984217598}
+{"id":2,"name":"bob","text":"hello, ana","at":1796984218599}
+```
+
+## Let the room leave memory
+
+Leave both running, wait 10 seconds without a message, and ask for the room's state in a third terminal:
+
+```sh
+capsid durable inspect rooms/lobby
+```
+
+```txt
+alarm_at: 1796984337598
+awake: false
+class: 4c1f0b8e-6d0a-4f2b-9a57-2f1f7f0c9b13
+generation: 1
+key: lobby
+shard: 5
+sockets: 2
+stored:
+  alarm_at: 1796984337598
+  bytes: 24576
+  generation: 1
+  sequence: 8
+```
+
+`awake` is `false`, so the object isn't in memory, but both `sockets` are still open.
+The alarm is two minutes after the first message.
+
+Type `still here` in Ana's terminal.
+Capsid loads the room again from its database, the room reads Ana's name from the socket's attachment, and Bob gets the message:
+
+```txt
+{"id":3,"name":"ana","text":"still here","at":1796984231387}
+```
+
+## Read the history
+
+A client can also read and send messages with plain HTTP requests:
+
+```sh
+curl -H "Authorization: Bearer $(cat ana.key)" http://chat.localhost:8000/lobby/history
+```
+
+```json
+[
+  { "id": 1, "name": "ana", "text": "hi", "at": 1796984217598 },
+  { "id": 2, "name": "bob", "text": "hello, ana", "at": 1796984218599 },
+  { "id": 3, "name": "ana", "text": "still here", "at": 1796984231387 }
+]
+```
+
+```sh
+curl -H "Authorization: Bearer $(cat ana.key)" \
+  "http://chat.localhost:8000/lobby/messages?name=ana" -d 'over HTTP'
+```
+
+```json
+{ "id": 4, "name": "ana", "text": "over HTTP", "at": 1796984238431 }
+```
+
+## Reach the rate limit
+
+Each key may send 10 messages a minute, and gets one back every 6 seconds.
+Send more than that at once:
+
+```sh
+for i in $(seq 1 12); do
+  curl -s -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $(cat ana.key)" \
+    "http://chat.localhost:8000/lobby/messages?name=ana" -d "again $i"
+done
+```
+
+```txt
+200 200 200 200 200 200 200 200 200 429 429 429
+```
+
+How many get through depends on what Ana sent in the last minute.
+The limit counts all messages sent with Ana's key, in every room, and doesn't affect Bob.
+
+## See the old messages removed
+
+Wait until two minutes after Ana's first message, and read the history again:
+
+```sh
+curl -s -H "Authorization: Bearer $(cat ana.key)" http://chat.localhost:8000/lobby/history \
+  | jq -c '.[] | [.id, .name, .text]'
+```
+
+```txt
+[3,"ana","still here"]
+[4,"ana","over HTTP"]
+[5,"ana","again 1"]
+...
+```
+
+The alarm removed the first two, and the rest follow when they're two minutes old.
+The alarm is stored with the messages, so it also runs when the room isn't in memory or has moved to another worker.
+
+## Join from a web page
+
+The browser's `WebSocket` can't send an `Authorization` header, so a page can't use the API keys.
+For a first try, let everybody in:
+
+```sh
+capsid route put chat --durable rooms --access public
+```
+
+Save this page:
+
+```html title="chat.html"
+<!doctype html>
+<meta charset="utf-8" />
+<title>Lobby</title>
+<ul></ul>
+<form><input autofocus /> <button>Send</button></form>
+<script type="module">
+  const who = prompt('Your name') || 'anonymous';
+  const address = `ws://chat.localhost:8000/lobby?name=${encodeURIComponent(who)}`;
+  let socket;
+
+  function show(line) {
+    const item = document.createElement('li');
+    item.textContent = line;
+    document.querySelector('ul').append(item);
+  }
+
+  function connect() {
+    socket = new WebSocket(address);
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.joined) show(`${message.joined} joined`);
+      else if (message.left) show(`${message.left} left`);
+      else if (message.error) show(message.error);
+      else show(`${message.name}: ${message.text}`);
+    };
+    // A connection can end at any time, such as when the host restarts.
+    socket.onclose = () => setTimeout(connect, 1000);
+  }
+
+  document.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    const input = document.querySelector('input');
+    socket.send(input.value);
+    input.value = '';
+  };
+
+  connect();
+</script>
+```
+
+Open it twice in a browser on the host.
+If the host has no screen, copy the page to your machine, forward the port with `ssh -L 8000:127.0.0.1:8000 root@server.example`, and open it there.
+
+Without a key, requests have no `capsid-caller`, so all visitors share one rate limit, and anybody can use any name.
+For a team, set `--access people`, which lets in the browsers of people who [signed in to Capsid](/docs/guides/sign-in-with-your-identity-provider).
+`capsid-caller` then has their name, and the page has to come from the same host name as the rooms, such as from a second route with another path.
+For the users of your own application, keep the API keys: its server knows who is signed in, connects to the room with a key, and passes the messages on to the browser.
+
+## Clean up
+
+Stop both `websocat` commands with Ctrl-C.
+The script can be removed only after the classes that it backs:
+
+```sh
+capsid route rm chat
+capsid key rm ana
+capsid key rm bob
+capsid durable class rm rooms
+capsid durable class rm limits
+capsid script rm chat
+```
+
+Removing a class removes the messages of every room.
+The script host stops with the project's last script.
+
+Then delete the directory `rooms`.
+If you added the edge only for this guide, run `capsid install` with [the daemon's other flags](/docs/guides/change-the-daemons-flags) and without `--edge`.
+
+## Next
+
+- [Durable object](/docs/reference/durable-object): everything an object can do
+- [Durable class](/docs/reference/durable-class): shards, storage limits, and what happens when a worker is lost
+- [Deploy a JavaScript function that answers HTTP requests](/docs/guides/answer-http-requests-with-javascript): scripts without durables

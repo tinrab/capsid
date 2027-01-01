@@ -43,9 +43,10 @@ named_enum! {
         Durable = "durable",
         // A shard of a durable class with storage got a new owner.
         DurableShard = "durable_shard",
-        // A ledger, also when it got a new generation, with a new sequencer or
-        // replicas.
         Ledger = "ledger",
+        // A shard of a ledger, also when it got a new generation, with a new
+        // sequencer or replicas.
+        LedgerShard = "ledger_shard",
         JobGroup = "job_group",
         Function = "function",
         ScriptVersion = "script_version",
@@ -75,7 +76,7 @@ impl Kind {
             Self::Backup => ObjectKind::Backup,
             Self::Workspace => ObjectKind::Workspace,
             Self::Durable | Self::DurableShard => ObjectKind::Durable,
-            Self::Ledger => ObjectKind::Ledger,
+            Self::Ledger | Self::LedgerShard => ObjectKind::Ledger,
             Self::JobGroup => ObjectKind::JobGroup,
             Self::Function => ObjectKind::Function,
             Self::ScriptVersion => ObjectKind::Script,
@@ -298,7 +299,7 @@ pub enum Detail {
         generation: u64,
     },
 
-    // A ledger's sequencer before and after a new generation.
+    // A ledger shard's sequencer before and after a new generation.
     SegmentMoved {
         reason: SegmentReason,
 
@@ -312,8 +313,23 @@ pub enum Detail {
         generation: u64,
     },
 
-    // Too few of the workers that keep a ledger or a shard are left to tell
-    // whether they have its newest writes.
+    // A replica of a service is to hold a ledger's shard in place of another.
+    ShardAssigned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<InstanceId>,
+
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<InstanceId>,
+    },
+
+    // A worker's copy of a ledger's shard is damaged, and gets replaced by
+    // another's.
+    ReplicaDamaged {
+        worker: NodeId,
+    },
+
+    // Too few of the workers that keep a shard are left to tell whether they
+    // have its newest writes.
     ReplicasForgotten {
         left: usize,
     },
@@ -447,6 +463,20 @@ impl fmt::Display for Detail {
                     write!(formatter, "from={from} ")?;
                 }
                 write!(formatter, "to={to} generation={before}->{generation}")
+            }
+            Self::ShardAssigned { from, to } => {
+                formatter.write_str("holder")?;
+                if let Some(from) = from {
+                    write!(formatter, " from={from}")?;
+                }
+
+                match to {
+                    Some(to) => write!(formatter, " to={to}"),
+                    None => formatter.write_str(" to=none"),
+                }
+            }
+            Self::ReplicaDamaged { worker } => {
+                write!(formatter, "the copy of worker {worker} is damaged")
             }
             Self::ReplicasForgotten { left } => write!(
                 formatter,

@@ -13,6 +13,7 @@ members = [
     "crates/capsid-authority",
     "crates/capsid-builder",
     "crates/capsid-bundle",
+    "crates/capsid-check",
     "crates/capsid-checkpoint",
     "crates/capsid-client",
     "crates/capsid-cluster",
@@ -34,6 +35,7 @@ members = [
     "crates/capsid-file",
     "crates/capsid-guest",
     "crates/capsid-guest-gateway",
+    "crates/capsid-history",
     "crates/capsid-host",
     "crates/capsid-identity",
     "crates/capsid-image",
@@ -63,6 +65,7 @@ members = [
     "crates/capsid-runtime",
     "crates/capsid-screen",
     "crates/capsid-segment-log",
+    "crates/capsid-sim",
     "crates/capsid-ledger-storage",
     "crates/capsid-store",
     "crates/capsid-supervisor",
@@ -89,6 +92,7 @@ default-members = [
     "crates/capsid-authority",
     "crates/capsid-builder",
     "crates/capsid-bundle",
+    "crates/capsid-check",
     "crates/capsid-checkpoint",
     "crates/capsid-client",
     "crates/capsid-cluster",
@@ -110,6 +114,7 @@ default-members = [
     "crates/capsid-file",
     "crates/capsid-guest",
     "crates/capsid-guest-gateway",
+    "crates/capsid-history",
     "crates/capsid-host",
     "crates/capsid-identity",
     "crates/capsid-image",
@@ -138,6 +143,7 @@ default-members = [
     "crates/capsid-runtime",
     "crates/capsid-screen",
     "crates/capsid-segment-log",
+    "crates/capsid-sim",
     "crates/capsid-ledger-storage",
     "crates/capsid-store",
     "crates/capsid-supervisor",
@@ -167,6 +173,7 @@ capsid-attachment = { version = "0.1.0-alpha.6", path = "crates/capsid-attachmen
 capsid-attempt = { version = "0.1.0-alpha.6", path = "crates/capsid-attempt" }
 capsid-authority = { version = "0.1.0-alpha.6", path = "crates/capsid-authority" }
 capsid-bundle = { version = "0.1.0-alpha.6", path = "crates/capsid-bundle" }
+capsid-check = { version = "0.1.0-alpha.6", path = "crates/capsid-check" }
 capsid-checkpoint = { version = "0.1.0-alpha.6", path = "crates/capsid-checkpoint" }
 capsid-client = { version = "0.1.0-alpha.6", path = "crates/capsid-client" }
 capsid-cluster = { version = "0.1.0-alpha.6", path = "crates/capsid-cluster" }
@@ -188,6 +195,7 @@ capsid-fault = { version = "0.1.0-alpha.6", path = "crates/capsid-fault" }
 capsid-file = { version = "0.1.0-alpha.6", path = "crates/capsid-file" }
 capsid-guest = { version = "0.1.0-alpha.6", path = "crates/capsid-guest" }
 capsid-guest-gateway = { version = "0.1.0-alpha.6", path = "crates/capsid-guest-gateway" }
+capsid-history = { version = "0.1.0-alpha.6", path = "crates/capsid-history" }
 capsid-host = { version = "0.1.0-alpha.6", path = "crates/capsid-host" }
 capsid-identity = { version = "0.1.0-alpha.6", path = "crates/capsid-identity" }
 capsid-image = { version = "0.1.0-alpha.6", path = "crates/capsid-image" }
@@ -217,6 +225,7 @@ capsid-relocation = { version = "0.1.0-alpha.6", path = "crates/capsid-relocatio
 capsid-runtime = { version = "0.1.0-alpha.6", path = "crates/capsid-runtime" }
 capsid-screen = { version = "0.1.0-alpha.6", path = "crates/capsid-screen" }
 capsid-segment-log = { version = "0.1.0-alpha.6", path = "crates/capsid-segment-log" }
+capsid-sim = { version = "0.1.0-alpha.6", path = "crates/capsid-sim" }
 capsid-store = { version = "0.1.0-alpha.6", path = "crates/capsid-store" }
 capsid-supervisor = { version = "0.1.0-alpha.6", path = "crates/capsid-supervisor" }
 capsid-task = { version = "0.1.0-alpha.6", path = "crates/capsid-task" }

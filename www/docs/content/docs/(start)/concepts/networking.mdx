@@ -38,7 +38,7 @@ capsid set agent --allow-host pypi.org
 capsid set agent --egress closed
 ```
 
-See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
+See [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic).
 
 A project's [profile](/docs/concepts/profiles) can allow only lists of hosts, or nothing at all.
 The profile `default` allows everything above, at up to 8 MiB/s for each sandbox and direction.
@@ -105,7 +105,7 @@ Your program has to connect again.
 ## Next
 
 - [Connect services on a private network](/docs/guides/connect-services) sets one up with rules.
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) allows single hosts, and an API without its key.
-- [Let an agent push to GitHub without the token](/docs/guides/let-an-agent-push-to-github) does it for Git, `gh`, and npm.
+- [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic) allows single hosts, and an API without its key.
+- [Let a coding agent push to GitHub without your token](/docs/guides/let-an-agent-push-to-github) does it for Git, `gh`, and npm.
 - The [egress reference](/docs/reference/egress) and the [private network reference](/docs/reference/private-network) list every field and limit.
 - [Networking](/docs/architecture/networking) explains how packets travel.

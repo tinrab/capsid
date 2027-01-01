@@ -7,7 +7,7 @@ use capsid_model::{
     api::route,
     private_network::{
         Attachment, CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
-        NetworkTarget, OrdinalNames, ServicePort, ShareRequest,
+        NetworkTarget, ServicePort, ShareRequest,
     },
 };
 use clap::{Args, Subcommand};
@@ -55,12 +55,6 @@ pub(crate) enum Command {
         services: Vec<ServicePort>,
 
         #[arg(
-            long = "ordinals",
-            help = "Ordinal names of a service, as SERVICE=COUNT: `db=3` names the replicas of a stateful workload that provides `db` as 0.db to 2.db"
-        )]
-        ordinals: Vec<OrdinalNames>,
-
-        #[arg(
             long = "holder",
             help = "A holder name, as SERVICE=LEDGER: `kv=kv` names holder.kv, which reaches only the replica of `kv` whose attempt holds ledger kv's claim"
         )]
@@ -68,8 +62,8 @@ pub(crate) enum Command {
 
         #[arg(
             long,
-            conflicts_with_all = ["services", "ordinals", "holders"],
-            help = "Copy another network's services, ordinal names, and addresses, so instances restored from its checkpoints reach the same addresses"
+            conflicts_with_all = ["services", "holders"],
+            help = "Copy another network's services and addresses, so instances restored from its checkpoints reach the same addresses"
         )]
         like: Option<Selector>,
 
@@ -116,7 +110,6 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Create {
             name,
             services,
-            ordinals,
             holders,
             like,
             imports,
@@ -130,10 +123,6 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 None => NetworkSpec {
                     name,
                     services,
-                    ordinals: ordinals
-                        .into_iter()
-                        .map(|names| (names.service, names.count))
-                        .collect(),
                     holders: holders
                         .into_iter()
                         .map(|name| (name.service, name.ledger))

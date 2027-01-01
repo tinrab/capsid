@@ -89,13 +89,13 @@ named_enum! {
         DurableAlarmMs = "durable_alarm_ms",
         // WebSockets that one script durable holds.
         DurableSockets = "durable_sockets",
-        // What one ledger may store, snapshots included.
+        // What one shard of a ledger may store, snapshots included.
         LedgerStorageMib = "ledger_storage_mib",
-        // One append to a ledger.
-        LedgerBatchKib = "ledger_batch_kib",
-        // Appends a second to one ledger.
+        // One entry of a ledger.
+        LedgerEntryKib = "ledger_entry_kib",
+        // Appends a second to one shard of a ledger.
         LedgerAppendRate = "ledger_append_rate",
-        // One snapshot of a ledger.
+        // One snapshot of a shard.
         LedgerSnapshotMib = "ledger_snapshot_mib",
     }
 }
@@ -135,7 +135,7 @@ impl Ceiling {
             Self::DurableAlarmMs => durable::MAX_ALARM_MS,
             Self::DurableSockets => len_u64(durable::MAX_OBJECT_SOCKETS),
             Self::LedgerStorageMib => u64::from(ledger::MAX_MAX_MIB),
-            Self::LedgerBatchKib => u64::from(ledger::MAX_BATCH_KIB),
+            Self::LedgerEntryKib => u64::from(ledger::MAX_ENTRY_KIB),
             Self::LedgerAppendRate => u64::from(ledger::MAX_APPEND_RATE),
             Self::LedgerSnapshotMib => u64::from(ledger::MAX_SNAPSHOT_MIB),
         }
@@ -177,7 +177,7 @@ impl Ceiling {
             | Self::DurableStorageMib
             | Self::DurableWaiting
             | Self::LedgerStorageMib
-            | Self::LedgerBatchKib
+            | Self::LedgerEntryKib
             | Self::LedgerAppendRate
             | Self::LedgerSnapshotMib => 1,
         }
@@ -210,7 +210,7 @@ impl Ceiling {
             Self::DurableShards => Some(u64::from(durable::DEFAULT_SHARDS)),
             Self::DurableStorageMib => Some(u64::from(durable::DEFAULT_STORAGE_MIB)),
             Self::LedgerStorageMib => Some(u64::from(ledger::DEFAULT_MAX_MIB)),
-            Self::LedgerBatchKib => Some(u64::from(ledger::DEFAULT_BATCH_KIB)),
+            Self::LedgerEntryKib => Some(u64::from(ledger::DEFAULT_ENTRY_KIB)),
             Self::LedgerAppendRate => Some(u64::from(ledger::DEFAULT_APPEND_RATE)),
             Self::LedgerSnapshotMib => Some(u64::from(ledger::DEFAULT_SNAPSHOT_MIB)),
             _ => None,
@@ -1027,8 +1027,8 @@ impl Terms {
         self.check(Ceiling::FunctionSleepMs, ms)
     }
 
-    // Fills in what a ledger may store when its spec leaves it out, and
-    // refuses more than the ceiling.
+    // Fills in what each shard of a ledger may store when its spec leaves it
+    // out, and refuses more than the ceiling.
     pub fn admit_ledger(&self, spec: &mut ledger::Spec) -> Result<()> {
         spec.max_mib = self
             .resolve(Ceiling::LedgerStorageMib, spec.max_mib.map(u64::from))?

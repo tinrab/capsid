@@ -10,5 +10,5 @@ mod testing;
 
 pub use protocol::{Claimed, Reply, Request};
 pub use replica::{Routed, serve};
-pub use sequencer::{Placed, SegmentRoute, Sequencer};
-pub use store::{Entry, Position, SegmentStore, SnapshotMeta};
+pub use sequencer::{Placed, SegmentRoute, Sequencer, Started};
+pub use store::{Entry, Position, Received, SegmentStore, SnapshotMeta};

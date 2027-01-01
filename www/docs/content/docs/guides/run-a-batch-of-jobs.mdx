@@ -1,39 +1,86 @@
 ---
-title: Run a batch of jobs
-description: Put many jobs in a group that runs a few of them at a time, wait until all are done, and collect their results.
+title: Run a batch of jobs in parallel
+description: Process many files in parallel on your own server, a few jobs at a time, each in a VM with retries, and collect the results when all are done.
 ---
 
-In this guide, you create a job group that runs two jobs at a time, wait until all of them are done, and read their results.
-Use a group when you have a hundred files to convert and don't want a hundred VMs at once.
+In this guide, each file of a batch is converted by a job in a small VM of its own, on your own Linux host.
+Two jobs run at a time, a job that fails runs again, and the files and their results are in one place at the end.
+Use this when you have a hundred files to convert and don't want a hundred VMs at once.
+
+The jobs can run any Docker image.
+If the work is a Python function, [a few lines of Python](#do-the-same-in-python) do the same.
+
+## Before you start
+
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+It then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
+
+## Store the files
+
+The jobs need a place from which they get their files, and where they leave what they made.
+A [bucket](/docs/concepts/buckets) is such a place: it stores files under a key, and a job can reach it without a network or credentials.
+
+Create a bucket, and put three files into it, which are tables of orders here:
+
+```sh
+capsid bucket create orders
+for n in 1 2 3; do
+  printf 'id,total\n1,20\n2,35\n' > "orders-$n.csv"
+  capsid bucket object put orders "in/orders-$n.csv" "orders-$n.csv"
+done
+```
 
 ## Create a group
 
+A **job group** holds the jobs of a batch, and decides how many of them run at the same time, here 2:
+
 ```sh
-capsid job-group create thumbnails --concurrency 2
+capsid job-group create conversions --concurrency 2
 ```
 
-At most 2 jobs of the group run at the same time.
 The limit can be up to 256.
+Jobs above it wait, and don't use any memory.
 
 ## Add jobs
 
+A [job](/docs/concepts/jobs) is a program that runs until it's done, and a **manifest** is the file that describes it.
 Each job needs its own name, so write a template and fill in a number:
 
-```toml title="thumbnail.toml"
-name = "thumbnail-NUMBER"
+```toml title="convert.toml"
+name = "convert-NUMBER"
 kind = "job"
-image = "docker.io/library/alpine:3.22"
-argv = [
-  "/bin/sh", "-c",
-  "echo converting $FILE; sleep 2; wget -qO /dev/null --post-data \"done with $FILE\" http://127.0.0.1:7377/v1/result",
-]
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-c", '''
+import csv, io, json, os
+from urllib.request import Request, urlopen
+
+API = "http://127.0.0.1:7377/v1"
+OBJECT = API + "/buckets/orders/objects?key="
+FILE = os.environ["FILE"]
+
+
+def send(method, url, text):
+    headers = {"content-type": "text/plain"}
+    urlopen(Request(url, text.encode(), headers, method=method)).close()
+
+
+print("converting", FILE)
+table = urlopen(f"{OBJECT}in/{FILE}.csv").read().decode()
+rows = list(csv.DictReader(io.StringIO(table)))
+send("PUT", f"{OBJECT}out/{FILE}.json", json.dumps(rows))
+send("POST", f"{API}/result", f"{len(rows)} rows")
+''']
+buckets = [{ name = "orders", access = "write" }]
 
 [environment]
-FILE = "photo-NUMBER.jpg"
+FILE = "orders-NUMBER"
 
 [resources]
 vcpus = 1
-memory_mib = 128
+memory_mib = 256
 writable_mib = 64
 
 [job]
@@ -42,14 +89,20 @@ retry = "on_failure"
 max_attempts = 3
 ```
 
-The `wget` posts the job's result to the [guest API](/docs/reference/guest-api#results), which every sandbox can reach without network access.
+Every VM has an HTTP API at `127.0.0.1:7377`, the [guest API](/docs/reference/guest-api), which works without network access.
+The program gets its file from the bucket there, and puts the converted one back.
+It may use only the buckets that `buckets` names, and `access = "write"` allows both.
+At the end, it posts a short [result](/docs/reference/guest-api#results), which Capsid keeps with the job.
 
-Submit three jobs:
+An attempt that fails or takes longer than a minute ends, and the job runs again, at most three times in all.
+A second attempt writes the same key again, so it does no harm.
+
+Submit a job for each file:
 
 ```sh
 for n in 1 2 3; do
-  sed "s/NUMBER/$n/" thumbnail.toml > "thumbnail-$n.toml"
-  capsid job-group submit thumbnails "thumbnail-$n.toml"
+  sed "s/NUMBER/$n/" convert.toml > "convert-$n.toml"
+  capsid job-group submit conversions "convert-$n.toml"
 done
 ```
 
@@ -60,12 +113,14 @@ When it's full, remove finished jobs with `capsid workload rm`.
 ## Wait for the jobs
 
 ```sh
-capsid job-group wait thumbnails
+capsid job-group wait conversions
 ```
 
 ```txt
-thumbnails succeeded: 0/2 occupied, 0 queued, 3 members
+conversions succeeded: 0/2 occupied, 0 queued, 3 members
 ```
+
+None of the 2 places is occupied any more, and no job is left in the queue.
 
 The command waits up to 5 minutes, or as long as `--timeout` says, at most `1d`.
 When it times out, the jobs keep running, and you can wait again.
@@ -74,21 +129,28 @@ If a job failed after all its attempts, the line says `failed`, and the command 
 
 ## Collect the results
 
-`capsid job-group inspect thumbnails` shows each job with the ID of the `instance` that ran it.
-With that ID, you can read the result and the output:
+The converted files are in the bucket:
+
+```sh
+capsid bucket object ls orders --prefix out/
+capsid bucket object get orders out/orders-1.json orders-1.json
+cat orders-1.json
+```
+
+```txt
+[{"id": "1", "total": "20"}, {"id": "2", "total": "35"}]
+```
+
+The short results are with the jobs.
+`capsid job-group inspect conversions` shows each job with the ID of its `instance`, which is Capsid's record of the VM that ran it.
+With that ID, read the result, and what the program printed:
 
 ```sh
 capsid result INSTANCE
 capsid logs INSTANCE
 ```
 
-```txt
-done with photo-1.jpg
-converting photo-1.jpg
-```
-
-A result can be up to 1 MiB of any data.
-For more, let the job write to a [bucket](/docs/concepts/buckets) or to storage of your own.
+A result can be up to 1 MiB of any data, which is enough for many jobs without a bucket.
 
 ## Plan for lost workers
 
@@ -101,44 +163,74 @@ If you know that it won't return, run the job again with `capsid workload retry 
 
 ## Do the same in Python
 
-If the work is a Python function, `map` replaces the group, the manifests, and the results.
-It needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+If the work is a Python function, `map` replaces the group, the manifests, and the bucket.
+A [function](/docs/concepts/functions) runs in a VM for each call, and its arguments and its result travel with the call, up to 100 MiB each.
 
-```python title="thumbnails.py"
+You need Python 3.12 or later on the host, and Capsid's Python package in a virtual environment:
+
+```sh
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
+
+This program converts the same three files:
+
+```python title="convert.py"
+import csv
+import io
+import json
+from pathlib import Path
+
 import capsidpy
 
-app = capsidpy.App("thumbnails")
+app = capsidpy.App("conversions")
 
 
 @app.function(timeout=60, retries=2, max_sandboxes=2)
-def convert(number):
-    return f"done with photo-{number}.jpg"
+def convert(table):
+    return list(csv.DictReader(io.StringIO(table)))
 
 
 if __name__ == "__main__":
+    files = sorted(Path().glob("orders-*.csv"))
+    tables = [file.read_text() for file in files]
     with app.run():
-        for result in convert.map(range(1, 4)):
-            print(result)
+        for file, rows in zip(files, convert.map(tables)):
+            file.with_suffix(".json").write_text(json.dumps(rows))
+            print(file.name, len(rows), "rows")
 ```
 
-Each call runs in a sandbox of its own, and `map` takes any number of inputs.
-Nothing stays deployed when the program ends.
+```sh
+python3 convert.py
+```
+
+```txt
+orders-1.csv 2 rows
+orders-2.csv 2 rows
+orders-3.csv 2 rows
+```
+
+Only `convert` runs in the VMs, two at a time as `max_sandboxes` says.
+The rest runs where you start the program.
+`map` takes any number of inputs, and nothing stays deployed when the program ends.
 
 ## Clean up
 
 ```sh
-capsid job-group rm thumbnails
+capsid job-group rm conversions
+capsid bucket rm orders --yes
 ```
 
-This removes the group with its jobs, their results, and their output.
+The first command removes the group with its jobs, their results, and their output, and the second one the bucket with its files.
 
 Capsid refuses to remove a group that still has jobs to run.
 To stop early, cancel the group and wait for the running jobs to end:
 
 ```sh
-capsid job-group cancel thumbnails
-capsid job-group wait thumbnails
-capsid job-group rm thumbnails
+capsid job-group cancel conversions
+capsid job-group wait conversions
+capsid job-group rm conversions
 ```
 
 `wait` exits with status 130 here, because the group was cancelled.
@@ -147,4 +239,4 @@ capsid job-group rm thumbnails
 
 - [Jobs](/docs/concepts/jobs) explains retries, and what `unknown` means.
 - [Deploy Python functions](/docs/guides/deploy-python-functions) keeps a function deployed for other programs.
-- [Scale workers on a queue](/docs/guides/scale-workers-on-a-queue) is for work that never ends.
+- [Autoscale workers by the length of a queue](/docs/guides/autoscale-workers-on-a-queue) is for work that never ends.

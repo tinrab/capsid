@@ -27,11 +27,7 @@ pub fn parent_on(
 ) -> capsid_database::Result<Instance> {
     let spec = InstanceSpec {
         runtime,
-        ledgers: vec![Binding {
-            name: valid_name("results"),
-            access: Access::Read,
-            ledger: None,
-        }],
+        ledgers: vec![Binding::new(valid_name("results"), Access::Read)],
         children,
         argv: vec!["/app/run".to_owned()],
         ..spec("coordinator")

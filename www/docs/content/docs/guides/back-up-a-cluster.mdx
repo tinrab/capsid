@@ -1,17 +1,21 @@
 ---
 title: Back up a cluster and restore it
-description: Send backups of a whole cluster to an S3 bucket, encrypted, and bring the cluster back on new hosts, or on the ones that are left.
+description: Send encrypted backups of a whole Capsid cluster to an S3 bucket each hour, and restore it on new servers, or on the ones that are left.
 ---
 
-In this guide, you send backups of a cluster to a bucket, and rebuild the cluster from there after all of its hosts are lost.
-You also restore a cluster whose controllers are damaged while its workers still run.
+In this guide, you send backups of a Capsid host or [cluster](/docs/concepts/clusters) to an S3 bucket, and rebuild it from there after all of its hosts are lost.
+A backup has what you configured, such as services and secrets, and your data, such as images and the backups of volumes.
+It lacks the disks and the memory of sandboxes, and [the table](#know-what-a-backup-has) lists the rest.
+
+You also restore a cluster whose **controllers**, the hosts that keep its records, are damaged while its **workers**, the hosts that run your sandboxes, still run.
 
 This works for one host as well as for many.
+One host is a controller and a worker at once.
 If you have no bucket, [back up to files](#back-up-to-files-instead).
 
 ## Before you start
 
-- You need root on a controller that was set up with [`capsid install`](/docs/installation).
+- You need root on a controller that was set up with [`capsid install`](/docs/installation), or on your only host.
   Run the commands in a root shell.
 - You need a bucket at a service with the S3 API, and an access key for it.
 - Every controller and every worker must reach that service, since workers send what only they have.
@@ -430,5 +434,5 @@ What's in the bucket stays until you delete it there.
 ## Next
 
 - [Recover a cluster that lost its controllers](/docs/guides/recover-a-cluster)
-- [Run three controllers](/docs/guides/run-three-controllers), so that you rarely need a restore.
+- [Run three controllers for high availability](/docs/guides/run-three-controllers), so that you rarely need a restore.
 - [What a failure stops, and what it doesn't](/docs/architecture/failures)

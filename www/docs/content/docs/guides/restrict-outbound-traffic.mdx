@@ -1,19 +1,25 @@
 ---
-title: Restrict outbound traffic
-description: Let a Capsid sandbox reach only the hosts you list, open and close its network while it runs, and let it use an API without giving it the key.
+title: Restrict a sandbox's internet access to a list of hosts
+description: Let a sandbox with untrusted code or an AI agent reach only the hosts you allow, and let it use an API without giving it the API key.
 ---
 
-A sandbox can't reach anything by default, and `--egress public` lets it reach the whole internet.
+Code that you don't trust, or an AI agent that reads web pages, can send your data anywhere it can connect to.
+Capsid runs such code in a [sandbox](/docs/concepts), a VM or container that reaches nothing until you allow it.
 In this guide, you start one sandbox that can install Python packages and reach nothing else, and close its network once it has them.
 Then you start another that calls Anthropic's API with a key that it can't read.
 
+Programs in the sandbox open the allowed hosts by name, without a proxy setting.
+No other name resolves there, and connections to IP addresses fail.
+
 ## Before you start
 
-The second part needs a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`.
+You need a [host with Capsid](/docs/installation).
+The second part also needs a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`.
 
 ## Allow two hosts
 
-`pip` needs two hosts, so start a sandbox that can reach these:
+`pip` asks `pypi.org` which packages there are, and downloads them from `files.pythonhosted.org`.
+Start a sandbox that can reach these two:
 
 ```sh
 capsid run -d --name installer \
@@ -21,7 +27,8 @@ capsid run -d --name installer \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-The sandbox can install a package:
+`-d` keeps it running in the background, and `sleep infinity` gives it something to run while you send it commands.
+It can install a package:
 
 ```sh
 capsid exec installer -- pip install requests
@@ -46,11 +53,13 @@ To see what the sandbox reached and what it was refused:
 capsid egress status installer
 ```
 
-The list of refused hosts tells you which one to add if a program doesn't work.
+`hosts` counts the connections and bytes of each host, and `refusals` lists the hosts that were refused.
+If a program doesn't work, the second list tells you which host to add.
 
 A host is allowed at port 443, unless you name another port, as in `--allow-host example.com:8443`.
 `--allow-host '*.example.com'` covers every name below `example.com`.
-IP addresses, and names that lead to a private address, don't work.
+You can't allow an IP address, and a name that leads to a private address doesn't work.
+So a sandbox can't use an allowed name to get into your own network.
 
 ## Close the network again
 
@@ -71,10 +80,11 @@ capsid set installer --allow-host pypi.org
 
 ## Keep API keys out of the sandbox
 
-Any code in a sandbox can read a key that you put there.
+Any code in a sandbox can read a key that you put there, and send it to a host that you allowed.
 With `--secret-host`, the key stays outside: the sandbox calls the API as usual, and Capsid adds the key to its requests on the way.
 
-Store the key as a secret, and start a sandbox that can use it at Anthropic's API:
+Store the key as a **secret**, a value that Capsid keeps encrypted and that commands use by its name.
+Then start a sandbox that can use it at Anthropic's API:
 
 ```sh
 printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put anthropic-key
@@ -124,8 +134,9 @@ When you replace the secret, the sandbox uses the new key within seconds.
 
 ## Set limits
 
-The sandbox can call every path of the API as often as it wants.
-To allow less, write an **egress policy**:
+The sandbox can call every path of the API as often as it wants, and each call costs you money.
+To allow less, write an **egress policy**, a file with the hosts, the secrets, and the limits of one or more sandboxes.
+Egress is traffic from the sandbox to the outside.
 
 ```json title="asker.json"
 {
@@ -151,7 +162,7 @@ capsid set asker --egress-policy asker
 ```
 
 `ask.py` still works.
-Only `POST /v1/messages` gets through, and every other method or path gets a 403.
+Only `POST /v1/messages` gets through, which is the path that asks a model, and every other method or path gets a 403.
 After 100 requests and connections, everything is refused, also after a restart of the sandbox.
 
 `capsid egress status asker` shows how many are left.
@@ -167,18 +178,19 @@ capsid egress put asker --file asker.json --expect REFERENCE
 
 ## Clean up
 
-`capsid egress ls` shows the ID and revision of the policy, which `capsid egress rm` takes so that you don't remove one that somebody else has changed:
+`REFERENCE` is what `capsid egress ls` shows for the policy, its ID and its revision.
+The command refuses an older one, so that you don't remove a policy that somebody else has changed:
 
 ```sh
 capsid stop installer && capsid rm installer
 capsid stop asker && capsid rm asker
-capsid egress rm POLICY_ID:1
+capsid egress rm REFERENCE
 capsid secret rm anthropic-key
 ```
 
 ## Next
 
-- [Let an agent push to GitHub without the token](/docs/guides/let-an-agent-push-to-github): the same for Git, `gh`, and npm
+- [Let a coding agent push to GitHub without your token](/docs/guides/let-an-agent-push-to-github): the same for Git, `gh`, and npm
 - [Egress](/docs/reference/egress): every field and limit
 - [The egress gateway](/docs/architecture/egress-gateway): how the limits are enforced
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a program that needs the value itself

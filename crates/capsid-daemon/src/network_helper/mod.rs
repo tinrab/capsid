@@ -26,6 +26,9 @@ use rustix::process::Resource;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
 
+pub use services::connect;
+pub use zone::zone;
+
 use crate::{network_helper::authority::Leader, runtime};
 
 const MAX_NODE_ADDRESSES: usize = 1024;
@@ -64,7 +67,7 @@ async fn serve(root: &StateRoot, lease: LeaseRecord) -> Result<()> {
         None => None,
     };
     let dns = Server {
-        zone: zone::of(lease.private_context.as_ref()),
+        zone: zone(lease.private_context.as_ref()),
         gateway: egress.as_ref().map(|(gateway, _)| Arc::clone(gateway)),
         upstream: lease
             .uplink

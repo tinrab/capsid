@@ -18,8 +18,9 @@ pub const CONTENT_TYPE: &str = "application/x-capsid-entries";
 
 const HEADER_BYTES: usize = 4;
 
-// The most a message's JSON may hold.
-const MAX_HEAD_BYTES: u64 = MIB;
+// The most a message's JSON may hold: where a thousand shards stand, each with
+// what its holder says of itself.
+const MAX_HEAD_BYTES: u64 = 8 * MIB;
 
 pub fn encode(frames: &[impl AsRef<[u8]>]) -> Result<Vec<u8>> {
     let mut encoded = Vec::with_capacity(

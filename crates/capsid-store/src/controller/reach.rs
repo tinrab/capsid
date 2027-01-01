@@ -74,19 +74,16 @@ pub(crate) enum Remains {
     Nothing,
 }
 
-// Takes a forgotten worker out of the replicas. `previous` are the replicas
+// What is left of these replicas without a worker. `previous` are the replicas
 // before a change that isn't done, which hold everything until it is.
-pub(crate) fn forget(
-    replicas: &mut Vec<NodeId>,
-    previous: &mut Vec<NodeId>,
-    node: NodeId,
-) -> Remains {
-    let changing = !previous.is_empty();
-    let holders = if changing { &previous } else { &replicas };
+pub(crate) fn remains(replicas: &[NodeId], previous: &[NodeId], node: NodeId) -> Remains {
+    let holders = if previous.is_empty() {
+        replicas
+    } else {
+        previous
+    };
     let before = holders.len();
     let left = holders.iter().filter(|holder| **holder != node).count();
-    replicas.retain(|replica| *replica != node);
-    previous.retain(|replica| *replica != node);
     if left == before || left >= majority(before) {
         Remains::Enough
     } else if left > 0 {
@@ -96,15 +93,16 @@ pub(crate) fn forget(
     }
 }
 
-// Whether nobody would have what these replicas hold once a worker is
-// forgotten.
-pub(crate) fn keeps_alone(replicas: &[NodeId], previous: &[NodeId], node: NodeId) -> bool {
-    let holders = if previous.is_empty() {
-        replicas
-    } else {
-        previous
-    };
-    holders == [node]
+// Takes a forgotten worker out of the replicas.
+pub(crate) fn forget(
+    replicas: &mut Vec<NodeId>,
+    previous: &mut Vec<NodeId>,
+    node: NodeId,
+) -> Remains {
+    let remains = remains(replicas, previous, node);
+    replicas.retain(|replica| *replica != node);
+    previous.retain(|replica| *replica != node);
+    remains
 }
 
 // The workers as the leader sees them in one pass.

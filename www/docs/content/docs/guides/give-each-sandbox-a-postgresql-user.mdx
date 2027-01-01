@@ -1,20 +1,30 @@
 ---
 title: Give each sandbox its own PostgreSQL user
-description: Let Capsid create a separate PostgreSQL user for each sandbox, and remove it when the sandbox stops.
+description: Create a temporary PostgreSQL user with its own password for each container or VM, and drop it when that stops, in place of one shared password.
 ---
 
-When all replicas of a program share one database password, a leak of it lasts until somebody changes it everywhere.
-In this guide, Capsid creates a PostgreSQL user for each sandbox, renews it while the sandbox runs, and drops it when the sandbox stops.
+When all copies of a program share one database password, a leak of it lasts until somebody changes it everywhere.
+In this guide, each copy gets a PostgreSQL user of its own, with a password that nobody else knows.
+Capsid creates the user before the program starts, renews it while the program runs, and drops it afterwards.
+The database's log then also shows which copy did what.
+
+The program runs in a [sandbox](/docs/concepts), a VM or container that Capsid starts from an image.
 
 ## Before you start
 
-You need `openssl`, and a daemon with its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because Capsid stores the database's admin password.
+You need:
 
-The PostgreSQL server of this guide runs in Capsid, on a [private network](/docs/guides/connect-services).
+- a [host with Capsid](/docs/installation) and `openssl`;
+- the daemon's [seal file](/docs/installation#install) from the installation or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because Capsid stores the database's admin password encrypted.
+
+The PostgreSQL server of this guide runs in Capsid too.
 With a server of your own, start at [Prepare the database](#prepare-the-database).
 A sandbox can't reach private addresses outside Capsid, so such a server needs a public address, and the sandbox needs `--egress public`.
 
 ## Start a database
+
+Two sandboxes can't reach each other until they share a [private network](/docs/reference/private-network), on which one offers a service under a name.
+Create one for the database, store a random password for its superuser as a secret, and start the server:
 
 ```sh
 capsid network create bookings --service bookings-db:5432
@@ -48,19 +58,27 @@ INSERT INTO bookings (guest) VALUES ('Ada');
 
 CREATE ROLE bookings_reader NOLOGIN;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO bookings_reader;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO bookings_reader;
 
 CREATE ROLE capsid_admin LOGIN CREATEROLE PASSWORD :'password';
 GRANT bookings_reader TO capsid_admin WITH ADMIN OPTION;
 ALTER ROLE capsid_admin SET createrole_self_grant = 'set, inherit';
 ```
 
-The last line needs PostgreSQL 16 or later.
-It lets the admin close the connections of the users that it created, and drop what they own.
+- `bookings_reader` can't sign in itself.
+  Each user that Capsid creates becomes a member of it, and has its permissions.
+  `ALTER DEFAULT PRIVILEGES` extends these to the tables that you create later as the same user, `postgres` here.
+- `capsid_admin` is the user that Capsid signs in as.
+  It can create users, and it isn't a superuser.
+- The last line needs PostgreSQL 16 or later.
+  It lets the admin close the connections of the users that it created, and drop what they own.
 
 ```sh
 ADMIN_PASSWORD=$(openssl rand -hex 24)
 capsid exec -i bookings-db -- psql -U postgres -v password="$ADMIN_PASSWORD" bookings < prepare.sql
 ```
+
+On a server of your own, run the file with `psql` as a superuser, with the same `-v password`.
 
 ## Create an issuer
 

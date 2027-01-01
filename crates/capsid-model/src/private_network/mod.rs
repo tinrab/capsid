@@ -1,35 +1,36 @@
+mod address;
 mod http;
 mod routes;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, iter,
+    fmt,
     net::Ipv4Addr,
     num::NonZeroU16,
     str::FromStr,
     time::Duration,
 };
 
-use capsid_core::{is_default, named_enum, range, string_newtype};
-use capsid_protocol::{
-    forwarding,
-    name::NameRule,
-    network::{PRIVATE_SERVICES, PRIVATE_SERVICES_PREFIX},
-};
+use capsid_core::{is_default, named_enum, string_newtype};
+use capsid_protocol::{forwarding, name::NameRule};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, DesiredState, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
-    ObservedState, ProjectId, PublishedPort, RequestId, ServiceId, StartupStage, Validate,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId, ProjectId,
+    PublishedPort, RequestId, ServiceId, Validate,
+    cluster::Labels,
     error::{Error, Result},
     project::path_names,
 };
 
 pub use self::{
+    address::{
+        Destination, names_one, of_first_replica, of_holder, of_instance, service_addresses,
+    },
     http::{CALLER_HEADER, HttpRequest, HttpRule, Identity, normalize_path},
     routes::{
-        CallRoute, Canary, DurableRoute, Endpoint, Fencing, LedgerRoute, Routes, Seat, ServeRoute,
-        Sleeper,
+        Backend, CallRoute, Canary, DurableRoute, Endpoint, Fencing, LedgerRoute, LedgerTerms,
+        Routes, Seat, ServeRoute, ShardRoute, Sleeper, Way,
     },
 };
 
@@ -319,8 +320,6 @@ impl<N> Validate for Attachment<N> {
 
 pub(crate) const MAX_SERVICES: usize = 64;
 
-const MAX_ORDINALS: u16 = 16;
-
 pub(crate) const MAX_IMPORTS: usize = 16;
 
 pub(crate) const MAX_NETWORKS: u64 = 128;
@@ -333,20 +332,15 @@ pub struct NetworkSpec {
 
     pub services: Vec<ServicePort>,
 
-    // How many ordinal names a service has: `0.db` to `2.db` for `db = 3`,
-    // each reaching only the replica with that ordinal.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub ordinals: BTreeMap<DnsLabel, u16>,
-
     // The ledger whose claim a service's `holder.SERVICE` name follows: it
     // reaches only the replica whose attempt holds the claim.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub holders: BTreeMap<DnsLabel, Name>,
 
-    // Addresses a service keeps, such as those of the network a fork's
+    // The address a service keeps, such as that of the network a fork's
     // network copies, so the copy's guests reach the same addresses.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub addresses: BTreeMap<DnsLabel, ServiceAddresses>,
+    pub addresses: BTreeMap<DnsLabel, Ipv4Addr>,
 
     // Services that networks above share with this project's subtree, each
     // under its own name, with this network's addresses.
@@ -385,38 +379,6 @@ impl fmt::Display for Import {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ServiceAddresses {
-    pub address: Ipv4Addr,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ordinals: Vec<Ipv4Addr>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<Ipv4Addr>,
-}
-
-// Service addresses are the hosts of `PRIVATE_SERVICES`, each number unique
-// within its network.
-const SERVICE_ADDRESSES: u32 = 65534;
-
-pub fn service_address(number: u32) -> Option<Ipv4Addr> {
-    let [_, _, high, low] = number.to_be_bytes();
-    (1..=SERVICE_ADDRESSES).contains(&number).then(|| {
-        let [first, second] = PRIVATE_SERVICES_PREFIX;
-        Ipv4Addr::new(first, second, high, low)
-    })
-}
-
-fn service_number(address: Ipv4Addr) -> Option<u32> {
-    let [first, second, high, low] = address.octets();
-    let number = u32::from(u16::from_be_bytes([high, low]));
-    ([first, second] == PRIVATE_SERVICES_PREFIX && (1..=SERVICE_ADDRESSES).contains(&number))
-        .then_some(number)
-}
-
 impl NetworkSpec {
     // A network with `network`'s services at the same addresses. Holder
     // names stay behind, since the copy's replicas don't hold the source's
@@ -425,20 +387,12 @@ impl NetworkSpec {
         let mut spec = Self {
             name,
             services: Vec::new(),
-            ordinals: BTreeMap::new(),
             holders: BTreeMap::new(),
             addresses: BTreeMap::new(),
             imports: Vec::new(),
         };
         for service in &network.services {
-            spec.addresses.insert(
-                service.name.clone(),
-                ServiceAddresses {
-                    address: service.address,
-                    ordinals: service.ordinals.clone(),
-                    holder: None,
-                },
-            );
+            spec.addresses.insert(service.name.clone(), service.address);
             if let Some(source) = &service.source {
                 spec.imports.push(source.import.clone());
                 continue;
@@ -449,11 +403,6 @@ impl NetworkSpec {
                     service: service.name.clone(),
                     port: *port,
                 }));
-            if let Ok(count) = u16::try_from(service.ordinals.len())
-                && count > 0
-            {
-                spec.ordinals.insert(service.name.clone(), count);
-            }
         }
         spec
     }
@@ -481,18 +430,7 @@ impl NetworkSpec {
         Ok(())
     }
 
-    // The ordinal and holder names of declared services.
-    fn check_names(&self) -> Result<()> {
-        for (service, count) in &self.ordinals {
-            if !self.declares(service) {
-                return Err(Error::invalid(
-                    "ordinal names need a service the network declares",
-                ));
-            }
-
-            range::check("ordinal name count", *count, 1..=MAX_ORDINALS)?;
-        }
-
+    fn check_holders(&self) -> Result<()> {
         if !self.holders.keys().all(|service| self.declares(service)) {
             return Err(Error::invalid(
                 "a holder name needs a service the network declares",
@@ -503,47 +441,19 @@ impl NetworkSpec {
 
     fn check_addresses(&self) -> Result<()> {
         let mut taken = BTreeSet::new();
-        for (service, addresses) in &self.addresses {
-            if self.declares(service) {
-                self.check_declared(service, addresses)?;
-            } else if !self.imports.iter().any(|import| import.service == *service) {
+        for (service, address) in &self.addresses {
+            if !self.declares(service)
+                && !self.imports.iter().any(|import| import.service == *service)
+            {
                 return Err(Error::invalid(
-                    "service addresses need a service the network declares or imports",
+                    "a service address needs a service the network declares or imports",
                 ));
             }
 
-            for address in iter::once(&addresses.address)
-                .chain(&addresses.ordinals)
-                .chain(&addresses.holder)
-            {
-                if service_number(*address).is_none() {
-                    return Err(Error::invalid(format!(
-                        "service addresses are hosts of {PRIVATE_SERVICES}"
-                    )));
-                }
-
-                if !taken.insert(*address) {
-                    return Err(Error::invalid("service addresses must be distinct"));
-                }
+            address::check_service(*address)?;
+            if !taken.insert(*address) {
+                return Err(Error::invalid("service addresses must be distinct"));
             }
-        }
-        Ok(())
-    }
-
-    // An imported service's ordinal and holder names are its source's, which
-    // the network's creation checks.
-    fn check_declared(&self, service: &DnsLabel, addresses: &ServiceAddresses) -> Result<()> {
-        let count = self.ordinals.get(service).copied().unwrap_or(0);
-        if addresses.ordinals.len() != usize::from(count) {
-            return Err(Error::invalid(
-                "a service's ordinal addresses must match its ordinal name count",
-            ));
-        }
-
-        if addresses.holder.is_some() != self.holders.contains_key(service) {
-            return Err(Error::invalid(
-                "a service has a holder address only when it has a holder name",
-            ));
         }
         Ok(())
     }
@@ -565,7 +475,7 @@ impl Validate for NetworkSpec {
 
         ServicePort::validate_distinct(&self.services)?;
         self.check_imports()?;
-        self.check_names()?;
+        self.check_holders()?;
         self.check_addresses()
     }
 }
@@ -592,30 +502,6 @@ impl FromStr for HolderName {
     }
 }
 
-// A service's ordinal names, `SERVICE=COUNT` on the command line: `db=3`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrdinalNames {
-    pub service: DnsLabel,
-
-    pub count: u16,
-}
-
-impl FromStr for OrdinalNames {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (service, count) = value
-            .split_once('=')
-            .ok_or_else(|| Error::invalid("expected ordinal names as SERVICE=COUNT"))?;
-        Ok(Self {
-            service: service.parse()?,
-            count: count.parse().map_err(|error| {
-                Error::invalid("the ordinal name count is a number").with_source(error)
-            })?,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -628,27 +514,13 @@ pub struct Service {
 
     pub ports: Vec<NonZeroU16>,
 
-    // The address of each ordinal name, by ordinal.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ordinals: Vec<Ipv4Addr>,
-
+    // The ledger whose claim the service's `holder.SERVICE` name follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<ServiceHolder>,
+    pub holder: Option<LedgerId>,
 
     // The network above this one imports it from, whose providers serve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ServiceSource>,
-}
-
-// The address of a service's `holder.SERVICE` name, and the ledger whose
-// claim it follows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ServiceHolder {
-    pub address: Ipv4Addr,
-
-    pub ledger: LedgerId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,9 +532,8 @@ pub struct ServiceSource {
     pub import: Import,
 }
 
-// A private service as one caller sees it: where it is, and how many of the
-// backends it may reach are ready, without naming them. `version` changes
-// whenever that ready set does.
+// A private service as one caller sees it: where it is, and the backends the
+// caller may reach. `version` changes whenever anything else here does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -674,14 +545,16 @@ pub struct ServiceView {
     // The ports the caller may use.
     pub ports: Vec<NonZeroU16>,
 
+    // How many of the replicas take calls to the service's address.
     pub ready: u16,
 
     // None is ready, and a call waits until one is.
     #[serde(default, skip_serializing_if = "is_default")]
     pub wakes: bool,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ordinals: Vec<OrdinalView>,
+    // Every backend that runs, by ordinal; two have the same one while Capsid
+    // replaces a replica.
+    pub replicas: Vec<ReplicaView>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<HolderView>,
@@ -689,68 +562,52 @@ pub struct ServiceView {
     pub version: String,
 }
 
-// A service's holder name: its address, and the ordinal of the ready replica
-// that holds the ledger's claim, if one does.
+// One backend of a service, at an address of its own that lasts as long as its
+// instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReplicaView {
+    // None for an instance that is no replica of a workload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u16>,
+
+    pub address: Ipv4Addr,
+
+    pub state: ReplicaState,
+
+    pub ready: bool,
+
+    // The labels of its node that programs may see.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum ReplicaState {
+        // It takes the calls to the service's address and to its number once it
+        // is ready.
+        Serving = "serving",
+        // It will take the place of the one that serves with its number.
+        Starting = "starting",
+        // Capsid is about to stop it.
+        Stopping = "stopping",
+    }
+}
+
+// The holder name of a service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HolderView {
     pub address: Ipv4Addr,
 
-    pub ready: bool,
-
+    // The own address of the ready replica that calls to `address` reach, if
+    // one holds the ledger's claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ordinal: Option<u16>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct OrdinalView {
-    pub ordinal: u16,
-
-    pub address: Ipv4Addr,
-
-    pub ready: bool,
-}
-
-// Which of a service's names an address is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Addressed {
-    // Any ready backend.
-    Service,
-
-    // Only the replica with this ordinal.
-    Ordinal(u16),
-
-    // Only the replica whose attempt holds this ledger's claim.
-    Holder(LedgerId),
-}
-
-impl Service {
-    pub fn addressed(&self, address: Ipv4Addr) -> Option<Addressed> {
-        if address == self.address {
-            return Some(Addressed::Service);
-        }
-
-        self.addresses()
-            .find(|(named, _)| *named == address)
-            .map(|(_, addressed)| addressed)
-    }
-
-    // The service's addresses with what each reaches.
-    pub fn addresses(&self) -> impl Iterator<Item = (Ipv4Addr, Addressed)> + '_ {
-        iter::once((self.address, Addressed::Service))
-            .chain(
-                (0u16..)
-                    .zip(&self.ordinals)
-                    .map(|(ordinal, address)| (*address, Addressed::Ordinal(ordinal))),
-            )
-            .chain(
-                self.holder
-                    .map(|holder| (holder.address, Addressed::Holder(holder.ledger))),
-            )
-    }
+    pub replica: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -797,10 +654,13 @@ pub struct Member {
 
     pub attachment: Attachment,
 
-    // The ordinal of a member that is a workload's serving replica, which
-    // the service's ordinal names reach.
+    // Of a member that is a replica of a workload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ordinal: Option<u16>,
+
+    // Of a member that provides a service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Ipv4Addr>,
 
     pub denial: Option<Denial>,
 
@@ -911,15 +771,7 @@ pub fn tcp_ports<N>(
 }
 
 pub fn active(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Running
-        && matches!(
-            instance.observed,
-            ObservedState::Running { .. }
-                | ObservedState::Pending {
-                    stage: StartupStage::Application,
-                    ..
-                }
-        )
+    instance.desired == DesiredState::Running && instance.observed.runs()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

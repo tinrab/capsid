@@ -12,11 +12,12 @@ use capsid_controller::{Context, Request};
 use capsid_dataset::{Key, Output};
 use capsid_egress::lease::Answer;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply, calls::InSession};
 use capsid_host::secret::Keyring;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, BackupId, CheckpointId, InstanceId, NodeId, ProjectId, Validate, VolumeId,
+    AttemptId, BackupId, CheckpointId, FaultId, InstanceId, LedgerId, NodeId, ProjectId, Validate,
+    VolumeId,
     bucket::HeldBlob,
     cluster::{Role, WorkerSession},
     dataset::{Manifest, Missing},
@@ -24,7 +25,7 @@ use capsid_model::{
     edge::{Traffic, passes::Entered},
     execution::{Command, Inventory, Observation, Receipt},
     image::Image,
-    ledger::{LedgerReport, LedgerSettled},
+    ledger::{LedgerReport, ShardPage, ShardSettled, ShardStopped},
     load::{Calls, PreparedImage, Shortage, Usage},
     private_network::Network,
     time::UnixMillis,
@@ -52,7 +53,7 @@ use crate::{
         passes::EnterRequest,
     },
     egress_authority::{self, EgressCall},
-    keys::LedgerKeyRequest,
+    ledgers::{FloorRequest, KeyRequest, ShardsRequest},
     log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
     published_ports::Openers,
@@ -89,6 +90,10 @@ pub(crate) struct WorkerPoll {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<ContentDigest>,
+
+    // The ledgers that the worker follows, with the version it has of each.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ledgers: BTreeMap<LedgerId, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,6 +119,11 @@ pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<Share>,
 
+    // The ledgers that the worker is to follow, with the newest version of each,
+    // up to which it asks for their shards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledgers: Option<BTreeMap<LedgerId, u64>>,
+
     // Why the worker keeps the routes, or the share of the edge, that it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
@@ -138,6 +148,7 @@ impl Polled {
             withdrawn_gpus: None,
             private_routes: None,
             edge: None,
+            ledgers: None,
             errors: Vec::new(),
             strays: Vec::new(),
             unadopted: None,
@@ -151,6 +162,7 @@ impl Polled {
             && self.withdrawn_gpus.is_none()
             && self.private_routes.is_none()
             && self.edge.is_none()
+            && self.ledgers.is_none()
             && self.strays.is_empty()
             && self.unadopted.is_none()
     }
@@ -175,9 +187,9 @@ pub(crate) struct WorkerReport {
     pub changes: Changes,
 }
 
-#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Changes {
+pub struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Observation>,
 
@@ -215,13 +227,21 @@ pub(crate) struct Changes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shards: Option<ShardReport>,
 
-    // Ledgers whose new sequencer here aligned their replicas.
+    // Shards of ledgers whose new sequencer here aligned their replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers_settled: Vec<LedgerSettled>,
+    pub ledgers_settled: Vec<ShardSettled>,
 
-    // Where the ledgers sequenced here stand.
+    // Those whose sequencer here doesn't start, since entries are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers_stopped: Vec<ShardStopped>,
+
+    // Where those sequenced here stand, as far as it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<LedgerReport>,
+
+    // How often faults took effect here, for those where that changed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub faults: BTreeMap<FaultId, u64>,
 
     // The running sandboxes here that may sleep, with when each was last busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,7 +624,7 @@ impl WorkerCall for BackupCheck {
     }
 }
 
-impl WorkerCall for GuestCallRequest {
+impl WorkerCall for InSession<GuestCall> {
     type Reply = GuestReply;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<GuestReply> {
@@ -692,15 +712,37 @@ impl WorkerCall for LostRequest {
     }
 }
 
-impl WorkerCall for LedgerKeyRequest {
+impl WorkerCall for KeyRequest {
     type Reply = Vec<u8>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
         worker.execute(self.session, |store, _| {
             Ok(store
-                .ledger_key(keyring, self.session.node, self.ledger)?
+                .ledger_shard_key(keyring, self.session.node, self.shard)?
                 .expose()
                 .to_vec())
+        })
+    }
+}
+
+impl WorkerCall for FloorRequest {
+    type Reply = Option<u64>;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Option<u64>> {
+        let node = self.session.node;
+        worker.execute(self.session, |store, _| {
+            Ok(store.reader_floor(node, self.shard)?)
+        })
+    }
+}
+
+impl WorkerCall for ShardsRequest {
+    type Reply = ShardPage;
+
+    fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<ShardPage> {
+        let node = self.session.node;
+        worker.execute(self.session, |store, _| {
+            Ok(store.shards_after(node, self.ledger, self.after)?)
         })
     }
 }
@@ -814,7 +856,11 @@ impl Request for ConfigurePeer {
     }
 }
 
-fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Result<GuestReply> {
+fn guest(
+    worker: Worker<'_>,
+    request: InSession<GuestCall>,
+    keyring: &Keyring,
+) -> Result<GuestReply> {
     let (root, now) = (worker.root, worker.now.wall);
     worker.execute(request.session, |store, _| {
         guest::execute(
@@ -822,7 +868,7 @@ fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Re
             store,
             keyring,
             request.session.node,
-            &request.call,
+            &request.asked,
             now,
         )
     })
@@ -894,6 +940,8 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
             withdrawn_gpus: Some(store.list_withdrawn_gpus(node)?)
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             strays: store.worker_strays(node)?,
+            ledgers: Some(store.followed_ledgers(node)?)
+                .filter(|followed| *followed != request.ledgers),
             ..Polled::empty(request.session)
         };
         if report.has(Capability::Volumes) {
@@ -993,8 +1041,13 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
         }
 
         store.settle_ledgers(node, &changes.ledgers_settled, now)?;
+        store.stop_ledgers(node, &changes.ledgers_stopped, now)?;
         if let Some(ledgers) = &changes.ledgers {
             store.report_ledgers(node, ledgers, now)?;
+        }
+
+        if !changes.faults.is_empty() {
+            store.report_faults(node, &changes.faults)?;
         }
 
         let (commits, wall, now) = (store.commits(), now, Instant::now());

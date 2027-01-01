@@ -218,25 +218,34 @@ pub(crate) fn forget(connection: &Connection, node: NodeId, now: UnixMillis) -> 
     Ok(())
 }
 
-// The shards that only this worker keeps, by class.
-pub(crate) fn kept_alone(connection: &Connection, node: NodeId) -> Result<Vec<LostShards>> {
-    let mut counts: BTreeMap<DurableClassId, usize> = BTreeMap::new();
+// The shards that would lose their last replica or their majority with this
+// worker, by class.
+pub(crate) fn at_risk(connection: &Connection, node: NodeId) -> Result<Vec<LostShards>> {
+    let mut classes: BTreeMap<DurableClassId, LostShards> = BTreeMap::new();
     for shard in records::list::<Shard>(connection, LIST_SHARDS_ON_WORKER, [node])? {
-        if reach::keeps_alone(&shard.replicas, &shard.previous, node) {
-            *counts.entry(shard.class).or_default() += 1;
+        let remains = reach::remains(&shard.replicas, &shard.previous, node);
+        if remains == Remains::Enough {
+            continue;
+        }
+
+        let shards = match classes.entry(shard.class) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let class: DurableClass = named::find_id(connection, &shard.class)?;
+                entry.insert(LostShards {
+                    class: class.spec.name,
+                    lost: 0,
+                    weakened: 0,
+                })
+            }
+        };
+        if remains == Remains::Nothing {
+            shards.lost += 1;
+        } else {
+            shards.weakened += 1;
         }
     }
-
-    counts
-        .into_iter()
-        .map(|(class, shards)| {
-            let class: DurableClass = named::find_id(connection, &class)?;
-            Ok(LostShards {
-                class: class.spec.name,
-                shards,
-            })
-        })
-        .collect()
+    Ok(classes.into_values().collect())
 }
 
 pub(crate) fn delete(connection: &Connection, class: DurableClassId) -> Result<()> {

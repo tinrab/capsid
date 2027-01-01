@@ -44,8 +44,9 @@ From Python and TypeScript, the SDKs have functions for most routes: see [Python
   The tables name the exceptions.
 - Unknown query parameters and unknown fields get 400.
 - A `POST` whose fields are all optional still needs a body, `{}`.
-- Routes marked **ID** need an `x-capsid-request-id` header with a UUID that you make up.
+- Routes marked **ID** take an `x-capsid-request-id` header with a UUID that you make up.
   If you send a request again with the same ID, it takes effect only once.
+  Without the header, each request is a new one.
 - With `wait_ms`, a request waits for something new instead of returning at once.
   It waits up to 30 seconds, unless its section gives another limit.
   A longer time is shortened to the limit.
@@ -68,14 +69,23 @@ If you run untrusted code next to your own in one sandbox, the untrusted code ca
 
 `GET /v1/self` returns these fields:
 
-| Field                            | Meaning                                                                                       |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                         |
-| `name`                           | The instance's name                                                                           |
-| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload |
-| `resources`, `egress`            | What the sandbox was started with                                                             |
-| `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
-| `children`                       | Its budget for child sandboxes, or `null`                                                     |
+| Field                            | Meaning                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                           |
+| `name`                           | The instance's name                                                                             |
+| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload   |
+| `address`                        | Its own address on its private network, if it provides a service                                |
+| `labels`                         | The `region` and `zone` labels of its node, if they're set                                      |
+| `resources`, `egress`            | What the sandbox was started with                                                               |
+| `ledgers`                        | The ledgers it binds, each with `name` and `access`, and a service's with `assign` and `reader` |
+| `volumes`                        | The volumes it mounts, each with `path`, `read_only`, and `replaced`                            |
+| `children`                       | Its budget for child sandboxes, or `null`                                                       |
+
+`replaced` is how many volumes the replica had at this path before, whose data is gone, as [`rebuild`](/docs/reference/manifest#volumes-that-start-empty) allows.
+It's 0 for the first one, and doesn't change while the volume exists.
+So write a file when your data is complete, and look for that file first.
+If it's missing, `replaced` says whether to begin with no data or to copy it from other replicas.
+They can use the number to [tell the new volume from the one before](/docs/guides/build-a-quorum-key-value-store#when-a-disk-is-lost).
 
 An audience has 1 to 256 bytes.
 A token or a certificate lasts 15 minutes by default.
@@ -131,11 +141,11 @@ It keeps events for a day, and at most the newest 100,000 of the cluster and 25,
 
 The guest agent answers the first two of these routes in the sandbox.
 
-| Route                 | Input                              | Returns                                                                       |
-| --------------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
-| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after`    |
-| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold             |
-| `POST /v1/self/stop`  | No body                            | `reason`, `deadline_at`, and `answered`. Tells Capsid to stop the sandbox now |
+| Route                 | Input                              | Returns                                                                    |
+| --------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after` |
+| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold          |
+| `POST /v1/self/stop`  | No body                            | `reason`, `stage`, and `deadline_at`. Tells Capsid to stop the sandbox now |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
 
@@ -179,6 +189,8 @@ It finishes or passes on its work, for example by releasing a ledger's claim, an
 Capsid stops the replica after that call, or at `deadline_at`.
 If no stop is pending, the status is 409.
 
+A replica with [shards that Capsid assigned](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses these before it gets `stopping`, so it only has to follow its list.
+
 ## Private services
 
 `GET /v1/services/NAME` returns a service that the sandbox may call.
@@ -188,11 +200,24 @@ To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`, `address` | The service's name and its private address                                                                                                                                                         |
 | `ports`           | The ports that the sandbox may call                                                                                                                                                                |
-| `ready`           | How many backends are ready                                                                                                                                                                        |
-| `wakes`           | True if no backend is ready, but a call would wait for one to wake or start                                                                                                                        |
-| `ordinals`        | The replicas of a service with [ordinal names](/docs/reference/private-network#reach-one-replica), each with its `ordinal`, `address`, and `ready`                                                 |
-| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): its `address`, whether a `ready` backend holds the ledger's claim, and that backend's `ordinal` |
+| `ready`           | How many replicas take calls to the service's name                                                                                                                                                 |
+| `wakes`           | True if no replica is ready, but a call would wait for one to wake or start                                                                                                                        |
+| `replicas`        | Every replica that runs, in the fields below                                                                                                                                                       |
+| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): the name's `address`, and as `replica` the own address of the one that holds the ledger's claim |
 | `version`         | Changes when any other field does                                                                                                                                                                  |
+
+Each of the `replicas` has:
+
+| Field     | Meaning                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ordinal` | Its number in the workload; absent for a sandbox outside a workload                                                                                           |
+| `address` | Its [own address](/docs/reference/private-network#reach-one-replica)                                                                                          |
+| `state`   | `serving`, `starting` for the new instance of an update that doesn't serve, or `stopping` for one that's about to stop, such as the old instance of an update |
+| `ready`   | Whether it passes its readiness check                                                                                                                         |
+| `labels`  | The `region` and `zone` labels of its node, if they're set                                                                                                    |
+
+The list can be seconds old and is a hint.
+Don't use it to decide who may write: only a ledger's [claim](/docs/concepts/ledgers) does that.
 
 ## KMS keys
 

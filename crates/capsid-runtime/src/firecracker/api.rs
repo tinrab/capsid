@@ -7,11 +7,14 @@ use std::{
 
 use capsid_core::{
     named_enum,
-    units::{KIB, bytes_usize},
+    units::{KIB, SECOND_MS, bytes_usize},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    firecracker::volume_drive,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -101,6 +104,27 @@ struct BalloonBody {
     amount_mib: u64,
 }
 
+#[derive(Serialize)]
+struct DriveBody<'a> {
+    drive_id: &'a str,
+
+    rate_limiter: RateLimiter,
+}
+
+#[derive(Serialize)]
+struct RateLimiter {
+    ops: TokenBucket,
+}
+
+// `size` requests in each `refill_time` milliseconds, or as many as come if both
+// are 0.
+#[derive(Serialize)]
+struct TokenBucket {
+    size: u32,
+
+    refill_time: u64,
+}
+
 // no-slop-allow: require-deny-unknown-fields -- Firecracker's own document, which may gain fields
 #[derive(Deserialize)]
 struct BalloonStatistics {
@@ -145,6 +169,27 @@ pub fn set_balloon(socket: &Path, amount_mib: u64) -> Result<()> {
         "PATCH",
         "/balloon",
         &BalloonBody { amount_mib },
+        REQUEST_TIMEOUT,
+    )
+}
+
+// Has the drive of the volume at `index` take only so many requests a second,
+// or as many as come.
+pub fn limit_volume(socket: &Path, index: usize, per_second: Option<u32>) -> Result<()> {
+    let drive = volume_drive(index);
+    send(
+        socket,
+        "PATCH",
+        &format!("/drives/{drive}"),
+        &DriveBody {
+            drive_id: &drive,
+            rate_limiter: RateLimiter {
+                ops: TokenBucket {
+                    size: per_second.unwrap_or_default(),
+                    refill_time: per_second.map_or(0, |_| SECOND_MS),
+                },
+            },
+        },
         REQUEST_TIMEOUT,
     )
 }

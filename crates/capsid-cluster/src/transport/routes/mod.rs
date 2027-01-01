@@ -1,23 +1,24 @@
-mod attachments;
+pub(crate) mod attachments;
 mod edge_api;
-mod polls;
-mod project_api;
+pub(crate) mod polls;
+pub(crate) mod project_api;
 mod transfers;
 mod workspaces;
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
+use capsid_attachment::AttachmentPoll;
 use capsid_authority::Fenced;
 use capsid_cluster_protocol::{
     Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, IdentityQuery,
     LEADER_HEADER, LateRenewal, Renewal, Route, Traffic,
     relay::RelayPoll,
-    sessions::{Connect, Disconnect, Heartbeat},
+    sessions::{Ack, Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
 use capsid_core::{ErrorReport as _, OCTET_STREAM, units::bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
+use capsid_guest_gateway::{self as guest, GuestCall, GuestReply, calls::InSession};
 use capsid_host::{
     net::{self, hop},
     secret::Value,
@@ -46,7 +47,7 @@ use crate::{
         passes::EnterRequest,
     },
     egress_authority::{self, EgressCall, SecretBody},
-    keys::LedgerKeyRequest,
+    ledgers::{FloorRequest, KeyRequest, ShardsRequest},
     log_export::LogSinksRequest,
     transport::Connection,
 };
@@ -197,18 +198,29 @@ async fn respond(
                 .await?;
             json(&renewed)
         }
-        Route::Guest => json(&guest(received).await?),
+        Route::Guest => {
+            let (peer, request) = received.admit().await?;
+            json(&guest(connection, peer, request).await?)
+        }
         Route::Edge => json(&edge_call(received).await?),
         Route::EdgeCertificate => json(&edge_certificate(received).await?),
         Route::EdgeApi => edge_api::serve(received).await,
         Route::EdgePass => worker_call::<EnterRequest>(received).await,
-        Route::LedgerKey => worker_call::<LedgerKeyRequest>(received).await,
+        Route::LedgerKey => worker_call::<KeyRequest>(received).await,
+        Route::LedgerFloor => worker_call::<FloorRequest>(received).await,
+        Route::LedgerShards => worker_call::<ShardsRequest>(received).await,
         Route::LogSinks => worker_call::<LogSinksRequest>(received).await,
         Route::WorkspaceData => workspaces::open(received).await,
-        Route::Attachments => json(&polls::attachments(received).await?),
+        Route::Attachments => {
+            let (peer, AttachmentPoll { session }) = received.admit().await?;
+            json(&polls::attachments(connection, peer, session).await?)
+        }
         Route::Attachment => attachments::serve(received).await,
         Route::Egress => egress(received).await,
-        Route::Execution => json(&polls::execution(received).await?),
+        Route::Execution => {
+            let (peer, poll) = received.admit().await?;
+            json(&polls::execution(connection, peer, poll).await?)
+        }
         Route::Observations => worker_call::<WorkerReport>(received).await,
         Route::Image => worker_call::<ImageRequest>(received).await,
         Route::Artifact => Ok(binary(transfers::artifact(received).await?)),
@@ -218,7 +230,10 @@ async fn respond(
         Route::Blobs => worker_call::<BlobsRequest>(received).await,
         Route::BlobChecks => worker_call::<CheckRequest>(received).await,
         Route::LostBlobs => worker_call::<LostRequest>(received).await,
-        Route::ProjectApi => json(&project_api::forward(received).await?),
+        Route::ProjectApi => {
+            let (peer, request) = received.admit().await?;
+            json(&project_api::forward(connection, peer, request).await?)
+        }
         Route::GuestApi => project_api::stream(received).await,
         Route::DirectAttachment => direct(received).await,
         Route::ProxyRoutes | Route::ProxyOutbound => worker_call::<RoutePoll>(received).await,
@@ -270,20 +285,8 @@ async fn respond(
             .await
         }
         Route::Heartbeat => {
-            let authority = connection.authority.clone();
-            registry(received, move |registry, request: Heartbeat, member| {
-                let leases = capsid_store::leased(&authority, request.session.node)?;
-                let ending = capsid_store::ending(&authority, request.session.node)?;
-                registry.heartbeat(
-                    &member.peer,
-                    &request,
-                    member.epoch,
-                    member.now,
-                    leases,
-                    ending,
-                )
-            })
-            .await
+            let (peer, request) = received.admit().await?;
+            json(&heartbeat(connection, peer, request).await?)
         }
         Route::Disconnect => {
             registry(received, |registry, request: Disconnect, member| {
@@ -318,7 +321,7 @@ async fn read<T: DeserializeOwned>(request: Request<Incoming>, route: Route) -> 
     })
 }
 
-async fn submit<C: WorkerCall>(
+pub(crate) async fn submit<C: WorkerCall>(
     connection: &Connection,
     peer: PeerDigest,
     call: C,
@@ -355,14 +358,32 @@ async fn direct(received: Received<'_>) -> Result<Reply> {
     json(&submit(connection, peer, call).await?)
 }
 
-async fn guest(received: Received<'_>) -> Result<GuestReply> {
-    let connection = received.connection;
-    let (peer, request) = received.admit::<GuestCallRequest>().await?;
+pub(crate) async fn heartbeat(
+    connection: &Connection,
+    peer: PeerDigest,
+    request: Heartbeat,
+) -> Result<Ack> {
+    let (authority, epoch) = (connection.authority.clone(), connection.epoch);
+    connection
+        .registry(move |registry| {
+            let node = request.session.node;
+            let leases = capsid_store::leased(&authority, node)?;
+            let ending = capsid_store::ending(&authority, node)?;
+            registry.heartbeat(&peer, &request, epoch, Moment::now()?, leases, ending)
+        })
+        .await
+}
+
+pub(crate) async fn guest(
+    connection: &Connection,
+    peer: PeerDigest,
+    request: InSession<GuestCall>,
+) -> Result<GuestReply> {
     let owner = connection.owner()?;
     guest::answer(
         &owner.commits,
         &connection.attachments,
-        &request.call,
+        &request.asked,
         || submit(connection, peer.clone(), request.clone()),
     )
     .await

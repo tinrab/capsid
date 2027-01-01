@@ -1,10 +1,16 @@
 ---
-title: Serve routes over HTTPS
-description: Let Capsid get certificates from Let's Encrypt or another ACME CA for the hosts of your routes, and renew them on its own.
+title: Serve a web service over HTTPS with Let's Encrypt
+description: Put a website or an API from a container image on your domain with HTTPS, and let Capsid get and renew the Let's Encrypt certificate.
 ---
 
-In this guide, you put a web service behind `https://www.example.com`.
-The [leader](/docs/concepts/clusters#roles), the controller that makes changes, gets the certificate from Let's Encrypt and renews it, and an **edge**, which accepts the requests, serves it.
+In this guide, you run a web server from a container image and serve it at `https://www.example.com`, with a certificate that Capsid gets from Let's Encrypt and renews.
+You need no nginx or certbot in front of it.
+
+Three parts of Capsid do this, and on a single host they're all in one daemon:
+
+- An **edge** accepts the requests from the internet on port 443 and ends TLS.
+- A **route** says which service gets the requests for a host name.
+- The [leader](/docs/concepts/clusters#roles), which is the daemon that makes the changes in a cluster, orders the certificates and gives them to the edges.
 
 To use certificates that you have already, start the edge with [`--edge-certificates`](/docs/reference/edge#daemon-options) instead.
 
@@ -12,30 +18,38 @@ To use certificates that you have already, start the edge with [`--edge-certific
 
 You need:
 
-- a host with a public address, where port 443 is free and open to the internet;
+- a [host with Capsid](/docs/installation) that has a public address, where port 443 is free and open to the internet;
 - a DNS record that points `www.example.com` at that address;
 - the daemon's [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because certificates are stored encrypted;
 - the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has, for the account at the CA.
 
-In a project other than `default`, the project's [profile](/docs/concepts/profiles) also has to allow the host name.
+You work in the [project](/docs/concepts/projects) `default`, which may serve any host name.
+Another project first needs the name, with `capsid project set PROJECT --domain www.example.com`.
 
 The CA checks that the name is yours by connecting to port 443 of it.
 If a load balancer ends TLS in front of the edge, the CA reaches the load balancer instead, so this guide doesn't work there.
 
 ## Start the edge
 
-[Change the daemon's flags](/docs/guides/change-the-daemons-flags) to add an edge that takes certificates from the leader.
-Pass the daemon's other flags too, because `capsid install` replaces them all:
+The daemon becomes an edge with two flags: `--edge` with the address where it listens, and `--edge-acme` to take certificates from the leader.
+`capsid install` writes the daemon's service again with all its flags.
+So look first which ones it has, and add those to the second command:
 
 ```sh
+systemctl cat capsid | grep ExecStart
 sudo capsid install --edge 0.0.0.0:443 --edge-acme
 ```
+
+`--guest-assets` and `--seal-file` are always there, and you leave them out.
+[Change the flags of the Capsid daemon](/docs/guides/change-the-daemons-flags) explains the rest.
+The daemon restarts, and sandboxes keep running.
 
 An edge on a worker also needs permission, with [`capsid node allow-edge`](/docs/reference/edge#daemon-options).
 With a [cluster file](/docs/guides/set-up-a-cluster#put-the-api-at-an-edge), `edge = true` on a host and an `[acme]` table do this step and the next.
 
 ## Set the account
 
+The leader orders certificates with ACME, the protocol of Let's Encrypt, and needs an account there.
 Begin with the CA's staging directory.
 Browsers don't trust its certificates, but its limits are far higher, so a mistake doesn't use up the real ones:
 
@@ -51,6 +65,9 @@ If the output has `idle`, the leader orders nothing, and `idle` says [why](/docs
 
 ## Deploy a service with a route
 
+A [service](/docs/concepts/workloads#services) is a program that Capsid keeps running, described in a file.
+This one is nginx with its welcome page, and you can name your own image instead:
+
 ```toml title="landing.toml"
 name = "landing"
 kind = "service"
@@ -64,20 +81,26 @@ port = 80
 path = "/"
 ```
 
+`exposed_ports` lets routes reach port 80 of the service, and opens no port on the host.
+Requests go only to sandboxes that pass the check in `[readiness]`.
+
+Deploy it, and lead the host name to it:
+
 ```sh
 capsid deploy landing.toml
-capsid route put landing --service landing --port 80 --host www.example.com
-capsid key create landing-client --route landing
+capsid route put landing --service landing --port 80 --host www.example.com --access public
+capsid route ls
 ```
 
-`capsid key create` prints the key in `secret`, and only this once.
+`--access public` lets everyone open the site.
+Without it, a route [asks for a key](#ask-for-a-key).
 
 `capsid route ls` shows the certificate's state in the column CERTIFICATE.
 It's `pending` until the CA has issued the certificate, and then `ready`.
-Call the route, with your key in place of `KEY`:
+Then call the site:
 
 ```sh
-curl --insecure -s https://www.example.com -H "Authorization: Bearer KEY" | grep title
+curl --insecure -s https://www.example.com | grep title
 ```
 
 ```txt
@@ -95,7 +118,30 @@ capsid certificate acme put \
 ```
 
 The leader orders a new certificate for every host at once, and edges serve the old ones until those arrive.
-After that, the same request works without `--insecure`.
+After that, the same request works without `--insecure`, and so do browsers.
+
+An edge listens only at the address that you gave it, so nothing answers at `http://www.example.com`.
+If old links or clients use that address, run a small web server on port 80 that redirects to HTTPS.
+
+## Ask for a key
+
+An API that only your own programs should call needs no public route.
+Put the route again without `--access public`, and create a key for it:
+
+```sh
+capsid route put landing --service landing --port 80 --host www.example.com
+capsid key create landing-client --route landing
+```
+
+`capsid key create` prints the key in `secret`, and only this once.
+Clients send it with each request, here in place of `KEY`, and the edge answers others with a 401:
+
+```sh
+curl -s https://www.example.com -H "Authorization: Bearer KEY" | grep title
+```
+
+Your program doesn't see the key.
+It gets the header `capsid-caller` with the key's name, here `key/landing-client`.
 
 ## When it fails
 

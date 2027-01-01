@@ -1,25 +1,44 @@
 ---
 title: Build a platform that sells sandboxes
-description: Give each of your customers a project with a plan, a token, and addresses of their own, and read their usage to bill them.
+description: Sell VMs or containers to your own customers, each with limits, an API token, domains, and metered usage for billing, on servers that you run.
 ---
 
-In this guide, you set up what a backend needs to sell sandboxes: it creates a customer, gives them a plan and a token, and reads what they've used.
+Capsid runs programs in [sandboxes](/docs/concepts), VMs or containers that start from an image, on servers of yours.
+In this guide, you set up what a product needs that sells such sandboxes to others, such as a hosting service or a place where AI agents run code.
+Its backend creates a customer, gives them a plan and a token, and reads what they've used.
+
+Each customer works in a space of their own and can't see or use up what belongs to others.
 Capsid knows nothing about customers or credit cards, so you map them to what it has:
 
-| You sell   | In Capsid                            |
-| ---------- | ------------------------------------ |
-| A plan     | A [profile](/docs/concepts/profiles) |
-| An account | A [project](/docs/concepts/projects) |
-| An API key | A token                              |
-| A bill     | The usage export                     |
+| You sell   | In Capsid                                                                      |
+| ---------- | ------------------------------------------------------------------------------ |
+| A plan     | A [profile](/docs/concepts/profiles), the limits of a project                  |
+| An account | A [project](/docs/concepts/projects), a space with its own sandboxes and names |
+| An API key | A [token](/docs/concepts/access#tokens) with a role in that project            |
+| A bill     | The usage export, by project and hour                                          |
 
 ## Before you start
 
-- A host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
-  Your backend and your customers connect to it over TLS.
-- For the addresses, an [edge](/docs/concepts/routes) that serves a domain of yours.
+- A [host with Capsid](/docs/installation), or a cluster.
+  The commands run as root on the host, which in a cluster is a controller.
+- For the addresses, a domain of yours, here `apps.example`, and port 443 of the host open to the internet.
 
-The commands run as root on the host.
+## Open the API to your customers
+
+By default, only root on the host can use Capsid, and your backend and your customers connect over TLS.
+If you set up your hosts with [`capsid cluster up`](/docs/guides/set-up-a-cluster), or already use tokens from other machines, the API is open, and you can skip this step.
+Otherwise, run these on the host, with the address that clients use in `--api-listen`, and the host's private address in `--endpoint`:
+
+```sh
+systemctl cat capsid | grep ExecStart
+sudo capsid install --api-listen 203.0.113.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so add the other ones that the first command shows, except `--guest-assets` and `--seal-file`.
+- Open port 7443 in the host's firewall.
+- `--endpoint` is where other hosts would join this one later, and you can't change it without a [rebuild](/docs/reference/cli/clusters#capsid-cluster-rebuild).
+  A host without a private address can use `127.0.0.1:7000`, and then no other host can join.
 
 ## Create a token for your backend
 
@@ -28,8 +47,10 @@ capsid token create billing-backend --role operator --on cluster --ttl 90d --cre
 CAPSID_CREDENTIALS=backend.json capsid project ls
 ```
 
+A **role** says what somebody may do.
 With the role `operator`, the backend manages projects, profiles, tokens, and prices.
-It can run every command of this guide except `capsid role put`, `capsid role rm`, and `capsid node gpus`, which you run yourself.
+It can run every command below except `capsid role put`, `capsid role rm`, and `capsid node gpus`, the two that [make the host an edge](#give-the-customer-addresses), and those of the customer, such as `capsid route put`.
+You run these yourself.
 It can use the CLI with `CAPSID_CREDENTIALS`, as here, or call the [HTTP API](/docs/reference/http-api) with the token from the file.
 
 <Callout type="warn">
@@ -121,7 +142,19 @@ Those projects have the limits of `birch` and [count against them](/docs/referen
 
 ## Give the customer addresses
 
-A profile with a domain lets customers put their services on the internet:
+A customer who runs a web server in a sandbox wants it on the internet, under a name and with HTTPS.
+In Capsid, a **route** leads the requests for a host name to a service, and an **edge** accepts them on port 443.
+Make the host an edge that gets certificates from Let's Encrypt.
+As before, the first command needs the daemon's other flags too, now with `--api-listen`:
+
+```sh
+sudo capsid install --api-listen 203.0.113.10:7443 --edge 0.0.0.0:443 --edge-acme
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+A profile with a domain then lets customers make routes:
 
 ```sh
 capsid profile put starter --hosts apps.example --routes 20 --api-keys 50
@@ -131,8 +164,15 @@ capsid profile put growth --hosts apps.example --routes 200 --api-keys 500
 Point the DNS record `*.apps.example` at your edges.
 The customer `birch` gets the names below `birch.apps.example`, and a route named `web` gets `web.birch.apps.example`.
 
-A certificate's wildcard covers one level, so each customer needs one for names such as `*.birch.apps.example`.
-Or let Capsid [get a certificate for each route](/docs/guides/serve-routes-over-https).
+The edge gets a certificate for each route once the route exists.
+Let's Encrypt limits how many it issues for one domain in a week, and Capsid can't order wildcard certificates.
+With many customers, get a wildcard for each, such as `*.birch.apps.example`, with a tool of your own, and put it in [the edge's directory](/docs/reference/edge#a-certificate-directory).
+
+This is how the customer puts a service `shop` of theirs at `https://web.birch.apps.example`:
+
+```sh
+capsid --project birch route put web --service shop --port 8080 --access public
+```
 
 If a customer has a domain of their own, first check that it's theirs, for example with a DNS record that you ask them to set.
 Then allow it:
@@ -214,6 +254,44 @@ Suspending stops everything in the project, and nothing new can start.
 The customer can still read and copy their data.
 Resuming starts what was running before.
 
+## Do it from a program
+
+A backend creates the project and the token when somebody signs up.
+In Python, the SDK [`capsidpy`](/docs/reference/python-sdk) runs the `capsid` command with the backend's token.
+Install it with `pip install capsidpy` where the backend runs, beside the [`capsid` command](/docs/installation#install-only-the-command):
+
+```python title="signup.py"
+import sys
+from pathlib import Path
+
+from capsidpy import Cli
+
+backend = Cli(credentials="backend.json")
+
+
+def sign_up(customer, name, plan):
+    backend.json(
+        *("project", "create", name, "--profile", plan),
+        *("--label", f"customer={customer}", "--label", f"plan={plan}"),
+    )
+    credentials = Path(f"{name}-app.json")
+    backend.json(
+        *("--project", name, "token", "create", f"{name}-app"),
+        *("--role", "member", "--ttl", "30d", "--credentials", credentials),
+    )
+    return credentials
+
+
+print("give the customer", sign_up(*sys.argv[1:]))
+```
+
+```sh
+python3 signup.py cus_1043 maple starter
+```
+
+If a step fails, the SDK raises an exception with the category of the failure, for example `capsidpy.errors.Conflict` if the name is taken.
+In another language, call the [HTTP API](/docs/reference/http-api) with the token from the file.
+
 ## Clean up
 
 When a customer leaves, remove their project:
@@ -228,6 +306,7 @@ This deletes everything in the project, including its volumes and backups.
 
 </Callout>
 
+Do the same for `maple`, if you ran `signup.py`.
 If it takes long, `capsid project inspect birch` says what it's waiting for.
 The usage stays in the export for 35 days, for the last bill.
 
@@ -238,8 +317,11 @@ capsid token revoke billing-backend
 capsid role rm log-reader
 capsid profile rm starter
 capsid profile rm growth
-rm backend.json birch-app.json birch-support.json birch-ci.json
+capsid certificate acme rm
+rm -f backend.json birch-app.json birch-support.json birch-ci.json maple-app.json
 ```
+
+To undo the edge as well, run `capsid install` again without `--edge` and `--edge-acme`.
 
 The prices stay.
 Set one to 0 to stop charging for it, as in `capsid price set vcpu_seconds=0`.

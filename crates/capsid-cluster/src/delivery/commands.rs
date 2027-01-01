@@ -2,8 +2,12 @@ use std::time::Duration;
 
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
+use capsid_ledger_storage::FollowedLedgers;
 use capsid_model::{
-    InstanceId, cluster::WorkerSession, execution::Delivery, private_network::Network,
+    InstanceId,
+    cluster::WorkerSession,
+    execution::{Delivery, HeldShard},
+    private_network::{LedgerRoute, Network, Routes},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -14,6 +18,7 @@ use crate::{
     delivery::{Handles, Loop, RETRY_INTERVAL, Status},
     dispatch::{Polled, WorkerPoll, networks_digest},
     edge::Share,
+    ledgers::ShardsRequest,
     polling::SessionWork,
     private_services::RouteTable,
 };
@@ -44,22 +49,27 @@ impl Commands {
     async fn receive(&self, session: WorkerSession) -> Result<Polled> {
         let root = &self.handles.root;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
+        let table = RouteTable::load(root)?;
+        let mut inventory = self
+            .unadopted
+            .as_deref()
+            .map(|created| journal.inventory(created))
+            .transpose()?;
+        if let (Some(inventory), Some(table)) = (&mut inventory, &table) {
+            inventory.ledger_shards = held_shards(self.handles.ledgers.followed(), &table.routes);
+        }
+
         let request = WorkerPoll {
             session,
             receipt: journal.get_execution_receipt()?,
-            inventory: self
-                .unadopted
-                .as_deref()
-                .map(|created| journal.inventory(created))
-                .transpose()?,
+            inventory,
             volumes: journal.volume_report()?.digest,
             private_networks: networks_held(root)?,
             withdrawn_gpus: capsid_host::read_json_optional(&root.withdrawn_gpus())?
                 .unwrap_or_default(),
-            private_routes: RouteTable::load(root)?
-                .map(|routes| routes.digest())
-                .transpose()?,
+            private_routes: table.map(|table| table.digest()).transpose()?,
             edge: Share::load(root)?.map(|share| share.digest()).transpose()?,
+            ledgers: self.handles.ledgers.followed().versions(),
         };
         let polled = self.handles.link.call(&request).await?;
         if polled.session != session {
@@ -69,6 +79,19 @@ impl Commands {
         }
 
         self.accept(&mut journal, &polled)?;
+        if let Some(newest) = &polled.ledgers {
+            let link = &self.handles.link;
+            let followed = self.handles.ledgers.followed();
+            let fetch = |ledger, after| async move {
+                let request = ShardsRequest {
+                    session,
+                    ledger,
+                    after,
+                };
+                link.call(&request).await
+            };
+            followed.follow(newest, fetch).await?;
+        }
         Ok(polled)
     }
 
@@ -76,6 +99,7 @@ impl Commands {
         let Handles {
             root,
             calls,
+            labels,
             shares,
             shards,
             ledgers,
@@ -102,6 +126,8 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(root)?;
             images.expect(routes.images.clone());
+            calls.faults().replace(routes.routes.faults.clone());
+            labels.replace(routes.routes.labels.clone());
             calls.routes_changed();
             shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;
@@ -111,7 +137,7 @@ impl Commands {
             shares.replace(share.clone())?;
         }
 
-        let accepted = Self::accept_commands(journal, polled);
+        let accepted = accept_commands(journal, polled);
         // After the commands, so that a sandbox that woke is told to start
         // before it leaves the list, and keeps the connections held for it.
         if let Some(routes) = &polled.private_routes {
@@ -119,28 +145,41 @@ impl Commands {
         }
         accepted
     }
+}
 
-    fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
-        // An answer that was lost and sent again starts with commands the
-        // worker already has.
-        let accepted = journal
-            .get_execution_receipt()?
-            .map(|receipt| receipt.sequence);
-        for command in &polled.commands {
-            if Some(command.sequence) > accepted {
-                let delivery = Delivery {
-                    session: polled.session,
-                    command: command.clone(),
-                };
-                journal.accept_execution(
-                    &delivery,
-                    &capsid_host::boot_time()?,
-                    UnixMillis::now(),
-                )?;
-            }
+pub(crate) fn accept_commands(journal: &mut WorkerJournal, polled: &Polled) -> Result<()> {
+    // An answer that was lost and sent again starts with commands the worker
+    // already has.
+    let accepted = journal
+        .get_execution_receipt()?
+        .map(|receipt| receipt.sequence);
+    for command in &polled.commands {
+        if Some(command.sequence) > accepted {
+            let delivery = Delivery {
+                session: polled.session,
+                command: command.clone(),
+            };
+            journal.accept_execution(&delivery, &capsid_host::boot_time()?, UnixMillis::now())?;
         }
-        Ok(())
     }
+    Ok(())
+}
+
+// The shards of ledgers that the worker keeps, with what the lists of their
+// ledgers say of them.
+fn held_shards(followed: &FollowedLedgers, routes: &Routes) -> Vec<HeldShard> {
+    let mut held = Vec::new();
+    for LedgerRoute { terms, shards } in &routes.ledgers {
+        let known = followed.get(terms.ledger);
+        held.extend(shards.iter().map(|route| {
+            let listed = known
+                .as_ref()
+                .and_then(|known| known.shards.get(&route.number))
+                .map(|shard| &shard.listed);
+            HeldShard::of(terms.ledger, route, listed)
+        }));
+    }
+    held
 }
 
 fn networks_held(root: &StateRoot) -> Result<Option<ContentDigest>> {

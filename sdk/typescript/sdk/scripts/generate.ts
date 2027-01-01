@@ -160,7 +160,17 @@ function written(names: Set<string>, source: string): string {
   return lines.join('\n');
 }
 
-const SCRIPT_TYPES = ['Appended', 'SnapshotObject', 'SnapshotRef', 'Tail', 'Writer'];
+const SCRIPT_TYPES = [
+  'Appended',
+  'Claimed',
+  'LedgerEnd',
+  'LedgerShardList',
+  'SnapshotObject',
+  'SnapshotRef',
+  'Tail',
+  'Trimmed',
+  'Writer',
+];
 
 const outputs = {
   'src/generated/api.ts': written(

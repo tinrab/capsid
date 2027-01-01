@@ -1,7 +1,7 @@
 pub mod backup;
 pub mod remote;
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use capsid_core::{files::FilesystemUse, is_default, named_enum, range, units::MIB};
 use capsid_protocol::ContentDigest;
@@ -253,6 +253,11 @@ pub struct Claim {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups: Option<backup::Policy>,
+
+    // The program can make its content again, so a replica whose worker is gone
+    // starts on another one with an empty volume.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rebuild: bool,
 }
 
 impl Claim {
@@ -278,9 +283,31 @@ impl Validate for Claim {
 
         if let Some(backups) = &self.backups {
             backups.validate()?;
+            if self.rebuild {
+                return Err(Error::invalid(
+                    "a volume with rebuild = true starts empty on another worker, so it takes no backups",
+                ));
+            }
         }
         Ok(())
     }
+}
+
+// What a replica may do without: all of its volumes, since each of its claims has
+// `rebuild`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "RebuildableVolumes"))]
+#[serde(deny_unknown_fields)]
+pub struct Rebuild {
+    // Another replica takes its place soon after its worker is out of reach, so it
+    // runs only while that worker reaches a controller.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub leased: bool,
+
+    // Where it mounts a volume that took the place of others, and of how many.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replaced: BTreeMap<String, u32>,
 }
 
 // The replica of a stateful workload that a volume belongs to. A workload
@@ -415,9 +442,14 @@ pub struct Volume {
     pub owner: Option<Owner>,
 
     // Nothing finds it by name or mounts it: the copy of a volume made ahead of
-    // a handover, or after one, the original until the sandbox has landed.
+    // a handover, or after one, the original until the sandbox has landed, and what
+    // a replica that starts elsewhere with an empty one left behind.
     #[serde(default, skip_serializing_if = "is_default")]
     pub spare: bool,
+
+    // How many others the replica that owns it had before, whose data it lacks.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub replaced: u32,
 
     pub id: VolumeId,
 

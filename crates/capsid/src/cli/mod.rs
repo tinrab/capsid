@@ -8,12 +8,12 @@ use capsid_error::{Error, Result};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    access, activity, api, blender, browser, bucket, build, bundle, ca, certificate, checkpoint,
-    cluster, context, daemon, dataset, dev, doctor, durable, egress, events, fault, function, hook,
-    identity, image, install, instance, issuer, job_group, keyring, kind, kms, ledger, limits,
-    log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price, private_network,
-    profile, project, proxy, recovery, registry, route, script, secret, service, session, sign_in,
-    ssh, token, top, usage, volume, workload, workspace,
+    access, activity, api, blender, browser, bucket, build, bundle, ca, certificate, check,
+    checkpoint, cluster, context, daemon, dataset, dev, doctor, durable, egress, events, fault,
+    function, hook, identity, image, install, instance, issuer, job_group, keyring, kind, kms,
+    ledger, limits, log_sink, mcp, node, oidc, output::Output, peer, pending, pool, price,
+    private_network, profile, project, proxy, recovery, registry, route, script, secret, service,
+    session, sign_in, sim, ssh, token, top, usage, volume, workload, workspace,
 };
 
 pub(crate) use crate::cli::args::{
@@ -36,7 +36,8 @@ Commands are listed by concept:
   Hosts and clusters   install uninstall up daemon context ssh node worker proxy cluster
                        peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
-  Agents               mcp api";
+  Agents               mcp api
+  Tests                check sim";
 
 #[derive(Parser)]
 #[command(
@@ -161,6 +162,17 @@ pub(crate) enum Commands {
     )]
     Recovery(recovery::Command),
 
+    #[command(
+        subcommand,
+        about = "Test whether a database keeps its promises while things fail"
+    )]
+    Check(check::Command),
+
+    #[command(
+        about = "Simulate a cluster on this machine, for the tests of programs that use the guest API: a real controller, with replicas that are processes here, or only sockets"
+    )]
+    Sim(sim::SimArgs),
+
     #[command(about = "Check whether this host can run Capsid")]
     Doctor(doctor::DoctorArgs),
 
@@ -168,6 +180,9 @@ pub(crate) enum Commands {
         about = "Print the version of this binary, and with --json the formats it reads and writes"
     )]
     Version,
+
+    #[command(name = capsid_sim::COMMAND, hide = true)]
+    SimProgram(sim::ProgramArgs),
 
     #[command(hide = true)]
     Transport(ssh::TransportArgs),
@@ -534,6 +549,7 @@ impl Commands {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Connected(_) => Scope::Daemon,
+            Self::Check(command) => command.scope(),
             Self::Cluster(command) => command.scope(),
             Self::Keyring(command) => command.scope(),
             Self::Node(command) => command.scope(),
@@ -543,12 +559,14 @@ impl Commands {
             | Self::Worker(_)
             | Self::Proxy(_)
             | Self::Peer(_)
+            | Self::Sim(_)
             | Self::Recovery(_)
             | Self::Doctor(_)
             | Self::Install(_)
             | Self::Uninstall(_)
             | Self::Version
-            | Self::Internal(_) => Scope::Host,
+            | Self::Internal(_)
+            | Self::SimProgram(_) => Scope::Host,
         }
     }
 }

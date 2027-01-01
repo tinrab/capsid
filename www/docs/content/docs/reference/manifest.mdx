@@ -49,7 +49,7 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 
 - `replace_unreachable` replaces a replica once its worker has been silent for 40 seconds.
   It's for services, and can't be used with `standby = "always"`.
-  It doesn't replace a replica that has a volume, a workspace it writes, or `placement.node`.
+  It doesn't replace a replica that has a workspace it writes, `placement.node`, or a volume without [`rebuild`](#volumes-that-start-empty).
 - Once you declare a worker lost with `capsid cluster forget`, its replicas are replaced with `retain` too.
 - `ordering = "parallel"` needs `[volumes]`.
 - `seed` is for services, and can't be used with `[[mounts]]`.
@@ -372,21 +372,40 @@ Each entry mounts a volume that you made with [`capsid volume create`](/docs/ref
 Each table gives every replica a volume of its own, which makes the service stateful.
 Capsid creates them as `WORKLOAD-NAME-ORDINAL`, such as `kv-data-0`.
 
-| Field              | Default  | Range                   | Meaning                               |
-| ------------------ | -------- | ----------------------- | ------------------------------------- |
-| `size_mib`         | required | 32 to 1,048,576 (1 TiB) | The size of each volume               |
-| `path`             | required | a path                  | Where to mount it                     |
-| `uid`              | 0        | 0 to 4,294,967,294      | The user that owns the top directory  |
-| `gid`              | 0        | 0 to 4,294,967,294      | The group that owns the top directory |
-| `backups.schedule` | none     | a cron expression       | When to back up each volume, in UTC   |
-| `backups.keep`     | none     | 1 to 32                 | How many of these backups to keep     |
+| Field              | Default  | Range                   | Meaning                                                                                         |
+| ------------------ | -------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `size_mib`         | required | 32 to 1,048,576 (1 TiB) | The size of each volume                                                                         |
+| `path`             | required | a path                  | Where to mount it                                                                               |
+| `uid`              | 0        | 0 to 4,294,967,294      | The user that owns the top directory                                                            |
+| `gid`              | 0        | 0 to 4,294,967,294      | The group that owns the top directory                                                           |
+| `rebuild`          | `false`  | `true`, `false`         | Whether a replica may [start with an empty volume](#volumes-that-start-empty) on another worker |
+| `backups.schedule` | none     | a cron expression       | When to back up each volume, in UTC                                                             |
+| `backups.keep`     | none     | 1 to 32                 | How many of these backups to keep                                                               |
 
 **Rules**
 
 - `[volumes]` is for services, which have at most 4 of them.
 - `WORKLOAD-NAME-ORDINAL` has at most 63 characters, counting 3 digits for the ordinal.
 - `backups` needs both `schedule` and `keep`.
+- `rebuild` can't be used with `backups` or `seed`.
 - A deploy is refused if a volume with one of these names exists and isn't the workload's.
+
+#### Volumes that start empty
+
+`rebuild = true` says that the program can fill the volume again, for example from the other replicas.
+When the worker of a replica is lost, the replica starts on another one with the same number and an empty volume.
+
+- It takes effect once every table in `[volumes]` has it and the workload has no `[[mounts]]`.
+- With `failover = "retain"`, the replica is replaced after you declare its worker lost with `capsid cluster forget`.
+- With `failover = "replace_unreachable"`, it's replaced after its worker has been silent for 40 seconds.
+  This needs the `firecracker` runtime: such a replica pauses when its worker hasn't reached a controller for 20 seconds, so it never runs twice.
+  All of these replicas therefore pause while no controller answers.
+- `failover` applies to a replica with these volumes from its next start.
+- A replica that moves in a drain takes its volume with it, and one whose host restarts finds it there.
+- The old volume is deleted once its worker is back, and counts against the project's quota until then.
+
+The program finds out in [`GET /v1/self`](/docs/reference/guest-api#identity), where `replaced` counts the volumes before this one.
+[`capsid fault lose-volumes`](/docs/reference/faults) makes one replica start with empty volumes, so that you can test it.
 
 ### `[[workspaces]]`
 
@@ -564,20 +583,19 @@ Drains, preemption, and updates that stop a replica first wait until they can ke
 | `min_ready`       | none    | 0 to 256                  | Replicas that must stay ready                                    |
 | `max_unavailable` | none    | 0 to 256                  | Replicas that may be stopped at once                             |
 | `handover_ms`     | 0       | 0 to 600,000 (10 minutes) | How long Capsid waits for a replica to answer before it stops it |
-| `ledger`          | none    | a name                    | The ledger whose holder stops after the other replicas           |
 
 **Rules**
 
 - `[disruption]` isn't for jobs.
 - Set `min_ready` or `max_unavailable`, not both.
-- `ledger` must be one of the workload's [`[[ledgers]]`](#access-to-capsid-from-inside).
 
 With `handover_ms`, a replica gets a [`stopping` event](/docs/reference/guest-api#handing-over-before-a-stop) before a scale-down, a preemption, an update, a drain, or a move stops it.
 It keeps running and serving until it answers `POST /v1/self/stop` or the time runs out, and then the usual stop starts, `pre_stop` included.
 A crash, a failed check, a lost worker, and `capsid stop` don't wait.
 `capsid workload inspect` and a drain's blockers show a replica that Capsid waits for.
 
-With `ledger`, a scale-down, an update, or a drain that stops several replicas stops the [ledger's holder](/docs/concepts/ledgers#one-writer-at-a-time) once the others have stopped, so the claim moves once.
+If Capsid [assigns the shards of a ledger](/docs/concepts/ledgers#divide-the-shards-among-replicas), a replica first gives its shards to others, for up to `handover_ms`, or 30 seconds if that is 0.
+Only then does it get the event, with `handover_ms` of its own.
 
 ## Updates
 
@@ -634,13 +652,13 @@ A deploy that replaces replicas fails with `conflict` while an earlier update ru
 
 `[autoscale.source]` has a `kind` and the fields of that kind, which are all required:
 
-| Field                     | Kind          | Range                   | Meaning                                                                            |
-| ------------------------- | ------------- | ----------------------- | ---------------------------------------------------------------------------------- |
-| `connections_per_replica` | `connections` | 1 to 1,024              | Open connections for each replica, private calls included                          |
-| `concurrency_per_replica` | `http`        | 1 to 1,024              | Requests of [routes](/docs/reference/route) in progress for each replica           |
-| `capacity_per_replica`    | `queue`       | 1 to 1,000,000          | Queued items for each replica                                                      |
-| `report_ttl_ms`           | `queue`       | 1 to 86,400,000 (1 day) | How long a report of the queue's length counts                                     |
-| `idle_timeout_ms`         | `queue`       | 1 to 86,400,000 (1 day) | How long the reporter has to confirm that a worker is idle, before Capsid keeps it |
+| Field                     | Kind          | Range                   | Meaning                                                                                                           |
+| ------------------------- | ------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `connections_per_replica` | `connections` | 1 to 1,024              | Open connections for each replica, private calls included                                                         |
+| `concurrency_per_replica` | `http`        | 1 to 1,024              | Requests of [routes](/docs/reference/route) in progress for each replica, and open connections to published ports |
+| `capacity_per_replica`    | `queue`       | 1 to 1,000,000          | Queued items for each replica                                                                                     |
+| `report_ttl_ms`           | `queue`       | 1 to 86,400,000 (1 day) | How long a report of the queue's length counts                                                                    |
+| `idle_timeout_ms`         | `queue`       | 1 to 86,400,000 (1 day) | How long the reporter has to confirm that a worker is idle, before Capsid keeps it                                |
 
 **Rules**
 
@@ -649,7 +667,7 @@ A deploy that replaces replicas fails with `conflict` while an earlier update ru
 - Without a `source`, the service scales by connections, 8 for each replica.
 - `http` needs `exposed_ports`.
 - `cpu_percent` can't be used with a `queue` source.
-- A `queue` source needs a program that [reports the queue's length](/docs/guides/scale-workers-on-a-queue#write-the-program-that-reports).
+- A `queue` source needs a program that [reports the queue's length](/docs/guides/autoscale-workers-on-a-queue#write-the-program-that-reports).
   It registers with `capsid workload autoscale queue control`, and again after a deploy with another `[autoscale]` table.
 - A service that scales by connections and has no published or provided port needs `cpu_percent`, and `min_replicas` of at least 1.
 
@@ -733,7 +751,7 @@ These fields let the program use Capsid through the [guest API](/docs/reference/
 | `ca`        | none    | up to 16 tables | The [certificate authorities](/docs/reference/ca#bindings) that it may use           |
 | `kms`       | none    | up to 16 tables | The [KMS keys](/docs/reference/kms#bindings) that it may use                         |
 
-The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
+The kinds of `events` are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `cluster_backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `ledger_shard`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
 
 Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name` and an `access`:
 
@@ -743,6 +761,14 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 | `[[buckets]]` | required            | `read`, `write`  |
 | `[[ca]]`      | `"issue"`           | `issue`, `trust` |
 | `[[kms]]`     | `"all"`             | `all`, `encrypt` |
+
+An entry of `[[ledgers]]` has three more fields:
+
+| Field       | Default | Range           | Meaning                                                                                                             |
+| ----------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `assign`    | `false` | `true`, `false` | [Divide the ledger's shards](/docs/concepts/ledgers#divide-the-shards-among-replicas) among the workload's replicas |
+| `followers` | 1       | 0 to 256        | How many other replicas follow each shard, to take over from its holder                                             |
+| `reader`    | none    | a name          | Keep the entries that the workload hasn't read, as a [named reader](/docs/concepts/ledgers#follow-a-ledger)         |
 
 `[children]` is a budget for all [child sandboxes](/docs/reference/guest-api#child-sandboxes) together:
 
@@ -756,6 +782,9 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 **Rules**
 
 - Each of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` can name the same record only once.
+- `assign` is only for a service, with `access = "append"` or a `reader`, and only one workload can have it for a ledger, or for a reader.
+- `reader` is only for a service, with `access = "read"`, and each name is for one workload.
+- `followers` needs `assign = true`.
 - `[children]` needs all four of its fields.
 
 The roles [granted to the workload](/docs/reference/roles#workloads) let it use the [project API](/docs/reference/guest-api#the-project-api), with no field here.

@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::{future, sync::atomic::AtomicUsize};
 
 use capsid_core::{testing::Result, uuid::Uuid};
 use tokio::io::duplex;
@@ -86,5 +86,41 @@ async fn test_a_dropped_connection_fails_its_requests_and_the_next_reconnects() 
         vec![2]
     );
     assert_eq!(opened.load(Ordering::Acquire), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_read_that_nobody_waits_for_ends_at_the_other_worker_too() -> Result {
+    let running = Arc::new(());
+    let held = Arc::clone(&running);
+    let connector: Connector = Arc::new(move |_node| {
+        let held = Arc::clone(&held);
+        Box::pin(async move {
+            let (client, server) = duplex(64 * 1024);
+            tokio::spawn(serve(server, MAX, move |message: Vec<u8>| {
+                let held = Arc::clone(&held);
+                async move {
+                    if message == [1] {
+                        future::pending::<()>().await;
+                    }
+                    drop(held);
+                    Ok(message)
+                }
+            }));
+            Ok(Box::new(client) as Attachment)
+        })
+    });
+    let pool = PeerConnections::over(connector, MAX);
+    let idle = Arc::strong_count(&running);
+    // More than one connection carries at once.
+    for _ in 0..=IN_FLIGHT {
+        let read = pool.watch(node(), vec![1], SHORT_ANSWER_BYTES, CALL_TIMEOUT);
+        assert!(read.await.is_err());
+    }
+
+    let next = pool.call(node(), vec![2], SHORT_ANSWER_BYTES, CALL_TIMEOUT);
+    assert_eq!(next.await?, vec![2]);
+    // The server itself holds one more.
+    assert_eq!(Arc::strong_count(&running), idle + 1);
     Ok(())
 }

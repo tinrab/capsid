@@ -6,6 +6,7 @@ import type {
   GuestIdentity,
   Handover,
   LifecycleEvent,
+  ServiceView,
 } from '../generated/api.ts';
 import { segment } from '../route.ts';
 import { milliseconds } from '../time.ts';
@@ -14,25 +15,18 @@ import { Bucket } from './bucket.ts';
 import { Child, type ChildDefinition } from './child.ts';
 import { Ledger } from './ledger.ts';
 import { type OperatorOptions, type Reconcile, operator } from './operator.ts';
-import { Replica, type ReplicaOptions, type State } from './replica.ts';
+import { Reader, type View } from './reader.ts';
+import { type MakeState, Replica, type ReplicaOptions, type State } from './replica.ts';
 import { type Retried, requestHeaders } from './request.ts';
 
 // The longest one request waits for news.
 const MAX_WAIT = 30;
 
-// A private service this sandbox may call, and how many backends are ready.
-export interface Service {
-  name: string;
-  address: string;
-  ports: number[];
-  ready: number;
-  wakes?: boolean;
-  ordinals?: { ordinal: number; address: string; ready: boolean }[];
-  // The holder name's address, and whether a ready backend holds the
-  // ledger's claim, with its ordinal if it is a replica.
-  holder?: { address: string; ready: boolean; ordinal?: number };
-  version: string;
-}
+// A private service this sandbox may call, with every replica that runs, each at
+// an address of its own. The list can be seconds old and is a hint. `holder`,
+// for a service with a holder name, has that name's address and, once a ready
+// replica holds the ledger's claim, that replica's own.
+export type Service = ServiceView;
 
 export interface GuestEventsOptions {
   // The kinds to give, of those the launch declares in `events`.
@@ -134,7 +128,7 @@ export class Guest {
     return this.readService(name);
   }
 
-  // The service each time its ready backends change, forever.
+  // The service each time it or its replicas change, forever.
   async *followService(current: Service): AsyncGenerator<Service> {
     let version = current.version;
     while (true) {
@@ -179,10 +173,15 @@ export class Guest {
     return new Ledger(this.transport, name);
   }
 
-  // A state that follows the ledger `name`, and claims it when no one holds
-  // it, once `start` runs.
-  replica(name: string, state: State, options?: ReplicaOptions): Replica {
-    return new Replica(this, this.ledger(name), state, options);
+  // The shards of the ledger `name` that Capsid gives this replica, each with a
+  // state from `make`, once `start` runs.
+  replica<S extends State>(name: string, make: MakeState<S>, options?: ReplicaOptions): Replica<S> {
+    return new Replica(this.ledger(name), make, options);
+  }
+
+  // Keeps `view` up to date with the ledger `name`, once `start` runs.
+  reader<V extends View>(name: string, view: V): Reader<V> {
+    return new Reader(this.ledger(name), view);
   }
 
   // A bucket that the sandbox's launch binds.

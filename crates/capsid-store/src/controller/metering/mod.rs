@@ -10,6 +10,7 @@ use capsid_model::{
     Instance, NodeId, ProjectId,
     checkpoint::{self, Checkpoint},
     cluster::Labels,
+    ledger::LedgerStatus,
     price::{Cost, List, Money},
     project::{Budget, Measure},
     time::UnixMillis,
@@ -157,13 +158,17 @@ fn stored(connection: &Connection) -> Result<Vec<(Owner, Meter, u64)>> {
         }
     }
 
-    for ledger in ledgers::active(connection)? {
-        let bytes = ledger.stored_bytes();
-        if bytes > 0 {
+    for ledger in ledgers::in_scope(connection, Scope::All)? {
+        let LedgerStatus {
+            ledger,
+            stored_bytes,
+            ..
+        } = ledgers::status(connection, ledger)?;
+        if stored_bytes > 0 {
             stored.push((
-                ledgers::owner(&ledger),
+                ledgers::owner(ledger.project, ledger.id, &ledger.name),
                 Meter::LedgerMibSeconds,
-                bytes.div_ceil(MIB),
+                stored_bytes.div_ceil(MIB),
             ));
         }
     }

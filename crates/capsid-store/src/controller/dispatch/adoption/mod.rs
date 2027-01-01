@@ -20,7 +20,7 @@ use crate::controller::{
     },
     failure::{LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
     instances::{INSERT_ATTEMPT_HISTORY, update_instance},
-    metering, sleep,
+    ledgers, metering, sleep,
     volumes::{backups, update_volume},
 };
 
@@ -39,7 +39,9 @@ impl ControllerStore {
     ) -> Result<Option<Vec<InstanceId>>> {
         let current = match channel(&self.connection, node)? {
             Some(channel) if !channel.adopt => return Ok(None),
-            None if received.is_none() => return Ok(None),
+            None if received.is_none() && !ledgers::recovering(&self.connection)? => {
+                return Ok(None);
+            }
             current => current.unwrap_or_default(),
         };
         let mut created = Vec::new();
@@ -92,6 +94,7 @@ impl ControllerStore {
 
         departures::take_in(&tx, node, &mut held)?;
         settle_volumes(&tx, node, &inventory.volumes, now)?;
+        ledgers::confirm(&tx, node, &inventory.ledger_shards, now)?;
         renumber(&tx, node, received)?;
         current.accepted = received.cloned();
         current.pending.clear();

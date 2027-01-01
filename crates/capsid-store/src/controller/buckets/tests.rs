@@ -1,11 +1,16 @@
-use std::{collections::BTreeMap, slice};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    slice,
+};
 
 use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
-    bucket::{BLOB_GONE_MS, CHECK_HOURS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
+    bucket::{
+        BLOB_GONE_MS, CHECK_HOURS, DEFAULT_CONTENT_TYPE, Dropped, HOLDERS, HeldBlob, NoneMatch,
+    },
     drain::{Blocker, DrainRequest, Phase},
-    ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
+    ledger::{self, LedgerReport, Shard, ShardUse, SnapshotObject, SnapshotRef},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -307,23 +312,25 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     Ok(())
 }
 
-// Reports `snapshots` as those `ledger` keeps, from its sequencer, at `now`.
+// Reports `snapshots` as those `shard` keeps, from its sequencer, at `now`.
 fn report_snapshots(
     store: &mut ControllerStore,
-    ledger: &Ledger,
+    shard: &Shard,
     sequence: u64,
+    first: u64,
     snapshots: &[u64],
     now: UnixMillis,
 ) -> Result {
     let report = LedgerReport {
         sequence,
-        ledgers: vec![LedgerUse {
-            ledger: ledger.id,
-            generation: ledger.generation,
-            first: 1,
+        shards: vec![ShardUse {
+            shard: shard.id,
+            generation: shard.generation,
+            first,
             next: 10,
             epoch: 0,
             holder: None,
+            ended: None,
             stored_bytes: 0,
             snapshots: snapshots
                 .iter()
@@ -333,14 +340,15 @@ fn report_snapshots(
                     digest: ContentDigest::of(b"list"),
                     epoch: 0,
                     holder: None,
-                    objects: true,
+                    objects: *index == 3,
                 })
                 .collect(),
+            damaged: Vec::new(),
             appends: 0,
             append_bytes: 0,
         }],
     };
-    let node = ledger.sequencer.ok_or("the ledger has no sequencer")?;
+    let node = shard.sequencer.ok_or("the shard has no sequencer")?;
     store.report_ledgers(node, &report, now)?;
     Ok(())
 }
@@ -365,10 +373,8 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     let ledger = store.create_ledger(
         RequestId::new(),
         Valid::create(ledger::Spec {
-            name: "pages".parse()?,
-            max_mib: None,
-            spread: None,
             keep_snapshots: Some(2),
+            ..ledger::Spec::new("pages".parse()?)
         })?,
         NOW,
     )?;
@@ -382,7 +388,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
             ingress: true,
         }],
     )?;
-    let ledger = store.find_ledger(ledger.id)?;
+    let shard = store.find_shard(ledger.id, 0)?;
     let object = |key: &str, etag: String| SnapshotObject {
         bucket: "pages".parse().unwrap_or_else(|_| unreachable!()),
         key: key.to_owned(),
@@ -393,6 +399,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     // nothing.
     let refused = store.keep_snapshot_objects(
         ledger.id,
+        0,
         3,
         &[
             object("page/1", written.etag()),
@@ -402,7 +409,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     );
     assert_eq!(refusal(refused), Some(Category::NotFound));
     let refused =
-        store.keep_snapshot_objects(ledger.id, 3, &[object("page/2", written.etag())], NOW);
+        store.keep_snapshot_objects(ledger.id, 0, 3, &[object("page/2", written.etag())], NOW);
     assert_eq!(refusal(refused), Some(Category::Conflict));
     store.delete_object(bucket.id, "page/1", &Conditions::default())?;
     store.put_object(
@@ -413,7 +420,7 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
         NOW,
     )?;
 
-    store.keep_snapshot_objects(ledger.id, 3, &[object("page/1", written.etag())], NOW)?;
+    store.keep_snapshot_objects(ledger.id, 0, 3, &[object("page/1", written.etag())], NOW)?;
     let overwrite = store.put_object(
         bucket.id,
         Valid::create(write("page/1", "new", 3))?,
@@ -445,21 +452,23 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
     // A report that doesn't list the snapshot yet keeps it until its
     // upload's grace has passed; one that lists it keeps it after that.
     let later = UnixMillis::from_ms(NOW.as_ms() + 20 * MINUTE_MS);
-    report_snapshots(&mut store, &ledger, 1, &[], NOW)?;
+    report_snapshots(&mut store, &shard, 1, 1, &[], NOW)?;
+    store.reap_removed(NOW)?;
     assert!(
         store
             .delete_object(bucket.id, "page/1", &Conditions::default())
             .is_err()
     );
-    report_snapshots(&mut store, &ledger, 2, &[3], later)?;
+    report_snapshots(&mut store, &shard, 2, 1, &[3], later)?;
+    store.reap_removed(later)?;
     assert!(
         store
             .delete_object(bucket.id, "page/1", &Conditions::default())
             .is_err()
     );
 
-    // Once newer snapshots push it out, the object is free.
-    report_snapshots(&mut store, &ledger, 3, &[5, 7], later)?;
+    // Once newer snapshots, which name nothing, push it out, the object is free.
+    report_snapshots(&mut store, &shard, 3, 1, &[5, 7], later)?;
     store.put_object(
         bucket.id,
         Valid::create(write("page/1", "new", 3))?,
@@ -470,17 +479,205 @@ fn test_objects_a_snapshot_keeps_cannot_change_until_no_snapshot_names_them() ->
 
     // Removing the ledger frees what it kept.
     store
-        .keep_snapshot_objects(ledger.id, 9, &[object("page/3", written.etag())], NOW)
+        .keep_snapshot_objects(ledger.id, 0, 9, &[object("page/3", written.etag())], NOW)
         .err()
         .ok_or("page/3 has another ETag")?;
     let kept = store.find_object(bucket.id, "page/3")?;
-    store.keep_snapshot_objects(ledger.id, 9, &[object("page/3", kept.etag())], NOW)?;
-    assert!(
-        store
-            .delete_object(bucket.id, "page/3", &Conditions::default())
-            .is_err()
-    );
+    store.keep_snapshot_objects(ledger.id, 0, 9, &[object("page/3", kept.etag())], NOW)?;
+    // One of a holder that lost its claim keeps what it names beside that, also
+    // once the newer one turns out never to have arrived.
+    let old = store.find_object(bucket.id, "page/2")?;
+    let both = [object("page/2", old.etag()), object("page/3", kept.etag())];
+    store.keep_snapshot_objects(ledger.id, 0, 8, &both, NOW)?;
+    report_snapshots(&mut store, &shard, 4, 1, &[7, 8], later)?;
+    store.reap_removed(later)?;
+    for key in ["page/2", "page/3"] {
+        let delete = store.delete_object(bucket.id, key, &Conditions::default());
+        assert_eq!(refusal(delete), Some(Category::Conflict));
+    }
+
     store.remove_ledger(ledger.id, RequestId::new(), NOW)?;
     store.delete_object(bucket.id, "page/3", &Conditions::default())?;
+    Ok(())
+}
+
+// What `usage` counts, from the rows themselves: objects, their bytes, and the
+// bytes that are paid for once.
+fn count(store: &ControllerStore) -> Result<Vec<(u64, u64, u64)>> {
+    let buckets = store.list_buckets()?;
+    let mut paid = BTreeSet::new();
+    let mut ids: Vec<BucketId> = buckets.iter().map(|bucket| bucket.id).collect();
+    ids.sort_by_key(ToString::to_string);
+    let mut counts = Vec::new();
+    for id in ids {
+        let listing = store.list_objects(id, &Valid::create(ListQuery::default())?)?;
+        let stored = listing
+            .objects
+            .iter()
+            .filter(|object| paid.insert(object.digest.clone()))
+            .map(|object| object.bytes)
+            .sum();
+        let bytes = listing.objects.iter().map(|object| object.bytes).sum();
+        counts.push((u64::try_from(listing.objects.len())?, bytes, stored));
+    }
+    Ok(counts)
+}
+
+fn counted(store: &ControllerStore) -> Result<Vec<(u64, u64, u64)>> {
+    Ok(records::rows(
+        &store.connection,
+        "SELECT objects, bytes, stored FROM buckets ORDER BY id",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?)
+}
+
+#[test]
+fn test_counters_agree_with_the_objects_of_buckets_that_share_bytes() -> Result {
+    let (mut store, first) = store_with_bucket("reports")?;
+    let second = store.create_bucket(RequestId::new(), &"copies".parse()?, NOW)?;
+    let put = |store: &mut ControllerStore, bucket: BucketId, key: &str, content: &str| {
+        let bytes = content.len() as u64;
+        store.put_object(
+            bucket,
+            Valid::create(write(key, content, bytes))?,
+            &[],
+            None,
+            NOW,
+        )
+    };
+    for bucket in [first.id, second.id] {
+        put(&mut store, bucket, "a", "one")?;
+        put(&mut store, bucket, "b", "three")?;
+        put(&mut store, bucket, "c", "one")?;
+        assert_eq!(counted(&store)?, count(&store)?);
+    }
+    for bucket in [first.id, second.id] {
+        put(&mut store, bucket, "a", "seven")?;
+        assert_eq!(counted(&store)?, count(&store)?);
+        store.delete_object(bucket, "c", &Conditions::default())?;
+        assert_eq!(counted(&store)?, count(&store)?);
+    }
+    let every = [("a".to_owned(), Conditions::default())];
+    store.delete_objects(first.id, &every, None)?;
+    assert_eq!(counted(&store)?, count(&store)?);
+    store.remove_bucket(first.id)?;
+    assert_eq!(counted(&store)?, [(2, 10, 10)]);
+    Ok(())
+}
+
+#[test]
+fn test_pages_of_a_listing_join_to_the_whole_of_it() -> Result {
+    let (mut store, bucket) = store_with_bucket("pages")?;
+    let mut keys = vec!["a".to_owned(), "a-b".to_owned(), "b/".to_owned()];
+    keys.extend((0..70).map(|index| format!("a/{index:02}")));
+    keys.extend((0..3).map(|index| format!("a/x/{index}")));
+    keys.extend(["\u{10ffff}/1".to_owned(), "\u{10ffff}/2".to_owned()]);
+    keys.sort();
+    for key in &keys {
+        store.put_object(
+            bucket.id,
+            Valid::create(write(key, "one", 3))?,
+            &[],
+            None,
+            NOW,
+        )?;
+    }
+
+    for (prefix, delimiter) in [
+        ("", None),
+        ("", Some("/")),
+        ("a", None),
+        ("a", Some("/")),
+        ("a/", Some("/")),
+        ("a/x", None),
+        ("c", None),
+    ] {
+        let expected: BTreeSet<String> = keys
+            .iter()
+            .filter_map(|key| {
+                let rest = key.strip_prefix(prefix)?;
+                let end = delimiter.and_then(|delimiter| rest.find(delimiter));
+                Some(match end {
+                    Some(end) => format!("{prefix}{}", &rest[..=end]),
+                    None => key.clone(),
+                })
+            })
+            .collect();
+        for limit in [1, 2, 7, 1_000] {
+            let mut listed = Vec::new();
+            let mut after = None;
+            loop {
+                let query = Valid::create(ListQuery {
+                    prefix: prefix.to_owned(),
+                    delimiter: delimiter.map(ToOwned::to_owned),
+                    after: after.take(),
+                    limit: Some(limit),
+                })?;
+                let page = store.list_objects(bucket.id, &query)?;
+                listed.extend(page.objects.into_iter().map(|object| object.key));
+                listed.extend(page.prefixes);
+                after = page.next;
+                if after.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(listed.len(), expected.len(), "{prefix} by {limit}");
+            assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_dropped_file_stays_until_nobody_can_need_it() -> Result {
+    let (mut store, bucket) = store_with_bucket("pages")?;
+    let mut put = |key: &str| {
+        store.put_object(
+            bucket.id,
+            Valid::create(write(key, "one", 3))?,
+            &[],
+            None,
+            NOW,
+        )
+    };
+    let written = put("a")?;
+    put("b")?;
+    let ledger = store.create_ledger(
+        RequestId::new(),
+        Valid::create(ledger::Spec::new("pages".parse()?))?,
+        NOW,
+    )?;
+    store.assign_ledgers(NOW, &[worker(NodeId::new(), 0)])?;
+    let shard = store.find_shard(ledger.id, 0)?;
+    let kept = SnapshotObject {
+        bucket: "pages".parse()?,
+        key: "a".to_owned(),
+        etag: written.etag(),
+    };
+    store.keep_snapshot_objects(ledger.id, 0, 3, &[kept], NOW)?;
+
+    let dropped = Dropped {
+        ledger: "pages".parse()?,
+        shard: 0,
+        index: 4,
+    };
+    let keys = ["a", "b", "c"].map(|key| (key.to_owned(), Conditions::default()));
+    let deletion = store.delete_objects(bucket.id, &keys, Some(&dropped))?;
+    assert_eq!((deletion.deleted, deletion.waiting), (0, 2));
+
+    let mut left_after = |sequence: u64, first: u64, snapshots: &[u64]| -> Result<Vec<String>> {
+        report_snapshots(&mut store, &shard, sequence, first, snapshots, NOW)?;
+        store.reap_removed(NOW)?;
+        let listing = store.list_objects(bucket.id, &Valid::create(ListQuery::default())?)?;
+        Ok(listing
+            .objects
+            .into_iter()
+            .map(|object| object.key)
+            .collect())
+    };
+    assert_eq!(left_after(1, 4, &[3])?, ["a", "b"]);
+    assert_eq!(left_after(2, 5, &[3])?, ["a"]);
+    assert_eq!(left_after(3, 6, &[5])?, Vec::<String>::new());
     Ok(())
 }

@@ -1,30 +1,74 @@
 ---
 title: Serve users from several regions
-description: Run Capsid edges and replicas in two regions behind one address, so that users reach a close one, and the other when it fails.
+description: Serve a website from Europe and the US at one anycast IP address with BGP, so that users reach the closer region, and the other when one fails.
 ---
 
-In this guide, edges in Europe and in the US announce the same address, and the networks in between bring each client to one of them, usually the closer one.
-The edge uses replicas in its own region, and those in the other region when its own have no room.
+In this guide, one website runs in Europe and in the US, and users reach the closer region at the same IP address.
+When a region fails, its users reach the other one, without a change to DNS.
+
+Hosts in both regions announce the address by BGP, the protocol with which networks tell each other where addresses are.
+This is called **anycast**: the networks in between bring each client to one of the hosts, usually the closer one.
+All hosts are one Capsid [cluster](/docs/concepts/clusters).
+In each region, a host is an [edge](/docs/concepts/routes), which accepts the requests for your sites.
+It passes them on to a copy of the site in its own region, and to one in the other region when its own have no room.
 
 ## Before you start
 
 You need:
 
-- one cluster with a worker in each region, each with an edge that takes shared addresses, as in [Start the edges](/docs/guides/share-an-address-between-edges#start-the-edges).
-  No other shared address may select these edges with the same IP address;
+- one cluster with a [worker](/docs/guides/add-workers), a host that runs your programs, in each region.
+  Both workers run as root, and here they have the addresses `10.0.0.21` in Europe and `10.0.0.41` in the US;
+- on both workers, the packages `bird2`, `keepalived`, and `nftables`.
+  Capsid starts BIRD to speak BGP, and checks for all three;
 - a VPN such as WireGuard between all hosts.
   Workers and controllers reach each other only at [private addresses](/docs/guides/add-workers);
-- a prefix of your own, at least an IPv4 `/24` or an IPv6 `/48`, and a provider in each region that takes it by BGP;
+- a prefix of your own, at least an IPv4 `/24` or an IPv6 `/48`, and a provider in each region that takes it by BGP.
+  Most networks accept nothing smaller;
 - the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has.
 
 Put all controllers in one region.
 They agree on every write, and expect answers from each other within a fraction of a second.
 If the connection between the regions breaks, the other region keeps serving, and only changes wait, such as new replicas.
 
+## Start an edge in each region
+
+Disable the services that your distribution starts for BIRD and keepalived, since Capsid runs the one it needs with its own configuration:
+
+```sh
+sudo systemctl disable --now bird keepalived
+```
+
+Then make each worker an edge.
+`capsid install` replaces all the daemon's flags, so pass the others that it has too, which `systemctl cat capsid-worker` shows.
+On the worker in Europe:
+
+```sh
+sudo capsid install --ingress-endpoint 10.0.0.21:7001 \
+  --edge 0.0.0.0:443 --edge-acme -- --edge-shared
+sudo capsid doctor --edge-shared
+```
+
+- `--ingress-endpoint` is where the other hosts reach this one, so that an edge can use the copies in the other region.
+- `--edge-acme` serves certificates that the cluster gets from Let's Encrypt.
+- `--edge-shared` lets the cluster put a shared address on this host.
+
+Do the same on the worker in the US, with its own address in `--ingress-endpoint`.
+
+An edge gets the routes of every project, so a worker needs your permission to be one.
+Give it to both, by their IDs from `capsid cluster nodes`, and store the address where Let's Encrypt may write to you:
+
+```sh
+capsid node allow-edge NODE
+capsid node allow-edge OTHER_NODE
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
 ## Say where each worker is
 
 Capsid reads a worker's region from its `region` label.
-Set it on the worker in Europe, by its ID from `capsid cluster nodes`, and on the one in the US:
+Set it on the worker in Europe, and on the one in the US:
 
 ```sh
 capsid cluster label NODE region=eu
@@ -35,6 +79,8 @@ The labels take effect within seconds.
 A worker without the label counts as near for every edge.
 
 ## Put a replica in each region
+
+The site is a **service**, a program that Capsid keeps running, and each running instance of it is a **replica**:
 
 ```toml title="news.toml"
 name = "news"
@@ -56,8 +102,11 @@ spread = "region"
 
 ```sh
 capsid deploy news.toml
-capsid route put news --service news --port 80 --host news.example.com
+capsid route put news --service news --port 80 --host news.example.com --access public
 ```
+
+The route leads requests for `news.example.com` to the service, at every edge.
+`--access public` lets everyone in, and without it, clients need an [API key](/docs/reference/route#keys).
 
 To keep a service in one region, for example beside its database, select the region instead:
 
@@ -70,7 +119,8 @@ Edges in the other region then pass its requests there.
 
 ## Announce the address from both
 
-Each region has its own router, so each gets a record of its own, with the same address and prefix:
+Each region has its own router, so each gets a record of its own, with the same address and prefix.
+`asn` is the number of your network, and the one in `peers` the number of your provider's router:
 
 ```toml title="news-eu.toml"
 address = "203.0.113.10"
@@ -99,7 +149,16 @@ capsid cluster address inspect news-eu
 ```
 
 The edge of the region is `announced` when its router has the address.
+If it isn't, the output says [why](/docs/reference/edge-address#reasons).
+
 Point the DNS record of `news.example.com` at `203.0.113.10`.
+Once `capsid route ls` shows the certificate as `ready`, open the site from both sides of the ocean:
+
+```sh
+curl -sI https://news.example.com
+```
+
+To see where the requests arrive, compare `capsid cluster address inspect news-eu` with `news-us`, which count the open connections of their edges.
 
 When the last edge of a region stops or dies, its router withdraws the route, and clients reach the other region.
 How long that takes depends on the networks in between: expect seconds to a few minutes.
@@ -132,9 +191,14 @@ capsid cluster address rm news-eu
 capsid cluster address rm news-us
 capsid route rm news
 capsid workload rm news
+capsid certificate acme rm
 capsid cluster label NODE region-
 capsid cluster label OTHER_NODE region-
+capsid node deny-edge NODE
+capsid node deny-edge OTHER_NODE
 ```
+
+Leave out the line with `acme` if other sites use the account.
 
 Then install the workers again with the flags that they had before.
 

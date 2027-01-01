@@ -11,7 +11,7 @@ use capsid_host::secret::Keyring;
 use capsid_model::{
     bucket::HeldBlob,
     durable::{DurableClass, Shard},
-    ledger::Ledger,
+    ledger,
     offsite::BackupName,
 };
 use capsid_offsite::{File, Reader, Space};
@@ -64,7 +64,7 @@ struct Lost {
 
     blobs: Vec<(HeldBlob, u64)>,
 
-    ledgers: Vec<Ledger>,
+    ledgers: Vec<ledger::Shard>,
 
     shards: Vec<(DurableClass, Vec<Shard>)>,
 }
@@ -129,8 +129,8 @@ impl Refill {
         }
 
         let mut ledgers = Vec::new();
-        for ledger in &lost.ledgers {
-            ledgers.push(ledgers::restore(&filling, ledger));
+        for shard in &lost.ledgers {
+            ledgers.push(ledgers::restore(&filling, shard));
         }
 
         let mut shards = Vec::new();
@@ -181,7 +181,7 @@ impl Refill {
                 access,
                 backup,
                 blobs: store.lost_blobs()?,
-                ledgers: store.lost_ledgers()?,
+                ledgers: store.lost_ledger_shards()?,
                 shards: store.lost_shards()?,
             };
             Ok(Some(lost).filter(|lost| !lost.is_empty()))

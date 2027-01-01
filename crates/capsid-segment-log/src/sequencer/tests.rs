@@ -7,9 +7,9 @@
 //
 // It checks that no acknowledged entry is lost or replaced, that every
 // replica's committed prefix is the same, that no replica trims past its
-// snapshot, and that appends complete once faults stop. Each weakened rule
-// of `crate::mutation` must make it fail, except `LastEntry`, which few seeds
-// reach and `adopted_second` plays by hand.
+// snapshot, that a snapshot a majority took stays, and that appends complete
+// once faults stop. Each weakened rule of `crate::mutation` must make it fail,
+// except those that few seeds reach, which tests below play by hand.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,12 +20,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{
-    len_u64,
-    sync::lock,
-    testing::{Result, Rng},
-    uuid::Uuid,
-};
+use capsid_core::{len_u64, random::Rng, sync::lock, testing::Result, uuid::Uuid};
 use capsid_protocol::ContentDigest;
 use capsid_quorum::Sending;
 use tokio::{
@@ -37,7 +32,7 @@ use tokio::{
 use super::*;
 use crate::{
     mutation::{self, Mutation},
-    store::{SegmentStore, SnapshotMeta},
+    store::{Batch, SegmentStore, SnapshotMeta},
     testing::fixed_cipher,
 };
 
@@ -51,6 +46,9 @@ const SEEDS: u64 = 40;
 const FAULTS_TIMEOUT: Duration = Duration::from_secs(20);
 
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+// More than the replicators need to send what there is.
+const SENDING_DELAY: Duration = Duration::from_millis(100);
 
 fn node_id(index: u128) -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(index + 1))
@@ -95,6 +93,8 @@ struct Stats {
     snapshots: usize,
 
     restarts: usize,
+
+    damaged: usize,
 }
 
 struct World {
@@ -107,9 +107,15 @@ struct World {
     // The percent of messages lost while there are faults.
     loss: u64,
 
+    // The replicas of the log, 2 or 3.
+    replicas: usize,
+
     leader: Leader,
 
     acknowledged: BTreeMap<u64, Vec<u8>>,
+
+    // The index of the newest snapshot that a majority took.
+    snapshot: u64,
 
     violations: Vec<String>,
 
@@ -252,10 +258,20 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                 from: node,
             };
             match Sequencer::start(route.clone(), node, Arc::clone(&store), Arc::new(net)).await {
-                Ok(sequencer) => {
+                Ok(Started::Serving(sequencer)) => {
                     let end = sequencer.end();
+                    let taken = lock(&shared).snapshot;
                     {
                         let held = lock(&store);
+                        if held.snapshot_index() < taken {
+                            violation(
+                                &shared,
+                                format!(
+                                    "generation {} served without the snapshot at {taken}",
+                                    route.generation
+                                ),
+                            );
+                        }
                         check_store(
                             &shared,
                             node,
@@ -283,13 +299,14 @@ fn start_sequencer(world: &Shared, route: SegmentRoute) {
                     world.stats.served += 1;
                     if world.leader.generation == route.generation {
                         world.leader.previous.clear();
+                        sequencer.settle();
                     }
                     if let Some(worker) = world.workers.get_mut(&node) {
                         worker.sequencer = Some(sequencer);
                     }
                     return;
                 }
-                Err(_) => {
+                Ok(Started::Damaged(_)) | Err(_) => {
                     time::sleep(Duration::from_millis(100)).await;
                 }
             }
@@ -311,7 +328,7 @@ async fn append_one(world: &Shared, sequencer: &Sequencer) -> bool {
         world.written += 1;
         format!("entry {}", world.written).into_bytes()
     };
-    let appended = sequencer.append(|first| Ok((first, vec![data.clone()])));
+    let appended = sequencer.append(|first| Ok::<_, Error>((first, vec![data.clone()])));
     let Ok(Placed { first, last, .. }) = appended else {
         return false;
     };
@@ -343,7 +360,7 @@ async fn snapshot_and_trim(world: &Shared, sequencer: &Sequencer) {
     }
     let data = format!("state through {index}").into_bytes();
     let generation = {
-        let store = lock(sequencer.store());
+        let mut store = lock(sequencer.store());
         let Some(generation) = store.generation_at(index) else {
             return;
         };
@@ -360,8 +377,13 @@ async fn snapshot_and_trim(world: &Shared, sequencer: &Sequencer) {
         meta: serde_json::Value::Null,
     };
     if sequencer.commit_snapshot(&meta).await.is_ok() {
-        lock(world).stats.snapshots += 1;
-        let _ = sequencer.trim(index).await;
+        {
+            let mut world = lock(world);
+            world.stats.snapshots += 1;
+            world.snapshot = world.snapshot.max(index);
+        }
+
+        let _ = sequencer.trim(index);
     }
 }
 
@@ -397,9 +419,9 @@ fn reroute(world: &Shared) {
     }
 }
 
-// The leader moves the log: a new sequencer among the live workers and
-// three replicas, the sequencer's first, with the replicas before as
-// `previous` until the new sequencer serves.
+// The leader moves the log: a new sequencer among the live workers and the
+// replicas, the sequencer's first, with the replicas before as `previous`
+// until the new sequencer serves.
 fn move_log(world: &Shared) {
     let route = {
         let mut world = lock(world);
@@ -420,7 +442,7 @@ fn move_log(world: &Shared) {
             .copied()
             .filter(|node| *node != sequencer)
             .collect();
-        while replicas.len() < 3 && !others.is_empty() {
+        while replicas.len() < world.replicas && !others.is_empty() {
             let pick = world.rng.index(others.len());
             replicas.push(others.remove(pick));
         }
@@ -459,6 +481,8 @@ fn move_log(world: &Shared) {
             } else {
                 2
             },
+            reached: 0,
+            reopen: false,
         }
     };
     reroute(world);
@@ -478,10 +502,19 @@ fn take_down(world: &Shared, node: NodeId) {
     }
 }
 
-// A worker comes back from its files, with the leader's routes.
+// A worker comes back from its files, with the leader's routes. While there
+// are faults, one of them may have a bit flipped meanwhile in an old entry.
+// Only one replica is ever damaged, which is what the log can repair.
 fn bring_up(world: &Shared, node: NodeId) -> Result {
     let mut world = lock(world);
     let leader = world.leader.clone();
+    let mut damage = world.faults
+        && (leader.replicas.contains(&node) || leader.previous.contains(&node))
+        && world.rng.chance(50);
+    let pick = world.rng.below(u64::from(u32::MAX));
+    for worker in world.workers.values() {
+        damage &= !lock(&worker.store).state().damaged;
+    }
     world.stats.restarts += 1;
     let Some(worker) = world.workers.get_mut(&node) else {
         return Ok(());
@@ -489,15 +522,25 @@ fn bring_up(world: &Shared, node: NodeId) -> Result {
     if worker.up {
         return Ok(());
     }
-    worker.store = Arc::new(Mutex::new(SegmentStore::open(
-        &worker.directory,
-        fixed_cipher()?,
-    )?));
+    let mut store = SegmentStore::open(&worker.directory, fixed_cipher()?)?;
+    let synced = store.synced()?;
+    let damage = damage && !synced.is_empty() && !store.state().damaged;
+    if damage {
+        let entries = synced.end() - synced.start() + 1;
+        store.damage(synced.start() + pick % entries)?;
+        store = SegmentStore::open(&worker.directory, fixed_cipher()?)?;
+        if !store.state().damaged && !mutated(Mutation::CutDamage) {
+            return Err("a worker didn't notice a damaged entry".into());
+        }
+    }
+
+    worker.store = Arc::new(Mutex::new(store));
     worker.up = true;
     worker.routed = leader.sequencer.map(|sequencer| Routed {
         generation: leader.generation,
         sequencer,
     });
+    world.stats.damaged += usize::from(damage);
     Ok(())
 }
 
@@ -584,8 +627,10 @@ async fn run_seed(seed: u64) -> Result<Stats> {
         rng: Rng::new(seed),
         faults: true,
         loss: 5 + seed % 4 * 8,
+        replicas: if seed % 3 == 0 { 2 } else { 3 },
         leader: Leader::default(),
         acknowledged: BTreeMap::new(),
+        snapshot: 0,
         violations: Vec::new(),
         stats: Stats::default(),
         written: 0,
@@ -689,6 +734,7 @@ fn test_no_acknowledged_entry_is_lost_across_moves_losses_restarts_and_trims() -
         totals.served += stats.served;
         totals.snapshots += stats.snapshots;
         totals.restarts += stats.restarts;
+        totals.damaged += stats.damaged;
     }
 
     // The schedules reach the cases the test is for.
@@ -697,7 +743,24 @@ fn test_no_acknowledged_entry_is_lost_across_moves_losses_restarts_and_trims() -
     assert!(totals.served > 300, "{totals:?}");
     assert!(totals.snapshots > 100, "{totals:?}");
     assert!(totals.restarts > 100, "{totals:?}");
+    assert!(totals.damaged > 20, "{totals:?}");
     Ok(())
+}
+
+#[test]
+fn test_every_weakened_rule_loses_something_in_some_schedule() {
+    for mutation in [
+        Mutation::AckOne,
+        Mutation::SkipPrevious,
+        Mutation::TrimPastSnapshot,
+        Mutation::CountDamaged,
+        Mutation::CutDamage,
+    ] {
+        assert!(
+            (1..=10 * SEEDS).any(|seed| play(seed, mutation).is_err()),
+            "no schedule needs the rule that {mutation:?} weakens"
+        );
+    }
 }
 
 // What a scripted replica does with a request instead of serving it.
@@ -712,7 +775,7 @@ struct Replicas {
 
     script: Mutex<Script>,
 
-    _directories: Vec<tempfile::TempDir>,
+    directories: Vec<tempfile::TempDir>,
 }
 
 impl Peers<Request, Reply> for Replicas {
@@ -748,10 +811,12 @@ impl Replicas {
                 replicas: stores.keys().copied().collect(),
                 previous: Vec::new(),
                 keep_snapshots: 1,
+                reached: 0,
+                reopen: false,
             },
             stores,
             script: Mutex::new(Box::new(|_, _| None)),
-            _directories: directories,
+            directories,
         })
     }
 
@@ -766,15 +831,32 @@ impl Replicas {
         *lock(&self.script) = Box::new(script);
     }
 
-    async fn start(self: &Arc<Self>) -> Result<Sequencer> {
+    async fn start(self: &Arc<Self>, reopen: bool) -> Result<Started> {
         let peers: Arc<dyn Peers<Request, Reply>> = Arc::<Self>::clone(self);
-        Ok(Sequencer::start(
-            self.route.clone(),
-            self.route.sequencer,
-            Arc::clone(self.store(0)),
-            peers,
-        )
-        .await?)
+        let route = SegmentRoute {
+            reached: 0,
+            reopen,
+            ..self.route.clone()
+        };
+        let store = Arc::clone(self.store(0));
+        Ok(Sequencer::start(route, self.route.sequencer, store, peers).await?)
+    }
+
+    async fn serve(self: &Arc<Self>) -> Result<Sequencer> {
+        match self.start(false).await? {
+            Started::Serving(sequencer) => Ok(sequencer),
+            Started::Damaged(reason) => Err(reason.into()),
+        }
+    }
+}
+
+fn batch(prev: Option<Position>, entries: &[Entry], committed: u64, end: u64) -> Batch<'_> {
+    Batch {
+        prev,
+        entries,
+        committed,
+        end,
+        snapshot: 0,
     }
 }
 
@@ -795,28 +877,30 @@ async fn test_part_of_an_adopted_log_on_a_majority_is_not_committed() -> Result 
                 data: b"tail".to_vec(),
             })
             .collect();
-        store.append(1, None, &entries, 0, 4)?;
+        store.append(1, batch(None, &entries, 0, 4))?;
     }
     // One replica takes half of the log and fails, the other is down.
     replicas.script(|node, request| match request {
         _ if node == node_id(2) => Some(down()),
-        Request::Append { entries, .. } if entries.len() == 4 => {
-            Some(Ok(Reply::Appended { through: 2 }))
-        }
+        Request::Append { entries, .. } if entries.len() == 4 => Some(Ok(Reply::Appended {
+            through: 2,
+            snapshot: 0,
+            whole: false,
+        })),
         Request::Append { .. } => Some(down()),
         _ => None,
     });
-    assert!(replicas.start().await.is_err());
+    assert!(replicas.serve().await.is_err());
     assert_eq!(lock(replicas.store(0)).state().committed, 0);
 
     replicas.script(|_, _| None);
-    let sequencer = replicas.start().await?;
+    let sequencer = replicas.serve().await?;
     assert_eq!((sequencer.end(), sequencer.committed()), (4, 4));
     Ok(())
 }
 
 // Generation 1 left its second entry on worker 1 alone. Generation 2 adopted
-// the log without it, and wrote its own second entry on worker 0 alone.
+// the log without it, and wrote two entries of its own on worker 0 alone.
 // Generation 3 adopted worker 1's log, which commits it, and lost worker 0.
 // Returns the second entry that generation 4 serves.
 async fn adopted_second() -> Result<Vec<u8>> {
@@ -836,16 +920,17 @@ async fn adopted_second() -> Result<Vec<u8>> {
     {
         let mut store = lock(replicas.store(0));
         store.accept(1)?;
-        store.append(1, None, slice::from_ref(&first), 0, 1)?;
+        store.append(1, batch(None, slice::from_ref(&first), 0, 1))?;
         store.accept(2)?;
-        store.append(2, after(1), &[entry(2, 2, b"abandoned")], 0, 1)?;
+        let abandoned = [entry(2, 2, b"abandoned"), entry(3, 2, b"abandoned")];
+        store.append(2, batch(after(1), &abandoned, 0, 1))?;
     }
     {
         let mut store = lock(replicas.store(1));
         store.accept(1)?;
-        store.append(1, None, &[first, entry(2, 1, b"committed")], 0, 2)?;
+        store.append(1, batch(None, &[first, entry(2, 1, b"committed")], 0, 2))?;
         store.accept(3)?;
-        store.append(3, after(2), &[], 2, 2)?;
+        store.append(3, batch(after(2), &[], 2, 2))?;
     }
     replicas.script(|node, _| {
         if node == node_id(2) {
@@ -854,18 +939,95 @@ async fn adopted_second() -> Result<Vec<u8>> {
             None
         }
     });
-    let _sequencer = replicas.start().await?;
+    let _sequencer = replicas.serve().await?;
     let mut entries = lock(replicas.store(0)).read(2, 2, usize::MAX, u64::MAX)?;
     Ok(entries.pop().ok_or("the log lost its second entry")?.data)
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_a_claim_adopts_by_the_log_generation_not_the_last_entrys() -> Result {
+async fn test_a_claim_adopts_by_the_log_generation_before_anything_else() -> Result {
     assert_eq!(adopted_second().await?, b"committed");
 
-    mutation::set(Mutation::LastEntry);
-    let weakened = adopted_second().await;
-    mutation::set(Mutation::None);
-    assert_eq!(weakened?, b"abandoned");
+    for mutation in [Mutation::LastEntry, Mutation::HighestIndex] {
+        mutation::set(mutation);
+        let weakened = adopted_second().await;
+        mutation::set(Mutation::None);
+        assert_eq!(weakened?, b"abandoned", "{mutation:?}");
+    }
+    Ok(())
+}
+
+// Until the controller drops the replicas before a change, a later claim may
+// adopt their log in place of this one.
+#[tokio::test(start_paused = true)]
+async fn test_no_replica_learns_what_is_committed_before_the_generation_is_settled() -> Result {
+    let mut replicas = Replicas::create(2)?;
+    replicas.route.replicas = vec![node_id(0), node_id(1)];
+    replicas.route.previous = vec![node_id(2)];
+    {
+        let mut store = lock(replicas.store(2));
+        store.accept(1)?;
+        let first = Entry {
+            index: 1,
+            generation: 1,
+            data: b"first".to_vec(),
+        };
+        store.append(1, batch(None, &[first], 0, 0))?;
+    }
+
+    let replicas = Arc::new(replicas);
+    let sequencer = replicas.serve().await?;
+    let known = || [0, 1].map(|index| lock(replicas.store(index)).state().committed);
+    time::sleep(SENDING_DELAY).await;
+    assert_eq!((sequencer.committed(), known()), (1, [0, 0]));
+
+    sequencer.settle();
+    time::sleep(SENDING_DELAY).await;
+    assert_eq!(known(), [1, 1]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_log_that_lost_too_much_waits_for_a_person() -> Result {
+    let mut replicas = Replicas::create(2)?;
+    for (index, damaged) in [(0, 2), (1, 4)] {
+        let entries: Vec<Entry> = (1..=5)
+            .map(|index| Entry {
+                index,
+                generation: 1,
+                data: format!("entry {index}").into_bytes(),
+            })
+            .collect();
+        let directory = tempfile::tempdir()?;
+        let mut store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+        store.accept(1)?;
+        store.append(1, batch(None, &entries[..4], 0, 0))?;
+        let last = store.last();
+        store.append(1, batch(last, &entries[4..], 0, 0))?;
+        store.damage(damaged)?;
+        let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+        replicas
+            .stores
+            .insert(node_id(index), Arc::new(Mutex::new(store)));
+        replicas.directories.push(directory);
+    }
+
+    // The third replica is empty, so nobody can tell what is missing.
+    let replicas = Arc::new(replicas);
+    let Started::Damaged(reason) = replicas.start(false).await? else {
+        return Err("a log that lost entries was served".into());
+    };
+    assert!(reason.contains(&node_id(0).to_string()), "{reason}");
+
+    let Started::Serving(sequencer) = replicas.start(true).await? else {
+        return Err("the log didn't open again".into());
+    };
+    assert_eq!(sequencer.end(), 3);
+    assert!(
+        sequencer
+            .append(|_| Ok::<_, Error>(((), vec![b"next".to_vec()])))
+            .is_ok()
+    );
+    sequencer.wait(4, Instant::now() + ALIGN_TIMEOUT).await?;
     Ok(())
 }

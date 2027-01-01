@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     time::{Duration, Instant},
 };
 
@@ -54,9 +55,9 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(2);
 // once a minute.
 const SHARDS_INTERVAL: Duration = Duration::from_secs(30);
 
-// Where the ledgers sequenced here stand, and their appends, are told this
-// often. Routes show the holder of a ledger's claim from these reports, so
-// another sandbox that waits for the holder to stop sees it within this.
+// Where the shards of ledgers sequenced here stand, and their appends, are told
+// this often. A claim or a release is told at once, since the lists of shards
+// that sandboxes watch name the holders.
 const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
 
 // How full the volumes here are is told this late.
@@ -126,6 +127,9 @@ pub(crate) struct Reports {
 
     ledgers: Every,
 
+    // Somebody claimed or released a shard that this worker sequences.
+    claimed: bool,
+
     volume_usage: Every,
 }
 
@@ -142,6 +146,7 @@ impl Reports {
             activity: Every::new(ACTIVITY_INTERVAL),
             shards: Every::new(SHARDS_INTERVAL),
             ledgers: Every::new(LEDGERS_INTERVAL),
+            claimed: false,
             volume_usage: Every::new(VOLUMES_INTERVAL),
         }
     }
@@ -192,6 +197,7 @@ impl Reports {
             ledgers,
             ..
         } = &self.handles;
+        let faults = self.handles.calls.faults();
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let instances = journal.list_execution_instances()?;
         // A worker that never accepted a volume snapshot has no facts to report.
@@ -211,6 +217,7 @@ impl Reports {
             shortage: self.shortage(),
             shards_settled: shards.settled(),
             ledgers_settled: ledgers.settled(),
+            ledgers_stopped: ledgers.stopped(),
             ..Changes::default()
         };
         if self.usage.due() {
@@ -226,8 +233,9 @@ impl Reports {
             changes.shards = shards.report().await?;
         }
 
-        if self.ledgers.due() {
+        if self.ledgers.due() || mem::take(&mut self.claimed) {
             changes.ledgers = ledgers.report();
+            changes.faults = faults.report();
         }
 
         let mut drained = None;
@@ -273,6 +281,7 @@ impl Reports {
             ledgers.reported(report.sequence);
         }
 
+        faults.reported(&changes.faults);
         if volumes {
             self.volumes = Some(digest);
         }
@@ -286,14 +295,7 @@ impl Reports {
         }
 
         acknowledge(&mut journal, &changes.observations, &reported)?;
-        match reported.refused.first() {
-            Some(refusal) => Err(Error::conflict(format!(
-                "the controller refused an observation of instance {}: {}",
-                refusal.instance,
-                reason::truncate(&refusal.reason)
-            ))),
-            None => Ok(true),
-        }
+        Ok(true)
     }
 }
 
@@ -320,7 +322,8 @@ fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Obse
     Ok(outbox)
 }
 
-fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
+// As many of the oldest as fit into one report.
+pub(crate) fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     let (mut batch, mut bytes) = (Vec::new(), 0);
     for observation in outbox.into_iter().take(MAX_OBSERVATIONS) {
         bytes += len_u64(serde_json::to_vec(&observation)?.len());
@@ -333,7 +336,7 @@ fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     Ok(batch)
 }
 
-fn acknowledge(
+pub(crate) fn acknowledge(
     journal: &mut WorkerJournal,
     sent: &[Observation],
     reported: &Reported,
@@ -355,7 +358,15 @@ fn acknowledge(
     for refusal in &reported.refused {
         journal.defer_observation(refusal.instance)?;
     }
-    Ok(())
+
+    match reported.refused.first() {
+        Some(refusal) => Err(Error::conflict(format!(
+            "the controller refused an observation of instance {}: {}",
+            refusal.instance,
+            reason::truncate(&refusal.reason)
+        ))),
+        None => Ok(()),
+    }
 }
 
 impl SessionWork<WorkerSession> for Reports {
@@ -376,6 +387,7 @@ impl SessionWork<WorkerSession> for Reports {
                     _ = calls.changed() => time::sleep(SETTLE_INTERVAL).await,
                     _ = held.changed() => {}
                     _ = shortage.changed() => {}
+                    () = self.handles.ledgers.claimed() => self.claimed = true,
                 }
             }
             Err(_) => time::sleep(RETRY_INTERVAL).await,

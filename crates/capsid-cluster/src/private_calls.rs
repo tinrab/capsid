@@ -5,6 +5,7 @@ use std::{
 
 use capsid_core::sync::lock;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::faults::CallFaults;
 use capsid_model::{
     AttemptId,
     load::{Calls, Wakes},
@@ -33,6 +34,8 @@ struct Shared {
     changed: watch::Sender<()>,
 
     routed: watch::Sender<()>,
+
+    faults: CallFaults,
 }
 
 impl CallCounter {
@@ -88,6 +91,10 @@ impl CallCounter {
         self.0.changed.subscribe()
     }
 
+    pub(crate) fn faults(&self) -> &CallFaults {
+        &self.0.faults
+    }
+
     pub(crate) fn routes_changed(&self) {
         self.0.routed.send_replace(());
     }
@@ -103,6 +110,7 @@ impl CallCounter {
         let private = table
             .into_iter()
             .flat_map(|table| &table.routes.serves)
+            .filter(|route| route.serves)
             .map(|route| route.backend.attempt);
         let exposed = share.ports.iter().map(|exposed| exposed.backend.attempt);
         for attempt in private.chain(exposed) {

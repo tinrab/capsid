@@ -47,10 +47,19 @@ from capsidpy.image import Image
 from capsidpy.kms import DataKey, KmsKey
 from capsidpy.ledger import (
     Appended,
+    AppendTo,
+    AssignedShard,
+    AssignedShards,
     Claimed,
+    End,
     Entry,
     Ledger,
+    ListedShard,
     Page,
+    ShardAppend,
+    ShardList,
+    ShardRead,
+    ShardTail,
     Snapshot,
     SnapshotRef,
     Tail,
@@ -59,8 +68,9 @@ from capsidpy.ledger import (
 )
 from capsidpy.objects import Objects, objects
 from capsidpy.operator import operator
+from capsidpy.reader import Reader, View
 from capsidpy.remote import RemoteError
-from capsidpy.replica import NotHolder, Replica, ReplicaWriter, State
+from capsidpy.replica import NotHolder, Replica, ReplicaShard, ReplicaWriter, State
 from capsidpy.sandbox import Checkpoint, ExecError, Link, Process, Sandbox, SandboxError
 from capsidpy.sqlite_state import SQLiteState
 from capsidpy.steps import receive, sleep, step
@@ -68,7 +78,10 @@ from capsidpy.steps import receive, sleep, step
 __all__ = [
     "Alarm",
     "App",
+    "AppendTo",
     "Appended",
+    "AssignedShard",
+    "AssignedShards",
     "Browser",
     "BrowserError",
     "BrowserResult",
@@ -89,6 +102,7 @@ __all__ = [
     "Dataset",
     "Durable",
     "DurableClass",
+    "End",
     "Entry",
     "ExecError",
     "Forward",
@@ -100,6 +114,7 @@ __all__ = [
     "KmsKey",
     "Ledger",
     "Link",
+    "ListedShard",
     "NotFound",
     "NotHolder",
     "Objects",
@@ -108,13 +123,19 @@ __all__ = [
     "PreconditionFailed",
     "Process",
     "QuotaExceeded",
+    "Reader",
     "RemoteError",
     "Replica",
+    "ReplicaShard",
     "ReplicaWriter",
     "SQLiteState",
     "Sandbox",
     "SandboxError",
     "Service",
+    "ShardAppend",
+    "ShardList",
+    "ShardRead",
+    "ShardTail",
     "Snapshot",
     "SnapshotRef",
     "State",
@@ -126,6 +147,7 @@ __all__ = [
     "Unauthenticated",
     "UnknownOutcome",
     "Unsupported",
+    "View",
     "alarm",
     "buckets",
     "certificate",

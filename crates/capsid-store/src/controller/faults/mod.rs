@@ -1,20 +1,24 @@
-// Faults that a project injects into its own instances, the private calls
-// between them, and its ledgers, to test what runs there. Each ends at its
+// Faults that a project injects into its own instances, the calls between them
+// and to Capsid, and its ledgers, to test what runs there. Each ends at its
 // `ends_at`, and the workers that apply one stop at that time too, even if
 // they don't hear that it ended.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    slice,
+};
 
 use capsid_core::units::DAY_MS;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    FaultId, Instance, InstanceId, LedgerId, ObservedState, ProjectId, RequestId, Runtime, Valid,
+    FaultId, Instance, InstanceId, Name, NodeId, ObservedState, ProjectId, RequestId, Runtime,
+    ShardId, Valid,
     event::{Detail, Kind as EventKind},
     fault::{
-        CallFault, EndReason, Fault, InstanceAction, InstanceFault, Kind, Reach, ReplicaFault,
-        Spec, State, Target as FaultTarget,
+        CallEffect, CallFault, EndReason, Fault, InstanceAction, InstanceFault, Kind, Party, Reach,
+        ReplicaFault, Spec, State, Target as FaultTarget,
     },
-    ledger::{Ledger, SegmentReason, State as LedgerState},
+    ledger::{Ledger, SegmentReason, Shard, ShardState},
     time::UnixMillis,
     workload::{State as ReplicaState, Workload},
 };
@@ -26,6 +30,7 @@ use crate::{
         ControllerStore, events,
         instances::{self, update_instance},
         ledgers,
+        workloads::scaling,
     },
     named,
     receipts::{self, RequestKind},
@@ -118,26 +123,48 @@ fn describe(kind: &Kind) -> String {
         };
         format!("between {} and {}", list(between), list(and))
     };
+    let at = |volume: Option<&str>| volume.map_or_default(|volume| format!(" at {volume}"));
     match kind {
         Kind::Partition { between, and } => format!("partition {}", sides(between, and)),
         Kind::Delay { between, and, ms } => format!("delay {ms} ms {}", sides(between, and)),
+        Kind::LostAnswers { instance, one_in } => {
+            format!("lost answers of one in {one_in} writes of {instance}")
+        }
         Kind::Pause { instance } => format!("pause {instance}"),
         Kind::Kill { instance } => format!("kill {instance}"),
         Kind::Clock {
             instance,
             offset_ms,
         } => format!("clock {offset_ms:+} ms {instance}"),
-        Kind::LedgerMove { ledger } => format!("ledger-move {ledger}"),
+        Kind::DiskSlow {
+            instance,
+            volume,
+            per_second,
+        } => format!(
+            "disk-slow {instance}{} {per_second} a second",
+            at(volume.as_deref())
+        ),
+        Kind::DiskFail { instance, volume } => {
+            format!("disk-fail {instance}{}", at(volume.as_deref()))
+        }
+        Kind::DiskFull { instance, volume } => {
+            format!("disk-full {instance}{}", at(volume.as_deref()))
+        }
+        Kind::LoseWrites { instance } => format!("lose-writes {instance}"),
+        Kind::LoseVolumes { instance } => format!("lose-volumes {instance}"),
+        Kind::LedgerMove { ledger, shard } => format!("ledger-move {ledger}/{shard}"),
         Kind::LedgerReplica {
             ledger,
+            shard,
             node,
             ms: Some(ms),
-        } => format!("ledger-replica {ledger} {node} delay {ms} ms"),
+        } => format!("ledger-replica {ledger}/{shard} {node} delay {ms} ms"),
         Kind::LedgerReplica {
             ledger,
+            shard,
             node,
             ms: None,
-        } => format!("ledger-replica {ledger} {node}"),
+        } => format!("ledger-replica {ledger}/{shard} {node}"),
     }
 }
 
@@ -166,14 +193,18 @@ fn update(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<()>
         return Ok(());
     }
 
+    store(connection, fault)?;
+    events::record(connection, Some(&before), fault, now)
+}
+
+fn store(connection: &Connection, fault: &Fault) -> Result<()> {
     records::update(
         connection,
         UPDATE_FAULT,
         params![fault.id, records::encode(fault)?],
         Resource::Fault,
         fault.id,
-    )?;
-    events::record(connection, Some(&before), fault, now)
+    )
 }
 
 fn active(connection: &Connection) -> Result<Vec<Fault>> {
@@ -200,6 +231,9 @@ fn resolve(
             .collect::<BTreeSet<_>>()
     };
     let found = match target {
+        FaultTarget::Api => {
+            return Err(StoreError::invalid(format!("{target} is no instance")));
+        }
         FaultTarget::Instance(instance) => {
             let instance: Instance =
                 named::find_named(connection, scope, Target::<InstanceId>::parse(instance))?;
@@ -224,12 +258,18 @@ fn resolve_side(
     connection: &Connection,
     project: ProjectId,
     side: &[FaultTarget],
-) -> Result<BTreeSet<InstanceId>> {
-    let mut instances = BTreeSet::new();
+) -> Result<BTreeSet<Party>> {
+    let mut parties = BTreeSet::new();
     for target in side {
-        instances.extend(resolve(connection, project, target)?);
+        if *target == FaultTarget::Api {
+            parties.insert(Party::Api);
+            continue;
+        }
+
+        let instances = resolve(connection, project, target)?;
+        parties.extend(instances.into_iter().map(Party::Instance));
     }
-    Ok(instances)
+    Ok(parties)
 }
 
 // The one running instance that a fault of an instance names, which has no
@@ -261,53 +301,80 @@ fn target_instance(
 fn firecracker(instance: &Instance, target: &FaultTarget) -> Result<()> {
     if instance.spec.runtime != Runtime::Firecracker {
         return Err(StoreError::invalid(format!(
-            "{target} runs under {}; only a Firecracker instance can be paused or have its clock stepped",
+            "{target} runs under {}; this fault is only for a Firecracker instance",
             instance.spec.runtime
         )));
     }
     Ok(())
 }
 
-fn find_ledger(connection: &Connection, project: ProjectId, name: &str) -> Result<Ledger> {
-    named::find_named(connection, Scope::Project(project), name)
+// The number of the volume that a fault names, among the instance's mounts.
+fn volume_number(instance: &Instance, target: &FaultTarget, volume: Option<&str>) -> Result<u8> {
+    let mut named = (0..)
+        .zip(&instance.spec.mounts)
+        .filter(|(_, mount)| volume.is_none_or(|volume| mount.target == volume));
+    match (named.next(), named.next()) {
+        (Some((_, mount)), None) if mount.read_only => Err(StoreError::invalid(format!(
+            "{target} mounts the volume at {} read-only",
+            mount.target
+        ))),
+        (Some((number, _)), None) => Ok(number),
+        (Some(_), Some(_)) => Err(StoreError::invalid(format!(
+            "{target} mounts several volumes; name the path of one"
+        ))),
+        (None, _) => Err(StoreError::invalid(match volume {
+            Some(volume) => format!("{target} mounts no volume at {volume}"),
+            None => format!("{target} mounts no volume"),
+        })),
+    }
 }
 
-// Gives the ledger a new generation sequenced by its next replica.
-fn move_ledger(connection: &Connection, ledger: &mut Ledger, now: UnixMillis) -> Result<()> {
-    let Some(from) = ledger.sequencer else {
-        return Err(StoreError::conflict("the ledger has no sequencer yet"));
+fn find_shard(
+    connection: &Connection,
+    project: ProjectId,
+    name: &Name,
+    number: u32,
+) -> Result<Shard> {
+    let ledger: Ledger = named::find_named(connection, Scope::Project(project), name.as_str())?;
+    ledgers::find_numbered(connection, &ledger, number)
+}
+
+// Gives the shard a new generation sequenced by its next replica.
+fn move_shard(connection: &Connection, shard: &mut Shard, now: UnixMillis) -> Result<()> {
+    let Some(from) = shard.sequencer else {
+        return Err(StoreError::conflict("the shard has no sequencer yet"));
     };
-    if !ledger.previous.is_empty() || !ledgers::settled(ledger) {
+    if !shard.previous.is_empty() || !ledgers::settled(shard) {
         return Err(StoreError::conflict(
-            "the ledger's last move has not settled yet",
+            "the shard's last move has not settled yet",
         ));
     }
 
-    let Some(&to) = ledger.replicas.iter().find(|node| **node != from) else {
+    let Some(&to) = shard.replicas.iter().find(|node| **node != from) else {
         return Err(StoreError::conflict(
-            "the ledger has no other replica to move to",
+            "the shard has no other replica to move to",
         ));
     };
-    let before = ledger.generation;
+    let before = shard.generation;
     let mut replicas = vec![to];
-    replicas.extend(ledger.replicas.iter().copied().filter(|node| *node != to));
-    ledger.replicas = replicas;
-    ledger.sequencer = Some(to);
-    ledger.generation += 1;
-    ledger.moved_at = now;
-    ledger.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
-    ledgers::update(connection, ledger, now)?;
+    replicas.extend(shard.replicas.iter().copied().filter(|node| *node != to));
+    shard.replicas = replicas;
+    shard.sequencer = Some(to);
+    shard.generation += 1;
+    shard.moved_at = now;
+    shard.waiting = Some("its new sequencer has not yet aligned its replicas".to_owned());
+    ledgers::update_shard(connection, shard, now)?;
     let detail = Detail::SegmentMoved {
         reason: SegmentReason::Fault,
         from: Some(from),
         to,
         before,
-        generation: ledger.generation,
+        generation: shard.generation,
     };
-    events::noted(connection, ledger, detail, now)
+    events::noted(connection, shard, detail, now)
 }
 
-// Starts the fault: marks the instance it names, or moves the ledger. Calls
+// Starts the fault: marks the instance it names, or moves the shard. Calls
 // and replicas read the active faults when their routes are compiled.
 fn start(
     connection: &Connection,
@@ -317,6 +384,11 @@ fn start(
     now: UnixMillis,
 ) -> Result<(Reach, State)> {
     let ends_at = now.after(spec.duration_ms);
+    let vm = |target: &FaultTarget| -> Result<Instance> {
+        let instance = target_instance(connection, project, target)?;
+        firecracker(&instance, target)?;
+        Ok(instance)
+    };
     let mark = |mut instance: Instance, action: InstanceAction| -> Result<(Reach, State)> {
         instance.fault = Some(InstanceFault {
             fault: id,
@@ -337,53 +409,106 @@ fn start(
             let and = resolve_side(connection, project, and)?;
             if !between.is_disjoint(&and) {
                 return Err(StoreError::invalid(
-                    "an instance is on both sides of the fault",
+                    "an instance or the API is on both sides of the fault",
                 ));
             }
             Ok((Reach::Calls { between, and }, State::Active))
         }
-        Kind::Pause { instance: target } => {
-            let instance = target_instance(connection, project, target)?;
-            firecracker(&instance, target)?;
-            mark(instance, InstanceAction::Pause)
-        }
+        Kind::LostAnswers { instance, .. } => Ok((
+            Reach::Calls {
+                between: resolve_side(connection, project, slice::from_ref(instance))?,
+                and: BTreeSet::from([Party::Api]),
+            },
+            State::Active,
+        )),
+        Kind::Pause { instance } => mark(vm(instance)?, InstanceAction::Pause),
         Kind::Clock {
-            instance: target,
+            instance,
             offset_ms,
+        } => mark(
+            vm(instance)?,
+            InstanceAction::Clock {
+                offset_ms: *offset_ms,
+            },
+        ),
+        Kind::DiskSlow {
+            instance: target,
+            volume,
+            per_second,
         } => {
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskSlow {
+                volume: volume_number(&instance, target, volume.as_deref())?,
+                per_second: *per_second,
+            };
+            mark(instance, action)
+        }
+        Kind::DiskFail {
+            instance: target,
+            volume,
+        } => {
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskFail {
+                attempt: instance.attempt,
+                volume: volume_number(&instance, target, volume.as_deref())?,
+            };
+            mark(instance, action)
+        }
+        Kind::DiskFull {
+            instance: target,
+            volume,
+        } => {
+            let instance = vm(target)?;
+            let action = InstanceAction::DiskFull {
+                volume: volume_number(&instance, target, volume.as_deref())?,
+            };
+            mark(instance, action)
+        }
+        Kind::LoseWrites { instance: target } => {
+            let instance = vm(target)?;
+            let attempt = instance.attempt;
+            mark(instance, InstanceAction::LoseWrites { attempt })
+        }
+        Kind::LoseVolumes { instance: target } => {
             let instance = target_instance(connection, project, target)?;
-            firecracker(&instance, target)?;
-            mark(
-                instance,
-                InstanceAction::Clock {
-                    offset_ms: *offset_ms,
-                },
-            )
+            if instance.spec.rebuild.is_none() {
+                return Err(StoreError::invalid(format!(
+                    "{target} isn't a replica whose volumes all have `rebuild`"
+                )));
+            }
+
+            let attempt = instance.attempt;
+            mark(instance, InstanceAction::LoseVolumes { attempt })
         }
         Kind::Kill { instance: target } => {
             let instance = target_instance(connection, project, target)?;
             let attempt = instance.attempt;
             mark(instance, InstanceAction::Kill { attempt })
         }
-        Kind::LedgerMove { ledger } => {
-            let mut ledger = find_ledger(connection, project, ledger.as_str())?;
-            move_ledger(connection, &mut ledger, now)?;
+        Kind::LedgerMove { ledger, shard } => {
+            let mut shard = find_shard(connection, project, ledger, *shard)?;
+            move_shard(connection, &mut shard, now)?;
             Ok((
-                Reach::Ledger { ledger: ledger.id },
+                Reach::LedgerShard { shard: shard.id },
                 State::Ended {
                     at: now,
                     reason: EndReason::Done,
                 },
             ))
         }
-        Kind::LedgerReplica { ledger, node, .. } => {
-            let ledger = find_ledger(connection, project, ledger.as_str())?;
-            if !ledger.replicas.contains(node) || ledger.sequencer == Some(*node) {
+        Kind::LedgerReplica {
+            ledger,
+            shard,
+            node,
+            ..
+        } => {
+            let shard = find_shard(connection, project, ledger, *shard)?;
+            if !shard.replicas.contains(node) || shard.sequencer == Some(*node) {
                 return Err(StoreError::conflict(format!(
-                    "{node} keeps no replica of the ledger but its sequencer's"
+                    "{node} keeps no replica of the shard but its sequencer's"
                 )));
             }
-            Ok((Reach::Ledger { ledger: ledger.id }, State::Active))
+            Ok((Reach::LedgerShard { shard: shard.id }, State::Active))
         }
     }
 }
@@ -420,6 +545,21 @@ fn end(
     Ok(fault)
 }
 
+// Has a replica with empty volumes take the place of the one that the fault
+// killed, once it has ended. Answers whether it did.
+fn start_empty(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<bool> {
+    let (Kind::LoseVolumes { .. }, Reach::Instance { instance }) = (&fault.spec.kind, &fault.reach)
+    else {
+        return Ok(false);
+    };
+    match instances::get(connection, *instance)? {
+        Some(instance) if instance.observed.ended() => {
+            scaling::start_empty(connection, &instance, now)
+        }
+        _ => Ok(false),
+    }
+}
+
 // Why an active fault ends now, if it does.
 fn ending(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<Option<EndReason>> {
     if fault.ends_at.reached_by(now) {
@@ -430,22 +570,18 @@ fn ending(connection: &Connection, fault: &Fault, now: UnixMillis) -> Result<Opt
         Reach::Instance { instance } => match instances::get(connection, instance)? {
             None => Some(EndReason::Gone),
             Some(instance) => match &instance.fault {
-                Some(marked) if marked.fault == fault.id => match marked.action {
-                    // The kill is done once another attempt runs.
-                    InstanceAction::Kill { attempt } if attempt != instance.attempt => {
-                        Some(EndReason::Done)
-                    }
-                    _ => None,
-                },
+                // One that is for a single attempt is done once another runs.
+                Some(marked) if marked.fault == fault.id => marked
+                    .action
+                    .attempt()
+                    .is_some_and(|attempt| attempt != instance.attempt)
+                    .then_some(EndReason::Done),
                 _ => Some(EndReason::Gone),
             },
         },
-        Reach::Ledger { ledger } => {
-            let ledger = ledgers::get(connection, ledger)?;
-            ledger
-                .is_none_or(|ledger| ledger.state != LedgerState::Active)
-                .then_some(EndReason::Gone)
-        }
+        Reach::LedgerShard { shard } => ledgers::get_shard(connection, shard)?
+            .is_none_or(|shard| shard.state != ShardState::Active)
+            .then_some(EndReason::Gone),
         Reach::Calls { .. } => None,
     })
 }
@@ -478,6 +614,7 @@ impl ControllerStore {
             ends_at: now.after(spec.duration_ms),
             spec: spec.clone(),
             reach,
+            effects: BTreeMap::new(),
             created_at: now,
             state,
         };
@@ -515,13 +652,38 @@ impl ControllerStore {
         Ok(ended)
     }
 
+    // How often faults took effect on `node`, which counts from zero again
+    // when it restarts.
+    pub fn report_faults(&mut self, node: NodeId, effects: &BTreeMap<FaultId, u64>) -> Result<()> {
+        let tx = self.connection.write()?;
+        for (&id, &count) in effects {
+            let found = records::get(&tx, FAULT_BY_ID, params![id, Scope::All.glob()])?;
+            let Some::<Fault>(mut fault) = found else {
+                continue;
+            };
+            let known = fault.effects.entry(node).or_default();
+            if *known >= count {
+                continue;
+            }
+
+            *known = count;
+            store(&tx, &fault)?;
+        }
+        tx.commit()
+    }
+
     // Ends the faults whose time ran out, whose kill is done, or whose
     // instance or ledger is gone, and forgets those that ended long ago.
     pub fn end_faults(&mut self, now: UnixMillis) -> Result<Vec<Fault>> {
         let tx = self.connection.write()?;
         let mut ended = Vec::new();
         for fault in active(&tx)? {
-            if let Some(reason) = ending(&tx, &fault, now)? {
+            let reason = if start_empty(&tx, &fault, now)? {
+                Some(EndReason::Done)
+            } else {
+                ending(&tx, &fault, now)?
+            };
+            if let Some(reason) = reason {
                 ended.push(end(&tx, fault, reason, now)?);
             }
         }
@@ -532,42 +694,52 @@ impl ControllerStore {
     }
 }
 
-// The partitions and delays of calls to or from the instances in `local`.
-pub(crate) fn call_faults(
-    connection: &Connection,
-    local: &BTreeSet<InstanceId>,
-) -> Result<Vec<CallFault>> {
-    Ok(active(connection)?
-        .into_iter()
-        .filter_map(|fault| {
-            let Reach::Calls { between, and } = fault.reach else {
-                return None;
-            };
-            let delay_ms = match fault.spec.kind {
-                Kind::Delay { ms, .. } => Some(ms),
-                _ => None,
-            };
-            (!local.is_disjoint(&between) || !local.is_disjoint(&and)).then_some(CallFault {
-                fault: fault.id,
-                ends_at: fault.ends_at,
-                between,
-                and,
-                delay_ms,
-            })
-        })
-        .collect())
+// The faults of calls to or from the instances on `node`.
+pub(crate) fn call_faults(connection: &Connection, node: NodeId) -> Result<Vec<CallFault>> {
+    let runs_here = |party: &Party| {
+        let Party::Instance(instance) = party else {
+            return Ok(false);
+        };
+        let instance = instances::get(connection, *instance)?;
+        Ok::<_, StoreError>(instance.is_some_and(|instance| instance.worker == node))
+    };
+    let mut found = Vec::new();
+    for fault in active(connection)? {
+        let Reach::Calls { between, and } = fault.reach else {
+            continue;
+        };
+        let mut here = false;
+        for party in between.iter().chain(&and) {
+            here = here || runs_here(party)?;
+        }
+
+        if !here {
+            continue;
+        }
+
+        let effect = match fault.spec.kind {
+            Kind::Delay { ms, .. } => CallEffect::Hold { ms },
+            Kind::LostAnswers { one_in, .. } => CallEffect::LoseAnswer { one_in },
+            _ => CallEffect::Cut,
+        };
+        found.push(CallFault {
+            fault: fault.id,
+            ends_at: fault.ends_at,
+            between,
+            and,
+            effect,
+        });
+    }
+    Ok(found)
 }
 
-// What the sequencer of `ledger` does to its replicas.
-pub(crate) fn replica_faults(
-    connection: &Connection,
-    ledger: LedgerId,
-) -> Result<Vec<ReplicaFault>> {
+// What the sequencer of a ledger's shard does to its replicas.
+pub(crate) fn replica_faults(connection: &Connection, shard: ShardId) -> Result<Vec<ReplicaFault>> {
     Ok(active(connection)?
         .into_iter()
         .filter_map(|fault| match (&fault.reach, &fault.spec.kind) {
-            (Reach::Ledger { ledger: reached }, Kind::LedgerReplica { node, ms, .. })
-                if *reached == ledger =>
+            (Reach::LedgerShard { shard: reached }, Kind::LedgerReplica { node, ms, .. })
+                if *reached == shard =>
             {
                 Some(ReplicaFault {
                     fault: fault.id,

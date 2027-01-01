@@ -5,9 +5,10 @@ use capsid_controller::Context;
 use capsid_core::{Category, range};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, InstanceSpec, ObservedState, OperationState, Valid,
+    DesiredState, InstanceSpec, Name, ObservedState, OperationState, Valid,
     checkpoint::{self, Checkpoint},
     fork::{Fork, ForkRequest, State},
+    ledger,
     placement::Class,
     private_network::Attachment,
 };
@@ -120,7 +121,32 @@ fn template(
     }
 
     spec.private_network = attachment(store, &spec, request.network.as_deref())?;
+    limit_ledgers(&mut spec.ledgers, &request.append_ledgers)?;
+    // No replica of the service takes a fork's place.
+    spec.rebuild = None;
     Ok(spec)
+}
+
+fn limit_ledgers(bindings: &mut [ledger::Binding], append: &[Name]) -> Result<()> {
+    if let Some(unbound) = append
+        .iter()
+        .find(|name| !bindings.iter().any(|binding| binding.name == **name))
+    {
+        return Err(Error::invalid(format!(
+            "the sandbox to fork binds no ledger {unbound}"
+        )));
+    }
+
+    for binding in bindings {
+        // A fork is no replica of the service.
+        binding.reader = None;
+        binding.assign = false;
+        binding.followers = None;
+        if !append.contains(&binding.name) {
+            binding.access = ledger::Access::Read;
+        }
+    }
+    Ok(())
 }
 
 // What a fork keeps of its source's place on a private network: on another
@@ -371,7 +397,6 @@ mod tests {
                     .iter()
                     .map(|port| port.parse())
                     .collect::<capsid_model::Result<_>>()?,
-                ordinals: Default::default(),
                 holders: Default::default(),
                 addresses: Default::default(),
                 imports: Default::default(),

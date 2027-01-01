@@ -195,11 +195,7 @@ impl Registry {
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         };
-        let fresh = now
-            .boot_ms
-            .checked_sub(last.seen_ms)
-            .is_some_and(|age| age < LIVE_MS);
-        if !fresh {
+        if now.since(last.seen_ms) >= LIVE_MS {
             return Err(Error::busy(
                 "worker must publish a fresh heartbeat before execution requests",
             ));
@@ -501,11 +497,7 @@ fn observe(node: &mut Node, stored: Stored, epoch: NonZeroU64, now: Moment) {
         node.report = stored.previous;
         return;
     };
-    let age = if stored.controller_epoch == epoch {
-        now.boot_ms.checked_sub(last.seen_ms)
-    } else {
-        None
-    };
+    let age = (stored.controller_epoch == epoch).then(|| now.since(last.seen_ms));
     if connected && age.is_some_and(|v| v < LIVE_MS) {
         node.availability = Availability::Online;
     }

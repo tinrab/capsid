@@ -1,11 +1,12 @@
 ---
 title: 'TypeScript SDK: tests'
-description: The @capsidjs/testing package, which has a fake daemon and ledgers in memory, so that tests of code for Capsid run without sandboxes.
+description: The @capsidjs/testing package, which has a fake daemon and starts a simulated cluster, so that tests of code for Capsid run without sandboxes.
 ---
 
-The `@capsidjs/testing` package has two fakes for the tests of code that uses the [`@capsidjs/sdk`](/docs/reference/typescript-sdk) package.
-`FakeDaemon` answers the API that `Client` uses, and `FakeLedgers` answers the ledger routes of the guest API.
-Both keep everything in memory, and start no sandboxes.
+The `@capsidjs/testing` package is for the tests of code that uses the [`@capsidjs/sdk`](/docs/reference/typescript-sdk) package.
+`FakeDaemon` answers the API that `Client` uses from memory, on any system with Node.
+`Simulator` starts the `capsid` binary as a cluster in one process, whose replicas answer the guest API, on Linux.
+Neither starts sandboxes.
 
 ```sh
 npm install --save-dev @capsidjs/testing
@@ -29,10 +30,10 @@ await daemon.close();
 
 ## Every name
 
-| Names                                                                      | Section                     |
-| -------------------------------------------------------------------------- | --------------------------- |
-| `FakeDaemon`, `FakeOptions`, `Command`, `Ran`, `defaultCommand`, `Handler` | [FakeDaemon](#fakedaemon)   |
-| `FakeLedgers`, `FakeLedgersOptions`                                        | [FakeLedgers](#fakeledgers) |
+| Names                                                                      | Section                   |
+| -------------------------------------------------------------------------- | ------------------------- |
+| `FakeDaemon`, `FakeOptions`, `Command`, `Ran`, `defaultCommand`, `Handler` | [FakeDaemon](#fakedaemon) |
+| `Simulator`, `SimulatorOptions`                                            | [Simulator](#simulator)   |
 
 ## FakeDaemon
 
@@ -117,49 +118,53 @@ npx capsid-fake-daemon /tmp/capsid-fake.sock
 
 Without a path, it makes a socket in a new directory.
 
-## FakeLedgers
+## Simulator
 
-`new FakeLedgers(names, options)` keeps [ledgers](/docs/reference/typescript-in-a-sandbox#ledgers) with these names, with the rules of the guest API.
-Several sandboxes can share them, each through a `Guest` of its own:
+`Simulator.start(options)` starts the [simulator](/docs/reference/simulator), and returns once the cluster answers.
+A test calls the guest API in place of the program of each replica:
 
 ```ts
-import { FakeLedgers } from '@capsidjs/testing';
+import { Simulator } from '@capsidjs/testing';
 
-const ledgers = new FakeLedgers(['orders'], { seed: 7 });
-const first = ledgers.guest('a').ledger('orders');
-const second = ledgers.guest('b').ledger('orders');
-await first.append(['one']);
+const sim = await Simulator.start({ ledgers: ['orders'], replicas: 2 });
+const first = (await sim.guest(0)).ledger('orders');
+const second = (await sim.guest(1)).ledger('orders');
+await first.append('one');
 console.log((await second.read()).entries[0].data.toString());
+await sim.close();
 ```
 
-| Option of `FakeLedgersOptions` | Default | Meaning                                                            |
-| ------------------------------ | ------- | ------------------------------------------------------------------ |
-| `seed`                         | none    | A number that decides when faults happen. Without one, none happen |
-| `chance`                       | 0.05    | How often each kind of fault happens to a write, from 0 to 1       |
+| Option of `SimulatorOptions` | Default               | Meaning                                                                                                   |
+| ---------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------- |
+| `ledgers`                    | none                  | The ledgers that each replica may append to                                                               |
+| `buckets`                    | none                  | The buckets that each replica may read and write                                                          |
+| `replicas`                   | 1                     | How many replicas the service has                                                                         |
+| `name`                       | `app`                 | The name of the service                                                                                   |
+| `workers`                    | 3                     | How many workers the cluster has                                                                          |
+| `handover`                   | 10                    | The seconds that a replica which has to stop gets for its [handover](/docs/reference/manifest#disruption) |
+| `binary`                     | `CAPSID`, or the path | The `capsid` to run                                                                                       |
+| `program`                    | none                  | A command that each replica runs as a [process of your machine](/docs/reference/simulator#programs)       |
+| `port`                       | none                  | The port that the program listens at                                                                      |
+| `volume`                     | none                  | A directory in whose place each replica finds a [volume of its own](/docs/reference/simulator#volumes)    |
 
-With a seed, it answers some writes with 503 or 504, before or after they took effect, takes the claim away, and trims to a snapshot.
-The same seed gives the same faults.
-
-| Method                                | Meaning                                                                                                                     |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `guest(sandbox)`                      | Returns the `Guest` of a sandbox with this name. It has only `identity`, `lifecycle`, `handedOver`, `ledger`, and `replica` |
-| `stop(sandbox, { reason, deadline })` | Sends the sandbox a `stopping` event, with the reason `retire` and a deadline of 60 seconds by default                      |
-| `handedOver(sandbox)`                 | Returns whether the sandbox has answered it                                                                                 |
-| `event(sandbox, kind, fields)`        | Sends the sandbox another lifecycle event, such as `woke`                                                                   |
-| `takeClaim(name)`                     | Takes the claim of a ledger away, so that its holder's next write is refused                                                |
-| `bounds(name)`                        | Returns `first`, the first index that the ledger keeps, and `next`, the next one that it gives                              |
+| Name             | Meaning                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| `guest(replica)` | Returns the `Guest` of the replica's sandbox as it runs now. Replicas count from 0, the default   |
+| `kill(replica)`  | Ends the replica's sandbox as a crash does, and returns once Capsid has started it again          |
+| `client`         | The [`Client`](/docs/reference/typescript-sdk#connection) of the operator, for faults and scaling |
+| `ports`          | Where the port of each replica is on your machine, as `127.0.0.1:41873`                           |
+| `close()`        | Ends the cluster. `await using` calls it at the end of a block                                    |
 
 ## Your own fake
 
 `@capsidjs/sdk/protocol` has what a fake of Capsid needs to answer the client:
 
-| Name                                        | Meaning                                                                                                         |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `Transport`                                 | The class that sends the client's requests. Override `send(method, route, request)` to answer them in your test |
-| `Request`, `Reply`                          | The types that `send` gets and returns                                                                          |
-| `encodeFrame(body)`, `encodeFrames(bodies)` | Put a length before each of the bodies, as ledger entries and command sessions are sent                         |
-| `decodeFrames(data)`                        | Returns the bodies of whole frames                                                                              |
-| `readFrames(head, chunks, limit)`           | Yields the bodies of the frames in a stream, each up to `limit` bytes                                           |
+| Name                              | Meaning                                                                                                         |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Transport`                       | The class that sends the client's requests. Override `send(method, route, request)` to answer them in your test |
+| `Request`, `Reply`                | The types that `send` gets and returns                                                                          |
+| `encodeFrame(body)`               | Puts a length before a body, as a page of ledger entries and a command session have it                          |
+| `readFrames(head, chunks, limit)` | Yields the bodies of the frames in a stream, each up to `limit` bytes                                           |
 
 It also exports these constants:
 
@@ -168,7 +173,7 @@ It also exports these constants:
 | `API_VERSION`, `EXEC_PROTOCOL`                                                                               | The version of the API, and the name that a connection to a command upgrades to                                                                                                |
 | `VERSION_HEADER`, `PROJECT_HEADER`, `REQUEST_HEADER`, `NEXT_HEADER`, `FOLLOWER_HEADER`, `LEADER_NODE_HEADER` | The headers of the API                                                                                                                                                         |
 | `SNAPSHOT_INDEX_HEADER`, `SNAPSHOT_DIGEST_HEADER`, `BUCKET_METADATA_PREFIX`                                  | The headers of ledger snapshots, and the start of the headers with an object's metadata                                                                                        |
-| `LEDGER_ENTRIES_TYPE`, `SNAPSHOT_OBJECTS_TYPE`                                                               | The content types of ledger entries and of a snapshot of bucket objects                                                                                                        |
+| `SNAPSHOT_OBJECTS_TYPE`                                                                                      | The content type of a ledger snapshot of bucket objects                                                                                                                        |
 | `MAX_FILE_PIECE_BYTES`, `MAX_PAYLOAD_BYTES`, `MAX_PAYLOAD_PARTS`, `MAX_FRAME_BYTES`, `SESSION_CHUNK_BYTES`   | The most bytes of one file request, of one part of a call's arguments, how many parts, the most bytes of a session's frame, and how many bytes of input the client puts in one |
 | `MAX_WORK_WAIT_MS`, `MAX_LEDGER_WAIT_MS`                                                                     | The longest waits for a kind's objects and for ledger entries                                                                                                                  |
 | `GUEST_SOCKET`                                                                                               | The path of the guest API's socket in a sandbox                                                                                                                                |

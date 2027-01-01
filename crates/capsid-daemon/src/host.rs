@@ -75,10 +75,32 @@ pub(crate) struct Runtime {
 }
 
 impl RuntimeOptions {
+    // The options of a controller whose host starts nothing.
+    pub fn none() -> Self {
+        Self {
+            guest_assets: None,
+            docker_socket: None,
+            runsc: None,
+            allow_host_runtime: false,
+            dns_upstream: DEFAULT_DNS_UPSTREAM,
+            egress_deny: Vec::new(),
+            cpu_overcommit: DEFAULT_CPU_OVERCOMMIT,
+            memory: MemoryOptions::default(),
+            images: ImageOptions::default(),
+            dataset_storage: None,
+            storage: StorageOptions::default(),
+            gpu_driver_list: None,
+            gpu_headroom: DEFAULT_HEADROOM_PERCENT,
+            accept_gpu_driver: None,
+            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
+            strict_kernel: false,
+        }
+    }
+
     // A controller without a worker gets no runtimes.
     pub(crate) fn resolve(self, root: StateRoot, worker: bool) -> Result<Runtime> {
         let mode = capsid_host::runtime_mode()?;
-        if mode == RuntimeMode::Confined {
+        if worker && mode == RuntimeMode::Confined {
             diagnostic::info!(
                 "Firecracker VMs run confined, without the jailer; run the daemon as root to jail them"
             );

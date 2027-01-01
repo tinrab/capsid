@@ -82,7 +82,6 @@ impl Wiring {
                     spec: NetworkSpec {
                         name: NETWORK.parse()?,
                         services: provided.clone(),
-                        ordinals: BTreeMap::new(),
                         holders: Default::default(),
                         addresses: BTreeMap::new(),
                         imports: imports.clone(),

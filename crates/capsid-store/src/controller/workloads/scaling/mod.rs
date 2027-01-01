@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, PublishedPort,
+    AttemptId, DesiredState, Instance, Name, ObservedState, OperationKind, PublishedPort,
     ReplicaId, RequestId,
     failure::Retirement,
     placement::Blocked,
@@ -19,10 +19,12 @@ use crate::{
     controller::{
         failure,
         instances::{self, cancel_intent, get_created, update_instance},
-        leaving, placement, relocations,
+        leaving, ledgers, placement, relocations, saves,
+        volumes::spares,
         workloads::{
-            budget, cleanup_request, find_revision, handover, manual_stop, progress,
+            budget, cleanup_request, find_revision, get_owner, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
+            update_workload,
         },
     },
     conversion::to_u16,
@@ -154,19 +156,30 @@ impl Replacement {
         instance: &Instance,
     ) -> Result<Option<&'static str>> {
         let definition = &self.definition;
+        let rebuilds = instance.spec.rebuild.is_some() && definition.mounts.is_empty();
         let has_volumes = !instance.spec.mounts.is_empty() || !definition.mounts.is_empty();
+        let pinned = has_volumes && !rebuilds;
         // A lost worker stopped its executions itself, and so did one whose host
         // goes down; nothing there can be retained or waited for.
         let lost = failure::lost(connection, instance.worker)?;
-        let ended = lost || leaving::get(connection, instance.worker)?.is_some();
+        let leaving = leaving::get(connection, instance.worker)?.is_some();
+        let ended = lost || leaving;
+        let lapsed = saves::takeover::lapsed(connection, instance)?;
         let reason = if relocations::under_way(connection, instance.id)?.is_some() {
             "worker unavailable: the replica moves to another worker"
-        } else if lost && has_volumes {
+        } else if lost && pinned {
             "worker lost: the replica comes back through a move that restores its volumes"
-        } else if has_volumes {
+        } else if pinned {
             "worker unavailable: local volumes remain pinned to their original node"
-        } else if instance.spec.has_exclusive_storage()
-            || definition.spec.launch.has_exclusive_storage()
+        } else if rebuilds && leaving && !lost {
+            "worker unavailable: the replica waits for its host, which has its volumes, to start again"
+        } else if rebuilds && instance.spec.leased() && !lapsed {
+            "worker lost: the replica may run until its lease ends"
+        } else if rebuilds && !lost && !lapsed && self.failover != FailoverPolicy::Retain {
+            "worker unavailable: the replica started before failover was set, so nothing says that it has stopped"
+        } else if !rebuilds
+            && (instance.spec.has_exclusive_storage()
+                || definition.spec.launch.has_exclusive_storage())
         {
             "worker unavailable: workspace writer requires confirmed fencing before replacement"
         } else if !ended && instance.desired != DesiredState::Running
@@ -244,6 +257,10 @@ pub(crate) fn retire_unavailable(
             continue;
         }
 
+        if instance.spec.rebuild.is_some() {
+            abandon_volumes(connection, &mut workload.claimed, &instance, now)?;
+        }
+
         retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         replica.blocked = Some(Blocked::new(
             "worker unavailable: replacement proceeds while old execution awaits removal proof",
@@ -252,6 +269,48 @@ pub(crate) fn retire_unavailable(
         room -= 1;
     }
     Ok(())
+}
+
+// Leaves the volumes of `instance` behind, so that the next replica with its
+// ordinal gets empty ones.
+fn abandon_volumes(
+    connection: &Connection,
+    claimed: &mut BTreeMap<Name, BTreeMap<u16, u32>>,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<()> {
+    for owner in spares::abandon(connection, instance, now)? {
+        let had = claimed.entry(owner.claim).or_default();
+        had.entry(owner.ordinal).or_insert(1);
+    }
+    Ok(())
+}
+
+// Has another replica with empty volumes take the place of the one that ran
+// `instance`, which has ended. Answers whether it could.
+pub(crate) fn start_empty(
+    connection: &Connection,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<bool> {
+    let Some(mut workload) = get_owner(connection, instance.id)? else {
+        return Ok(false);
+    };
+    let bound = State::Bound {
+        instance: instance.id,
+    };
+    let room = workload.replicas.len() < MAX_OWNED_REPLICAS;
+    let replica = workload
+        .replicas
+        .iter_mut()
+        .find(|replica| replica.state == bound && replica.active_rollout().is_none());
+    let Some(replica) = replica.filter(|_| room) else {
+        return Ok(false);
+    };
+    retire(connection, replica, workload.update.drain_timeout_ms, now)?;
+    abandon_volumes(connection, &mut workload.claimed, instance, now)?;
+    update_workload(connection, &workload, now)?;
+    Ok(true)
 }
 
 pub(crate) fn retire(
@@ -303,9 +362,6 @@ pub(crate) fn active(replica: &Replica) -> bool {
 // differs.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Preference {
-    // It holds the claim of the workload's ledger.
-    holds: bool,
-
     // Its worker isn't going away.
     staying: bool,
 
@@ -314,26 +370,28 @@ struct Preference {
     // No rollout of it is under way.
     settled: bool,
 
+    // The shards of ledgers that it holds.
+    shards: u64,
+
     load: u32,
 
     ordinal: Reverse<u16>,
 }
 
-// For a stateful workload the ordinals alone decide, and the holder only waits.
+// For a stateful workload the ordinals alone decide.
 fn preference(
     connection: &Connection,
     replica: &Replica,
     stateful: bool,
-    holder: Option<InstanceId>,
     busy: &BTreeMap<AttemptId, u32>,
 ) -> Result<Preference> {
     let ordinal = Reverse(replica.ordinal);
     if stateful {
         return Ok(Preference {
-            holds: false,
             staying: true,
             healthy: true,
             settled: true,
+            shards: 0,
             load: 0,
             ordinal,
         });
@@ -345,10 +403,13 @@ fn preference(
         None => true,
     };
     Ok(Preference {
-        holds: handover::holds(replica, holder),
         staying,
         healthy: instance.as_ref().is_some_and(Instance::serves_traffic),
         settled: replica.active_rollout().is_none(),
+        shards: match &instance {
+            Some(instance) => ledgers::held_shards(connection, instance.id)?,
+            None => 0,
+        },
         load: instance
             .and_then(|instance| busy.get(&instance.attempt).copied())
             .unwrap_or_default(),
@@ -357,10 +418,9 @@ fn preference(
 }
 
 // Retires the replicas past the desired count: those on workers that are going
-// away first, then unhealthy and unsettled ones, then those that carry the
-// least. For a stateful workload it is the highest ordinals, so that the
-// ordinals left are 0 to N - 1 and keep their volumes. The holder of the
-// workload's ledger goes last, once the others are gone.
+// away first, then unhealthy and unsettled ones, then those that hold the
+// fewest shards and carry the least. For a stateful workload it is the highest
+// ordinals, so that the ordinals left are 0 to N - 1 and keep their volumes.
 pub(crate) fn retire_excess(
     connection: &Connection,
     workload: &mut Workload,
@@ -370,7 +430,6 @@ pub(crate) fn retire_excess(
     let stateful = find_revision(connection, workload.revision)?
         .spec
         .stateful();
-    let holder = handover::holder(connection, workload)?;
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -378,33 +437,14 @@ pub(crate) fn retire_excess(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        candidates.push((
-            preference(connection, replica, stateful, holder, busy)?,
-            index,
-        ));
+        candidates.push((preference(connection, replica, stateful, busy)?, index));
     }
 
     candidates.sort();
     let excess = candidates
         .len()
         .saturating_sub(usize::from(workload.desired_replicas));
-    let mut leaving: Vec<usize> = candidates
-        .into_iter()
-        .take(excess)
-        .map(|(_, index)| index)
-        .collect();
-    let others = leaving.len() > 1
-        || workload.replicas.iter().any(|replica| {
-            matches!(
-                replica.state,
-                State::Retiring { .. } | State::Deleting { .. }
-            )
-        });
-    if others {
-        leaving.retain(|index| !handover::holds(&workload.replicas[*index], holder));
-    }
-
-    for index in leaving {
+    for (_, index) in candidates.into_iter().take(excess) {
         retire(
             connection,
             &mut workload.replicas[index],
@@ -602,8 +642,7 @@ fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<
         UpdateStrategy::Rolling => None,
     };
 
-    // A stateful workload updates its highest ordinal first, and the holder of
-    // its ledger goes once every other replica is updated.
+    // A stateful workload updates its highest ordinal first.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
     if find_revision(connection, workload.revision)?
         .spec
@@ -612,24 +651,13 @@ fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<
         order.sort_by_key(|replica| Reverse(replica.ordinal));
     }
 
-    let holder = handover::holder(connection, workload)?;
-    order.sort_by_key(|replica| handover::holds(replica, holder));
-    let others_updating = workload.replicas.iter().any(|replica| {
-        !handover::holds(replica, holder)
-            && active(replica)
-            && (!replica.targets(workload.template_generation)
-                || replica.active_rollout().is_some())
-    });
-
     let mut eligible = Vec::new();
     for replica in order {
         if eligible.len() == room {
             break;
         }
 
-        if replica.targets(workload.template_generation)
-            || others_updating && handover::holds(replica, holder)
-        {
+        if replica.targets(workload.template_generation) {
             continue;
         }
 

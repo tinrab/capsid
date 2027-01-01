@@ -1,0 +1,142 @@
+---
+title: Simulator
+description: What capsid sim runs, how programs and tests reach its replicas and its controller, and what it leaves out.
+---
+
+`capsid sim` runs a cluster in one process on Linux, without root, KVM, or a network.
+The controller and what workers do for ledgers and buckets are the code that a real cluster runs.
+Only the sandboxes are missing.
+Each replica is a socket that answers the [guest API](/docs/reference/guest-api) as inside a sandbox, and a test calls it in place of a program.
+With a program, the simulator starts it once for each replica, as a [process of your machine](#programs).
+
+```sh
+capsid sim --replicas 2 --ledger orders --dir /tmp/orders-sim
+```
+
+In another terminal, append through one replica and read through the other:
+
+```sh
+curl -s --unix-socket /tmp/orders-sim/app-0.sock http://capsid/v1/ledgers/orders/entries --data-binary 'one'
+curl -s --unix-socket /tmp/orders-sim/app-1.sock 'http://capsid/v1/ledgers/orders/tail'
+```
+
+[`capsid check sim`](/docs/reference/check) starts a simulator too, and tests a database in it under faults.
+
+The simulator ends with Ctrl+C.
+With `--watch-stdin`, it also ends once its standard input closes, so it never outlives the test that started it.
+In Python, [`capsidpy.testing.Simulator`](/docs/reference/python-in-a-sandbox#test-with-a-simulated-cluster) starts and ends it for you, and in TypeScript, [`Simulator`](/docs/reference/typescript-testing#simulator) does.
+
+## What it starts
+
+The cluster has a project with one service of `--replicas` replicas, named `app` unless you set `--name`.
+Each replica may append to every `--ledger`, whose shards Capsid [assigns](/docs/concepts/ledgers#divide-the-shards-among-replicas) to the replicas, and read and write every `--bucket`.
+With three workers, the default, each ledger and each object of a bucket has copies on three.
+
+With `--json`, it prints one line once everything answers:
+
+```json
+{
+  "api": "/tmp/orders-sim/api.sock",
+  "replicas": ["/tmp/orders-sim/app-0.sock", "/tmp/orders-sim/app-1.sock"]
+}
+```
+
+| Path in the directory | What it is                                                                   |
+| --------------------- | ---------------------------------------------------------------------------- |
+| `api.sock`            | The [HTTP API](/docs/reference/http-api), for `capsid --socket` and the SDKs |
+| `NAME-N.sock`         | A link to the socket of the replica's attempt that runs now                  |
+| `controller`          | The state of the controller                                                  |
+| `worker-N`            | The state of a worker, with its copies of the ledgers and the buckets        |
+
+- The directory has to be empty or missing.
+  Without `--dir`, the simulator makes one and removes it at the end.
+- Its path can't be longer than about 60 characters, because the path of a Unix socket has a limit.
+
+## Programs
+
+With a program after `--`, every replica runs it:
+
+```sh
+capsid sim --name kv --replicas 3 --ledger kv --port 8080 -- ./my-database
+```
+
+A program finds what it would find in a sandbox:
+
+- The guest API is at `http://127.0.0.1:7377`, and at the socket in `CAPSID_SOCKET`.
+- The replicas reach each other at the port of `--port` as `kv:8080`, one of them as `0.kv:8080`, and the holder of the first ledger's claim as `holder.kv:8080`.
+  A replica is ready once it listens there.
+- It has its own process IDs and its own network, without the internet.
+
+It isn't isolated beyond that.
+It runs as you, with your environment and your files, so run only programs that you trust.
+If it writes files, give each replica a [volume](#volumes) for them.
+The simulator needs user namespaces that an ordinary user can create, like [Capsid without root](/docs/guides/run-capsid-without-root#allow-user-namespaces-on-ubuntu).
+
+From your machine, each replica's port is at a port of `127.0.0.1`, which the simulator prints.
+With `--json`, `ports` has their addresses, such as `127.0.0.1:40123`, in the order of the replicas.
+[`capsid forward`](/docs/reference/cli/sandboxes#capsid-forward) works too.
+What the programs print goes to standard error, with the name of the replica before each line.
+
+When a program ends, its attempt ends, and it starts again after a failure.
+A replica that has to stop gets SIGTERM after its handover.
+
+### Volumes
+
+With `--volume PATH`, each replica finds a directory of its own at `PATH`, which stays when the replica starts again:
+
+```sh
+mkdir -p data
+capsid sim --name quorum --replicas 3 --port 8080 --volume "$PWD/data" -- python3 quorum.py
+```
+
+`PATH` is the absolute path of a directory of your machine, whose own files the program doesn't see.
+The volumes have [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty), so a replica can start with an empty one, which `capsid fault lose-volumes` does.
+They're in `worker-N/volumes`, and nothing limits their size.
+
+## More services
+
+A [manifest](/docs/reference/manifest) starts another service in the same cluster, such as a search index that reads the ledger of a database.
+Its image is `sim`, and its `argv` is again a program of your machine:
+
+```toml title="search.toml"
+name = "search"
+kind = "service"
+image = "sim"
+egress = "none"
+argv = ["python3", "search.py"]
+ledgers = [{ name = "kv", access = "read", reader = "search" }]
+```
+
+```sh
+capsid --socket /tmp/orders-sim/api.sock deploy search.toml
+```
+
+`argv` can start with `env NAME=VALUE` for what differs between your machine and the image.
+Each `path` in its `[volumes]` has to be a directory of your machine, as with `--volume`.
+
+## Attempts and stops
+
+A replica starts, stops, and starts again as in a cluster, and each attempt has a socket of its own.
+Once an attempt ends, its socket is gone, so requests that a test still sends for it fail like those of a program that was killed.
+`NAME-N.sock` leads to the next attempt as soon as that runs.
+
+Everything that the operator does works through `api.sock`:
+
+```sh
+capsid --socket /tmp/orders-sim/api.sock scale app --replicas 1
+capsid --socket /tmp/orders-sim/api.sock ledger claim orders
+capsid --socket /tmp/orders-sim/api.sock fault kill workload/app/0
+```
+
+- A replica that has to stop gets a [`stopping` event](/docs/reference/guest-api#handing-over-before-a-stop), and up to `--handover-ms` to answer it.
+- `fault kill` ends an attempt at once, and `fault pause` makes the replica's requests wait.
+- `fault lose-volumes` ends it too, and starts the replica with empty volumes.
+- `fault ledger-move` and `fault ledger-replica` work on the simulated workers, and `fault lost-answers` and partitions and delays with `capsid/api` on the replicas' calls.
+
+## What it leaves out
+
+- There's no image, no egress, and no CPU or memory limit.
+- The services have only ledgers, buckets, and volumes, and no durables or functions.
+- The faults `clock`, `disk_slow`, `disk_fail`, `disk_full`, and `lose_writes` have no effect.
+  Without programs, neither has a `partition` or a `delay` between replicas, because nothing connects them.
+- It syncs its files like a real worker, but its workers share one disk, so it says nothing about how fast a cluster is.

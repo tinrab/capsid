@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, DurableClassId, InstanceId, LedgerId, NodeId, ProjectId, PublishedPort, ServiceId,
+    ShardId,
+    cluster::Labels,
     durable,
     fault::{CallFault, ReplicaFault},
     ledger,
     load::Wakes,
-    private_network::{ConnectRequest, HttpRule, Identity, routes::packed::Packed},
+    private_network::{ConnectRequest, Destination, HttpRule, Identity, routes::packed::Packed},
 };
 
 // One attempt of an instance on a worker, as a route names it.
@@ -30,23 +32,93 @@ pub struct Endpoint {
     pub node: NodeId,
 }
 
-// A caller's way to one service port, with the backends it may use.
+// What a caller may reach at one service port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallRoute {
     pub caller: Endpoint,
 
+    // The service's, which those of its names follow from.
     pub address: Ipv4Addr,
 
     pub port: NonZeroU16,
 
     pub service: ServiceId,
 
-    pub backends: Vec<Endpoint>,
+    pub backends: Vec<Backend>,
 
     pub canary: Option<Canary>,
 
     // What a call that finds no backend waits for.
     pub wakes: Option<Wakes>,
+
+    // The ordinals that a call wakes by name: one that sleeps comes back, and a
+    // service scaled to zero has none to name.
+    pub sleeping: Vec<u16>,
+}
+
+// An instance that provides a service port, with what leads to it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "RouteBackend"))]
+#[serde(deny_unknown_fields)]
+pub struct Backend {
+    pub endpoint: Endpoint,
+
+    // Its own, which leads to it for as long as it runs.
+    pub address: Ipv4Addr,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u16>,
+
+    // It takes the calls to the service's address and to its ordinal's.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub serves: bool,
+
+    // It takes the calls to the service's holder name.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub holds: bool,
+}
+
+// How a call to one address of a service goes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way<'a> {
+    pub service: ServiceId,
+
+    pub backends: Vec<Endpoint>,
+
+    pub canary: Option<&'a Canary>,
+
+    pub wakes: Option<Wakes>,
+}
+
+impl CallRoute {
+    // `None` if the address isn't one of the service's, nor an instance's.
+    fn way(&self, to: Ipv4Addr) -> Option<Way<'_>> {
+        let destination = Destination::of(self.address, to)?;
+        let backends = self
+            .backends
+            .iter()
+            .filter(|backend| match destination {
+                Destination::Service => backend.serves,
+                Destination::Holder => backend.holds,
+                Destination::Replica(ordinal) => backend.serves && backend.ordinal == Some(ordinal),
+                Destination::Instance => backend.address == to,
+            })
+            .map(|backend| backend.endpoint)
+            .collect();
+        // A holder and an instance with an address of its own are ones that run.
+        let wakes = match destination {
+            Destination::Service => self.wakes,
+            Destination::Replica(ordinal) if self.sleeping.contains(&ordinal) => self.wakes,
+            Destination::Replica(_) | Destination::Holder | Destination::Instance => None,
+        };
+        Some(Way {
+            service: self.service,
+            backends,
+            canary: self.canary.as_ref(),
+            wakes,
+        })
+    }
 }
 
 // The backends on an update's new revision, and the share of connections
@@ -64,6 +136,10 @@ pub struct Canary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeRoute {
     pub backend: Endpoint,
+
+    // Otherwise it takes only the calls to its own address, and those to the
+    // service's holder name.
+    pub serves: bool,
 
     pub service: ServiceId,
 
@@ -172,37 +248,23 @@ impl DurableRoute {
     }
 }
 
-// One ledger that a worker sequences, keeps a replica of, or calls for a
-// sandbox that binds it: who sequences it at which generation, and the
-// limits its sequencer checks.
+// What the sequencers of a ledger's shards check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct LedgerRoute {
+pub struct LedgerTerms {
     pub ledger: LedgerId,
 
     pub project: ProjectId,
 
-    pub generation: u64,
-
-    pub sequencer: NodeId,
-
-    // The workers that keep the ledger's entries, the sequencer's first.
-    pub replicas: Vec<NodeId>,
-
-    // The replicas before the newest generation, until its sequencer has
-    // aligned the new ones.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub previous: Vec<NodeId>,
-
-    // The workers with a sandbox that binds the ledger, which the sequencer
-    // takes calls from.
+    // The workers with a sandbox that binds the ledger, which the sequencers
+    // take calls from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clients: Vec<NodeId>,
 
     pub max_bytes: u64,
 
-    pub batch_bytes: u64,
+    pub entry_bytes: u64,
 
     pub append_rate: u32,
 
@@ -210,17 +272,55 @@ pub struct LedgerRoute {
 
     pub keep_snapshots: u16,
 
+    // What a trim leaves of a shard for named readers that are behind; unset if
+    // the ledger has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_bytes: Option<u64>,
+
     // The ledgers of the project, or of a level above it, hold as much as
-    // that level's `ledger_mib` quota, so appends and claims are refused.
+    // that level's `ledger_mib` quota, so appends are refused.
     #[serde(default, skip_serializing_if = "is_default")]
     pub storage_full: bool,
 
-    // Why a budget that appends draw on is used up, so appends and claims
-    // are refused.
+    // Why a budget that appends draw on is used up, so appends are refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<String>,
+}
 
-    // The holder of the ledger's claim, as the controller last saw it.
+// A shard of a ledger that a worker keeps a replica of: who sequences it at
+// which generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShardRoute {
+    pub id: ShardId,
+
+    pub number: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ledger::Parent>,
+
+    // The controller knows that the parent ended and named this shard, so the
+    // sequencer needn't ask.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub opened: bool,
+
+    pub generation: u64,
+
+    // None after its worker was forgotten; the others keep the entries until
+    // there is a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<NodeId>,
+
+    // The workers that keep the shard's entries, the sequencer's first.
+    pub replicas: Vec<NodeId>,
+
+    // The replicas before the newest generation, until its sequencer has
+    // aligned the new ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+
+    // The holder of the shard's claim, as the controller last saw it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<ledger::Holder>,
 
@@ -229,12 +329,29 @@ pub struct LedgerRoute {
     #[serde(default, skip_serializing_if = "is_default")]
     pub settled: bool,
 
-    // The worker keeps none of the ledger's entries, and has the route only
-    // to send its sandboxes' calls to the sequencer.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub call_only: bool,
+    // Why the sequencer doesn't start, as it told the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 
-    // The ledger is a fork that the API still copies, or comes back from a backup.
+    // Until it is settled, the last index that the controller knows the shard
+    // had, 0 for none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reached: u64,
+
+    // Until then too, the epoch and the end that the controller knows of. A log
+    // that lost its last entries may lack them, and they still count.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub epoch: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ledger::End>,
+
+    // Somebody accepted the loss of entries that are damaged or missing.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reopen: bool,
+
+    // The API still copies it from another ledger, or it comes back from a
+    // backup.
     #[serde(default, skip_serializing_if = "is_default")]
     pub copying: bool,
 
@@ -243,10 +360,20 @@ pub struct LedgerRoute {
     pub faults: Vec<ReplicaFault>,
 }
 
-impl LedgerRoute {
+impl ShardRoute {
     pub fn keeps(&self, node: NodeId) -> bool {
         self.replicas.contains(&node) || self.previous.contains(&node)
     }
+}
+
+// The shards of one ledger that a worker keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LedgerRoute {
+    pub terms: LedgerTerms,
+
+    pub shards: Vec<ShardRoute>,
 }
 
 // The sandbox of a durable key that runs on the worker, at the key's
@@ -313,25 +440,19 @@ pub struct Routes {
 
     pub ledgers: Vec<LedgerRoute>,
 
-    // The ledgers the worker keeps a replica of that have no sequencer, such
-    // as after their sequencer's worker was forgotten. They have no route,
-    // and the worker keeps their entries until they get one.
-    pub held_ledgers: Vec<LedgerId>,
-
-    // The ledgers that the worker's sandboxes bind and whose entries are gone
-    // with every worker that kept them.
-    pub lost_ledgers: Vec<LedgerId>,
-
     // The sandboxes on the worker that sleep, whose published ports it holds
     // until they wake.
     pub sleepers: Vec<Sleeper>,
 
-    // The faults that partition or delay calls to or from its instances.
+    // The faults of the calls to and from its instances.
     pub faults: Vec<CallFault>,
 
     // The controllers' state was restored and nobody has accepted it, so the
     // worker deletes nothing for not being named here.
     pub keep_unnamed: bool,
+
+    // The worker's own labels that programs may see.
+    pub labels: Labels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,13 +474,26 @@ impl Routes {
             .find(|route| route.class == class && route.shard == shard)
     }
 
-    pub fn call(&self, request: &ConnectRequest) -> Option<&CallRoute> {
-        self.calls.iter().find(|route| {
-            route.caller.instance == request.instance
-                && route.caller.attempt == request.attempt
-                && route.address == request.address
-                && route.port == request.port
-        })
+    // `None` for an address that the caller may not reach at that port.
+    pub fn call(&self, request: &ConnectRequest) -> Option<Way<'_>> {
+        let mut ways = self
+            .calls
+            .iter()
+            .filter(|route| {
+                route.caller.instance == request.instance
+                    && route.caller.attempt == request.attempt
+                    && route.port == request.port
+            })
+            .filter_map(|route| route.way(request.address));
+        let first = ways.next()?;
+        // An instance's address belongs to no service, so it may be behind any
+        // that the caller reaches at the port.
+        if first.backends.is_empty()
+            && let Some(other) = ways.find(|way| !way.backends.is_empty())
+        {
+            return Some(other);
+        }
+        Some(first)
     }
 
     pub fn serve(

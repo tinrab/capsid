@@ -2,6 +2,7 @@ mod forward;
 mod zone;
 
 use std::{
+    convert::Infallible,
     net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
     time::Duration,
@@ -64,6 +65,17 @@ enum Transport {
     Udp,
 
     Tcp,
+}
+
+impl Server<Infallible> {
+    // For a sandbox that reaches nothing but its private network.
+    pub fn private(zone: Zone) -> Self {
+        Self {
+            zone,
+            gateway: None,
+            upstream: None,
+        }
+    }
 }
 
 impl<A: Authority> Server<A> {

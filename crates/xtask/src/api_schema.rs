@@ -13,11 +13,11 @@ use capsid_model::{
     fork::{Fork, ForkRequest},
     function, guest_api,
     image::{request::ImageOperation, version},
-    kind, ledger, project, run, usage,
+    kind, ledger,
+    private_network::ServiceView,
+    project, run, usage,
 };
-use capsid_protocol::{
-    GuestResult, MAX_FRAME_BYTES, entries, fs as files, guest, identity, session,
-};
+use capsid_protocol::{GuestResult, MAX_FRAME_BYTES, fs as files, guest, identity, session};
 use schemars::{JsonSchema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Value, json};
 
@@ -102,7 +102,6 @@ fn shared_constants() -> Vec<(&'static str, Value)> {
             "BUCKET_METADATA_PREFIX",
             json!(bucket::METADATA_HEADER_PREFIX),
         ),
-        ("LEDGER_ENTRIES_TYPE", json!(entries::CONTENT_TYPE)),
         (
             "SNAPSHOT_OBJECTS_TYPE",
             json!(ledger::SNAPSHOT_OBJECTS_TYPE),
@@ -249,17 +248,31 @@ fn roots(generator: &mut SchemaGenerator) {
     root::<access::RevokeRequest>(generator);
     root::<access::Whoami>(generator);
     root::<usage::Total>(generator);
+    root::<ledger::AppendTo>(generator);
+    root::<ledger::ReaderReport>(generator);
     root::<ledger::Appended>(generator);
     root::<ledger::Claimed>(generator);
+    root::<ledger::CreateShardsRequest>(generator);
     root::<ledger::PageHeader>(generator);
+    root::<ledger::ReadRequest>(generator);
+    root::<ledger::SetRequest>(generator);
+    root::<ledger::ShardAppend>(generator);
+    root::<ledger::ShardList>(generator);
+    root::<ledger::AssignmentRequest>(generator);
+    root::<ledger::AssignedShards>(generator);
+    root::<ledger::ShardRead>(generator);
+    root::<ledger::ShardTail>(generator);
     root::<ledger::SnapshotObject>(generator);
     root::<ledger::Tail>(generator);
+    root::<ledger::TailRequest>(generator);
     root::<ledger::Trimmed>(generator);
+    root::<ledger::WriteFailure>(generator);
     root::<guest_api::Identity>(generator);
     root::<guest_api::Child>(generator);
     root::<guest_api::ChildLogs>(generator);
     root::<guest_api::CommandStatus>(generator);
     root::<guest::LifecyclePage>(generator);
+    root::<ServiceView>(generator);
     root::<egress::Status>(generator);
     root::<identity::Certificate>(generator);
 }

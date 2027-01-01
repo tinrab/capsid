@@ -1,21 +1,44 @@
 ---
-title: Sign in with your identity provider
+title: Sign in to Capsid with Okta, Entra ID, or Keycloak
 description: Let people sign in to Capsid with their accounts at Okta, Entra ID, Keycloak, or another OpenID Connect provider, and give roles to their groups.
 ---
 
-In this guide, you connect Capsid to the identity provider that your people already use.
-They sign in with `capsid login` and act under their own name, and you give roles to them or to their groups.
-Nobody hands out tokens, and a person who leaves the provider can't sign in again.
+In this guide, you connect a Capsid host or cluster to the identity provider that your people already use, with OpenID Connect (OIDC).
+They sign in with `capsid login` and act under their own name, and you give [roles](/docs/concepts/access#roles), which say what somebody may do, to them or to their groups.
+Nobody hands out API tokens, and a person who leaves the provider can't sign in again.
 
 `capsid login` shows a link and a code, and the person approves it in any browser.
 So it also works over SSH and on hosts without a browser.
 
 ## Before you start
 
-- You need root on a controller or the `cluster-admin` role.
-- People must reach the API, through [the network API](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) or [a route](/docs/guides/use-capsid-from-another-machine#connect-through-a-route).
+- You need root on a [host with Capsid](/docs/installation), which in a cluster is a controller, or the `cluster-admin` role.
 - You need the right to register an application at the provider.
-- The [keyring](/docs/concepts/secrets-and-identity#the-keyring) must be open, because it protects the application's secret.
+- The [keyring](/docs/concepts/secrets-and-identity#the-keyring), which encrypts what Capsid stores, must be open, because it protects the application's secret.
+  It is if the daemon has its seal file, as after an installation.
+- People need the [`capsid` command](/docs/installation#install-only-the-command) on their machines.
+
+## Open the API to your people
+
+After the installation, only root on the host can use Capsid, and people have to reach its API over the network.
+A cluster from [`capsid cluster up`](/docs/guides/set-up-a-cluster) has it open already, and so does a host where people use tokens.
+Then skip this step.
+
+Otherwise, run these on the host, with its address for your people in `--api-listen`, and its private address in `--endpoint`:
+
+```sh
+systemctl cat capsid | grep ExecStart
+sudo capsid install --api-listen 203.0.113.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so add the other ones that the first command shows, except `--guest-assets` and `--seal-file`.
+- Open port 7443 in the host's firewall.
+- `--endpoint` is where other hosts would join this one later, and you can't change it without a [rebuild](/docs/reference/cli/clusters#capsid-cluster-rebuild).
+  A host without a private address can use `127.0.0.1:7000`, and then no other host can join.
+
+To serve the API at a name such as `https://capsid.example.com` instead, with a public certificate, make [a route to it](/docs/guides/use-capsid-from-another-machine#connect-through-a-route).
+[Sign in with a browser](#sign-in-with-a-browser) needs that.
 
 ## Register Capsid at the provider
 
@@ -23,7 +46,8 @@ Create an application at the provider that may use the **device authorization gr
 Some providers call it device flow, and give such an application no secret.
 [Below](#settings-for-some-providers) are notes on Okta, Entra ID, and Google.
 
-The provider's discovery document must name a `device_authorization_endpoint`:
+The device authorization grant is the kind of sign-in where a person types a code from one machine into a browser on another.
+The provider's discovery document, which lists what it can do, must name a `device_authorization_endpoint`:
 
 ```sh
 curl -s https://acme.okta.example/.well-known/openid-configuration | jq .device_authorization_endpoint
@@ -46,7 +70,7 @@ capsid oidc create corp --cluster \
 rm client-secret
 ```
 
-- `--cluster` lets its people reach every project where they have a role.
+- `--cluster` lets its people reach every [project](/docs/concepts/projects), a space with its own sandboxes and limits, where they have a role.
   Without it, the provider belongs to one project, which is also where its people work by default.
 - `--issuer` must be exactly what the provider calls itself in `issuer`.
 - `--groups-claim` names the claim with a person's groups, and `--scope` asks the provider to send it.
@@ -64,6 +88,8 @@ capsid --project atelier access grant member --to group/corp/devs
 capsid --project atelier access grant admin --to person/corp/alice@acme.example
 ```
 
+Everyone in the group `devs` can now run and change everything in the project `atelier`, and Alice can also give others access to it.
+[Roles](/docs/reference/roles) lists what each role allows.
 A person who has no role, alone or through a group, can't sign in.
 
 ## Hand out the sign-in file
@@ -184,4 +210,4 @@ capsid project rm atelier
 
 - [Access](/docs/concepts/access) explains roles, groups, and tokens.
 - [OIDC providers and sessions](/docs/reference/oidc) lists every setting and check.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp)
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp)

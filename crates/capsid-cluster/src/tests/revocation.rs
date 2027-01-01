@@ -202,6 +202,7 @@ async fn test_a_worker_reaches_no_guest_that_the_routes_do_not_open_to_it() -> R
                 backend,
                 service,
                 port,
+                serves: true,
                 callers: vec![admitted],
                 http: Vec::new(),
                 identities: BTreeMap::new(),

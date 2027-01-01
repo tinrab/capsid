@@ -1,19 +1,26 @@
 ---
-title: Start replicas from a checkpoint
-description: Give a service a checkpoint as its seed, so that new replicas continue a program that is already running and skip a slow start.
+title: Start replicas faster from a checkpoint
+description: Skip the slow start of a service by starting its replicas from a saved VM that has already loaded its model, its code, or its cache.
 ---
 
-Some programs take minutes to load a model or fill a cache before they can answer.
-In this guide, you start such a service once, save a replica that is ready, and let every new replica continue from there.
+Some programs take minutes to load a model, compile code, or fill a cache before they can answer.
+In this guide, you run such a web service once on your own Linux host, and save it while it's ready.
+Then you deploy it with replicas that continue from there and answer without the wait.
+
+Capsid runs each replica of a service in a small VM.
+A **checkpoint** is such a VM saved to disk, with its memory and its running programs, and any number of new VMs can continue from it.
 
 ## Before you start
 
-- You need a host with 10 GiB of free disk space in `/var/lib`.
-- The replicas have to run in Firecracker, which is the default, or in gVisor on hosts whose daemon runs as root.
+- You need a Linux host with [Capsid](/docs/installation) and 10 GiB of free disk space in `/var/lib`.
+  Run the commands there in a root shell, which `sudo -i` opens.
+- The host needs KVM, because a checkpoint holds the memory of a VM.
+  Without it, add the line `runtime = "gvisor"` below `kind` in each manifest, to use [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead.
 
 ## Deploy the first service
 
-This one takes 20 seconds before it answers, as a stand-in for a program that loads a lot:
+A **manifest** is a file that describes a program for Capsid, here a [service](/docs/concepts/workloads#services) with one replica.
+It takes 20 seconds before it answers, as a stand-in for a program that loads a lot:
 
 ```toml title="pages.toml"
 name = "pages"
@@ -36,25 +43,47 @@ capsid deploy pages.toml
 capsid ps
 ```
 
+`[readiness]` says that a replica is ready once `GET /` answers on port 8000, so `capsid deploy` takes more than 20 seconds here.
+Save a replica only when it's ready, because the copies continue from exactly that moment.
+
 ## Save a replica
 
-Take the name of the replica from `capsid ps`, where it starts with `wl-`, and use it as `INSTANCE`.
-A replica can be checkpointed only with `--keep-running`:
+Take the name of the replica from `capsid ps`, where it starts with `wl-`, and use it as `INSTANCE`:
 
 ```sh
 capsid checkpoint create INSTANCE --name warm --keep-running
 ```
 
+The program pauses while Capsid saves it.
+Without `--keep-running`, a checkpoint stops its VM, which Capsid refuses for a replica of a service.
+
+The first service has now done its work.
+It has to exist for as long as its checkpoint does, but it doesn't have to run, so stop its replica to free the memory:
+
+```sh
+capsid stop INSTANCE
+```
+
 ## Deploy the copies
 
-The checkpoint is the **seed** of a second service.
-Copy the file to `pages-copies.toml`, and replace its first two lines with these:
+The checkpoint is the **seed** of a second service, which is the first one with another name, `seed`, and the number of replicas that you want:
 
-```toml
+```toml title="pages-copies.toml"
 name = "pages-copies"
 kind = "service"
 seed = "warm"
 replicas = 2
+image = "docker.io/library/python:3.13-slim"
+argv = ["sh", "-c", "sleep 20; exec python3 -m http.server 8000"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 8000
+path = "/"
 ```
 
 ```sh
@@ -63,12 +92,39 @@ capsid deploy pages-copies.toml
 
 Both replicas continue from the checkpoint, so they're ready without the 20 seconds.
 So does every replica that you add later: change `replicas` to 3, and deploy the file again.
+With [`[autoscale]`](/docs/guides/autoscale-a-service) in the file, the replicas that Capsid adds under load start the same way.
 
-A restart boots as usual, and takes the 20 seconds again.
+The seed shortens only the first start of a replica.
+If the program crashes, or you stop and start the replica, it boots as usual and takes the 20 seconds again.
 
 The service has to run what the checkpoint ran.
 If the image, the command, or another field differs, the deploy fails and names the field.
 The [manifest reference](/docs/reference/manifest#seeds) has all the rules.
+
+## Check that your program can be copied
+
+Every copy continues from the same memory, and a few things in it matter for a real program:
+
+- **Connections.**
+  Connections to other machines, such as a database, are closed in a copy, so the program has to connect again when it sees the error.
+- **Random numbers.**
+  A generator that the program seeded before the checkpoint gives the same numbers in each copy.
+  If your program makes keys, tokens, or session IDs, let it [draw new randomness](/docs/architecture/checkpoints#random-numbers-in-copies) in each copy.
+- **Secrets.**
+  The checkpoint has whatever was in memory.
+  Capsid encrypts it, but whoever may start a copy can read the secrets in it.
+- **Hosts.**
+  In a cluster, a copy starts only on workers with the same CPU model as the first one, and with the same kernel and the same version of Firecracker.
+
+## Deploy another version
+
+A checkpoint belongs to one version of your program, so a new version needs one of its own:
+
+1. Deploy the new image as a third service, such as `pages-2`, and wait until it's ready.
+2. Save its replica as `warm-2`, and stop it.
+3. In `pages-copies.toml`, change `image` and `seed` together, and deploy the file.
+
+Capsid then replaces the replicas one at a time, each with a copy of the new checkpoint.
 
 ## Clean up
 
@@ -82,6 +138,6 @@ capsid workload rm pages
 
 ## Next
 
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): copies of a single sandbox.
-- [Scale a service with its load](/docs/guides/scale-a-service): replicas that come and go with the load.
-- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): running sandboxes that wait for whoever needs one.
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): copies of a single sandbox.
+- [Autoscale a service with its load](/docs/guides/autoscale-a-service): replicas that come and go with the load.
+- [Avoid cold starts with a pool of warm sandboxes](/docs/guides/avoid-cold-starts-with-a-pool): running sandboxes that wait for whoever needs one.

@@ -7,10 +7,12 @@
 through an edge route, a room that sleeps and wakes, its history and the alarm
 that clears it, the rate limit of one API key, and the Python durable that
 counts a room's messages.
-`databases` runs the stores of `examples/databases`: writes through each
-replica of both, read back with their index from every replica, snapshots and
-trims, a holder that crashes and another replica that takes its claim, and a
-fork of the SQL ledger that a second workload serves.
+`databases` runs the SQL service of `examples/databases`: writes through each
+replica, read back with their index from every replica, snapshots and trims, a
+holder that crashes and another replica that takes its claim, and a fork of the
+ledger that a second workload serves. `test_faults.py` tests the key-value store.
+`quorum` cuts the power of the store without a leader, and of a version that
+doesn't sync. `test_check.py` tests both stores under the other faults.
 """
 
 import collections
@@ -20,7 +22,9 @@ import re
 import subprocess
 import sys
 import tomllib
+import uuid
 
+import planted_bugs
 from acceptance_arguments import DATABASE_IMAGE, DEFAULT_IMAGE, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
@@ -394,32 +398,33 @@ except urllib.error.HTTPError as error:
 # The suite sees trims without many writes.
 SNAPSHOT_EVERY = "10"
 
+# Every replica loses what it didn't sync, as in a power cut.
+POWER_CUT = {
+    "quiet_ms": 2000,
+    "kind": "lose_writes",
+    "target": "all",
+    "duration_ms": 4000,
+}
+POWER_CUTS = 3
+
 
 def databases(report, state, args):
     session = create_session(report, state, args)
     report.diagnose(
         session,
-        {name: ("workload", "inspect", name) for name in ("kv", "sql", "sql-copy")},
+        {name: ("workload", "inspect", name) for name in ("sql", "sql-copy")},
     )
     session.start()
     session.import_image(DATABASE_IMAGE, "database-examples")
-    for name in ("kv", "sql"):
-        session.command("ledger", "create", name)
-    session.command(
-        "network",
-        "create",
-        "store",
-        *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
-        *("--service", "sql:8080", "--ordinals", "sql=3", "--holder", "sql=sql"),
-    )
+    session.command("ledger", "create", "sql")
+    session.command("network", "create", "store", "--service", "sql:8080")
 
     def deploy(manifest):
         path = write_manifest(report.root, manifest)
         session.command("deploy", path, "-d")
 
-    for name in ("kv", "sql"):
-        environment = {f"{name.upper()}_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
-        deploy(example(f"databases/{name}.toml", environment=environment))
+    environment = {"SQL_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
+    deploy(example("databases/sql.toml", environment=environment))
 
     def running(name, count=3):
         live = {}
@@ -433,20 +438,10 @@ def databases(report, state, args):
     def call(instance, method, path, body=None):
         argv = ["python", "-c", CLIENT, method, f"http://localhost:8080{path}"]
         if body is not None:
-            argv.append(body if isinstance(body, str) else json.dumps(body))
+            argv.append(json.dumps(body))
         result = session.execute("exec", instance, "--", *argv)
         status, _, text = result.stdout.partition("\n")
         return int(status), text.strip()
-
-    def write(instance, method, path, body):
-        """A write, sent again while no replica holds the ledger or the holder
-        name hasn't followed the holder yet."""
-
-        def sent():
-            answer = call(instance, method, path, body)
-            return None if answer[0] == 503 else answer
-
-        return session.wait(sent, 60, 1, description="a holder that takes writes")
 
     def holder(live):
         roles = {o: call(i, "GET", "/role")[1] for o, i in live.items()}
@@ -454,40 +449,30 @@ def databases(report, state, args):
         # A tuple, since ordinal 0 is false.
         return (holders[0],) if len(holders) == 1 else None
 
-    kv = session.wait(
-        lambda: running("kv"), timeout=600, description="three kv replicas"
-    )
     sql = session.wait(
         lambda: running("sql"), timeout=600, description="three sql replicas"
     )
-    session.wait(lambda: holder(kv), timeout=120, description="a kv holder")
     session.wait(lambda: holder(sql), timeout=120, description="a sql holder")
 
-    # Writes through every replica reach the holder through holder.kv, and a
-    # read with the last index sees them all on every replica.
-    expected, last = {}, 0
-    for ordinal, instance in kv.items():
-        for number in range(8):
-            key = f"r{ordinal}-{number}"
-            status, index = write(instance, "PUT", f"/{key}", key)
-            assert status == 200, (status, index)
-            expected[key], last = key, max(last, int(index))
-    dumps = [json.loads(call(i, "GET", f"/?index={last}")[1]) for i in kv.values()]
-    report.check(
-        "KV writes through each replica are read with their index from every replica",
-        all(dump == expected for dump in dumps),
-    )
+    def ask(instance, path, body):
+        """The answer to a request, sent again while the replica has no copy or
+        no replica holds the ledger, or nobody knows how it went."""
+
+        def sent():
+            answer = call(instance, "POST", path, body)
+            return None if answer[0] in (503, 504) else answer
+
+        status, text = session.wait(sent, 60, 1, description=f"an answer to {path}")
+        assert status == 200, (status, text)
+        return json.loads(text)
 
     def execute(instance, *statements):
-        status, text = write(instance, "POST", "/exec", {"statements": statements})
-        assert status == 200, (status, text)
-        return json.loads(text)["index"]
+        body = {"statements": statements, "request": str(uuid.uuid4())}
+        return ask(instance, "/exec", body)["index"]
 
     def rows(instance, index):
         query = {"sql": "SELECT k, v FROM t ORDER BY k", "index": index}
-        status, text = call(instance, "POST", "/query", query)
-        assert status == 200, (status, text)
-        return [tuple(row) for row in json.loads(text)["rows"]]
+        return [tuple(row) for row in ask(instance, "/query", query)["rows"]]
 
     index = execute(sql[1], ["CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)", []])
     for ordinal, instance in sql.items():
@@ -501,10 +486,18 @@ def databases(report, state, args):
         len(everywhere[0]) == 18
         and all(found == everywhere[0] for found in everywhere),
     )
-    # The ledger's worker reports what it keeps every 2 seconds.
+
+    def trimmed():
+        """Whether entries are gone. A trim keeps those of the last minute, so
+        it takes more writes, and the trims after them."""
+        change = "UPDATE t SET v = ? WHERE k = 's1-1'"
+        execute(sql[1], [change, [str(uuid.uuid4())]])
+        return session.json("ledger", "tail", "sql")["first"] > 1
+
     session.wait(
-        lambda: session.json("ledger", "inspect", "sql")["reported"]["first"] > 1,
-        timeout=60,
+        trimmed,
+        timeout=180,
+        interval=2,
         description="a trim after a snapshot",
     )
     report.check("the holder stores snapshots and trims the ledger")
@@ -539,20 +532,14 @@ def databases(report, state, args):
     fork_at, before_fork = index, rows(sql[0], index)
     session.command("ledger", "fork", "sql", "sql-copy", "--at", str(fork_at))
     execute(sql[0], ["INSERT INTO t VALUES ('later', 'not in the copy')", []])
-    session.command(
-        "network",
-        "create",
-        "preview",
-        *("--service", "sql:8080", "--ordinals", "sql=1", "--holder", "sql=sql-copy"),
-    )
+    session.command("network", "create", "preview", "--service", "sql:8080")
     manifest = example(
         "databases/sql.toml",
         name="sql-copy",
         replicas=1,
-        ledgers=[{"name": "sql-copy", "access": "append"}],
+        ledgers=[{"name": "sql-copy", "access": "append", "assign": True}],
         environment={"SQL_LEDGER": "sql-copy"},
     )
-    manifest["disruption"]["ledger"] = "sql-copy"
     manifest["private_network"]["network"] = "preview"
     deploy(manifest)
     copy = session.wait(
@@ -564,12 +551,56 @@ def databases(report, state, args):
     )
 
 
+def quorum(report, state, args):
+    session = create_session(report, state, args)
+    report.diagnose(session, {"quorum": ("workload", "inspect", "quorum")})
+    session.start()
+    session.import_image(DATABASE_IMAGE, "database-examples")
+    session.command("network", "create", "quorum", "--service", "quorum:8080")
+    steps = report.root / "power-cuts.jsonl"
+    steps.write_text(f"{json.dumps(POWER_CUT)}\n" * POWER_CUTS)
+
+    def without_power(name, **changes):
+        """The verdict on one version of the store."""
+        manifest = example("databases/quorum.toml", **changes)
+        session.command("deploy", write_manifest(report.root, manifest), timeout=600)
+        checked = session.execute(
+            *("--json", "check", "run", "quorum:8080", "--steps", steps),
+            *("--out", report.directory / name),
+            expected=None,
+            timeout=600,
+        )
+        assert checked.stdout, checked.stderr
+        (report.directory / name / "report.json").write_text(checked.stdout)
+        session.command("workload", "rm", "quorum", "--volumes", "--yes")
+        return json.loads(checked.stdout)["reports"][-1]["verdict"]
+
+    report.check(
+        "the store without a leader keeps its writes when all replicas lose power",
+        without_power("quorum") == "pass",
+    )
+    program = planted_bugs.write_python(
+        report.root / "unsynced", "quorum.py", planted_bugs.UNSYNCED
+    )
+    bundle = session.json("bundle", "import", program.parent)["id"]
+    report.check(
+        "a version that answers before the sync loses some",
+        without_power(
+            "unsynced",
+            argv=["python", "/unsynced/quorum.py"],
+            bundles=[{"bundle": bundle, "target": "/unsynced"}],
+        )
+        == "violation",
+    )
+
+
 CHECKS = {
     "chat": chat,
     "batch": batch,
     "platform": platform,
     "rooms": rooms,
     "databases": databases,
+    "quorum": quorum,
 }
 
 
@@ -578,8 +609,9 @@ def main():
     parser.add_argument("example", choices=sorted(CHECKS))
     add_driver_argument(parser)
     args = parser.parse_args()
-    # The chat rooms run in Firecracker, and the other examples under gVisor.
-    requires = prerequisites if args.example in ("rooms", "databases") else runsc
+    # These run in Firecracker, and the other examples under gVisor.
+    virtual_machines = args.example in ("rooms", "databases", "quorum")
+    requires = prerequisites if virtual_machines else runsc
     with suite(args, requires=requires, example=args.example) as report:
         CHECKS[args.example](report, report.state(), args)
         report.succeed()

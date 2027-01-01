@@ -1,11 +1,16 @@
 ---
 title: Drain or replace a host
-description: Empty a Capsid worker before maintenance, bring it back, and recover its work when a worker is gone for good.
+description: Move VMs and services off a server before maintenance or a reboot, bring the server back, and recover what ran on one that died.
 ---
 
-In this guide, you empty a worker so that you can work on its host, and then give it work again.
+This guide is for a Capsid [cluster](/docs/concepts/clusters) of several hosts when you have to update, repair, or replace one of them.
+You **drain** the host: Capsid moves what runs there to others, and starts nothing more on it.
+Afterwards, you give it work again, or take it out.
 For a short reboot, you don't need a drain: Capsid [puts sandboxes to sleep](#reboot-a-host) before it, and wakes them afterwards.
-The second half is for a worker that disappears without warning.
+The second half is for a host that disappears without warning.
+
+The hosts that run your [sandboxes](/docs/concepts), the VMs and containers, are **workers**.
+One or three of them are usually also **controllers**, which decide what runs where.
 
 ## Before you start
 
@@ -15,6 +20,8 @@ The second half is for a worker that disappears without warning.
 `NODE` is the worker's ID, which `capsid cluster nodes` lists.
 
 ## Reboot a host
+
+On the host, reboot as usual:
 
 ```sh
 sudo reboot
@@ -35,6 +42,8 @@ A host that is switched off at the power button for a few seconds, or loses powe
 [When things fail](/docs/architecture/failures#it-loses-power) says what happens then.
 
 ## Drain a worker
+
+On a controller, or on a machine with [access to the cluster](/docs/guides/use-capsid-from-another-machine):
 
 ```sh
 capsid cluster drain NODE
@@ -111,6 +120,7 @@ pool member 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88 is claimed until its lease ends
 - A claimed sandbox of a pool stays until its lease ends.
 - A job or a function call stays until it's done.
 - A replica with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) stays until it has answered its `stopping` event.
+- A replica with [shards of a ledger](/docs/concepts/ledgers#divide-the-shards-among-replicas) stays until others have claimed them, for up to 30 seconds, or `handover_ms`.
 - A ledger's replica stays while most of the ledger's other replicas don't answer.
   `capsid ledger inspect NAME` says why under `waiting`.
 - A volume, a sandbox, or objects of buckets that are still moving need more time.
@@ -175,6 +185,7 @@ Capsid treats everything there as lost:
 - Services get other replicas, and jobs run again if their manifest allows a retry.
 - Sandboxes with a restart policy start elsewhere.
 - Sandboxes with a standby keep their memory and volumes. Other sleeping sandboxes lose their memory.
+- Replicas whose volumes have [`rebuild = true`](/docs/reference/manifest#volumes-that-start-empty) start with empty ones.
 - Other volumes are restored from their latest backup. Without one, the data is gone.
 - Ledgers, durables, and objects of buckets get another worker for the copy that was there. If it was the only one, they come back from the newest [backup of the cluster](/docs/guides/back-up-a-cluster), or not at all.
 

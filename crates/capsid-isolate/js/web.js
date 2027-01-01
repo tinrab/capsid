@@ -96,8 +96,9 @@
   };
 
   // A guest API failure, `{"failure": CATEGORY, "reason": ...}`, as an Error
-  // whose `failure` names the category. A durable's method that threw answers
-  // `{"error": MESSAGE}`, whichever SDK it is written with.
+  // whose `failure` names the category and whose `details` are the other
+  // fields. A durable's method that threw answers `{"error": MESSAGE}`,
+  // whichever SDK it is written with.
   const failureOf = async (response, what) => {
     const text = await response.text();
     let body = {};
@@ -106,8 +107,8 @@
     } catch {}
     const reason = [body?.reason, body?.error].find((item) => typeof item === 'string') ?? text;
     const error = new Error(reason.trim() || `${what} answered ${response.status}`);
-    error.failure = body?.failure ?? 'internal';
-    return error;
+    const { failure = 'internal', reason: _, ...details } = body ?? {};
+    return Object.assign(error, { failure, details });
   };
 
   // Text and base64

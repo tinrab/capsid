@@ -65,7 +65,7 @@ A browser can't send an API key, so a [route for people](/docs/reference/route#p
 1. `capsid open` asks the leader for a link.
    The leader checks that the caller holds `route.act` in the route's project, records a pass, and returns the link with a random ticket, of which it keeps only the hash.
 2. The browser follows the link to `/.capsid/enter` on the route's own host, and the edge sends the ticket and the host to the leader.
-3. The leader takes a ticket once, checks `route.act` again, and signs the pass with the key of [workload identity](/docs/guides/verify-sandbox-identity).
+3. The leader takes a ticket once, checks `route.act` again, and signs the pass with the key of [workload identity](/docs/guides/sign-in-to-aws-from-a-sandbox).
 4. The edge sets the signed pass as the cookie and redirects to the page.
    The page comes from the leader's record and not from the link, so a link can't send a browser to another site.
 

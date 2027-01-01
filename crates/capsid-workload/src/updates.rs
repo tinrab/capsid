@@ -186,7 +186,7 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
         UpdatePhase::Starting {
             deadline_at,
             ready_since,
-        } => watch(context, update, candidate, *deadline_at, *ready_since),
+        } => watch(context, update, candidate, &old, *deadline_at, *ready_since),
         UpdatePhase::Switching | UpdatePhase::Draining { .. } => {
             switch(context, update, candidate, &old)
         }
@@ -281,11 +281,12 @@ fn prepare(
 }
 
 // Watches the candidate until it takes over, which it does only after staying
-// ready for `min_healthy_ms`.
+// ready for `min_healthy_ms` and taking the shards of the instance it replaces.
 fn watch(
     context: &mut Context<'_>,
     update: &Update<'_>,
     candidate: Option<Instance>,
+    old: &Instance,
     deadline_at: Option<UnixMillis>,
     ready_since: Option<UnixMillis>,
 ) -> Result<()> {
@@ -302,7 +303,8 @@ fn watch(
     }
 
     let expired = deadline_at.is_some_and(|deadline| deadline.reached_by(context.wall));
-    if ready_since.is_none() && expired {
+    let serves = candidate.serves_traffic();
+    if ready_since.is_none() && expired && !serves {
         return Err(Error::timed_out(format!(
             "candidate startup/readiness deadline expired; {}",
             candidate.observed
@@ -310,7 +312,7 @@ fn watch(
     }
 
     let healthy_ms = update.rollout.settings.min_healthy_ms;
-    if candidate.serves_traffic() {
+    if serves {
         match ready_since {
             None if healthy_ms > 0 => {
                 let phase = UpdatePhase::Starting {
@@ -321,6 +323,13 @@ fn watch(
             }
             Some(since) if !since.after(healthy_ms).reached_by(context.wall) => return Ok(()),
             _ => {}
+        }
+
+        if !context
+            .store
+            .takes_shards(old.id, &candidate, expired, context.wall)?
+        {
+            return Ok(());
         }
 
         if update.blocked(context, "rollout_ready")? {

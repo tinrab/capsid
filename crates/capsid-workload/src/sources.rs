@@ -104,13 +104,18 @@ pub fn launch(
         return Ok(Launched::Created(Box::new(creation)));
     }
 
+    let mut rebuild = None;
     if revision.spec.stateful() {
         match context
             .store
             .replica_volumes(workload, &revision.spec, replica.ordinal)?
         {
-            ClaimVolumes::Ready(claimed) => {
+            ClaimVolumes::Ready {
+                mounts: claimed,
+                rebuild: replaceable,
+            } => {
                 mounts.extend(claimed);
+                rebuild = replaceable;
                 seed = None;
             }
             ClaimVolumes::Waiting(reason) => return Ok(Launched::Waiting(Some(reason))),
@@ -143,6 +148,7 @@ pub fn launch(
     spec.name.clone_from(&run.name);
     spec.environment.extend(identity);
     spec.mounts = mounts;
+    spec.rebuild = rebuild;
     fault::service_capacity(context.root, request)?;
     let instance = NewInstance::new(request, spec, context.wall).run(run);
     if let Some(seed) = seed {

@@ -15,6 +15,7 @@ capsid_core::uuid_id!(
     RevisionId,
     VolumeId,
     LedgerId,
+    ShardId,
     BucketId,
     UploadId,
     DatasetId,

@@ -22,12 +22,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: valid_name("results"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(valid_name("results")))?,
         UnixMillis::now(),
     )?;
     let parent = parent(&mut store, Some(budget()))?;

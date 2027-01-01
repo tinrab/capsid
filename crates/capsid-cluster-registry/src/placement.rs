@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use capsid_cluster_protocol::sessions::{Availability, FRESH_MS, Node};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -5,7 +7,7 @@ use capsid_model::{
     NodeId,
     certificate::EdgeTls,
     checkpoint::{Checkpoint, Manifest, State},
-    cluster::Role,
+    cluster::{Labels, Role},
 };
 use capsid_placement::{
     Candidate,
@@ -68,6 +70,14 @@ pub fn worker_inventory(
     let epoch = accepted_epoch(&registry.connection)?;
     let nodes = registry.list_nodes_in(epoch, Moment::now()?)?;
     Ok(Some((epoch.get(), nodes)))
+}
+
+// The labels of each node that programs may see.
+pub fn shown_labels(nodes: &[Node]) -> BTreeMap<NodeId, Labels> {
+    nodes
+        .iter()
+        .map(|node| (node.id, node.marks.labels.shown()))
+        .collect()
 }
 
 // What the edges that may serve say about their TLS: whether they take ACME

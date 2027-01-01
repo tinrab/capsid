@@ -147,7 +147,6 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
         Valid::create(private_network::NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
-            ordinals: Default::default(),
             holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
@@ -415,12 +414,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
     )?;
     let ledger = store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: testing::valid_name("tasks"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(testing::valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     store.create_private_network(
@@ -428,7 +422,6 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         Valid::create(private_network::NetworkSpec {
             name: "app".parse()?,
             services: vec!["db:5432".parse()?],
-            ordinals: Default::default(),
             holders: Default::default(),
             addresses: Default::default(),
             imports: Default::default(),
@@ -491,22 +484,16 @@ fn test_a_purge_waits_until_what_holds_it_up_is_removed() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
-    let ledger = store.create_ledger(
+    store.create_ledger(
         RequestId::new(),
-        Valid::create(ledger::Spec {
-            name: testing::valid_name("tasks"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(ledger::Spec::new(testing::valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     let bound = InstanceSpec {
-        ledgers: vec![ledger::Binding {
-            name: testing::valid_name("tasks"),
-            access: ledger::Access::Read,
-            ledger: Some(ledger.id),
-        }],
+        ledgers: vec![ledger::Binding::new(
+            testing::valid_name("tasks"),
+            ledger::Access::Read,
+        )],
         ..testing::spec("reader")
     };
     let reader = store

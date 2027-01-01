@@ -48,4 +48,4 @@ python examples/rooms/digest.py lobby
 Run it again after the room's alarm cleared the messages, and the counts are still there.
 
 `just test-examples rooms --report-dir DIRECTORY` runs all of this against a fresh daemon.
-The guide [Build a chat room with durable scripts](../../www/docs/content/docs/guides/build-a-chat-room-with-durable-scripts.mdx) walks through it.
+The guide [Build a chat room with WebSockets and SQLite](../../www/docs/content/docs/guides/build-a-chat-room.mdx) explains the JavaScript part.

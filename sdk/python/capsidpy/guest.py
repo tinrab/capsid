@@ -12,7 +12,7 @@ are needed.
     tasks.append(b"https://example.com")
     worker = capsidpy.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
-    db = capsidpy.service("db")  # db.ready, db.ordinals; db.follow() for changes
+    db = capsidpy.service("db")  # db.ready, db.replicas; db.follow() for changes
     for event in capsidpy.events(["workload"]):  # with `events = ["workload"]`
         print(event["name"], event["state"])
     capsidpy.hold(600)  # keep the sandbox awake for ten minutes
@@ -331,19 +331,22 @@ def handed_over(client: Client | None = None) -> dict[str, Any]:
     """Answer a `stopping` event: the sandbox has handed its work over, so the
     stop continues without waiting for its deadline.
 
-    Returns the stop's `reason`, `deadline_at`, and `answered`.
+    Returns the stop's `reason`, `deadline_at`, and `stage`.
     """
     return _client(client).call("POST", "/self/stop")
 
 
 class Service:
-    """A private service this sandbox may call, and how many backends are ready.
+    """A private service this sandbox may call, and its replicas.
 
-    `wakes` is true when none is ready but a call waits for one to wake.
-    `ordinals` lists each ordinal name's `address` and whether its replica is
-    `ready`. `holder`, for a service with a holder name, has the name's
-    `address`, whether a ready backend holds the ledger's claim, and that
-    backend's `ordinal` if it is a replica. No backend is named otherwise.
+    `ready` is how many take calls to the service's name, and `wakes` is true
+    when none does but a call waits for one to wake. `replicas` lists every one
+    that runs, each with an `address` of its own, `state` (`serving`,
+    `starting`, or `stopping`), `ready`, `labels` of its node, and its
+    `ordinal` if it belongs to a workload. The list can be seconds old and is a
+    hint. `holder`, for a service with a holder name, has the name's `address`
+    and, once a ready replica holds the ledger's claim, `replica`, that one's
+    own address.
     """
 
     def __init__(self, view: Mapping[str, Any], client: Client | None = None) -> None:
@@ -352,13 +355,13 @@ class Service:
         self.ports: list[int] = list(view["ports"])
         self.ready: int = view["ready"]
         self.wakes: bool = view.get("wakes", False)
-        self.ordinals: list[dict[str, Any]] = list(view.get("ordinals", []))
+        self.replicas: list[dict[str, Any]] = list(view["replicas"])
         self.holder: dict[str, Any] | None = view.get("holder")
         self.version: str = view["version"]
         self._client = client
 
     def follow(self, wait: float = 30) -> Iterator["Service"]:
-        """Yield the service each time its ready backends change, forever."""
+        """Yield the service each time it or its replicas change, forever."""
         version = self.version
         while True:
             current = _service(self.name, version, wait, self._client)

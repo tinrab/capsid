@@ -393,7 +393,8 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     ));
 
     store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
-    let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 1)? else {
+    let ClaimVolumes::Ready { mounts, .. } = store.replica_volumes(&workload, &revision.spec, 1)?
+    else {
         return Err("the claim's volume is not ready".into());
     };
     assert_eq!(mounts.len(), 1);
@@ -417,7 +418,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     let revision = store.find_workload_revision(again.revision)?;
     assert!(matches!(
         store.replica_volumes(&again, &revision.spec, 1)?,
-        ClaimVolumes::Ready(mounts) if mounts[0].volume == volume.id
+        ClaimVolumes::Ready { mounts, .. } if mounts[0].volume == volume.id
     ));
 
     store.remove_workload("db", RequestId::new(), true, UnixMillis::now())?;

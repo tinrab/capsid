@@ -1,162 +1,73 @@
 #!/usr/bin/env python3
-"""Run the kv store of `examples/databases` under each kind of fault.
+"""Test the kv store of `examples/databases` on VMs with `capsid check run`.
 
 A controller and three workers run the store's three replicas and its ledger.
-Clients write and read keys through every replica while the suite injects a
-partition, a pause, a kill, a ledger move, and a fault of a ledger replica, one
-after another. Each fault shows its effect while it lasts; the history of all
-the clients' operations stays linearizable, and every fault has ended and left
-nothing behind.
+Clients use the store at every replica while each kind of fault hits it, while
+its shards are split, while the ledger's sequencer can't reach one of its
+replicas, and during an update. Every fault takes effect and ends, some
+order of the clients' operations explains every answer, and the search index
+that follows the store has all of it after each check. The store with a
+mistake, which reads its memory without asking the ledger, has to give a
+violation. When a worker is lost, the other replicas take over what its replica
+held.
 """
 
+import concurrent.futures
 import json
-import random
-import threading
-import time
 
 from acceptance_arguments import DATABASE_IMAGE, suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
-from history import Operation, check
 from repository import REPO
 
-# Prints the status and the body of one request from inside a replica.
-CLIENT = """
-import sys, urllib.error, urllib.request
-data = sys.argv[3].encode() if len(sys.argv) > 3 else None
-request = urllib.request.Request(sys.argv[2], data=data, method=sys.argv[1])
-try:
-    with urllib.request.urlopen(request, timeout=60) as answer:
-        print(answer.status)
-        print(answer.read().decode())
-except urllib.error.HTTPError as error:
-    print(error.code)
-    print(error.read().decode())
-"""
+LASTING = {"quiet_ms": 3000, "duration_ms": 6000}
 
-KEYS = ("a", "b", "c")
+STEPS = [
+    {"kind": "partition", "target": "0", **LASTING},
+    {"kind": "pause", "target": "holder", **LASTING},
+    {"kind": "kill", "target": "holder", "quiet_ms": 3000, "split_ms": 200},
+    {"kind": "clock", "target": "holder", "offset_ms": -90_000, **LASTING},
+    {"kind": "delay", "target": "1", "ms": 300, **LASTING},
+    {"kind": "api_partition", "target": "holder", **LASTING},
+    {"kind": "api_delay", "target": "2", "ms": 300, "split_ms": 1000, **LASTING},
+    {"kind": "lost_answers", "target": "holder", "one_in": 2, **LASTING},
+    {"kind": "take_claim", "quiet_ms": 3000, "duration_ms": 14_000},
+    {"kind": "ledger_move", "quiet_ms": 3000},
+    {"kind": "kill", "target": "follower", "quiet_ms": 3000},
+    {"kind": "api_partition", "target": "follower", "split_ms": 2000, **LASTING},
+]
 
-CLIENTS = 3
+# The claim passes on, and its new holder is killed.
+MAJORITY_STEPS = [
+    {"kind": "take_claim", "quiet_ms": 3000, "duration_ms": 14_000},
+    {"kind": "kill", "target": "holder", "quiet_ms": 3000},
+]
 
-# How long each fault lasts, in a form `capsid fault` takes.
-LASTING = "20s"
+# Time for an update, and one step, which a check needs.
+UPDATE_STEPS = [{"kind": "ledger_move", "quiet_ms": 120_000}]
 
+# The faults of calls, which the workers count.
+COUNTED = {
+    *("partition", "delay", "api_partition", "api_delay"),
+    *("lost_answers", "take_claim"),
+}
 
-class Store:
-    """The kv workload's replicas, as the clients reach them."""
+# The store, from which this takes the lines that ask the ledger before a read.
+MISTAKEN = [
+    *("sh", "-c"),
+    "sed -i '/await shard.barrier/d' /app/kv.ts"
+    " && exec node --experimental-strip-types /app/kv.ts",
+]
 
-    def __init__(self, session):
-        self.session = session
-        self.lock = threading.Lock()
-        self.replicas = {}
-
-    def running(self):
-        live = {}
-        for entry in self.session.json("workload", "inspect", "kv")["replicas"]:
-            instance = entry.get("instance") or {}
-            observed = instance.get("observed", {})
-            if observed.get("kind") == "running" and observed.get("application_ready"):
-                live[entry["replica"]["ordinal"]] = instance["id"]
-        if len(live) != 3:
-            return None
-        with self.lock:
-            self.replicas = live
-        return live
-
-    def instance(self, ordinal):
-        with self.lock:
-            return self.replicas[ordinal]
-
-    def any(self):
-        with self.lock:
-            return random.choice(list(self.replicas.values()))
-
-    def call(self, instance, method, path, body=None, timeout=90):
-        argv = ["python", "-c", CLIENT, method, f"http://localhost:8080{path}"]
-        if body is not None:
-            argv.append(body)
-        result = self.session.execute(
-            "exec", instance, "--", *argv, expected=None, timeout=timeout
-        )
-        if result.returncode != 0:
-            return None, result.stderr.strip()
-        status, _, text = result.stdout.partition("\n")
-        return int(status), text.strip()
-
-    def roles(self):
-        with self.lock:
-            replicas = dict(self.replicas)
-        return {o: self.call(i, "GET", "/role")[1] for o, i in replicas.items()}
-
-    def holder(self):
-        holders = [o for o, role in self.roles().items() if role == "holder"]
-        # A tuple, since ordinal 0 is false.
-        return (holders[0],) if len(holders) == 1 else None
-
-
-class Clients:
-    """Threads that write unique values and read keys through random replicas,
-    and the history of what they did."""
-
-    def __init__(self, store):
-        self.store = store
-        self.history = []
-        self.lock = threading.Lock()
-        self.stopping = threading.Event()
-        self.threads = [
-            threading.Thread(target=self.run, args=(number,), daemon=True)
-            for number in range(CLIENTS)
-        ]
-        self.written = 0
-
-    def start(self):
-        for thread in self.threads:
-            thread.start()
-
-    def stop(self):
-        self.stopping.set()
-        for thread in self.threads:
-            thread.join(timeout=180)
-
-    def record(self, operation):
-        with self.lock:
-            self.history.append(operation)
-
-    def run(self, number):
-        sequence = 0
-        while not self.stopping.is_set():
-            key = random.choice(KEYS)
-            instance = self.store.any()
-            start = time.monotonic()
-            if random.random() < 0.5:
-                sequence += 1
-                value = f"{number}-{sequence}"
-                status, _ = self.store.call(instance, "PUT", f"/{key}", value)
-                # A write that failed may still have gone in.
-                end = time.monotonic() if status == 200 else None
-                self.record(Operation(key, "write", value, start, end))
-                if status == 200:
-                    with self.lock:
-                        self.written += 1
-            else:
-                status, text = self.store.call(instance, "GET", f"/{key}?fresh")
-                end = time.monotonic()
-                if status in (200, 404):
-                    value = text if status == 200 else None
-                    self.record(Operation(key, "read", value, start, end))
-
-    def writes(self):
-        with self.lock:
-            return self.written
+VIOLATION = 20
 
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         output = report.directory
-        state = report.state()
-        session = CliSession(args.capsid, state, output, args.assets)
+        session = CliSession(args.capsid, report.state(), output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         report.diagnose(
@@ -164,30 +75,39 @@ def main():
             {
                 "faults": ("fault", "ls"),
                 "kv": ("workload", "inspect", "kv"),
-                "ledger": ("ledger", "inspect", "kv"),
+                "ledger": ("ledger", "shards", "kv"),
             },
         )
 
         cluster.up(drain_controller=True)
         session.import_image(DATABASE_IMAGE, "database-examples")
         session.command("ledger", "create", "kv")
-        session.command(
-            *("network", "create", "store"),
-            *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
-        )
+        session.command("network", "create", "store", "--service", "kv:8080")
         manifest = (REPO / "examples/databases/kv.toml").read_text()
-        path = report.root / "kv.toml"
-        path.write_text(manifest + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n')
-        session.command("deploy", path, "-d")
-        store = Store(session)
-        session.wait(store.running, timeout=600, description="three kv replicas")
-        session.wait(store.holder, timeout=120, description="a kv holder")
 
-        def ledger():
-            return session.json("ledger", "inspect", "kv")
+        def deploy(text, snapshot_every=50):
+            path = report.root / "kv.toml"
+            environment = f'\n[environment]\nKV_SNAPSHOT_EVERY = "{snapshot_every}"\n'
+            path.write_text(text + environment)
+            session.command("deploy", path, timeout=300)
+
+        def check(name, *options, expected=0):
+            """Tests the store, and answers what the last run found."""
+            checked = session.json(
+                *("check", "run", "kv:8080", "--follower", "search:8080"),
+                *("--out", output / name, *options),
+                expected=expected,
+                timeout=900,
+            )
+            return checked["reports"][-1]
+
+        def with_steps(name, steps):
+            path = report.root / f"{name}.jsonl"
+            path.write_text("".join(f"{json.dumps(step)}\n" for step in steps))
+            return check(name, "--steps", path)
 
         def settled():
-            record = ledger()
+            record = session.shard("kv")
             ready = (
                 len(record.get("replicas", [])) == 3
                 and not record.get("previous")
@@ -195,146 +115,114 @@ def main():
             )
             return record if ready else None
 
-        session.wait(settled, timeout=120, description="three ledger replicas")
-
-        def fault(*argv):
-            created = session.json("fault", *argv)
-            return created["id"]
-
-        def ended(fault_id):
-            state = session.json("fault", "inspect", fault_id)["state"]
-            return state if state["kind"] == "ended" else None
-
-        def progress():
-            """Whether the clients write again within a minute, once a new
-            holder's name has reached the workers."""
-            before = clients.writes()
-            return session.wait(
-                lambda: clients.writes() > before,
-                timeout=60,
-                description="a client's write",
-            )
-
-        def probe_write(ordinal, key="probe"):
-            status, _ = store.call(store.instance(ordinal), "PUT", f"/{key}", "x")
-            return status
-
-        clients = Clients(store)
-        report.defer(clients.stop)
-        clients.start()
-        session.wait(lambda: clients.writes() >= 5, timeout=120)
-
-        # A partition cuts one follower off from the others: a write through it
-        # can't reach the holder, and goes through again once it ends.
-        (holder,) = store.holder()
-        follower = next(o for o in range(3) if o != holder)
-        others = [f"workload/kv/{o}" for o in range(3) if o != follower]
-        partition = fault(
-            "partition",
-            *("--between", f"workload/kv/{follower}", "--and", *others),
-            *("--for", LASTING),
-        )
-        # The workers have the fault once their routes come.
-        refused = session.wait(
-            lambda: probe_write(follower) == 503,
-            timeout=15,
-            description="a refused write",
-        )
-        session.wait(lambda: ended(partition), timeout=60, description="the end")
-        session.wait(
-            lambda: probe_write(follower) == 200,
-            timeout=60,
-            description="a write through the follower",
+        deploy(manifest)
+        session.command("deploy", REPO / "examples/databases/search.toml", timeout=300)
+        session.wait(settled, timeout=120, description="three replicas of the ledger")
+        checked = with_steps("every-kind", STEPS)
+        taken = checked["steps"]
+        report["steps"] = taken
+        report.check(
+            "the store and its index keep their promises under every kind of fault",
+            checked["verdict"] == "pass",
         )
         report.check(
-            "a partition keeps a follower from the holder until it ends", refused
-        )
-
-        # A paused holder isn't ready while the pause lasts, and the store
-        # goes on once it ends.
-        (holder,) = store.holder()
-        paused = store.instance(holder)
-        pause = fault("pause", f"workload/kv/{holder}", "--for", LASTING)
-        session.wait(
-            lambda: not session.inspect(paused)["observed"].get("application_ready"),
-            timeout=30,
-            description="the paused replica not ready",
-        )
-        session.wait(lambda: ended(pause), timeout=60, description="the pause's end")
-        session.wait(store.running, timeout=120, description="the replicas again")
-        report.check(
-            "a paused replica stops answering and goes on after the pause",
-            progress(),
-        )
-
-        # A killed holder restarts in a new attempt, another replica takes the
-        # claim, and the kill ends with it.
-        (holder,) = store.holder()
-        killed = store.instance(holder)
-        attempt = session.inspect(killed)["attempt"]
-        kill = fault("kill", f"workload/kv/{holder}")
-        session.wait(
-            lambda: (ended(kill) or {}).get("reason") == "done",
-            timeout=120,
-            description="the kill done",
-        )
-        session.wait(store.running, timeout=300, description="the replicas again")
-        report.check(
-            "a killed replica restarts in a new attempt and writes go on",
-            session.inspect(killed)["attempt"] != attempt and progress(),
-        )
-
-        # A ledger move gives the ledger a new sequencer at once.
-        before = settled() or session.wait(settled, timeout=120)
-        move = fault("ledger-move", "kv")
-        after = session.wait(
-            lambda: (
-                (record := settled())
-                and record["generation"] > before["generation"]
-                and record
+            "every fault took effect",
+            len(taken) == len(STEPS)
+            and not any(step.get("refused") for step in taken)
+            and all(
+                step["effects"] > 0
+                for step in taken
+                if step["asked"]["kind"] in COUNTED
             ),
-            timeout=120,
-            description="the moved ledger settled",
         )
+        # A fault of the store itself can cut the answer to a split.
         report.check(
-            "a ledger move gives the ledger another sequencer and writes go on",
-            after["sequencer"] != before["sequencer"]
-            and ended(move)["reason"] == "done"
-            and progress(),
+            "a shard was split while a fault lasted",
+            any(step["split"] == {} for step in taken if "split_ms" in step["asked"]),
+        )
+        moved = session.wait(settled, timeout=120, description="the moved ledger")
+
+        # Two of its replicas are a majority.
+        cut = next(node for node in moved["replicas"] if node != moved["sequencer"])
+        session.command("fault", "ledger-replica", "kv", "--node", cut, "--for", "60s")
+        checked = with_steps("two-replicas", MAJORITY_STEPS)
+        report.check(
+            "the store works while the sequencer can't reach one replica",
+            checked["verdict"] == "pass",
         )
 
-        # The sequencer stops sending to one replica; the other two are a
-        # majority, so writes go on.
-        record = settled() or session.wait(settled, timeout=120)
-        cut = next(n for n in record["replicas"] if n != record["sequencer"])
-        replica = fault("ledger-replica", "kv", "--node", cut, "--for", LASTING)
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            checking = pool.submit(with_steps, "update", UPDATE_STEPS)
+            deploy(manifest, snapshot_every=60)
+            during = not checking.done()
+            checked = checking.result()
         report.check(
-            "writes go on while the sequencer can't reach one replica",
-            progress(),
-        )
-        session.wait(lambda: ended(replica), timeout=60, description="its end")
-
-        clients.stop()
-        history = clients.history
-        (output / "history.jsonl").write_text(
-            "".join(json.dumps(operation.__dict__) + "\n" for operation in history)
-        )
-        results = check(history)
-        report["keys"] = results
-        report.check(
-            "the history of every key is linearizable",
-            len(history) > 50 and all(results.values()),
+            "the store keeps its promises during an update",
+            during and checked["verdict"] == "pass",
         )
 
-        faults = session.json("fault", "ls")
-        live = store.running() or {}
-        instances = [session.inspect(i) for i in live.values()]
+        def ended():
+            faults = session.json("fault", "ls")
+            return all(fault["state"]["kind"] == "ended" for fault in faults)
+
+        replicas = session.json("workload", "inspect", "kv")["replicas"]
         report.check(
             "every fault ended and no instance keeps one",
-            len(faults) == 5
-            and all(f["state"]["kind"] == "ended" for f in faults)
-            and not any(instance.get("fault") for instance in instances),
+            session.wait(ended, timeout=60, description="the faults' end")
+            and not any(entry["instance"].get("fault") for entry in replicas),
         )
+
+        def holders():
+            """The instances that are to hold the shards which take entries."""
+            assignments = [
+                entry["assignment"]
+                for entry in session.json("ledger", "shards", "kv")
+                if entry.get("assignment")
+            ]
+            return {assignment.get("holder") for assignment in assignments}
+
+        def put(instance, key):
+            url = f"http://localhost:8080/kv/{key}"
+            curl = ("curl", "-s", "-m", "20", "-w", "%{http_code}", "-X", "PUT")
+            sent = session.execute(
+                "exec", instance, "--", *curl, "-d", "x", url, expected=None
+            )
+            return sent.stdout.endswith("200")
+
+        instances = {
+            entry["instance"]["id"]: entry["instance"]["worker"] for entry in replicas
+        }
+        lost = next(instance for instance in instances if instance in holders())
+        other = next(instance for instance in instances if instance != lost)
+        index = cluster.nodes.index(instances[lost])
+        cluster.kill(index)
+        session.wait(
+            lambda: not {lost, None} & holders(),
+            timeout=60,
+            description="the lost replica's shards at others",
+        )
+        for key in ("a", "m", "z"):
+            session.wait(
+                lambda key=key: put(other, key),
+                timeout=60,
+                description="a write after a worker was lost",
+            )
+        report.check("other replicas take over the shards of a lost worker")
+        cluster.start(index)
+
+        argv = 'argv = ["node", "--experimental-strip-types", "/app/kv.ts"]'
+        assert argv in manifest
+        deploy(manifest.replace(argv, f"argv = {json.dumps(MISTAKEN)}"))
+        checked = check(
+            *("mistaken", "--seed", "1", "--seeds", "3", "--for", "90s"),
+            expected=VIOLATION,
+        )
+        report["mistaken"] = checked["history"]
+        report.check(
+            "a store that reads its memory is found out",
+            checked["verdict"] == "violation",
+        )
+        session.command("workload", "rm", "search")
         session.command("workload", "rm", "kv")
         report.succeed()
 

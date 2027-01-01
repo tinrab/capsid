@@ -3,9 +3,13 @@ title: Keep a sandbox running when its host dies
 description: Have a running sandbox continue from its last save on another worker when its host dies, choose how often it's saved, and find out what it lost.
 ---
 
-When a host dies, the sandboxes on it lose their memory and their writable disks.
-With `--standby always`, Capsid saves a sandbox every few minutes while it runs, and a second worker keeps the newest save.
-If the host is gone for about 40 seconds, the sandbox resumes from that save on the second worker, with the same ID, files, and volumes.
+In this guide, you turn off the host of a running program, and the program continues on another host from where it was a minute before.
+The program needs no changes and no replication of its own.
+
+The program runs in a **sandbox** of [Capsid](/docs), a small VM that starts from a Docker image.
+Normally, a sandbox loses its memory and its writable disk when its host dies.
+With `--standby always`, Capsid saves the sandbox every few minutes while it runs, and a second host keeps the newest save.
+If the first host is gone for about 40 seconds, the sandbox resumes from that save on the second one, with the same ID, files, and volumes.
 
 <Callout type="warn">
 
@@ -17,12 +21,16 @@ Capsid can't undo the mail it sent, the row it wrote to a database elsewhere, or
 
 ## Before you start
 
-You need a [cluster](/docs/guides/set-up-a-cluster) with two workers that:
+You need a [cluster](/docs/guides/set-up-a-cluster), several hosts that Capsid uses as one.
+Two of them have to be **workers**, the hosts that run sandboxes, and:
 
 - have the same CPU model, the same kernel, and the same Firecracker version;
 - keep `/var/lib/capsid` on Btrfs, or on XFS with reflinks, unless the sandbox has less than 1 GiB on its writable disk and its volumes together.
+  These filesystems copy a disk without a long pause.
 
-To try the loss of a host, you also need a controller that keeps running when you turn that host off, and `jq` where you run `capsid`.
+To try the loss of a host, you also need a **controller** that keeps running when you turn that host off.
+A controller is a host that decides what runs where, and without one, nobody tells the second worker to take over.
+Run the commands on a controller in a root shell, with `jq` installed there.
 
 ## Start a sandbox
 
@@ -58,11 +66,13 @@ capsid inspect survivor --json | jq .saves
 ```
 
 `latest` is the save that the sandbox would resume from, and `node` the worker that has a copy of it.
+Both times are in milliseconds since the Unix epoch, and `due_at` is when the next save may start.
 `next` appears while a save is being taken or copied.
 If a save fails, `error` says why, the sandbox keeps running, and Capsid tries again later.
 
 ## Lose the host
 
+Wait until `latest` is there, since a sandbox without a save can't resume elsewhere.
 Find the worker that runs the sandbox, and note the count:
 
 ```sh
@@ -70,6 +80,7 @@ capsid inspect survivor --json | jq -r .worker
 capsid exec survivor -- cat /root/n
 ```
 
+`capsid cluster nodes` lists the workers with these IDs.
 Turn that host off, wait a minute, and ask again:
 
 ```sh
@@ -97,20 +108,38 @@ Connections stay open during a save.
 
 ## Save a service
 
-A service with one replica takes the same settings in its [manifest](/docs/reference/manifest):
+A **service** is a program that Capsid keeps running, as a file describes it, its [manifest](/docs/reference/manifest).
+A service with one replica takes the same settings there:
 
-```toml
+```toml title="counter.toml"
+name = "counter"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-m", "http.server", "8000"]
 standby = "always"
 standby_every_ms = 300000 # five minutes
+
+[readiness]
+kind = "http"
+port = 8000
+path = "/"
+```
+
+```sh
+capsid deploy counter.toml
 ```
 
 So does a development environment, in the `[dev]` table of its [`capsid.toml`](/docs/reference/dev-file#dev).
 
 ## Find out what was lost
 
-A program in the sandbox hears that it went back, with the time between the save and now.
-This program uses the [Python SDK](/docs/reference/python-in-a-sandbox).
-`orders_since` and `remember` stand for functions of your own, which ask another system for its orders and store them:
+After a resume, the program's memory is older than what it did in the world.
+A bot that placed an order after the last save, for example, doesn't know about that order, and would place it again.
+So a program can hear that it went back, with the time between the save and now.
+
+This program uses the [Python SDK](/docs/reference/python-in-a-sandbox), the package `capsidpy`, which has to be in the sandbox's image.
+In your Dockerfile, install it with `RUN pip install capsidpy`.
+`orders_since` and `remember` stand for functions of your own, which ask the other system for its orders and store them:
 
 ```python
 import time
@@ -124,7 +153,6 @@ for event in capsidpy.lifecycle():
             remember(order)
 ```
 
-Use this event to ask other systems what your program already did.
 You don't have to ask a system that accepts a key with each request and ignores a repeated one.
 
 Connections from outside end when the sandbox resumes on another worker, since the host at their other end is gone.
@@ -146,7 +174,8 @@ If the program exits, Capsid follows its [restart policy](/docs/reference/manife
 ## When something else fits better
 
 - A service that can run several replicas doesn't need saves. Run three.
-- State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/give-each-user-a-sandbox) or a [ledger](/docs/guides/build-a-database-on-a-ledger), which answer only once a majority of workers has it.
+- State that must not go back, such as orders or balances, belongs in a database that answers a write only once several hosts have it.
+  Capsid has two that do: a [durable](/docs/guides/give-each-user-a-sandbox), with a small database for each user or room, and a [ledger](/docs/guides/build-a-replicated-sqlite-database), a log that replicas follow.
 - A function that must finish each of its steps once fits [steps](/docs/guides/write-a-python-workflow).
 - A sandbox that mostly sleeps needs only `--standby asleep`, a [copy while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
 
@@ -157,9 +186,10 @@ If the program exits, Capsid follows its [restart policy](/docs/reference/manife
 ```sh
 capsid stop survivor
 capsid rm survivor
+capsid workload rm counter
 ```
 
-This removes its saves on both workers.
+This removes the saves on both workers too.
 
 ## Next
 

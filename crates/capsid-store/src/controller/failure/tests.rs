@@ -8,12 +8,12 @@ use capsid_model::{
     relocation::{self, MoveRequest, Relocation, Restored, VolumeMove},
     time::UnixMillis,
     volume::backup::{CreateRequest, RestoreRequest},
-    workload::{FailoverPolicy, Spec, State, Workload},
+    workload::{FailoverPolicy, Replica, Spec, State, Workload},
 };
 
 use crate::{
     ClaimVolumes,
-    controller::failure::*,
+    controller::{failure::*, saves},
     testing::{self, backup_content, candidate, new_instance, valid_name},
 };
 
@@ -396,6 +396,47 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
     Ok(store.hand_over_relocation(&next, &[candidate(node)], UnixMillis::now())?)
 }
 
+// Runs a replica of a stateful workload on `node`, with its volumes there.
+fn bind_stateful(
+    store: &mut ControllerStore,
+    workload: &Workload,
+    replica: &Replica,
+    node: NodeId,
+) -> Result<Instance> {
+    let revision = store.find_workload_revision(workload.revision)?;
+    let (template, ordinal) = (&revision.spec, replica.ordinal);
+    store.create_replica_volumes(workload.id, template, ordinal, node, UnixMillis::now())?;
+    let name = format!("{}-data-{ordinal}", workload.name);
+    let volume = store.find_volume(name.as_str())?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
+    let ClaimVolumes::Ready { mounts, rebuild } =
+        store.replica_volumes(workload, template, ordinal)?
+    else {
+        return Err("the replica's volume is not ready".into());
+    };
+    let mut run = template.run(revision.id);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
+    let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],
+        "environment":{},"resources":run.launch.resources
+    }))?;
+    spec.mounts = mounts;
+    spec.rebuild = rebuild;
+    let instance = store
+        .create_instance(new_instance(replica.run_request, spec).run(run).on(node))?
+        .instance;
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &State::Pending,
+        State::Bound {
+            instance: instance.id,
+        },
+        UnixMillis::now(),
+    )?;
+    Ok(instance)
+}
+
 #[test]
 fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -> Result {
     let mut store = testing::store()?;
@@ -405,24 +446,11 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
     }))?;
     let workload =
         store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in &workload.replicas {
-        store.create_replica_volumes(
-            workload.id,
-            &revision.spec,
-            replica.ordinal,
-            lost,
-            UnixMillis::now(),
-        )?;
-        let name = format!("db-data-{}", replica.ordinal);
-        store.observe_volume(
-            store.find_volume(name.as_str())?.id,
-            volume::State::Ready,
-            UnixMillis::now(),
-        )?;
+        let instance = bind_stateful(&mut store, &workload, replica, lost)?;
         let backup = store.create_backup(
-            name.as_str(),
+            instance.spec.mounts[0].volume,
             &CreateRequest {
                 request_id: RequestId::new(),
                 name: None,
@@ -430,31 +458,7 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
             UnixMillis::from_ms(1),
         )?;
         store.finish_backup(backup.id, backup_content(), UnixMillis::from_ms(2))?;
-        let ClaimVolumes::Ready(mounts) =
-            store.replica_volumes(&workload, &revision.spec, replica.ordinal)?
-        else {
-            return Err("the replica's volume is not ready".into());
-        };
-        let mut run = revision.spec.run(revision.id);
-        run.name = Name::workload_run(replica.run_request.as_uuid());
-        let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],
-            "environment":{},"resources":run.launch.resources
-        }))?;
-        spec.mounts = mounts;
-        let created = store
-            .create_instance(new_instance(replica.run_request, spec).run(run).on(lost))?
-            .instance;
-        store.observe_replica(
-            workload.id,
-            replica.id,
-            &State::Pending,
-            State::Bound {
-                instance: created.id,
-            },
-            UnixMillis::now(),
-        )?;
-        instances.push((replica.ordinal, created));
+        instances.push((replica.ordinal, instance));
     }
 
     store.forget_worker(lost, RequestId::new(), UnixMillis::from_ms(3))?;
@@ -483,5 +487,56 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
             instance: instance.id
         }
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_replica_with_rebuildable_volumes_is_replaced_once_its_lease_has_ended() -> Result {
+    let mut store = testing::store()?;
+    let (away, other) = (NodeId::new(), NodeId::new());
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name":"db","kind":"service","image":"base","egress":"none","runtime":"firecracker",
+        "failover":"replace_unreachable",
+        "volumes":{"data":{"size_mib":32,"path":"/data","rebuild":true}}
+    }))?;
+    let workload =
+        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let first = bind_stateful(&mut store, &workload, &workload.replicas[0], away)?;
+    let old = store.find_volume(first.spec.mounts[0].volume)?;
+    assert_eq!(old.replaced, 0);
+    assert_eq!(saves::leased(&store.authority(), away)?, [first.attempt]);
+
+    // It keeps its place for as long as it may still run.
+    let offline = worker(away, false);
+    store.observe_worker_availability(1, 0, slice::from_ref(&offline))?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
+    let waiting = store.find_workload(workload.id)?;
+    assert!(matches!(
+        waiting.replicas[..],
+        [Replica {
+            state: State::Bound { .. },
+            ..
+        }]
+    ));
+
+    store.observe_worker_availability(1, 30_000, &[offline])?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
+    let current = store.find_workload(workload.id)?;
+    let next = current
+        .replicas
+        .iter()
+        .find(|replica| replica.state == State::Pending)
+        .ok_or("nothing took the replica's place")?;
+    assert_eq!(next.ordinal, 0);
+    assert!(store.find_volume(old.id)?.spare);
+
+    let second = bind_stateful(&mut store, &current, next, other)?;
+    let new = store.find_volume(second.spec.mounts[0].volume)?;
+    assert_ne!(new.id, old.id);
+    assert_eq!((new.owner, new.replaced), (old.owner, 1));
+
+    // The first one gets no lease again when its worker comes back.
+    store.observe_worker_availability(1, 40_000, &[worker(away, true)])?;
+    assert_eq!(saves::leased(&store.authority(), away)?, []);
     Ok(())
 }

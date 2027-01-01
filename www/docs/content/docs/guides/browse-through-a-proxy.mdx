@@ -1,23 +1,43 @@
 ---
 title: Send a browser's traffic through a proxy
-description: Send a browser's traffic through a proxy that you rent or run, so that sites see its address, and keep the proxy's password out of the sandbox.
+description: Run Chromium behind an HTTP proxy that you rent or run, so that sites see its address and country, and the browser never has the proxy's password.
 ---
 
-Sites see the address of the host that a browser runs on.
+Sites see the address of the machine that a browser runs on.
 Some show other prices or another language to visitors from another country, and some turn away addresses of data centers.
-In this guide, you start a browser whose connections all go through an HTTP proxy, such as one that you rent with addresses in Germany.
+
+In this guide, you start Chromium in a sandbox, a small VM that Capsid runs on a Linux host of yours.
+All its connections go through an HTTP proxy, such as one that you rent with addresses in Germany.
+Capsid logs in to the proxy outside the sandbox, so an agent that drives the browser can't read the password or go around the proxy.
 
 A proxy changes only the address.
 A site can still see that a program drives the browser, and Capsid does nothing to hide it.
 
 ## Before you start
 
-- The image of [the browser](/docs/guides/run-a-browser-for-an-agent#build-the-image), from `capsid browser build`.
+- A [host with Capsid](/docs/installation) that has KVM, or [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) and a daemon that runs as root.
+- The `capsid` command, there or [on your machine](/docs/guides/use-capsid-from-another-machine).
+- 40 GiB of free disk on the host to build the browser's image, and 2 GiB of memory to run it.
 - An HTTP proxy on the public internet, with a name and a password.
   Here it is `proxy.example.net` on port 8080, and the name is `ana`.
 - `jq` on your machine.
 
+## Build the browser's image
+
+An [image](/docs/concepts/images) is the files that a sandbox starts with.
+This command builds one named `browser`, with Chromium from Debian, a screen, and Playwright:
+
+```sh
+capsid browser build
+```
+
+It takes about 5 minutes.
+If `capsid image ls` lists `browser` already, skip it, and build it again every few weeks to get a newer Chromium.
+
 ## Store the password
+
+A [secret](/docs/concepts/secrets-and-identity) is a value that Capsid keeps encrypted.
+Store the proxy's password as one, in place of `PASSWORD`:
 
 ```sh
 printf '%s' 'PASSWORD' | capsid secret put proxy-password
@@ -25,7 +45,8 @@ printf '%s' 'PASSWORD' | capsid secret put proxy-password
 
 ## Write the policy
 
-An [egress policy](/docs/reference/egress#a-proxy-of-your-own) names the proxy in `via`, and the secret with its password:
+An **egress policy** is a named set of rules for what a sandbox can reach outside.
+This one names the proxy in `via`, and the secret with its password:
 
 ```json title="germany.json"
 {
@@ -39,7 +60,10 @@ An [egress policy](/docs/reference/egress#a-proxy-of-your-own) names the proxy i
 ```
 
 `"any"` lets the browser open every site, and `bytes` stops it after 10 GiB, since many proxies cost by the gigabyte.
-To keep it on a few, [list their hosts](/docs/guides/keep-a-browser-signed-in#limit-the-sites) instead.
+To keep the browser on a few sites, list their hosts instead, such as `"reach": ["shop.example.com", "*.shop.example.com"]`.
+[Egress](/docs/reference/egress#a-proxy-of-your-own) has all the fields.
+
+Store the policy:
 
 ```sh
 capsid egress put germany --file germany.json
@@ -54,8 +78,17 @@ capsid browser start visitor https://example.com \
   --egress-policy germany --timezone Europe/Berlin --language de-DE
 ```
 
-Every connection of this sandbox goes through the proxy.
-Capsid logs in to the proxy on the host, so neither the browser nor the agent's code can read the password.
+To check the address that sites see, open a page that shows it:
+
+```sh
+capsid browser run visitor --code '
+  await page.goto("https://api.ipify.org");
+  return page.locator("body").innerText();
+'
+```
+
+`value` in the answer is the address of the proxy, and not the one of your host.
+`capsid screen visitor` shows the browser in a tab of your own, where your mouse and keyboard work.
 
 If the proxy refuses, the browser shows `ERR_CONNECTION_RESET`.
 In most cases the name or the password is wrong.
@@ -88,10 +121,14 @@ The company's documentation says how its names are built.
 capsid stop visitor && capsid rm visitor
 capsid egress rm "$(capsid egress inspect germany --json | jq -r '.reference | "\(.id):\(.revision)"')"
 capsid secret rm proxy-password
+capsid image rm browser --yes
 rm germany.json
 ```
 
+Keep the image if you want to start other browsers.
+
 ## Next
 
+- [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent): drive this browser with Playwright, browser-use, or an agent.
 - [Egress](/docs/reference/egress#a-proxy-of-your-own): the fields and rules of `via`.
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): `capsid mcp --egress-policy germany` gives the policy to every sandbox that an agent starts.
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp#give-it-a-network-and-a-browser): `capsid mcp --egress-policy germany` gives the policy to every sandbox that an agent starts.

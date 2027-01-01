@@ -76,8 +76,9 @@ fn load_relay(connection: &Connection, node: NodeId) -> Result<Option<Record>> {
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
     record.epoch == epoch
         && record.request.last_controller_epoch == epoch.get()
-        && record.seen_ms <= millis
-        && millis - record.seen_ms < LEASE_MS
+        // A poll may be newer than `millis`, which its caller took before it
+        // waited for the registry.
+        && millis.saturating_sub(record.seen_ms) < LEASE_MS
 }
 
 impl Registry {

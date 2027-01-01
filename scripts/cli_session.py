@@ -258,6 +258,13 @@ class CliSession:
         self.cluster_open = True
         return opened
 
+    def shard(self, ledger, number=0):
+        """A shard of `ledger` with its workers, as its operator sees it."""
+        shards = self.json("ledger", "shards", ledger)
+        return next(
+            entry["shard"] for entry in shards if entry["shard"]["number"] == number
+        )
+
     def wait(
         self,
         predicate,

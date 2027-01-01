@@ -21,6 +21,9 @@ pub struct Backend {
     // For someone who may run commands in the sandbox, and so may reach a port
     // that it doesn't declare.
     pub attached: bool,
+
+    // Whether it also takes a connection while its readiness check fails.
+    pub unready: bool,
 }
 
 pub struct Running {
@@ -49,17 +52,15 @@ impl Backend {
         }
 
         let not_ready = || Error::denied("forwarding requires the current ready application VM");
+        let probed = instance.spec.process.readiness.is_some();
         let running = Running {
             instance,
             config: SupervisorConfig::load(root, self.attempt)?,
             status: Snapshot::load(root, self.attempt)?.ok_or_else(not_ready)?,
         };
-        if running.config.instance != self.instance
-            || !running
-                .status
-                .observed
-                .serves_traffic(running.instance.spec.process.readiness.is_some())
-        {
+        let observed = &running.status.observed;
+        let takes = observed.serves_traffic(probed) || self.unready && observed.runs();
+        if running.config.instance != self.instance || !takes {
             return Err(not_ready());
         }
 

@@ -55,6 +55,9 @@ struct QuotaArgs {
     #[arg(long)]
     ledgers: Option<u64>,
 
+    #[arg(long, help = "The shards of its ledgers together")]
+    ledger_shards: Option<u64>,
+
     #[arg(long)]
     buckets: Option<u64>,
 
@@ -159,6 +162,7 @@ impl QuotaArgs {
             (Limit::Routes, self.routes),
             (Limit::ApiKeys, self.api_keys),
             (Limit::Ledgers, self.ledgers),
+            (Limit::LedgerShards, self.ledger_shards),
             (Limit::Buckets, self.buckets),
             (Limit::BucketMib, self.bucket_size),
             (Limit::Secrets, self.secrets),

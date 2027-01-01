@@ -103,13 +103,16 @@ pub enum Blocker {
         request_id: RequestId,
     },
 
-    // A ledger whose replicas, or whose last replicas until its new
-    // sequencer settles, include this worker.
+    // A ledger with shards whose replicas, or whose last replicas until their
+    // new sequencer settles, include this worker.
     Ledger {
         ledger: LedgerId,
 
-        name: String,
+        name: Name,
 
+        shards: usize,
+
+        // Of one of them.
         reason: String,
     },
 

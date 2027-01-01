@@ -177,6 +177,10 @@ pub enum GuestAction {
     StepClock {
         offset_ms: i64,
     },
+
+    FaultDisk {
+        fault: volume::Fault,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

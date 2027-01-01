@@ -1,24 +1,25 @@
 ---
 title: Deploy Python functions
-description: Deploy a Python function, call it from the shell and other programs, collect results later, and change its code while calls run.
+description: Run Python functions on your own server without a web framework or an image of your own, and call them from the shell and from other programs.
 ---
 
-In this guide, you deploy a Python function to your daemon or cluster and call it from the shell and from other programs.
-Each call runs in a VM of its own, unless you let calls share one.
+In this guide, you deploy a Python function to your own Linux host, and call it from the shell and from other programs.
+Calls that arrive while others run wait in a queue, a call that fails runs again, and you can collect a result long after you sent the call.
+
+Capsid runs each call in a small VM of its own, unless you let calls share one.
+You don't write a server or build an image: Capsid uploads the code from your file, and no VM runs while nobody calls it.
 
 ## Before you start
 
+- A Linux host with [Capsid](/docs/installation).
 - Python 3.12 or later with `venv`.
-- The `capsid` command, and a daemon that it can reach.
-  On the daemon's host, that means running it as root.
-  On another machine, you need a [context](/docs/guides/use-capsid-from-another-machine).
 
-A function runs in the `slim` Python image from Docker Hub with your Python's version, such as `python:3.13-slim`.
-The first deploy pulls that image, if Capsid doesn't have it yet.
+Run the commands on the host in a root shell, which `sudo -i` opens, because only root can use Capsid there.
+To work from another machine, [give it access](/docs/guides/use-capsid-from-another-machine) first, and then run everything there.
 
 ## Install the SDK
 
-Install it in a virtual environment:
+Install Capsid's Python package in a virtual environment:
 
 ```sh
 python3 -m venv venv
@@ -28,7 +29,7 @@ pip install capsidpy
 
 Debian and Ubuntu refuse `pip install` outside a virtual environment.
 
-The SDK runs the `capsid` command to reach the daemon, so your programs need the same access as the command.
+The package runs the `capsid` command to reach Capsid, so your programs work wherever `capsid ps` does.
 
 ## Deploy a function
 
@@ -48,6 +49,11 @@ if __name__ == "__main__":
     app.deploy()
 ```
 
+An `App` is a group of functions with a name, and `@app.function` makes `count_words` a [function](/docs/concepts/functions) that Capsid can run.
+An attempt at a call may take 60 seconds, a call that fails runs again up to twice, and at most 20 VMs run at once.
+
+Deploy it by running the file, and list what's deployed:
+
 ```sh
 python3 texts.py
 capsid function ls
@@ -59,9 +65,15 @@ texts-count-words  1         active  0       0        0          -
 ```
 
 The name in the list comes from the names of the app and the function.
-No sandbox runs until somebody calls it.
+`REVISION` counts the versions that you deployed.
+A **sandbox** is what Capsid calls the isolated place where the code runs, by default a VM.
+None runs until somebody calls the function.
 
-An attempt at a call may take 60 seconds, and a call that fails runs again up to twice.
+The sandboxes start from the official Python image for your Python's version, such as `python:3.13-slim`.
+The first deploy pulls it from Docker Hub.
+
+Keep the line `if __name__ == "__main__"`, because the sandboxes import your file too.
+Everything else in the file's directory is uploaded with it, so your function can import your other modules.
 
 ## Call the function
 
@@ -93,6 +105,47 @@ It returns the results in the order of the inputs, or as calls finish with `orde
 If a call still fails after its retries, your program gets its exception.
 In a `map`, that also cancels the remaining calls.
 With `return_exceptions=True`, you get the exception in place of the result, and the other calls continue.
+
+Programs in other languages can call it over HTTP, once it has a [route](/docs/guides/serve-an-ai-model#call-it-over-http).
+
+## Use packages, the internet, and secrets
+
+The image has only Python's standard library, and a sandbox can't reach the network.
+An `Image` adds packages, and the options of `@app.function` open the rest:
+
+```python
+import os
+
+image = capsidpy.Image().pip("httpx==0.28.1")
+
+
+@app.function(
+    image=image,
+    allow_hosts=["api.example.com"],
+    secrets={"API_KEY": "texts-api-key"},
+)
+def publish(text):
+    import httpx
+
+    headers = {"Authorization": f"Bearer {os.environ['API_KEY']}"}
+    response = httpx.post("https://api.example.com/texts", json={"text": text}, headers=headers)
+    return response.status_code
+```
+
+- `pip` installs packages from PyPI, and `.apt("ffmpeg")` installs those of Debian.
+  The first deploy builds the image, and later ones use it again.
+  Your own Python doesn't need the packages, as long as the function imports them inside its body.
+- `allow_hosts` names the only hosts that the sandbox can reach.
+  `egress="public"` in its place allows the whole internet.
+- `secrets` puts [secrets](/docs/concepts/secrets-and-identity) into environment variables, here one called `texts-api-key`.
+  Capsid stores them encrypted.
+
+Create the secret before you deploy the function:
+
+```sh
+read -rsp 'API key: ' API_KEY
+printf '%s' "$API_KEY" | capsid secret put texts-api-key
+```
 
 ## Start work and collect it later
 
@@ -183,8 +236,29 @@ Don't use it for code that you don't trust.
 When several calls share a sandbox, `capsid function logs` tells their lines apart.
 Lines from threads that your code started, or from other programs, belong to no call, so they show up in the logs of each.
 
-To load something once and use it for many calls, write a class, as in [Serve an AI model from Python](/docs/guides/serve-an-ai-model).
-[`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through a class, up to 64 at a time.
+## Load something once for many calls
+
+If each call first had to load a model or a large file, most of its time would go into that.
+A class loads it once for each sandbox, and its sandboxes take one call after another:
+
+```python
+from pathlib import Path
+
+
+@app.cls(timeout=60)
+class Spelling:
+    @capsidpy.enter
+    def load(self):
+        self.words = set(Path("words.txt").read_text().split())
+
+    @capsidpy.method
+    def unknown(self, text):
+        return [word for word in text.split() if word not in self.words]
+```
+
+`load` runs before the first call, with `words.txt` from the directory of your code.
+`Spelling().unknown.remote("one two")` then calls the method, which has the words in memory.
+[Serve an AI model on a GPU from Python](/docs/guides/serve-an-ai-model) is a whole example.
 
 ## Call one function from another
 

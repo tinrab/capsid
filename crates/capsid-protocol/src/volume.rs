@@ -43,6 +43,25 @@ pub struct Used {
     pub filesystem: FilesystemUse,
 }
 
+// What a fault does to the disks of a VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DiskFault"))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Fault {
+    // The volume's device fails every request until the VM ends.
+    Fail { device: u8 },
+
+    // The volume has no free space.
+    Fill { device: u8 },
+
+    // The space that `Fill` took is free again.
+    Free { device: u8 },
+
+    // The disks get only what programs sync, until the VM ends.
+    HoldWrites,
+}
+
 // How the agent opens an encrypted volume, and formats it while its drive
 // is blank.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

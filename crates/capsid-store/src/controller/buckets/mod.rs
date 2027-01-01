@@ -1,6 +1,7 @@
+pub(crate) mod deletions;
 pub(crate) mod holders;
-
-use std::collections::{BTreeMap, BTreeSet};
+mod listing;
+mod usage;
 
 use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
@@ -48,27 +49,17 @@ const LIST_BUCKETS: &str = concat!(
 const OBJECT_BY_KEY: &str =
     "SELECT record FROM bucket_objects WHERE bucket = ?1 AND object_key = ?2";
 
-const PUT_OBJECT: &str = "
+const INSERT_OBJECT: &str = "
     INSERT INTO bucket_objects (bucket, object_key, project, digest, bytes, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-    ON CONFLICT(bucket, object_key) DO UPDATE SET
-        digest = excluded.digest, bytes = excluded.bytes, record = excluded.record";
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
 const DELETE_OBJECT: &str = "DELETE FROM bucket_objects WHERE bucket = ?1 AND object_key = ?2";
 
 const DELETE_OBJECTS: &str = "DELETE FROM bucket_objects WHERE bucket = ?1";
 
-// Keys after `?2` that start with `?3`, in the order of their bytes.
-const PAGE_OBJECTS: &str = "
-    SELECT record FROM bucket_objects
-    WHERE bucket = ?1 AND object_key > ?2 AND substr(object_key, 1, length(?3)) = ?3
-    ORDER BY object_key
-    LIMIT ?4";
+const COUNT_OBJECTS: &str = "SELECT COALESCE(SUM(objects), 0) FROM buckets WHERE project = ?1";
 
-const COUNT_OBJECTS: &str = "SELECT COUNT(*) FROM bucket_objects WHERE project = ?1";
-
-const BUCKET_TOTALS: &str =
-    "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM bucket_objects WHERE bucket = ?1";
+const BUCKET_TOTALS: &str = "SELECT objects, bytes FROM buckets WHERE id = ?1";
 
 // An object whose blob no live worker holds.
 macro_rules! unreadable {
@@ -99,20 +90,11 @@ const BUCKET_HAS_BLOB: &str =
 
 // A project's objects share equal blobs, so each counts once for it.
 const STORED_BYTES: &str = concat!(
-    "SELECT COALESCE(SUM(bytes), 0) FROM (
-        SELECT DISTINCT project, digest, bytes FROM bucket_objects WHERE ",
-    in_projects!("?1"),
-    ")"
+    "SELECT COALESCE(SUM(stored), 0) FROM buckets WHERE ",
+    in_projects!("?1")
 );
 
-const LIST_ALL_BUCKETS: &str = "SELECT record FROM buckets ORDER BY rowid";
-
-const LIST_OBJECT_SIZES: &str =
-    "SELECT bucket, project, digest, bytes FROM bucket_objects ORDER BY bucket, object_key";
-
-// The rows a listing reads at a time while it skips the keys under a common
-// prefix.
-const PAGE_ROWS: u32 = 1_000;
+const LIST_STORED: &str = "SELECT record, stored FROM buckets ORDER BY rowid";
 
 named::named!(Bucket {
     id: BucketId,
@@ -158,20 +140,47 @@ fn missing(bucket: &Bucket, key: &str) -> StoreError {
     StoreError::missing(Resource::Object, format!("{}/{key}", bucket.name))
 }
 
-fn put_object(connection: &Connection, bucket: &Bucket, object: &Object) -> Result<()> {
-    records::execute(
-        connection,
-        PUT_OBJECT,
-        params![
-            bucket.id,
-            object.key,
-            bucket.project,
-            object.digest,
-            object.bytes,
-            records::encode(object)?
-        ],
-    )?;
-    Ok(())
+// Writes an object under a key, in the place of the one that has it.
+fn put_object(
+    connection: &Connection,
+    bucket: &Bucket,
+    object: &Object,
+    current: Option<&Object>,
+) -> Result<()> {
+    if let Some(current) = current {
+        remove_object(connection, bucket.project, current)?;
+    }
+
+    let (project, digest) = (bucket.project, &object.digest);
+    usage::paid(connection, project, digest, object.bytes, || {
+        records::execute(
+            connection,
+            INSERT_OBJECT,
+            params![
+                bucket.id,
+                object.key,
+                project,
+                digest,
+                object.bytes,
+                records::encode(object)?
+            ],
+        )?;
+        Ok(())
+    })?;
+    usage::added(connection, object)
+}
+
+fn remove_object(connection: &Connection, project: ProjectId, object: &Object) -> Result<()> {
+    usage::paid(connection, project, &object.digest, object.bytes, || {
+        records::execute(
+            connection,
+            DELETE_OBJECT,
+            params![object.bucket, object.key],
+        )?;
+        Ok(())
+    })?;
+    usage::removed(connection, object)?;
+    deletions::forget(connection, object.bucket, &object.key)
 }
 
 // Whether the project may keep an object under one more key.
@@ -230,91 +239,19 @@ fn meter_write(connection: &Connection, bucket: &Bucket, now: UnixMillis) -> Res
     meters.write(connection)
 }
 
-// The common prefix that `key` falls under: what follows `prefix` up to and
-// including the first delimiter.
-fn common_prefix(key: &str, prefix: &str, delimiter: Option<&str>) -> Option<String> {
-    let delimiter = delimiter?;
-    let rest = key.strip_prefix(prefix)?;
-    let end = rest.find(delimiter)? + delimiter.len();
-    Some(format!("{prefix}{}", &rest[..end]))
-}
-
-fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<Listing> {
-    let (prefix, delimiter) = (query.prefix.as_str(), query.delimiter.as_deref());
-    let limit = query.limit();
-    let mut cursor = query.after.clone().unwrap_or_default();
-    // A page that ended on a common prefix goes on after every key under it.
-    let mut skipping = common_prefix(&cursor, prefix, delimiter);
-    let mut listing = Listing::default();
-    let mut entries = 0;
-    let mut last = None;
-    loop {
-        let rows: Vec<Object> = records::list(
-            connection,
-            PAGE_OBJECTS,
-            params![bucket, cursor, prefix, PAGE_ROWS],
-        )?;
-        let Some(final_row) = rows.last() else {
-            return Ok(listing);
-        };
-
-        cursor.clone_from(&final_row.key);
-        for object in rows {
-            let common = common_prefix(&object.key, prefix, delimiter);
-            if common.is_some() && common == skipping {
-                continue;
-            }
-
-            if entries == limit {
-                listing.next = last;
-                return Ok(listing);
-            }
-
-            entries += 1;
-            if let Some(common) = common {
-                last = Some(common.clone());
-                skipping = Some(common.clone());
-                listing.prefixes.push(common);
-            } else {
-                last = Some(object.key.clone());
-                listing.objects.push(object);
-            }
-        }
-    }
-}
-
 // What the project and those below it keep in buckets.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
     quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
-// Every bucket with what its objects hold, for the meter. A blob that several
-// buckets of a project name counts for one of them.
+// Every bucket with the bytes it pays for, for the meter.
 pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Owner, u64)>> {
-    let rows = records::rows(connection, LIST_OBJECT_SIZES, [], |row| {
-        Ok((
-            row.get::<_, BucketId>(0)?,
-            (row.get::<_, ProjectId>(1)?, row.get::<_, String>(2)?),
-            row.get::<_, u64>(3)?,
-        ))
-    })?;
-    let mut sizes: BTreeMap<BucketId, (Bucket, u64)> =
-        records::list::<Bucket>(connection, LIST_ALL_BUCKETS, [])?
-            .into_iter()
-            .map(|bucket| (bucket.id, (bucket, 0)))
-            .collect();
-    let mut counted = BTreeSet::new();
-    for (id, blob, bytes) in rows {
-        if counted.insert(blob)
-            && let Some((_, size)) = sizes.get_mut(&id)
-        {
-            *size += bytes;
-        }
-    }
-    Ok(sizes
-        .into_values()
-        .map(|(bucket, bytes)| (owner(&bucket), bytes))
-        .collect())
+    records::rows(connection, LIST_STORED, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get(1)?))
+    })?
+    .into_iter()
+    .map(|(bucket, bytes)| Ok((owner(&records::decode(&bucket)?), bytes)))
+    .collect()
 }
 
 pub(crate) fn pin(
@@ -420,8 +357,10 @@ impl ControllerStore {
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         bindings::ensure_unused(&tx, bucket.project, Bound::Bucket(bucket.id))?;
         ledgers::check_bucket_unkept(&tx, &bucket)?;
+        deletions::forget_bucket(&tx, bucket.id)?;
         records::execute(&tx, DELETE_OBJECTS, [bucket.id])?;
         records::execute(&tx, DELETE_BUCKET, [bucket.id])?;
+        usage::recount(&tx, bucket.project)?;
         measures::forget(&tx, &bucket.id.to_string())?;
         tx.commit()?;
         Ok(bucket)
@@ -484,7 +423,7 @@ impl ControllerStore {
             written_at: now,
             request_id: request,
         };
-        put_object(&tx, &bucket, &object)?;
+        put_object(&tx, &bucket, &object, current.as_ref())?;
         holders::record(&tx, bucket.project, &object.digest, object.bytes, holders)?;
         meter_write(&tx, &bucket, now)?;
         tx.commit()?;
@@ -534,7 +473,7 @@ impl ControllerStore {
             written_at: now,
             request_id: request,
         };
-        put_object(&tx, &bucket, &object)?;
+        put_object(&tx, &bucket, &object, current.as_ref())?;
         meter_write(&tx, &bucket, now)?;
         tx.commit()?;
         Ok(object)
@@ -559,9 +498,9 @@ impl ControllerStore {
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
         let current = get_object(&tx, bucket.id, key)?;
         conditions.admit_write(current.as_ref())?;
-        if current.is_some() {
+        if let Some(object) = &current {
             ledgers::check_unkept(&tx, &bucket, key)?;
-            records::execute(&tx, DELETE_OBJECT, params![bucket.id, key])?;
+            remove_object(&tx, bucket.project, object)?;
             tx.commit()?;
         }
         Ok(current)
@@ -574,7 +513,7 @@ impl ControllerStore {
     ) -> Result<Listing> {
         let tx = self.connection.snapshot()?;
         let bucket: Bucket = named::find_named(&tx, self.scope, target)?;
-        list(&tx, bucket.id, query)
+        listing::list(&tx, bucket.id, query)
     }
 
     // Whether an object of the bucket names the blob, so a reader of the bucket

@@ -6,8 +6,8 @@
 // compares its copies with their digests.
 
 use std::{
-    collections::BTreeSet,
-    sync::{Arc, OnceLock},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -17,6 +17,7 @@ use capsid_cluster_protocol::{CHUNK_BYTES, Call, Route, WorkerProtocol};
 use capsid_core::{
     ErrorReport as _,
     diagnostic::{self, Level, Repeated},
+    sync::lock,
     throttle::Every,
     units::{HOUR_MS, MIB},
 };
@@ -135,13 +136,15 @@ async fn blocking<T: Send + 'static>(
     task::spawn_blocking(move || operation(&blobs)).await?
 }
 
-// The way to the holders of blobs from this host: its own blobs directly,
-// and another worker's over a connection to it.
+// The way to the holders of blobs from this host: its own blobs and those of the
+// workers in this process directly, and another worker's over a connection to it.
 #[derive(Clone)]
 pub(crate) struct BlobHolders {
     root: StateRoot,
 
     node: Arc<OnceLock<NodeId>>,
+
+    in_process: Arc<Mutex<BTreeMap<NodeId, StateRoot>>>,
 
     others: PeerConnections,
 }
@@ -152,8 +155,13 @@ impl BlobHolders {
         Self {
             root,
             node: Arc::default(),
+            in_process: Arc::default(),
             others,
         }
+    }
+
+    pub(crate) fn add_in_process(&self, node: NodeId, root: StateRoot) {
+        lock(&self.in_process).insert(node, root);
     }
 
     // This host's node, which holds blobs itself before a cluster exists.
@@ -164,6 +172,15 @@ impl BlobHolders {
 
         let node = WorkerJournal::open(&self.root.worker_db())?.node_id()?;
         Ok(*self.node.get_or_init(|| node))
+    }
+
+    // Where the blobs of `holder` are, if this process has them.
+    fn local(&self, holder: NodeId) -> Result<Option<StateRoot>> {
+        if let Some(root) = lock(&self.in_process).get(&holder) {
+            return Ok(Some(root.clone()));
+        }
+
+        Ok((self.here()? == holder).then(|| self.root.clone()))
     }
 
     async fn remote(&self, holder: NodeId, request: &HolderRequest) -> Result<BlobReply> {
@@ -189,11 +206,10 @@ impl BlobHolders {
 impl Holders for BlobHolders {
     fn step(&self, holder: NodeId, request: HolderRequest) -> Stepping<'_> {
         Box::pin(async move {
-            if self.here()? == holder {
-                return serve(self, request).await;
+            match self.local(holder)? {
+                Some(root) => serve(self, &root, request).await,
+                None => self.remote(holder, &request).await,
             }
-
-            self.remote(holder, &request).await
         })
     }
 }
@@ -208,10 +224,11 @@ pub(crate) struct CopyOrder {
     pub voucher: Voucher,
 }
 
-// Copies a blob from `from` until it is here or `slice` passes, and answers
-// whether it is here.
+// Copies a blob from `from` into `root` until it is there or `slice` passes, and
+// answers whether it is there.
 async fn copy_from(
     holders: &BlobHolders,
+    root: &StateRoot,
     HeldBlob { project, digest }: &HeldBlob,
     bytes: u64,
     from: NodeId,
@@ -219,7 +236,6 @@ async fn copy_from(
     slice: Option<Duration>,
 ) -> Result<bool> {
     let project = *project;
-    let root = &holders.root;
     let until = slice.map(|slice| time::Instant::now() + slice);
     let mut offset = {
         let digest = digest.clone();
@@ -267,15 +283,18 @@ async fn copy_from(
     }
 }
 
-// Runs one step on this host's blobs.
-async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobReply> {
+// Runs one step on the blobs in `root`.
+async fn serve(
+    holders: &BlobHolders,
+    root: &StateRoot,
+    request: HolderRequest,
+) -> Result<BlobReply> {
     let HolderRequest {
         project,
         most,
         step,
         voucher,
     } = request;
-    let root = &holders.root;
     match step {
         BlobStep::Append {
             upload,
@@ -333,6 +352,7 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
             let held = touched
                 || copy_from(
                     holders,
+                    root,
                     &blob,
                     bytes,
                     from,
@@ -381,7 +401,8 @@ where
                 })
                 .await??
             };
-            Ok(serde_json::to_vec(&serve(&holders, request).await?)?)
+            let reply = serve(&holders, &holders.root, request).await?;
+            Ok(serde_json::to_vec(&reply)?)
         }
     })
     .await
@@ -576,6 +597,7 @@ impl Keeper {
         for source in &blob.sources {
             match copy_from(
                 &self.holders,
+                &self.holders.root,
                 &copy,
                 blob.bytes,
                 *source,

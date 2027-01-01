@@ -1,4 +1,4 @@
-"""A SQLite database as the state of a `capsidpy.Replica`, replicated page by page.
+"""A SQLite database as the state of a ledger's shard, replicated page by page.
 
 The holder runs each transaction in WAL mode, reads the pages it changed from
 the write-ahead log, and appends them as one entry; the transaction counts
@@ -7,14 +7,17 @@ entry's pages into its own copy of the file. Pages replay the same way on
 every replica, where statements would not: `random()`, the time, and query
 plans differ.
 
-    state = capsidpy.SQLiteState("/data/app.sqlite")
-    with capsidpy.Replica(capsidpy.Ledger("app"), state) as replica:
-        with state.transaction(replica) as write:
+    def make(shard, parent):
+        return capsidpy.SQLiteState("/data/app.sqlite")
+
+    with capsidpy.Replica(capsidpy.Ledger("app"), make) as replica:
+        shard = replica.shards[0]
+        with shard.state.transaction(shard) as write:
             write.execute("INSERT INTO t VALUES (?)", (1,))
         index = write.index
-        rows = state.query("SELECT * FROM t")
+        rows = shard.state.query("SELECT * FROM t")
 
-One transaction changes at most the pages that fit in one append, 1 MiB
+One transaction changes at most the pages that fit in one entry, 1 MiB
 after compression.
 """
 
@@ -29,9 +32,9 @@ import zlib
 from collections.abc import Iterator
 from typing import Any
 
-from capsidpy.errors import InvalidInput
+from capsidpy.errors import Busy, InvalidInput
 from capsidpy.ledger import Entry, Snapshot, decode_frames, encode_frames
-from capsidpy.replica import Replica
+from capsidpy.replica import ReplicaShard
 
 # SQLite's write-ahead log (https://sqlite.org/fileformat.html, "The WAL File
 # Format"): a 32-byte header, then frames of a 24-byte header and one page.
@@ -39,17 +42,23 @@ WAL_HEADER = 32
 FRAME_HEADER = 24
 WAL_MAGIC = (0x377F0682, 0x377F0683)
 
-# The most an append holds, less room for its framing.
-MAX_ENTRY_BYTES = 1024 * 1024 - 4096
+CHECKPOINT = "PRAGMA wal_checkpoint(TRUNCATE)"
+
+MAX_ENTRY_BYTES = 1024 * 1024
 
 
 class SQLiteState:
     """A SQLite file at `path`, with the index it reached beside it in
     `PATH.applied`.
 
+    That file also has the last entry that may have pages in the database.
+    While it is past the index, as after a crash between two pages, reads
+    raise `capsidpy.Busy` until the entries between them are applied.
+
     Reads go through `query`, or `connection()` under `lock`; writes go
     through `transaction` on the replica that holds the claim, since the
-    connection takes no writes outside one.
+    connection takes no writes outside one. The replica holds `lock` too while it
+    writes or applies entries.
     """
 
     def __init__(self, path: str) -> None:
@@ -57,11 +66,9 @@ class SQLiteState:
         self.index_path = path + ".applied"
         self.lock = threading.RLock()
         self.db: sqlite3.Connection | None = None
-        try:
-            with open(self.index_path) as file:
-                self.index = int(file.read())
-        except FileNotFoundError:
-            self.index = 0
+        self.index = self.touched = 0
+        with contextlib.suppress(FileNotFoundError), open(self.index_path) as file:
+            self.index, self.touched = map(int, file.read().split())
         # Whatever a log left by a crash holds was never acknowledged, or
         # the ledger holds it after `index`.
         self._discard_log()
@@ -71,6 +78,7 @@ class SQLiteState:
 
     def connection(self) -> sqlite3.Connection:
         """The state's one connection; hold `lock` while using it."""
+        self._check_whole()
         if self.db is None:
             db = sqlite3.connect(
                 self.path,
@@ -93,6 +101,17 @@ class SQLiteState:
         with self.lock:
             return self.connection().execute(sql, parameters).fetchall()
 
+    def _check_whole(self) -> None:
+        if self.touched > self.index:
+            raise Busy(
+                f"the database has parts of the entries through {self.touched},"
+                f" and all of them only through {self.index}"
+            )
+
+    def close(self) -> None:
+        with self.lock:
+            self._close()
+
     def _close(self) -> None:
         if self.db is not None:
             self.db.close()
@@ -104,34 +123,47 @@ class SQLiteState:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.path + suffix)
 
-    def _record(self, index: int) -> None:
-        directory = os.path.dirname(os.path.abspath(self.path))
-        handle, temporary = tempfile.mkstemp(dir=directory, suffix=".applied")
-        with os.fdopen(handle, "w") as file:
-            file.write(str(index))
+    def _replace(self, path: str, data: bytes) -> None:
+        directory = os.path.dirname(os.path.abspath(path))
+        handle, temporary = tempfile.mkstemp(dir=directory, suffix=".new")
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary, self.index_path)
-        self.index = index
+        os.replace(temporary, path)
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
-    def apply(self, entries: list[Entry]) -> None:
+    def _record(self, index: int, touched: int) -> None:
+        self._replace(self.index_path, f"{index} {touched}".encode())
+        self.index, self.touched = index, touched
+
+    def apply(self, entries: list[Entry], index: int) -> None:
         with self.lock:
-            # Open connections cache pages the writes below replace.
-            self._close()
+            if not entries:
+                self._record(index, max(self.touched, index))
+                return
+            self._record(self.index, max(self.touched, index))
+            # Open connections cache pages the writes below replace, and a log
+            # that a checkpoint left would hide them.
+            self._discard_log()
             descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 for entry in entries:
-                    if entry.kind == "data":
-                        _write_pages(descriptor, entry.data)
+                    _write_pages(descriptor, entry.data)
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
             # Writing the same pages again gives the same file, so a crash
             # before the index is recorded only applies them again.
-            self._record(entries[-1].index)
+            self._record(index, self.touched)
 
     def snapshot(self) -> bytes:
         with self.lock:
+            self._check_whole()
             self._close()
             try:
                 with open(self.path, "rb") as file:
@@ -143,41 +175,32 @@ class SQLiteState:
         if snapshot.objects:
             raise InvalidInput("a SQLite state's snapshot is the database file")
         with self.lock:
+            self._record(self.index, max(self.touched, snapshot.index))
             self._discard_log()
-            directory = os.path.dirname(os.path.abspath(self.path))
-            handle, temporary = tempfile.mkstemp(dir=directory, suffix=".restore")
-            with os.fdopen(handle, "wb") as file:
-                file.write(snapshot.data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, self.path)
-            self._record(snapshot.index)
+            self._replace(self.path, snapshot.data)
+            self._record(snapshot.index, snapshot.index)
 
     @contextlib.contextmanager
-    def transaction(self, replica: Replica) -> Iterator["Transaction"]:
-        """A write transaction on the holder; it commits when the ledger holds
-        its pages, and raises `capsidpy.NotHolder` on another replica. After
-        the block, its `index` is the entry's, which a client passes back to
-        read its write from any replica.
+    def transaction(self, shard: ReplicaShard) -> Iterator["Transaction"]:
+        """A write transaction on the replica that holds `shard`, whose state this
+        is; it commits when the ledger holds its pages, and raises
+        `capsidpy.NotHolder` on another replica. After the block, its `index` is
+        the entry's, which a client passes back to read its write from any
+        replica.
 
         When the append fails or its outcome is unknown, the database goes
         back to what the ledger held before, and the entry, if it landed,
         arrives like any other.
         """
-        with replica.writing() as writer, self.lock:
+        with shard.writing() as writer:
             db = self.connection()
-            db.execute("PRAGMA query_only=off")
-            db.execute("BEGIN IMMEDIATE")
             transaction = Transaction(db, self.index)
             try:
+                db.execute("PRAGMA query_only=off")
+                db.execute("BEGIN IMMEDIATE")
                 yield transaction
-            except BaseException:
-                db.execute("ROLLBACK")
+                db.execute("COMMIT")
                 db.execute("PRAGMA query_only=on")
-                raise
-            db.execute("COMMIT")
-            db.execute("PRAGMA query_only=on")
-            try:
                 entry = _changed_pages(self.path + "-wal")
                 if entry is None:
                     return
@@ -188,11 +211,17 @@ class SQLiteState:
                     )
                 appended = writer.append(entry)
             except BaseException:
+                # A transaction that is rolled back may leave pages there too.
                 self._discard_log()
                 raise
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            self._record(appended.end)
-            transaction.index = appended.end
+            transaction.index = appended.index
+            # The ledger has the entry, which comes back from there when the
+            # file can't take it now.
+            with contextlib.suppress(OSError, sqlite3.Error):
+                self._record(self.index, max(self.touched, appended.index))
+                busy, _, _ = db.execute(CHECKPOINT).fetchone()
+                if not busy:
+                    self._record(appended.index, self.touched)
 
 
 class Transaction:
@@ -209,7 +238,8 @@ class Transaction:
 
 def _changed_pages(wal: str) -> bytes | None:
     """The entry of the one committed transaction in the log at `wal`: its
-    last version of each page and the database's length in pages."""
+    last version of each page and the database's length in pages. What follows
+    the commit is left from transactions that were rolled back."""
     with open(wal, "rb") as file:
         data = file.read()
     if len(data) < WAL_HEADER:
@@ -228,6 +258,7 @@ def _changed_pages(wal: str) -> bytes | None:
         at += frame
         if commit:
             size = commit
+            break
     if size == 0:
         return None
     numbers = sorted(number for number in pages if number <= size)

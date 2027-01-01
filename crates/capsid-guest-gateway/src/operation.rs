@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::Duration};
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
     NodeId, RequestId, UploadId, VolumeId,
-    bucket::{Access, Conditions, CopyObject, ListQuery, Write},
+    bucket::{Access, Conditions, CopyObject, Dropped, ListQuery, Write},
     ca::SignRequest,
     event,
     function::{
@@ -12,7 +12,7 @@ use capsid_model::{
     },
     kind::{PutFinalizerRequest, PutStatusRequest, WorkClaim},
     kms,
-    ledger::SnapshotObject,
+    ledger::{CreateShardsRequest, ReaderReport, SnapshotObject},
     logs::LogStream,
     script::{CronClaim, EventClaim, MeterReport, Validation},
     workload::Spec,
@@ -125,10 +125,42 @@ pub enum GuestOperation {
         name: String,
     },
 
-    // Keeps the bucket objects that the snapshot of a ledger the caller binds
-    // to append names, before the snapshot goes to the sequencer.
+    // Which shards of the ledger `ledger` the replica should have, whose binding
+    // sets `assign`; waits while the list's version is still `after`. It asked
+    // `asked_ms` milliseconds after its host started.
+    Shards {
+        ledger: Name,
+
+        #[serde(default)]
+        after: Option<String>,
+
+        ready: BTreeSet<u32>,
+
+        asked_ms: u64,
+
+        wait_ms: u64,
+    },
+
+    // How far the replica's service is in a ledger that it binds as its reader.
+    ReportReader {
+        ledger: Name,
+
+        report: ReaderReport,
+    },
+
+    // New shards of a ledger that the caller binds to append.
+    CreateLedgerShards {
+        ledger: LedgerId,
+
+        request: CreateShardsRequest,
+    },
+
+    // Keeps the bucket objects that the snapshot of a shard names, whose ledger
+    // the caller binds to append, before the snapshot goes to the sequencer.
     KeepSnapshotObjects {
         ledger: LedgerId,
+
+        shard: u32,
 
         index: u64,
 
@@ -184,11 +216,22 @@ pub enum BucketOperation {
         key: String,
     },
 
+    // An object, with the way to its bytes.
+    Read {
+        key: String,
+    },
+
     Delete {
         key: String,
 
         #[serde(default)]
         conditions: Conditions,
+    },
+
+    DeleteMany {
+        objects: Vec<(String, Conditions)>,
+
+        after: Option<Dropped>,
     },
 
     List {
@@ -225,13 +268,15 @@ pub enum BlobAdmission {
 impl BucketOperation {
     pub(crate) fn access(&self) -> Access {
         match self {
-            Self::Admit(BlobAdmission::Read { .. }) | Self::Head { .. } | Self::List { .. } => {
-                Access::Read
-            }
+            Self::Admit(BlobAdmission::Read { .. })
+            | Self::Head { .. }
+            | Self::Read { .. }
+            | Self::List { .. } => Access::Read,
             Self::Admit(BlobAdmission::Upload { .. } | BlobAdmission::Write { .. })
             | Self::Put { .. }
             | Self::Copy { .. }
-            | Self::Delete { .. } => Access::Write,
+            | Self::Delete { .. }
+            | Self::DeleteMany { .. } => Access::Write,
         }
     }
 }
@@ -426,6 +471,7 @@ impl GuestOperation {
                 Duration::from_millis(query.wait_ms.unwrap_or(0)).min(DECISION_TIMEOUT)
             }
             Self::Service { wait_ms, .. }
+            | Self::Shards { wait_ms, .. }
             | Self::Kind(KindOperation::Work {
                 claim: WorkClaim { wait_ms, .. },
                 ..

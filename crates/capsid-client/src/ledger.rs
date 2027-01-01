@@ -6,14 +6,14 @@ use capsid_model::{
     ledger::{SNAPSHOT_OBJECTS_TYPE, SnapshotRef},
 };
 use capsid_protocol::{
-    ContentDigest, entries,
+    ContentDigest,
     guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
 };
 use hyper::{
     Method,
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
 };
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::{fs::File, io::AsyncWrite};
 
 use crate::{
@@ -44,19 +44,17 @@ fn headers(request: RequestId, content_type: &'static str) -> Result<HeaderMap> 
 
 impl Client {
     // A ledger write under a request ID, which makes sending it again safe;
-    // `batch` holds the entries of an append.
-    pub async fn ledger_write(
+    // `body` is the entry of an append.
+    pub async fn ledger_write<T: DeserializeOwned>(
         &self,
         path: &str,
         request: RequestId,
-        batch: &[Vec<u8>],
-    ) -> Result<Vec<u8>> {
-        let body = entries::encode(batch)?;
-        let headers = headers(request, entries::CONTENT_TYPE)?;
-        Ok(self
-            .send_buffered(&Call::new(Method::POST, path).with_headers(headers), body)
+        body: Vec<u8>,
+    ) -> Result<T> {
+        let headers = headers(request, OCTET_STREAM)?;
+        self.send_buffered(&Call::new(Method::POST, path).with_headers(headers), body)
             .await?
-            .bytes)
+            .json()
     }
 
     // Uploads the snapshot in `file`; its parts go to the sequencer as the

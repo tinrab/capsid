@@ -1,34 +1,29 @@
+mod record;
+mod snapshots;
+
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek as _, SeekFrom, Write as _},
-    mem,
+    io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
 };
 
 use capsid_core::{
-    ErrorReport as _, IgnoreNotFound as _, diagnostic, len_u64,
-    units::{MIB, bytes_usize},
+    ErrorReport as _, IgnoreNotFound as _, diagnostic, is_default, len_u64, units::MIB,
 };
 use capsid_error::{Error, Result};
-use capsid_host::secret::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
-use capsid_protocol::ContentDigest;
+use capsid_host::secret::LedgerCipher;
 use serde::{Deserialize, Serialize};
 
+pub use self::snapshots::{Received, SnapshotMeta};
+use self::{
+    record::{MAX_ENTRY_BYTES, RECORD_HEADER_BYTES},
+    snapshots::Partial,
+};
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
-use crate::protocol::MAX_MESSAGE_DATA_BYTES;
 
 // A chunk file takes no more records once it holds this many bytes.
 const CHUNK_BYTES: u64 = 8 * MIB;
-
-// Length, checksum, index, and generation, before each record's bytes.
-const RECORD_HEADER_BYTES: usize = 4 + 4 + 8 + 8;
-
-// The most one entry may hold; larger lengths are damage.
-const MAX_ENTRY_BYTES: u64 = 16 * MIB;
-
-// The most a record may hold: an entry's bytes, sealed.
-const MAX_RECORD_DATA_BYTES: usize = bytes_usize(MAX_ENTRY_BYTES) + ENTRY_OVERHEAD;
 
 const STATE_FILE: &str = "state.json";
 
@@ -59,25 +54,6 @@ pub struct Position {
     pub generation: u64,
 }
 
-// An application's snapshot: its state after it applied every entry through
-// `index`, as bytes the log stores and never reads. `generation` is the
-// generation of the entry at `index`, so an append can follow it; `meta` is
-// what the application records with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SnapshotMeta {
-    pub index: u64,
-
-    pub generation: u64,
-
-    pub size_bytes: u64,
-
-    pub digest: ContentDigest,
-
-    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub meta: serde_json::Value,
-}
-
 // What a replica stores of a log besides its entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,11 +66,16 @@ pub(crate) struct State {
     // index).
     pub(crate) log_generation: u64,
 
-    // Entries through this index are committed; it may lag after a restart.
+    // Entries through this index are committed; it lags after a restart.
     pub(crate) committed: u64,
 
-    // The position before the first retained entry: the trim point, or the
-    // snapshot a replica that was behind installed.
+    // Entries that this replica held are gone or can't be read. Its log
+    // doesn't count until a sequencer has copied its own over it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(crate) damaged: bool,
+
+    // The position before the first retained entry: the trim point, or that
+    // of the sequencer that started this log over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<Position>,
 
@@ -120,6 +101,12 @@ struct Location {
     length: u32,
 }
 
+impl Location {
+    fn stored(&self) -> u64 {
+        len_u64(RECORD_HEADER_BYTES) + u64::from(self.length)
+    }
+}
+
 // Where the chunk files end: the last chunk, and its length.
 #[derive(Debug, Clone, Copy)]
 struct End {
@@ -128,14 +115,30 @@ struct End {
     length: u64,
 }
 
+// What a sequencer sends with an append: entries that follow `prev`, its
+// commit index, where the log its generation adopted ends, and the index of
+// its newest snapshot.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Batch<'a> {
+    pub(crate) prev: Option<Position>,
+
+    pub(crate) entries: &'a [Entry],
+
+    pub(crate) committed: u64,
+
+    pub(crate) end: u64,
+
+    pub(crate) snapshot: u64,
+}
+
 // What an append at a generation came to on this replica.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Appended {
-    // The replica holds the log through `through`.
+    // The replica holds the sequencer's log through this index.
     Through(u64),
 
     // The entry before the append isn't the one the sequencer names, or the
-    // replica's log ends before it.
+    // replica's log ends before it or is damaged.
     Diverged,
 }
 
@@ -145,16 +148,16 @@ pub(crate) enum Appended {
 // Its entries and snapshots are encrypted with `cipher`, the log's own: each
 // record holds its entry sealed, and each snapshot's file a counter block and
 // then its bytes at their plaintext offsets. Checksums cover what is stored,
-// so a torn tail is cut as before. What the store answers is plain.
+// so a torn tail is cut without a key. What the store answers is plain.
 //
 // Crash safety:
 // - An append writes its records to the last chunk and syncs it before it
-//   answers; a torn or damaged tail is found by its checksum on open and cut.
+//   answers, and starts a chunk only once the one before is synced. So a
+//   crash tears nothing but the end of the last chunk, which is cut on open.
 // - An append that makes the log a prefix of a newer generation's first
-//   records the new log generation and the index to cut after, then cuts the
-//   divergent suffix, then clears the mark, then appends; a crash in between
-//   leaves a prefix of the new generation's log, and the cut is finished on
-//   open.
+//   records the index to cut after, then cuts the divergent suffix, then
+//   clears the mark, then appends; a crash in between leaves a common prefix,
+//   and the cut is finished on open.
 // - A write or a cut that fails drops its entries from `locations` at once,
 //   and nothing more is written before the files are cut there too: whole
 //   records of a failed append would otherwise pass for those of the next
@@ -162,6 +165,13 @@ pub(crate) enum Appended {
 // - A trim records the new base before it removes whole chunks below it.
 // - A snapshot is written to `partial.bin` and renamed into `snapshots/`
 //   before the state names it.
+//
+// Damage is what no crash explains: a file that is missing, or a record that
+// doesn't check although a later one says that it was synced, as every record
+// says of those before its append, or the state says that it was committed.
+// The replica then keeps its files and answers what it can still read, but
+// its log counts for nothing until a sequencer copied its own over it. What
+// can't be told from a torn end is damage to the records of the last append.
 pub struct SegmentStore {
     directory: PathBuf,
 
@@ -172,11 +182,21 @@ pub struct SegmentStore {
     // Every entry from the first chunk's on, by index.
     locations: Vec<Location>,
 
+    // The bytes that these entries take in the chunk files.
+    entry_bytes: u64,
+
     // The index of `locations[0]`.
     start: u64,
 
     // Where the files must be cut before anything else is written to them.
     cut: Option<End>,
+
+    // A sequencer started this damaged log over since it was opened, so what
+    // it holds now is a prefix of that sequencer's.
+    copying: bool,
+
+    // The snapshot whose parts are arriving.
+    partial: Option<Partial>,
 }
 
 impl SegmentStore {
@@ -190,8 +210,11 @@ impl SegmentStore {
             cipher,
             state,
             locations: Vec::new(),
+            entry_bytes: 0,
             start: 1,
             cut: None,
+            copying: false,
+            partial: None,
         };
         store.recover()?;
         Ok(store)
@@ -227,7 +250,7 @@ impl SegmentStore {
     }
 
     // The generation of the entry at `index`, when this replica can tell.
-    pub fn generation_at(&self, index: u64) -> Option<u64> {
+    pub(crate) fn generation_at(&self, index: u64) -> Option<u64> {
         if index == 0 {
             return Some(0);
         }
@@ -241,11 +264,7 @@ impl SegmentStore {
         if index < self.first() {
             return None;
         }
-
-        let offset = usize::try_from(index.checked_sub(self.start)?).ok()?;
-        self.locations
-            .get(offset)
-            .map(|location| location.generation)
+        self.location(index).map(|location| location.generation)
     }
 
     // Where the entry at `index` is, when this replica can tell; none stands
@@ -258,19 +277,35 @@ impl SegmentStore {
             .map(|generation| Position { index, generation })
     }
 
+    // Whether the sequencer's entry at `position` is this replica's too. The
+    // entries that this replica knows as committed are the same everywhere.
+    pub(crate) fn holds(&self, position: Position) -> bool {
+        position.index <= self.state.committed
+            || self.generation_at(position.index) == Some(position.generation)
+    }
+
     pub fn stored_bytes(&self) -> u64 {
-        let entries: u64 = self
-            .locations
+        let snapshots: u64 = self
+            .state
+            .snapshots
             .iter()
-            .map(|location| u64::from(location.length) + len_u64(RECORD_HEADER_BYTES))
+            .map(|snapshot| snapshot.size_bytes)
             .sum();
-        entries
-            + self
-                .state
-                .snapshots
-                .iter()
-                .map(|snapshot| snapshot.size_bytes)
-                .sum::<u64>()
+        self.entry_bytes + snapshots
+    }
+
+    // The index after which the entries through `through` take at most `bytes`.
+    pub fn before_newest(&self, through: u64, bytes: u64) -> u64 {
+        let mut left = bytes;
+        let mut index = through;
+        while index >= self.first()
+            && let Some(location) = self.location(index)
+            && let Some(rest) = left.checked_sub(location.stored())
+        {
+            left = rest;
+            index -= 1;
+        }
+        index
     }
 
     // Raises the accepted generation, as a claim does.
@@ -284,23 +319,25 @@ impl SegmentStore {
         Ok(())
     }
 
-    // Takes `entries`, which follow `prev`, from the sequencer of
-    // `generation`, the generation this replica accepted. At its own log
-    // generation the replica's log must reach `prev`, and entries it already
-    // holds are skipped; from an older one, the entry at `prev` must match,
-    // and everything after it is cut before the entries are written. The
-    // replica takes the new log generation only once it holds the log the
-    // generation adopted, through `end`: a partial copy keeps the old one,
-    // so a later claim can't adopt it over a longer log it is a prefix of.
-    // `committed` is the sequencer's commit index.
-    pub(crate) fn append(
-        &mut self,
-        generation: u64,
-        prev: Option<Position>,
-        entries: &[Entry],
-        committed: u64,
-        end: u64,
-    ) -> Result<Appended> {
+    // Takes entries from the sequencer of `generation`, the generation this
+    // replica accepted. At its own log generation the replica's log must
+    // reach `prev`, and entries it already holds are skipped. From an older
+    // one, the entry at `prev` must match, and the log is cut only where it
+    // differs from the sequencer's: it may be one of few that hold what was
+    // acknowledged. The replica takes the new log generation once it holds
+    // the log the generation adopted, through `end`: a partial copy keeps the
+    // old one, so a later claim can't adopt it over a longer log it is a
+    // prefix of. A damaged log starts over with entries from the log's start,
+    // and counts again once it holds all that was committed, with the
+    // sequencer's newest snapshot.
+    pub(crate) fn append(&mut self, generation: u64, batch: Batch<'_>) -> Result<Appended> {
+        let Batch {
+            prev,
+            entries,
+            committed,
+            end,
+            snapshot,
+        } = batch;
         if generation != self.state.accepted {
             return Err(Error::conflict(format!(
                 "an append of generation {generation} reached a replica at generation {}",
@@ -317,49 +354,67 @@ impl SegmentStore {
             }
         }
 
-        self.finish_truncation()?;
-        let matches = match prev {
-            None => true,
-            Some(prev) => {
-                prev.index <= self.state.committed
-                    || self.generation_at(prev.index) == Some(prev.generation)
+        if self.state.damaged && !self.copying {
+            if prev.is_some() {
+                return Ok(Appended::Diverged);
             }
-        };
-        if !matches || after > self.last_index() {
+
+            self.start_over(None, None)?;
+        }
+
+        self.finish_truncation()?;
+        if prev.is_some_and(|prev| !self.holds(prev)) || after > self.last_index() {
             return Ok(Appended::Diverged);
         }
 
-        if self.state.log_generation == generation {
+        if self.is_whole(generation) {
             let last = self.last_index();
             let fresh: Vec<&Entry> = entries.iter().filter(|entry| entry.index > last).collect();
             self.write(&fresh)?;
-        } else {
-            // The entries through the base are committed, so the sequencer's
-            // are the same.
-            let after = after.max(self.first() - 1);
-            self.save(State {
-                truncate_after: Some(after),
-                ..self.state.clone()
-            })?;
-            self.finish_truncation()?;
-            let fresh: Vec<&Entry> = entries.iter().filter(|entry| entry.index > after).collect();
-            self.write(&fresh)?;
-            if self.last_index() >= end {
-                self.save(State {
-                    log_generation: generation,
-                    ..self.state.clone()
-                })?;
-            }
+            self.observe_commit(committed);
+            return Ok(Appended::Through(last.max(after + len_u64(entries.len()))));
         }
 
-        self.observe_commit(committed);
-        Ok(Appended::Through(self.last_index()))
+        // The entries through the base are committed, so the sequencer's are
+        // the same.
+        let fresh: Vec<&Entry> = entries
+            .iter()
+            .skip_while(|entry| {
+                entry.index < self.first()
+                    || self.generation_at(entry.index) == Some(entry.generation)
+            })
+            .collect();
+        if let Some(first) = fresh.first() {
+            self.truncate_after(first.index - 1)?;
+        }
+
+        self.write(&fresh)?;
+        let through = (after + len_u64(entries.len())).max(self.first() - 1);
+        let is_copied =
+            !self.state.damaged || (through >= committed && self.snapshot_index() >= snapshot);
+        if through >= end && is_copied {
+            self.truncate_after(through)?;
+            self.save(State {
+                log_generation: generation,
+                damaged: false,
+                ..self.state.clone()
+            })?;
+            self.copying = false;
+            self.observe_commit(committed);
+        }
+        Ok(Appended::Through(through))
+    }
+
+    // Whether this replica's log is a prefix of the log of the sequencer of
+    // `generation` and holds all that was committed before.
+    pub(crate) fn is_whole(&self, generation: u64) -> bool {
+        self.state.log_generation == generation && !self.state.damaged
     }
 
     // Raises the commit index to what the sequencer committed, as far as
     // this replica's log is a prefix of the sequencer's.
     pub(crate) fn observe_commit(&mut self, committed: u64) {
-        if self.state.log_generation == self.state.accepted {
+        if self.is_whole(self.state.accepted) {
             let reach = committed.min(self.last_index());
             if reach > self.state.committed {
                 self.state.committed = reach;
@@ -414,164 +469,15 @@ impl SegmentStore {
         Ok(entries)
     }
 
-    // The newest snapshot.
-    pub fn snapshot(&self) -> Option<&SnapshotMeta> {
-        self.state.snapshots.last()
-    }
-
-    // The snapshots kept, oldest first.
-    pub fn snapshots(&self) -> &[SnapshotMeta] {
-        &self.state.snapshots
-    }
-
-    pub fn find_snapshot(&self, index: u64) -> Option<&SnapshotMeta> {
-        self.state
-            .snapshots
-            .iter()
-            .find(|snapshot| snapshot.index == index)
-    }
-
-    fn snapshot_path(&self, index: u64) -> PathBuf {
-        self.directory
-            .join(SNAPSHOTS)
-            .join(format!("{index:020}.bin"))
-    }
-
-    // At most `MAX_MESSAGE_DATA_BYTES` of the snapshot at `index`, from
-    // `offset`.
-    pub fn read_snapshot_part(&self, index: u64, offset: u64) -> Result<Vec<u8>> {
-        let mut file = File::open(self.snapshot_path(index))?;
-        let iv = read_iv(&mut file)?;
-        let size = file
-            .metadata()?
-            .len()
-            .saturating_sub(len_u64(SNAPSHOT_IV_BYTES));
-        if offset > size {
-            return Err(Error::invalid(format!(
-                "a snapshot part at offset {offset} is past its end"
-            )));
-        }
-
-        file.seek(SeekFrom::Start(len_u64(SNAPSHOT_IV_BYTES) + offset))?;
-        let length = (size - offset).min(MAX_MESSAGE_DATA_BYTES);
-        let mut data = vec![0; usize::try_from(length)?];
-        file.read_exact(&mut data)?;
-        self.cipher.apply_snapshot(&iv, offset, &mut data)?;
-        Ok(data)
-    }
-
-    // Writes part of a snapshot that is on its way, at `offset`; the first
-    // part starts a new one.
-    pub fn write_snapshot_part(&self, offset: u64, data: &[u8]) -> Result<()> {
-        let path = self.directory.join(PARTIAL_SNAPSHOT);
-        let (mut file, iv) = if offset == 0 {
-            let iv = LedgerCipher::snapshot_iv()?;
-            let mut file = File::create(&path)?;
-            file.write_all(&iv)?;
-            (file, iv)
-        } else {
-            let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
-            let iv = read_iv(&mut file)?;
-            (file, iv)
-        };
-        if file.metadata()?.len() != len_u64(SNAPSHOT_IV_BYTES) + offset {
-            return Err(Error::conflict(format!(
-                "a snapshot part at offset {offset} doesn't follow the parts before it"
-            )));
-        }
-
-        let mut sealed = data.to_vec();
-        self.cipher.apply_snapshot(&iv, offset, &mut sealed)?;
-        file.seek(SeekFrom::Start(len_u64(SNAPSHOT_IV_BYTES) + offset))?;
-        file.write_all(&sealed)?;
-        Ok(())
-    }
-
-    // Takes the snapshot whose parts were written, once its size and digest
-    // check, as the newest, and keeps the newest `keep`. A replica whose log
-    // doesn't hold the snapshot's position starts its log after it.
-    pub(crate) fn finish_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
-        let partial = self.directory.join(PARTIAL_SNAPSHOT);
-        let mut file = File::open(&partial)?;
-        file.sync_all()?;
-        let size = file
-            .metadata()?
-            .len()
-            .saturating_sub(len_u64(SNAPSHOT_IV_BYTES));
-        let iv = read_iv(&mut file)?;
-        let digest = ContentDigest::read(Plain {
-            file,
-            cipher: &self.cipher,
-            iv,
-            offset: 0,
-        })?;
-        if size != meta.size_bytes || digest != meta.digest {
-            return Err(Error::invalid(format!(
-                "the snapshot at index {} doesn't match its size and digest",
-                meta.index
-            )));
-        }
-
-        if self.holds_snapshot(meta.index) {
-            fs::remove_file(&partial)?;
-            return Ok(());
-        }
-
-        self.finish_truncation()?;
-        capsid_host::rename_durable(&partial, &self.snapshot_path(meta.index))?;
-        self.keep_snapshot(meta, keep)
-    }
-
-    fn holds_snapshot(&self, index: u64) -> bool {
-        self.snapshot().is_some_and(|held| held.index >= index)
-    }
-
-    // Takes a snapshot whose file is already in `snapshots/` as the newest,
-    // and drops the oldest beyond `keep`. A snapshot the log doesn't reach
-    // is kept alone, since the entries after the older ones are gone.
-    fn keep_snapshot(&mut self, meta: &SnapshotMeta, keep: usize) -> Result<()> {
-        let covered = self.generation_at(meta.index) == Some(meta.generation);
-        let mut state = self.state.clone();
-        let mut dropped = if covered {
-            Vec::new()
-        } else {
-            mem::take(&mut state.snapshots)
-        };
-        state.snapshots.push(meta.clone());
-        let beyond = state.snapshots.len().saturating_sub(keep.max(1));
-        dropped.extend(state.snapshots.drain(..beyond));
-        // A snapshot is taken only of committed entries, and a trim may
-        // follow it before this replica hears of the commit.
-        state.committed = state.committed.max(meta.index);
-        if covered {
-            self.save(state)?;
-        } else {
-            // The log doesn't reach the snapshot, or holds another entry at
-            // its index: it starts after the snapshot, without any entry it
-            // held. It keeps its log generation until it holds the
-            // sequencer's log to its end.
-            state.base = Some(Position {
-                index: meta.index,
-                generation: meta.generation,
-            });
-            state.truncate_after = Some(0);
-            self.save(state)?;
-            self.finish_truncation()?;
-        }
-
-        for old in dropped {
-            if old.index != meta.index {
-                fs::remove_file(self.snapshot_path(old.index)).ignore_not_found()?;
-            }
-        }
-        Ok(())
-    }
-
     // Drops the entries through `through`, or through the oldest snapshot
     // kept if that is older, so every index from that snapshot on can be
     // rebuilt, and the chunks that hold only those. Answers the first index
     // kept.
     pub(crate) fn trim(&mut self, through: u64) -> Result<u64> {
+        if self.state.damaged {
+            return Ok(self.first());
+        }
+
         let limit = self
             .state
             .snapshots
@@ -589,37 +495,80 @@ impl SegmentStore {
             return Ok(self.first());
         }
 
-        let Some(generation) = self.generation_at(through) else {
+        let Some(base) = self.position_at(through) else {
             return Ok(self.first());
         };
         self.save(State {
-            base: Some(Position {
-                index: through,
-                generation,
-            }),
+            base: Some(base),
             ..self.state.clone()
         })?;
         self.drop_trimmed()?;
         Ok(self.first())
     }
 
+    // Gives up what can't be read any more, once a person accepted the loss:
+    // the log goes on from its last good entry, or from its newest snapshot if
+    // that is past it. Entries after a gap at the log's start stay only if the
+    // snapshot fills the gap.
+    pub(crate) fn accept_loss(&mut self) -> Result<()> {
+        self.finish_truncation()?;
+        let last = if self.start > self.first() {
+            self.first() - 1
+        } else {
+            self.last_index()
+        };
+        let ahead = self
+            .snapshot()
+            .filter(|snapshot| snapshot.index > last)
+            .map(SnapshotMeta::position);
+        if !self.state.damaged && ahead.is_none() {
+            return Ok(());
+        }
+
+        let mut state = State {
+            damaged: false,
+            ..self.state.clone()
+        };
+        let from = ahead.map_or(last, |position| position.index);
+        state.base = ahead.or(state.base);
+        if (self.start - 1..=self.last_index()).contains(&from) {
+            state.committed = state
+                .committed
+                .max(ahead.map_or(0, |position| position.index));
+        } else {
+            state.committed = from;
+            state.truncate_after = Some(0);
+        }
+
+        self.save(state)?;
+        self.copying = false;
+        self.finish_truncation()
+    }
+
     // Removes the chunks that hold only entries before the first index kept.
     fn drop_trimmed(&mut self) -> Result<()> {
         let first = self.first();
         let chunks = self.chunks()?;
-        let mut removed = false;
-        for pair in chunks.windows(2) {
-            // A chunk ends where the next one starts.
-            if pair[1] <= first {
-                fs::remove_file(self.chunk_path(pair[0])).ignore_not_found()?;
-                removed = true;
-            }
+        // A chunk ends where the next one starts.
+        let Some(kept) = chunks.iter().rposition(|chunk| *chunk <= first) else {
+            return Ok(());
+        };
+        if kept == 0 {
+            return Ok(());
         }
 
-        if removed {
-            capsid_host::sync_directory(self.directory.join(CHUNKS))?;
-            self.reload()?;
+        for chunk in &chunks[..kept] {
+            fs::remove_file(self.chunk_path(*chunk)).ignore_not_found()?;
         }
+
+        capsid_host::sync_directory(self.directory.join(CHUNKS))?;
+        let start = chunks[kept];
+        let dropped = usize::try_from(start.saturating_sub(self.start))?;
+        for location in self.locations.drain(..dropped.min(self.locations.len())) {
+            self.entry_bytes -= location.stored();
+        }
+
+        self.start = start;
         Ok(())
     }
 
@@ -660,63 +609,120 @@ impl SegmentStore {
         Ok(())
     }
 
+    // Reads what the files hold, finishes what a crash interrupted, and marks
+    // the replica as damaged if something is missing that no crash explains.
     fn recover(&mut self) -> Result<()> {
-        self.reload()?;
-        self.finish_truncation()?;
         self.drop_trimmed()?;
-        let partial = self.directory.join(PARTIAL_SNAPSHOT);
-        fs::remove_file(partial).ignore_not_found()?;
-        Ok(())
+        let snapshots = self.whole_snapshots()?;
+        let lost = self.read_chunks()? || (self.first() > 1 && snapshots.is_empty());
+        #[cfg(test)]
+        let lost = lost && !mutated(Mutation::CutDamage);
+        fs::remove_file(self.directory.join(PARTIAL_SNAPSHOT)).ignore_not_found()?;
+        if lost && !self.state.damaged {
+            diagnostic::warning!(
+                "the log in {} is damaged after entry {}",
+                self.directory.display(),
+                self.last_index()
+            );
+        }
+
+        if lost || self.state.damaged {
+            // The files stay as they are until a sequencer starts them over.
+            let committed = self.state.committed.min(self.last_index());
+            return self.save(State {
+                damaged: true,
+                committed,
+                snapshots,
+                ..self.state.clone()
+            });
+        }
+
+        if snapshots != self.state.snapshots {
+            self.save(State {
+                snapshots,
+                ..self.state.clone()
+            })?;
+        }
+        self.finish_truncation()
     }
 
-    // Reads every chunk's records, cutting a damaged or torn tail and the
-    // chunks after it.
-    fn reload(&mut self) -> Result<()> {
-        self.locations.clear();
+    // Reads the records of every chunk as far as they check, and answers
+    // whether some are gone that this replica had synced. What follows is to
+    // be cut: a torn end, or once the log starts over, everything after the
+    // damage.
+    fn read_chunks(&mut self) -> Result<bool> {
         let chunks = self.chunks()?;
-        let first_chunk = chunks.first().copied();
-        self.start = first_chunk.unwrap_or_else(|| self.first());
+        self.start = chunks.first().copied().unwrap_or_else(|| self.first());
         let mut expected = self.start;
-        let mut damaged = false;
-        for chunk in chunks {
-            let path = self.chunk_path(chunk);
-            if damaged || chunk != expected {
-                fs::remove_file(&path).ignore_not_found()?;
-                damaged = true;
-                continue;
+        let mut known = self.state.committed;
+        // The accepted generation is stored before the first entry, so entries
+        // without one lost their state.
+        let mut early =
+            self.start > self.first() || (self.state.accepted == 0 && !chunks.is_empty());
+        for (position, chunk) in chunks.iter().copied().enumerate() {
+            let newest = position + 1 == chunks.len();
+            if chunk != expected {
+                self.cut = Some(End { chunk, length: 0 });
+                early = true;
+                break;
             }
 
+            let path = self.chunk_path(chunk);
             let bytes = fs::read(&path)?;
             let mut offset = 0;
-            while offset < bytes.len() {
-                if let Some((generation, length)) = parse_record(&bytes[offset..], expected) {
-                    self.locations.push(Location {
-                        chunk,
-                        offset: len_u64(offset),
-                        generation,
-                        length,
-                    });
-                    offset += RECORD_HEADER_BYTES + usize::try_from(length)?;
-                    expected += 1;
-                } else {
-                    let file = OpenOptions::new().write(true).open(&path)?;
-                    file.set_len(len_u64(offset))?;
-                    file.sync_all()?;
-                    damaged = true;
-                    break;
-                }
+            while let Some(found) =
+                record::parse(&bytes[offset..]).filter(|found| found.index == expected)
+            {
+                let location = Location {
+                    chunk,
+                    offset: len_u64(offset),
+                    generation: found.generation,
+                    length: found.length,
+                };
+                offset += usize::try_from(location.stored())?;
+                self.entry_bytes += location.stored();
+                self.locations.push(location);
+                known = known.max(found.synced);
+                expected += 1;
+            }
+
+            if offset < bytes.len() || (offset == 0 && newest) {
+                known = known.max(record::synced_within(&bytes[offset..], expected));
+                self.cut = Some(End {
+                    chunk,
+                    length: len_u64(offset),
+                });
+                early |= !newest;
+                break;
+            }
+
+            if newest {
+                // What was read may only be in the page cache.
+                File::open(&path)?.sync_data()?;
             }
         }
 
         if self.locations.is_empty() {
             self.start = self.first();
-            for chunk in self.chunks()? {
-                if fs::metadata(self.chunk_path(chunk))?.len() == 0 {
-                    fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
-                }
-            }
         }
-        Ok(())
+
+        // Entries that were to be cut anyway aren't missed.
+        let kept = self.state.truncate_after.unwrap_or(u64::MAX);
+        Ok((early && expected <= kept) || known.min(kept) > self.last_index())
+    }
+
+    // Cuts every entry after `index`, with a mark first, so that a crash
+    // can't leave some of them.
+    fn truncate_after(&mut self, index: u64) -> Result<()> {
+        if index >= self.last_index() {
+            return Ok(());
+        }
+
+        self.save(State {
+            truncate_after: Some(index),
+            ..self.state.clone()
+        })?;
+        self.finish_truncation()
     }
 
     // Finishes the cuts that a crash or an error interrupted: of the entries
@@ -733,6 +739,13 @@ impl SegmentStore {
         self.finish_cut()
     }
 
+    // Drops the locations from `keep` on.
+    fn forget_after(&mut self, keep: usize) {
+        for location in self.locations.drain(keep.min(self.locations.len())..) {
+            self.entry_bytes -= location.stored();
+        }
+    }
+
     // Cuts every entry after `index`.
     fn cut_after(&mut self, index: u64) -> Result<()> {
         let keep = usize::try_from((index + 1).saturating_sub(self.start))?;
@@ -741,7 +754,7 @@ impl SegmentStore {
                 chunk: first.chunk,
                 length: first.offset,
             });
-            self.locations.truncate(keep);
+            self.forget_after(keep);
         }
 
         if self.locations.is_empty() {
@@ -755,7 +768,8 @@ impl SegmentStore {
         let Some(end) = self.cut else {
             return Ok(());
         };
-        for chunk in self.chunks()? {
+        // The newest first, so that a crash leaves no gap.
+        for chunk in self.chunks()?.into_iter().rev() {
             if chunk > end.chunk || (chunk == end.chunk && end.length == 0) {
                 fs::remove_file(self.chunk_path(chunk)).ignore_not_found()?;
             }
@@ -796,6 +810,7 @@ impl SegmentStore {
             )));
         }
 
+        let synced = self.last_index();
         let held = self.locations.len();
         if held == 0 {
             self.start = first.index;
@@ -808,12 +823,12 @@ impl SegmentStore {
             },
             |last| End {
                 chunk: last.chunk,
-                length: last.offset + len_u64(RECORD_HEADER_BYTES) + u64::from(last.length),
+                length: last.offset + last.stored(),
             },
         );
-        let written = self.write_records(entries, end);
+        let written = self.write_records(entries, end, synced);
         if written.is_err() {
-            self.locations.truncate(held);
+            self.forget_after(held);
             self.cut = Some(end);
             if let Err(error) = self.finish_cut() {
                 diagnostic::warning!(
@@ -826,8 +841,9 @@ impl SegmentStore {
         written
     }
 
-    // Writes entries from `end` on, starting new chunks as they fill.
-    fn write_records(&mut self, entries: &[&Entry], mut end: End) -> Result<()> {
+    // Writes entries from `end` on, starting new chunks as they fill. Those
+    // through `synced` are on the disk.
+    fn write_records(&mut self, entries: &[&Entry], mut end: End, synced: u64) -> Result<()> {
         let mut file: Option<File> = None;
         let mut created = false;
         for entry in entries {
@@ -855,15 +871,17 @@ impl SegmentStore {
             let sealed = self
                 .cipher
                 .seal_entry(entry.index, entry.generation, &entry.data)?;
-            let record = encode_record(entry.index, entry.generation, &sealed)?;
-            handle.write_all(&record)?;
-            self.locations.push(Location {
+            let encoded = record::encode(entry.index, entry.generation, synced, &sealed)?;
+            handle.write_all(&encoded)?;
+            let location = Location {
                 chunk: end.chunk,
                 offset: end.length,
                 generation: entry.generation,
                 length: u32::try_from(sealed.len())?,
-            });
-            end.length += len_u64(record.len());
+            };
+            self.entry_bytes += location.stored();
+            self.locations.push(location);
+            end.length += location.stored();
         }
 
         if let Some(file) = file {
@@ -874,71 +892,6 @@ impl SegmentStore {
             capsid_host::sync_directory(self.directory.join(CHUNKS))?;
         }
         Ok(())
-    }
-}
-
-fn checksum(index: u64, generation: u64, data: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
-    hasher.update(&index.to_be_bytes());
-    hasher.update(&generation.to_be_bytes());
-    hasher.update(data);
-    hasher.finalize()
-}
-
-fn encode_record(index: u64, generation: u64, data: &[u8]) -> Result<Vec<u8>> {
-    let mut record = Vec::with_capacity(RECORD_HEADER_BYTES + data.len());
-    let length = u32::try_from(data.len())?;
-    record.extend_from_slice(&length.to_be_bytes());
-    record.extend_from_slice(&checksum(index, generation, data).to_be_bytes());
-    record.extend_from_slice(&index.to_be_bytes());
-    record.extend_from_slice(&generation.to_be_bytes());
-    record.extend_from_slice(data);
-    Ok(record)
-}
-
-// The generation and length of the record at the start of `bytes`, when it
-// is whole, checks, and has index `expected`.
-fn parse_record(bytes: &[u8], expected: u64) -> Option<(u64, u32)> {
-    let header = bytes.get(..RECORD_HEADER_BYTES)?;
-    let length = u32::from_be_bytes(header[0..4].try_into().ok()?);
-    let sum = u32::from_be_bytes(header[4..8].try_into().ok()?);
-    let index = u64::from_be_bytes(header[8..16].try_into().ok()?);
-    let generation = u64::from_be_bytes(header[16..24].try_into().ok()?);
-    let size = usize::try_from(length).ok()?;
-    if size > MAX_RECORD_DATA_BYTES || index != expected {
-        return None;
-    }
-
-    let data = bytes.get(RECORD_HEADER_BYTES..RECORD_HEADER_BYTES + size)?;
-    (checksum(index, generation, data) == sum).then_some((generation, length))
-}
-
-fn read_iv(file: &mut File) -> Result<[u8; SNAPSHOT_IV_BYTES]> {
-    let mut iv = [0; SNAPSHOT_IV_BYTES];
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(&mut iv)?;
-    Ok(iv)
-}
-
-// The plaintext of a snapshot's file, read from after its counter block.
-struct Plain<'a> {
-    file: File,
-
-    cipher: &'a LedgerCipher,
-
-    iv: [u8; SNAPSHOT_IV_BYTES],
-
-    offset: u64,
-}
-
-impl Read for Plain<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.file.read(buffer)?;
-        self.cipher
-            .apply_snapshot(&self.iv, self.offset, &mut buffer[..read])
-            .map_err(capsid_host::Error::into_io)?;
-        self.offset += len_u64(read);
-        Ok(read)
     }
 }
 

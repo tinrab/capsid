@@ -57,6 +57,7 @@ The quota is how much a project and every project below it can hold together.
 | `--routes`          | `routes`          | 512                | Routes                                                         |
 | `--api-keys`        | `api_keys`        | 2,048              | API keys for routes                                            |
 | `--ledgers`         | `ledgers`         | 512                | Ledgers                                                        |
+| `--ledger-shards`   | `ledger_shards`   | none               | The shards of ledgers together                                 |
 | `--ledger-size`     | `ledger_mib`      | none               | What ledgers store together, with their snapshots              |
 | `--buckets`         | `buckets`         | 512                | Buckets                                                        |
 | `--bucket-size`     | `bucket_mib`      | none               | What buckets hold together                                     |
@@ -97,8 +98,8 @@ The quota is how much a project and every project below it can hold together.
 - `--logs` refuses nothing: when it's used up, the project's oldest logs are deleted.
 - Past `--durable-size`, commits that make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
   The size is what workers last reported, about every 30 seconds.
-- Past `--ledger-size`, appends and claims answer 507.
-  Reads, snapshots, trims, and releases work, so storing a snapshot and trimming makes room.
+- Past `--ledger-size`, appends answer 507.
+  Claims, reads, snapshots, trims, and releases work, so storing a snapshot and trimming makes room.
   The size is what each ledger's sequencer last reported, about every 2 seconds.
 
 ## Ceilings
@@ -168,12 +169,12 @@ The limits that no profile changes are in [Durable class](/docs/reference/durabl
 
 ### Ledgers
 
-| Name                  | Default | Range                | Limits                         |
-| --------------------- | ------- | -------------------- | ------------------------------ |
-| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one ledger stores         |
-| `ledger_batch_kib`    | 1,024   | 1 to 1,024           | One append                     |
-| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one ledger a second |
-| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger       |
+| Name                  | Default | Range                | Limits                        |
+| --------------------- | ------- | -------------------- | ----------------------------- |
+| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one shard stores         |
+| `ledger_entry_kib`    | 1,024   | 1 to 1,024           | One entry of a ledger         |
+| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one shard a second |
+| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger      |
 
 ### When a ceiling is checked
 
@@ -190,7 +191,7 @@ Lowering a ceiling doesn't stop what runs, but these ceilings also reach what ex
 - `job_timeout_ms`, from the job's next attempt.
 - The `script_` ceilings, from the script's next request.
 - `durable_waiting`, `durable_alarm_ms`, and `durable_sockets`, a few seconds later for every class.
-- `ledger_batch_kib`, `ledger_append_rate`, and `ledger_snapshot_mib`, a few seconds later for every ledger.
+- `ledger_entry_kib`, `ledger_append_rate`, and `ledger_snapshot_mib`, a few seconds later for every ledger.
 
 ## Defaults
 
@@ -290,7 +291,7 @@ capsid profile put team \
 | `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables             |
 | `ledger_mib_seconds`   | What ledgers store, with snapshots, as their sequencers report it              |
 | `ledger_append_mib`    | The entries appended to ledgers                                                |
-| `ledger_appends`       | Appends to ledgers, one for each batch                                         |
+| `ledger_appends`       | Appends to ledgers                                                             |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-budgets#prices) |
 
 **Rules**

@@ -208,6 +208,7 @@ pub(crate) async fn host(
             attempt: owner.attempt,
             port: CONTROL_PORT,
             attached: false,
+            unready: false,
         };
         backend.open(&root, |running| {
             if !running.instance.script_host {
@@ -257,6 +258,7 @@ async fn sandbox(
             attempt,
             port: seat.port,
             attached: false,
+            unready: false,
         };
         backend.open(&root, |_| Ok(()))
     })

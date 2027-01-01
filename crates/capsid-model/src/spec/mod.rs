@@ -35,6 +35,7 @@ use crate::{
     runtime::Demand,
     secrets::validate_secrets,
     standby::Standby,
+    volume::Rebuild,
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, WORKLOAD_ENVIRONMENT},
 };
 
@@ -632,6 +633,7 @@ impl RunSpec {
             auto_remove: self.auto_remove,
             workspaces: Vec::new(),
             mounts: Vec::new(),
+            rebuild: None,
             bundles: launch.bundles.clone(),
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
@@ -806,6 +808,10 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<VolumeMount>,
 
+    // For a replica that can start on another worker with empty volumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<Rebuild>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundles: Vec<bundle::Mount>,
 
@@ -913,15 +919,17 @@ impl InstanceSpec {
     // as this spec. What the guest's memory already holds must match: the
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
-    // has its own name, placement, network attachment, volumes, memory reserve,
-    // checkpoint settings, and what a change can make of a spec, and its screen
-    // is an entry in the edges' table.
+    // has its own name, placement, network attachment, ledgers, volumes, memory
+    // reserve, checkpoint settings, and what a change can make of a spec, and its
+    // screen is an entry in the edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
         expected.placement.clone_from(&self.placement);
         expected.adopt_changes(self);
         expected.private_network.clone_from(&self.private_network);
+        expected.ledgers.clone_from(&self.ledgers);
+        expected.rebuild.clone_from(&self.rebuild);
         expected.screen = self.screen;
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;
@@ -981,6 +989,13 @@ impl InstanceSpec {
             self.mounts.len(),
             self.workspaces.iter().map(|mount| mount.access),
         )
+    }
+
+    // Whether it may run only while its worker reaches a controller, since another
+    // takes over from it once that has been silent for a while.
+    pub fn leased(&self) -> bool {
+        self.standby == Standby::Always
+            || self.rebuild.as_ref().is_some_and(|rebuild| rebuild.leased)
     }
 
     pub fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {

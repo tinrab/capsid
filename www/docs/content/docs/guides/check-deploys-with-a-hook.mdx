@@ -1,13 +1,22 @@
 ---
 title: Check every deploy with an admission hook
-description: Write a script that Capsid asks before a project deploys or runs anything, refuse images from other registries, and change specs on the way.
+description: Write an admission hook in JavaScript that refuses container images from other registries before they're deployed, and one that changes what starts.
 ---
 
-An admission hook is code of yours that Capsid asks before a project, or a project below it, deploys or runs something.
-Hooks don't see [scripts](/docs/concepts/scripts) or [durable classes](/docs/concepts/durables).
+Some rules can't be written as a limit or a permission, such as "only images from our registry" or "every service gets this variable".
+For these, Capsid has **admission hooks**, like the admission webhooks of Kubernetes: code of yours that it asks each time before somebody deploys or runs something.
 In this guide, you write one that accepts only images from your registry, and another that adds a variable to everything that starts.
+Both are a few lines of JavaScript, which Capsid runs itself, so you need no web server.
+
+Hooks don't see [scripts](/docs/concepts/scripts) or [durable classes](/docs/concepts/durables) that somebody deploys.
+
+## Before you start
+
+You need a [host with Capsid](/docs/installation), or a cluster, and root on it.
 
 ## Create the projects
+
+A [project](/docs/concepts/projects) is a space with its own sandboxes, names, and access, and it can have others below it:
 
 ```sh
 capsid project create factory
@@ -15,11 +24,14 @@ capsid project create factory/line
 ```
 
 The hook belongs to `factory`, and the team works in `factory/line`.
+A hook applies to its project and all projects below.
+Nobody in those can change or remove it, so the team can't get around the rule.
 
 ## Write the hook
 
-A hook can be a [script](/docs/concepts/scripts).
-It gets a request as JSON and answers with `allow`:
+This hook is a [script](/docs/concepts/scripts), JavaScript that Capsid runs for each request, in a directory with two files.
+The first names the script and its main file.
+The second has the code, which gets a request as JSON and answers with `allow`:
 
 ```toml title="image-policy/script.toml"
 name = "image-policy"
@@ -50,7 +62,8 @@ The request has these fields:
 
 ## Turn on the hook
 
-Deploy the script, which also starts the project's [script host](/docs/guides/answer-http-requests-with-javascript#the-script-host), and make it a hook:
+Deploy the script, and make it a hook.
+The first deploy also starts the project's script host, the sandbox in which its scripts run:
 
 ```sh
 capsid --project factory script deploy image-policy
@@ -76,6 +89,9 @@ capsid --project factory/line run --rm docker.io/library/alpine:3.22 -- true
 capsid: admission hook image-policy of project factory refused the request: use an image from registry.example.com
 ```
 
+To see it accept one, put the name of your own registry into `index.js`, deploy the script again with the first command above, and run an image from there.
+The hook then uses the new code.
+
 `capsid deploy --plan` asks the hook too, so people can check a manifest before they deploy it.
 
 Someone with a role only in `factory/line` can't see or remove the hook, but can see what it refused:
@@ -89,6 +105,7 @@ Images that someone imports or builds in the project, such as those of Python fu
 ## Change what starts with a second hook
 
 With `--mode mutate`, a hook can also change what starts.
+This one tells every program where to send its logs, so that nobody has to put the address into each manifest.
 It returns the whole `spec`:
 
 ```toml title="log-server/script.toml"
@@ -112,6 +129,12 @@ capsid --project factory hook put log-server --script log-server \
   --mode mutate --on deploy,run,function,pool
 ```
 
+To see the variable, print it in something that the first hook accepts:
+
+```sh
+capsid --project factory/line run --rm registry.example.com/IMAGE -- printenv LOG_SERVER
+```
+
 Hooks that change something run first, and then the ones that only check.
 In each group, the project's own hooks run before those of the projects above, so the hook at the top has the last word.
 
@@ -132,7 +155,7 @@ capsid --project factory hook put audit --url https://hooks.example.com/admit \
 
 `capsid --project factory hook ls` shows the last failure of each hook.
 
-With `--url`, as here, Capsid sends the same JSON to a server of yours as a POST request.
+With `--url`, as here, the hook isn't a script, and Capsid sends the same JSON to a server of yours as a POST request.
 The server needs HTTPS and a public address, and has to answer without a redirect.
 
 ## Clean up

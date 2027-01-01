@@ -10,7 +10,7 @@ use capsid_client::DEFAULT_SOCKET;
 use capsid_core::units::MIB;
 use capsid_daemon::{
     BuilderConcurrency,
-    daemon::{self, Exit},
+    daemon::{self, Beside, Exit},
     host::{
         self, DEFAULT_CPU_OVERCOMMIT, DEFAULT_DNS_UPSTREAM, DEFAULT_HEADROOM_PERCENT,
         DEFAULT_SHUTDOWN_TIMEOUT, ImageOptions, MAX_CPU_OVERCOMMIT, MAX_MEMORY_OVERCOMMIT,
@@ -380,8 +380,13 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         registry_ca: args.registry_ca,
         api_listen: args.api_listen,
         ssh_listen: args.ssh_listen,
-        worker: !args.no_worker,
-        edge: args.edge.listen()?,
+        beside: if args.no_worker {
+            Beside::Nothing
+        } else {
+            Beside::Worker {
+                edge: args.edge.listen()?,
+            }
+        },
         mcp: remote::tools(),
     })
     .await?;

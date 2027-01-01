@@ -4,7 +4,7 @@ use capsid_quorum::{Fence, fence};
 
 use crate::{
     protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, MAX_MESSAGE_ENTRIES, Reply, Request},
-    store::{Appended, SegmentStore},
+    store::{Appended, Batch, SegmentStore},
 };
 
 // What a replica's own routes say of a log: its generation and the worker
@@ -23,8 +23,9 @@ fn describe(store: &SegmentStore) -> Claimed {
         log_generation: state.log_generation,
         last: store.last(),
         committed: state.committed,
+        damaged: state.damaged,
         base: state.base,
-        snapshot: store.snapshot().cloned(),
+        snapshots: store.snapshots().to_vec(),
     }
 }
 
@@ -51,30 +52,55 @@ pub fn serve(
     }
 
     Ok(match request {
-        Request::Claim { .. } => Reply::Claimed(describe(store)),
+        Request::Claim { reopen, .. } => {
+            if *reopen {
+                store.accept_loss()?;
+            }
+            Reply::Claimed(describe(store))
+        }
         Request::Append {
             prev,
             entries,
             committed,
             end,
+            first,
+            snapshot,
             ..
-        } => match store.append(generation, *prev, entries, *committed, *end)? {
-            Appended::Through(through) => Reply::Appended { through },
-            Appended::Diverged => {
-                let state = store.state();
-                Reply::Diverged {
-                    last: store.last(),
-                    committed: state.committed,
-                    log_generation: state.log_generation,
+        } => {
+            let batch = Batch {
+                prev: *prev,
+                entries,
+                committed: *committed,
+                end: *end,
+                snapshot: *snapshot,
+            };
+            match store.append(generation, batch)? {
+                Appended::Through(through) => {
+                    store.trim(first.saturating_sub(1))?;
+                    Reply::Appended {
+                        through,
+                        snapshot: store.snapshot_index(),
+                        whole: store.is_whole(generation),
+                    }
+                }
+                Appended::Diverged => {
+                    let state = store.state();
+                    Reply::Diverged {
+                        last: store.last(),
+                        committed: state.committed,
+                        log_generation: state.log_generation,
+                        damaged: state.damaged,
+                    }
                 }
             }
-        },
+        }
         Request::Fetch { from, .. } => Reply::Entries {
             entries: store.read(*from, u64::MAX, MAX_MESSAGE_ENTRIES, MAX_MESSAGE_DATA_BYTES)?,
         },
         Request::Confirm { .. } => Reply::Confirmed,
         Request::Install {
             snapshot,
+            base,
             keep,
             offset,
             data,
@@ -83,9 +109,11 @@ pub fn serve(
         } => {
             store.write_snapshot_part(*offset, data)?;
             if *last {
-                store.finish_snapshot(snapshot, usize::from(*keep))?;
+                store.finish_snapshot(snapshot, *base, usize::from(*keep))?;
             }
-            Reply::Installed
+            Reply::Installed {
+                snapshot: store.snapshot_index(),
+            }
         }
         Request::FetchSnapshot { index, offset, .. } => match store.find_snapshot(*index) {
             Some(snapshot) => {
@@ -98,9 +126,6 @@ pub fn serve(
                 }
             }
             None => Reply::Missing,
-        },
-        Request::Trim { through, .. } => Reply::Trimmed {
-            first: store.trim(*through)?,
         },
     })
 }

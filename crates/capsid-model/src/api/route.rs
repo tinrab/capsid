@@ -359,7 +359,10 @@ routes! {
         FAULT, fault = "/v1/faults/{target}" (target);
         FAULT_REMOVE, fault_remove = "/v1/faults/{target}/remove" (target);
         LEDGER, ledger = "/v1/ledgers/{target}" (target);
+        LEDGER_SHARDS, ledger_shards = "/v1/ledgers/{target}/shards" (target);
         LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
+        LEDGER_SET, ledger_set = "/v1/ledgers/{target}/set" (target);
+        LEDGER_REOPEN, ledger_reopen = "/v1/ledgers/{target}/reopen" (target);
         LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
         LEDGER_TAIL, ledger_tail = "/v1/ledgers/{target}/tail" (target);
         LEDGER_CLAIM, ledger_claim = "/v1/ledgers/{target}/claim" (target);

@@ -96,8 +96,8 @@ pub use ids::{
     FaultId, FunctionId, HookId, ImageNameId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
     LeaseId, LeaseToken, LedgerId, LinkId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId,
     ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId,
-    ServiceId, SessionId, SharedAddressId, TicketId, TokenId, UploadId, VolumeId, VolumeKeyId,
-    WorkloadId,
+    ServiceId, SessionId, ShardId, SharedAddressId, TicketId, TokenId, UploadId, VolumeId,
+    VolumeKeyId, WorkloadId,
 };
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,

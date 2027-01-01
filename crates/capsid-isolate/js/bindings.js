@@ -442,21 +442,8 @@
 
   const caBindings = bindEach(guest.ca, caBinding);
 
-  // Entries travel as frames: each one's length as a big-endian u32, then
+  // A page of entries is frames: each one's length as a big-endian u32, then
   // its bytes.
-  const toFrames = (parts) => {
-    const bytes = parts.map(bytesOf);
-    const framed = new Uint8Array(bytes.reduce((sum, part) => sum + 4 + part.length, 0));
-    const view = new DataView(framed.buffer);
-    let offset = 0;
-    for (const part of bytes) {
-      view.setUint32(offset, part.length);
-      framed.set(part, offset + 4);
-      offset += 4 + part.length;
-    }
-    return framed;
-  };
-
   const fromFrames = (framed) => {
     const view = new DataView(framed.buffer, framed.byteOffset, framed.byteLength);
     const parts = [];
@@ -468,16 +455,17 @@
     return parts;
   };
 
-  // A ledger of the project. The binding keeps no epoch, since every
-  // invocation shares it: a write under a claim names the epoch the claim
-  // answered.
-  const ledgerBinding = (binding) => {
+  // A shard of a ledger of the project, the first one unless `shard` chose
+  // another. The binding keeps no epoch, since every invocation shares it: a
+  // write under a claim names the epoch the claim answered.
+  const ledgerBinding = (binding, shard) => {
     const what = `ledger ${binding}`;
-    const path = (route) => `/ledgers/${encodeURIComponent(binding)}${route}`;
-    const write = async (route, params, options = {}) => {
+    const route = (suffix, params) =>
+      `/ledgers/${encodeURIComponent(binding)}${suffix}${query({ shard, ...params })}`;
+    const write = async (suffix, params, options = {}) => {
       const headers = { [guest.requestHeader]: options.requestId ?? randomUUID() };
       if (options.contentType) headers['content-type'] = options.contentType;
-      const response = await guestCall(options.method ?? 'POST', path(route) + query(params), {
+      const response = await guestCall(options.method ?? 'POST', route(suffix, params), {
         headers,
         body: options.body,
       });
@@ -485,50 +473,51 @@
       return response.json();
     };
     const read = async ({ from = 1, limit, waitMs } = {}) => {
-      const response = await guestCall(
-        'GET',
-        path('/entries') + query({ from, limit, wait_ms: waitMs }),
-      );
+      const response = await guestCall('GET', route('/entries', { from, limit, wait_ms: waitMs }));
       if (!response.ok) throw await failureOf(response, what);
       const [head, ...bodies] = fromFrames(new Uint8Array(await response.arrayBuffer()));
       const page = JSON.parse(ops.decode(head, false));
       return {
         next: page.next,
         tail: page.tail,
-        snapshot: page.snapshot ?? null,
+        generation: page.generation,
+        trimmed: page.trimmed ?? null,
+        ended: page.ended ?? null,
         entries: page.entries.map((header, index) => ({ ...header, data: bodies[index] })),
       };
     };
     return Object.freeze({
-      append: (entries, { epoch, expectNext, requestId } = {}) =>
-        write(
-          '/entries',
-          { epoch, expect_next: expectNext },
-          {
-            requestId,
-            contentType: guest.entriesType,
-            body: toFrames(Array.isArray(entries) ? entries : [entries]),
-          },
-        ),
+      shard: (number) => ledgerBinding(binding, number),
+      shards: ({ after = 0, waitMs } = {}) => {
+        const changed = query({ after, wait_ms: waitMs });
+        const list = `/ledgers/${encodeURIComponent(binding)}/shards${changed}`;
+        return guestJson('GET', list, undefined, what);
+      },
+      append: (entry, { epoch, expectNext, requestId } = {}) =>
+        write('/entries', { epoch, expect_next: expectNext }, { requestId, body: bytesOf(entry) }),
       read,
-      // The entries from `from` on as they are appended; where they were
-      // trimmed, the snapshot that holds them comes first.
+      // The entries from `from` on as they are appended, until the shard ends;
+      // where the next one was trimmed, the snapshot that has what it did comes
+      // in its place.
       follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
           const page = await read({ from: next, waitMs: FOLLOW_WAIT_MS });
-          if (page.snapshot && page.snapshot.index >= next) yield { snapshot: page.snapshot };
+          if (page.trimmed) {
+            yield { trimmed: page.trimmed };
+            next = page.trimmed.index + 1;
+            continue;
+          }
           yield* page.entries;
           next = page.next;
+          if (page.ended && next > page.ended.index) return;
         }
       },
-      tail: ({ linearizable } = {}) =>
-        guestJson('GET', path('/tail') + query({ linearizable }), undefined, what),
-      claim: ({ expectNext, requestId } = {}) =>
-        write('/claim', { expect_next: expectNext }, { requestId }),
+      tail: () => guestJson('GET', route('/tail'), undefined, what),
+      claim: ({ expectNext, requestId, data = '' } = {}) =>
+        write('/claim', { expect_next: expectNext }, { requestId, body: data }),
       release: ({ epoch, requestId }) => write('/release', { epoch }, { requestId }),
-      trim: (through, { epoch, requestId } = {}) =>
-        write('/trim', { through, epoch }, { requestId }),
+      trim: (through, { epoch } = {}) => write('/trim', { through, epoch }),
       putSnapshot: (index, data, { epoch, requestId } = {}) =>
         write(
           `/snapshots/${index}`,
@@ -536,7 +525,6 @@
           {
             method: 'PUT',
             requestId,
-            contentType: 'application/octet-stream',
             body: bytesOf(data),
           },
         ),
@@ -552,7 +540,7 @@
           },
         ),
       snapshot: async (index = 'latest') => {
-        const response = await guestCall('GET', path(`/snapshots/${index}`));
+        const response = await guestCall('GET', route(`/snapshots/${index}`));
         if (!response.ok) throw await failureOf(response, what);
         return {
           index: Number(response.headers.get(guest.snapshotIndexHeader)),
@@ -563,7 +551,7 @@
           data: new Uint8Array(await response.arrayBuffer()),
         };
       },
-      snapshots: () => guestJson('GET', path('/snapshots'), undefined, what),
+      snapshots: () => guestJson('GET', route('/snapshots'), undefined, what),
     });
   };
 

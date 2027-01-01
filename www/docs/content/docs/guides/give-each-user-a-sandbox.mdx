@@ -1,26 +1,33 @@
 ---
 title: Give each user or chat room its own sandbox
-description: Give every room, user, or document its own sandbox with its own data, which the first request starts and which stops when nobody uses it.
+description: Give every user, room, or document an isolated VM with its own data, which the first request starts and which stops when nobody uses it.
 ---
 
-In this guide, you build a counter with a separate count for each room.
-Each room gets a VM and a disk of its own, and its VM runs only while someone uses it.
-Then you keep data on several workers instead, and write a durable as a Python class.
+In this guide, you give each chat room a small VM and a disk of its own on your Linux host, with a counter in it as the program.
+The first request to a room starts its VM, and the VM stops when nobody has used the room for a while, so a thousand rooms that are empty use only disk space.
+The same works for a workspace for each user, or an editor for each document.
 
-Each room is a [durable](/docs/concepts/durables): Capsid runs at most one sandbox for its key, here the room's name, and sends every request for the key there.
+Capsid calls such a VM a **sandbox**, and each room a [durable](/docs/concepts/durables).
+You name a room in the request, and Capsid runs at most one sandbox for it and sends every request for the room there.
+No room can see another one's memory or files.
+
+Later, you keep the data on several hosts, and write the program as a Python class.
 
 ## Before you start
 
-The counter needs only a host with Capsid.
-Two later sections need more:
+You need a Linux host with [Capsid](/docs/installation).
+Run the commands there in a root shell, which `sudo -i` opens.
 
-- [Keep the data on several workers](#keep-the-data-on-several-workers) needs a cluster with [three workers](/docs/guides/add-workers) or more to survive the loss of one.
-  The steps work on fewer.
-- [Write the class in Python](#write-the-class-in-python) needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `name` in each class file.
+The rooms then run in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of a VM.
+
+[Keep the data on several workers](#keep-the-data-on-several-workers) needs a cluster with [three workers](/docs/guides/add-workers) or more to survive the loss of one.
+The steps work on fewer.
 
 ## Write the class
 
-A class file describes the sandbox that each room gets:
+A **class** describes what every room gets, and each room is a **key** of that class.
+The class is a file, here with a small web server as the program:
 
 ```toml title="visits.toml"
 name = "visits"
@@ -77,10 +84,14 @@ path = "/data"
 - `port` is where requests go.
   It isn't open on the host.
 - `idle_ms` stops a sandbox after 30 seconds without a request.
+  For real users, several minutes are better, so that they don't wait for a start after every pause.
 - `[readiness]` makes the first request wait until the server answers.
-- `[volume]` gives each room 64 MiB for its files.
+- `[volume]` gives each room a [volume](/docs/concepts/storage#volumes), a disk of 64 MiB that stays when the sandbox stops.
+  It takes its full size on the host from the start, and a class can have up to 4,096 rooms.
 
 The program has two counters: `/count` in a file on the volume, and `/hits` only in memory.
+
+For a program of your own, put its image in `image` and leave out `argv`.
 
 A class doesn't pull its image, so do that first:
 
@@ -116,7 +127,7 @@ curl http://127.0.0.1:9000/count
 ```
 
 This prints `3`.
-Stop the first command with Ctrl+C.
+Stop the first command with Ctrl-C.
 
 ## See idle rooms stop
 
@@ -149,6 +160,46 @@ capsid durable fetch visits/room-42 /hits
 The first request prints `1` and the second `2`: the program continued where it was.
 This needs the Firecracker runtime, or gVisor on a worker whose daemon runs as root.
 
+## Call a room from your application
+
+Nobody outside can reach a room: `capsid durable fetch` works only for people with access to Capsid.
+So your application decides who may enter which room, and then calls it.
+
+Inside a sandbox, every room has an address on the [guest API](/docs/reference/guest-api), which Capsid serves at `127.0.0.1:7377`.
+The address has the class, the key, and the path:
+
+```sh
+capsid run --rm --durable visits docker.io/library/alpine:3.22 -- \
+  wget -qO - http://127.0.0.1:7377/v1/durables/visits/room-42/count
+```
+
+This prints `5`.
+`--durable visits` allows this sandbox to call the class, and without it, the call gets a 403.
+
+If you [deploy your application](/docs/guides/deploy-a-web-service) from a manifest, this line above the tables allows the same:
+
+```toml
+durables = ["visits"]
+```
+
+A handler of a Python application then asks the room of the user who is signed in:
+
+```python
+from urllib.request import urlopen
+
+ROOMS = "http://127.0.0.1:7377/v1/durables/visits"
+
+
+def visits(user_id):
+    with urlopen(f"{ROOMS}/{user_id}/count") as response:
+        return int(response.read())
+```
+
+Take the key from your own session, never from the browser, because the key decides whose data the request sees.
+A key has up to 128 letters, digits, dots, hyphens, and underscores.
+
+An application that runs outside Capsid uses the [HTTP API](/docs/reference/http-api) instead.
+
 ## Change the class
 
 To change the program or its resources, edit the file and run `capsid durable class set visits visits.toml` again.
@@ -180,30 +231,20 @@ For data that has to survive the loss of a worker, give a class `storage_mib` in
 Each key then gets a SQLite database that its sandbox uses through the [guest API](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox).
 In a cluster, up to three workers have a copy, and a write is on a majority of them before the program gets its answer.
 
-`notes.toml` in the repository is such a class.
-Its program keeps notes in a table, which it reads and writes with an HTTP request:
+This class keeps notes in a table:
 
-```python
-def sql(*statements):
-    batch = [{"sql": text, "params": params} for text, params in statements]
-    request = urllib.request.Request(
-        "http://127.0.0.1:7377/v1/storage/sql",
-        data=json.dumps({"statements": batch}).encode(),
-        method="POST",
-    )
-    with urllib.request.urlopen(request) as response:
-        return json.loads(response.read())["results"]
-```
+<include cwd lang="toml" meta='title="notes.toml"'>
+  ../../examples/durable/notes.toml
+</include>
 
-The class has no `[volume]`, and this line above the tables:
+There's no `[volume]`, and `storage_mib` is the most that the database of one key may hold.
+The function `sql` sends statements to the guest API, which runs them in one transaction.
+Each request creates the tables if they aren't there, because a new key starts with an empty database.
 
-```toml title="notes.toml"
-storage_mib = 16
-```
+Create the class, write a note, and read it again:
 
 ```sh
-git clone --depth 1 --branch main https://github.com/tinrab/capsid capsid-source
-capsid durable class create capsid-source/examples/durable/notes.toml
+capsid durable class create notes.toml
 capsid durable fetch notes/kitchen '/notes?text=milk' -X POST
 capsid durable fetch notes/kitchen /notes
 ```
@@ -213,12 +254,38 @@ The first request prints the number of notes, `1`, and the second the notes, `mi
 If the worker that runs `kitchen` is lost, the key can start on another one 20 seconds after the worker's last report.
 It starts there at its next request, or at once if it was still handling one, and has every write that was answered.
 
+### Wake up later
+
 Such a sandbox can also set an [alarm](/docs/reference/guest-api-durables#the-alarm), a time at which Capsid starts it if necessary and sends it a request.
-With `serial = true`, it gets one request at a time.
+Use it for a reminder, or to delete old data.
+
+`/alarm` in this program sets one in 45 seconds, when the sandbox has stopped already, and `/rang` counts the alarms:
+
+```sh
+capsid durable fetch notes/kitchen '/alarm?in=45000' -X POST
+sleep 50
+capsid durable fetch notes/kitchen /rang
+```
+
+The last command prints `1`.
+
+### One request at a time
+
+Two requests for the same room run at the same time if the program allows it, as this one does.
+With `serial = true` above the tables, the sandbox gets one request after another, so a request never sees the half-done work of another one.
 
 ## Write the class in Python
 
-The Python SDK makes a class like `notes` from a Python class, with your code, an image, storage, and `serial = true`:
+With Capsid's Python package, a room is an object of a Python class, and you call its methods instead of writing a web server.
+It makes a class like `notes` from your code, with storage and `serial = true`.
+
+You need Python 3.12 or later, and the package in a virtual environment:
+
+```sh
+python3 -m venv venv
+. venv/bin/activate
+pip install capsidpy
+```
 
 ```python title="forum.py"
 import capsidpy
@@ -254,9 +321,11 @@ python3 forum.py
 [{'who': 'ana', 'text': 'hi'}]
 ```
 
-In the cluster, the class is called `forum-room`, after the app and the class.
-Any program that can reach the daemon can call it with `capsidpy.Durable("forum-room", key)`.
-A sandbox can call only the classes that its manifest or its app lists in `durables`; an app's own classes are always among them.
+`storage.sql` runs a statement in the room's database, and `idle=30` stops a room after 30 seconds.
+
+Capsid calls the class `forum-room`, after the app and the class.
+Any program on the host can call it with `capsidpy.Durable("forum-room", key)`.
+So can a sandbox whose manifest lists `forum-room` in `durables`.
 
 ## Clean up
 
@@ -274,10 +343,10 @@ capsid durable class rm forum-room
 ```
 
 If a command says that the class still holds sandboxes, wait a few seconds and run it again.
-Then delete `visits.toml`, `forum.py`, and `capsid-source`.
+Then delete `visits.toml`, `notes.toml`, and `forum.py`.
 
 ## Next
 
-- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts): keys as JavaScript objects, which start in milliseconds
+- [Build a chat room with WebSockets and SQLite](/docs/guides/build-a-chat-room): keys as JavaScript objects, which start in milliseconds
 - [Durable class](/docs/reference/durable-class): every field, and what happens when a worker is lost
 - [Durable classes in Python](/docs/reference/python-functions#durable-classes): the options of `@app.durable`

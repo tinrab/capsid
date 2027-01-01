@@ -217,6 +217,7 @@ pub(crate) fn insert_new(
         move_error: None,
         owner: new.owner,
         spare: new.spare,
+        replaced: 0,
         backup: None,
         backups: new.backups,
         id: new.id,

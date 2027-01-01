@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     action::{ActionRequest, ActionStarted, ActionStatusQuery},
     disruption::{
-        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, StopReason,
+        Allowance, BUDGET_REASON, Budget, Disruption, HANDOVER_REASON, Handover, HandoverStage,
+        StopReason,
     },
     inspection::{
         Acquisition, AcquisitionState, AcquisitionStateKind, Inspection, ReplicaInspection,
@@ -27,12 +28,13 @@ pub use self::{
 };
 use crate::{
     CheckpointId, InstanceId, JobRunId, Launch, Name, NodeId, ProjectId, ReplicaId, RequestId,
-    RevisionId, RunSpec, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    RevisionId, RunSpec, Runtime, Validate, VolumeMount, WorkloadId, WorkspaceMount,
     access::Principal,
     autoscale,
     error::{Error, Result},
     failure::Retirement,
     job::{Settings, schedule},
+    ledger,
     placement::Blocked,
     publication::Tcp,
     script::HostSettings,
@@ -204,6 +206,15 @@ impl Validate for Spec {
             ));
         }
 
+        if self.failover == FailoverPolicy::ReplaceUnreachable
+            && self.template.rebuilds()
+            && self.template.launch.runtime != Runtime::Firecracker
+        {
+            return Err(Error::invalid(
+                "replace_unreachable with rebuild = true needs runtime = \"firecracker\", which stops the old replica before another one starts",
+            ));
+        }
+
         if let Some(policy) = &self.autoscale {
             self.template.validate_autoscale(policy)?;
             if !(policy.min_replicas..=policy.max_replicas).contains(&self.replicas) {
@@ -218,19 +229,6 @@ impl Validate for Spec {
         }
 
         self.disruption.validate()?;
-        if let Some(ledger) = &self.disruption.ledger
-            && !self
-                .template
-                .launch
-                .ledgers
-                .iter()
-                .any(|binding| &binding.name == ledger)
-        {
-            return Err(Error::invalid(format!(
-                "[disruption] ledger {ledger} is not one the replicas bind"
-            )));
-        }
-
         if self.template.kind == Kind::Job && self.replicas != 1 {
             return Err(Error::invalid("finite jobs require exactly one replica"));
         }
@@ -358,6 +356,14 @@ impl Template {
 
     pub fn stateful(&self) -> bool {
         !self.volumes.is_empty()
+    }
+
+    // Whether a replica can do without the volumes that it has, and start on
+    // another worker with empty ones.
+    pub fn rebuilds(&self) -> bool {
+        self.stateful()
+            && self.launch.mounts.is_empty()
+            && self.volumes.values().all(|claim| claim.rebuild)
     }
 
     // Whether replicas start one after another and stop from the highest.
@@ -497,12 +503,22 @@ impl Validate for Template {
                     "a seeded workload's volumes come from its claims",
                 ));
             }
+
+            if self.volumes.values().any(|claim| claim.rebuild) {
+                return Err(Error::invalid(
+                    "a seed fills the volumes that rebuild = true wants empty",
+                ));
+            }
         }
 
         if self.sleeps() && self.kind != Kind::Service {
             return Err(Error::invalid(
                 "only a service takes sleep_after_ms, standby, and memory_reserve_mib",
             ));
+        }
+
+        if self.kind != Kind::Service {
+            ledger::Binding::check_outside_service(&launch.ledgers)?;
         }
 
         if launch.placement.avoid.contains(&self.name) {
@@ -668,6 +684,11 @@ pub struct Workload {
     // Whether removal also removes the volumes its replicas own.
     #[serde(default, skip_serializing_if = "is_default")]
     pub remove_volumes: bool,
+
+    // How many volumes each ordinal has had for a claim, so that the next one is
+    // known to take their place.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claimed: BTreeMap<Name, BTreeMap<u16, u32>>,
 }
 
 named_enum! {

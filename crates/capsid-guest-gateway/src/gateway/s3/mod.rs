@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
     sync::{Arc, Mutex, Weak},
 };
@@ -21,7 +21,8 @@ use capsid_host::net::read_body;
 use capsid_model::{
     AttemptId, Name, NodeId, UploadId,
     bucket::{
-        Conditions, CopyObject, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag, parse_etag,
+        Conditions, CopyObject, Deletion, ListQuery, Listing, MAX_LIST, MAX_PARTS, Object, etag,
+        parse_etag,
     },
 };
 use capsid_protocol::{ContentDigest, guest::PATH_PREFIX, reason};
@@ -56,8 +57,6 @@ const MAX_DELETE_BYTES: usize = bytes_usize(8 * MIB);
 
 // A `CompleteMultipartUpload` body lists up to 10,000 parts.
 const MAX_COMPLETE_BYTES: usize = bytes_usize(2 * MIB);
-
-const MAX_DELETE_KEYS: usize = 1_000;
 
 // Uploads in progress across the guests of this worker, and of one attempt,
 // so that one guest cannot take them all.
@@ -311,8 +310,8 @@ fn with_etag(etag: &str) -> Result<Response> {
 
 // S3's code and status for an error; a missing record is a key or a bucket
 // as the request names one.
-fn code(error: &Error, object: bool) -> (StatusCode, &'static str) {
-    match error.category() {
+fn code(category: Category, object: bool) -> (StatusCode, &'static str) {
+    match category {
         Category::NotFound if object => (StatusCode::NOT_FOUND, "NoSuchKey"),
         Category::NotFound => (StatusCode::NOT_FOUND, "NoSuchBucket"),
         Category::PreconditionFailed => (StatusCode::PRECONDITION_FAILED, "PreconditionFailed"),
@@ -329,7 +328,7 @@ fn code(error: &Error, object: bool) -> (StatusCode, &'static str) {
 }
 
 fn failure(error: &Error, target: &Target) -> Response {
-    let (status, code) = code(error, target.key.is_some());
+    let (status, code) = code(error.category(), target.key.is_some());
     let mut body = format!(
         "<Code>{code}</Code><Message>{}</Message>",
         escape(&reason::of(error))
@@ -639,40 +638,44 @@ async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<
     let request = xml_body(body, MAX_DELETE_BYTES, "the list of keys to delete").await?;
     let quiet = element(&request, "Quiet").is_some_and(|quiet| quiet.trim() == "true");
     let objects = elements(&request, "Object");
-    if objects.len() > MAX_DELETE_KEYS {
-        return Err(Error::invalid(format!(
-            "a request deletes at most {MAX_DELETE_KEYS} keys"
-        )));
+    let objects: Vec<(String, Conditions)> = objects
+        .into_iter()
+        .map(|object| {
+            let key = unescape(&element(object, "Key").unwrap_or_default())?;
+            let conditions = Conditions {
+                if_match: element(object, "ETag")
+                    .map(|etag| parse_etag(&unescape(&etag)?).map_err(Error::from))
+                    .transpose()?,
+                if_none_match: None,
+            };
+            Ok((key, conditions))
+        })
+        .collect::<Result<_>>()?;
+    let operation = BucketOperation::DeleteMany {
+        objects: objects.clone(),
+        after: None,
+    };
+    let deletion: Deletion = buckets::operate(context, bucket, operation).await?;
+    let refused: BTreeSet<&str> = deletion
+        .refused
+        .iter()
+        .map(|refused| refused.key.as_str())
+        .collect();
+    let mut answer = String::new();
+    for (key, _) in &objects {
+        if !quiet && !refused.contains(key.as_str()) {
+            let _ = write!(answer, "<Deleted><Key>{}</Key></Deleted>", escape(key));
+        }
     }
 
-    let mut answer = String::new();
-    for object in objects {
-        let key = unescape(&element(object, "Key").unwrap_or_default())?;
-        let conditions = Conditions {
-            if_match: element(object, "ETag")
-                .map(|etag| parse_etag(&unescape(&etag)?).map_err(Error::from))
-                .transpose()?,
-            if_none_match: None,
-        };
-        let operation = BucketOperation::Delete {
-            key: key.clone(),
-            conditions,
-        };
-        match buckets::operate::<Option<Object>>(context, bucket, operation).await {
-            Ok(_) if quiet => {}
-            Ok(_) => {
-                let _ = write!(answer, "<Deleted><Key>{}</Key></Deleted>", escape(&key));
-            }
-            Err(error) => {
-                let (_, code) = code(&error, true);
-                let _ = write!(
-                    answer,
-                    "<Error><Key>{}</Key><Code>{code}</Code><Message>{}</Message></Error>",
-                    escape(&key),
-                    escape(&reason::of(&error))
-                );
-            }
-        }
+    for refused in &deletion.refused {
+        let (_, code) = code(refused.failure, true);
+        let _ = write!(
+            answer,
+            "<Error><Key>{}</Key><Code>{code}</Code><Message>{}</Message></Error>",
+            escape(&refused.key),
+            escape(&refused.reason)
+        );
     }
     Ok(xml(StatusCode::OK, document("DeleteResult", &answer)))
 }

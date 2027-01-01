@@ -36,7 +36,7 @@ pub const MAX_EGRESS_BODY_BYTES: u64 = 128 * KIB;
 pub const CHUNK_BYTES: usize = bytes_usize(MIB);
 
 // The commands or the observations of a worker that travel together.
-pub const MAX_EXECUTION_BODY_BYTES: u64 = 8 * MIB;
+pub const MAX_EXECUTION_BODY_BYTES: u64 = 16 * MIB;
 
 pub const CONTROL_PROTOCOL: &str = "capsid-control-v1";
 

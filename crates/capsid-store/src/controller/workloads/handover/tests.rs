@@ -2,7 +2,7 @@ use capsid_core::testing::Result;
 use capsid_model::{
     AttemptId, DesiredState, RequestId,
     time::UnixMillis,
-    workload::{Handover, Spec, State, StopReason},
+    workload::{Handover, HandoverStage, Spec, State, StopReason},
 };
 
 use crate::{
@@ -39,8 +39,8 @@ fn test_a_retired_replica_stops_once_its_attempt_answers() -> Result {
         told.handover,
         Some(Handover {
             reason: StopReason::Retire,
+            stage: HandoverStage::Told,
             deadline_at: NOW.after(60_000),
-            answered: false,
         })
     );
     assert_eq!(told.desired, DesiredState::Running);
@@ -57,11 +57,8 @@ fn test_a_retired_replica_stops_once_its_attempt_answers() -> Result {
         "another attempt answered"
     );
 
-    assert!(
-        store
-            .answer_handover(instance.id, instance.attempt, UnixMillis::now())?
-            .answered
-    );
+    let answered = store.answer_handover(instance.id, instance.attempt, UnixMillis::now())?;
+    assert_eq!(answered.stage, HandoverStage::Answered);
     assert!(
         store
             .stop_replica(instance.id, stop, NOW.after(1_000))?

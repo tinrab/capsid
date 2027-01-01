@@ -12,12 +12,18 @@ use capsid_model::{
 use capsid_segment_log::Entry;
 use serde::{Deserialize, Serialize};
 
+use crate::sequencing::WriteKey;
+
 const LENGTH_BYTES: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stamp {
     pub epoch: u64,
+
+    // The entry of the claim that a data entry was written under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<u64>,
 
     pub kind: EntryKind,
 
@@ -26,6 +32,9 @@ pub(crate) struct Stamp {
     pub request_id: RequestId,
 
     pub committed_at: UnixMillis,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<u32>,
 }
 
 impl Stamp {
@@ -33,21 +42,27 @@ impl Stamp {
     pub(crate) fn of(header: &EntryHeader) -> Self {
         Self {
             epoch: header.epoch,
+            claim: header.claim,
             kind: header.kind,
             writer: header.writer,
             request_id: header.request_id,
             committed_at: header.committed_at,
+            successors: header.successors.clone(),
         }
     }
 
-    // The holder of the claim once this entry is applied.
-    pub(crate) fn holder(&self) -> Option<Writer> {
-        match self.kind {
-            EntryKind::Claim => Some(self.writer),
-            EntryKind::Release => None,
-            EntryKind::Data => (self.epoch > 0).then_some(self.writer),
-        }
+    // What a retry is recognized by.
+    pub(crate) fn key(&self) -> WriteKey {
+        (self.writer.retrying(), self.request_id)
     }
+}
+
+// What a claim says of its holder, which was checked to be text when it came in.
+pub(crate) fn claim_data(data: &[u8]) -> Option<String> {
+    str::from_utf8(data)
+        .ok()
+        .filter(|data| !data.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) fn encode(stamp: &Stamp, data: &[u8]) -> Result<Vec<u8>> {
@@ -88,11 +103,13 @@ pub(crate) fn decode(entry: &Entry) -> Result<(EntryHeader, Vec<u8>)> {
             index: entry.index,
             generation: entry.generation,
             epoch: stamp.epoch,
+            claim: stamp.claim,
             kind: stamp.kind,
             writer: stamp.writer,
             request_id: stamp.request_id,
             committed_at: stamp.committed_at,
             size_bytes: len_u64(data.len()),
+            successors: stamp.successors,
         },
         data.to_vec(),
     ))

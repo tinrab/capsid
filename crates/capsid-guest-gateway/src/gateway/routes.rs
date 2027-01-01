@@ -15,9 +15,9 @@ use capsid_core::{
 use capsid_error::{Error, Result};
 use capsid_host::net::read_body;
 use capsid_model::{
-    Name, ca,
+    InstanceSpec, Name, ca,
     event::{Page as EventPage, Query as EventQuery},
-    guest_api::Identity,
+    guest_api::{Identity, MountedVolume},
     kms,
     private_network::ServiceView,
     run::MAX_RESULT_BYTES,
@@ -46,7 +46,7 @@ use crate::{
     CaOperation, GuestOperation,
     gateway::{
         Context, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, api, ask, buckets, calls, children,
-        durables, kinds, ledgers,
+        disturbance, durables, kinds, ledgers, many_shards,
         request::{Parameters, Reply, deadline, json_body, long_poll, parameters},
         s3, scripts, storage,
     },
@@ -141,19 +141,32 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         )
         .route("/buckets/{bucket}/head", get(buckets::head_object))
         .route("/buckets/{bucket}/copy", post(buckets::copy_object))
+        .route("/buckets/{bucket}/delete", post(buckets::delete_objects))
         .route("/buckets/{bucket}/list", get(buckets::list_objects))
         .route("/kms/{name}", post(kms_operation))
         .route("/ca/{name}/issue", post(ca_issue))
         .route("/ca/{name}/bundle", get(ca_bundle))
         .route("/ca/{name}/sign-host", post(ca_sign_host))
+        .route("/self/shards", post(ledgers::assigned_shards))
         .route("/ledgers", get(ledgers::list))
         .route(
             "/ledgers/{name}/entries",
             post(ledgers::append).get(ledgers::read),
         )
-        .route("/ledgers/{name}/tail", get(ledgers::tail))
+        .route(
+            "/ledgers/{name}/shards",
+            get(ledgers::shards).post(ledgers::create_shards),
+        )
+        .route("/ledgers/{name}/reader", put(ledgers::report_reader))
+        .route("/ledgers/{name}/read", post(many_shards::read))
+        .route("/ledgers/{name}/append", post(many_shards::append))
+        .route(
+            "/ledgers/{name}/tail",
+            get(ledgers::tail).post(many_shards::tail),
+        )
         .route("/ledgers/{name}/claim", post(ledgers::claim))
         .route("/ledgers/{name}/release", post(ledgers::release))
+        .route("/ledgers/{name}/end", post(ledgers::end))
         .route("/ledgers/{name}/trim", post(ledgers::trim))
         .route("/ledgers/{name}/snapshots", get(ledgers::snapshots))
         .route(
@@ -178,6 +191,10 @@ pub(crate) fn router(context: Arc<Context>) -> Router {
         .fallback(s3::serve)
         .method_not_allowed_fallback(unknown)
         .layer(middleware::from_fn_with_state(Arc::clone(&context), acting))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&context),
+            disturbance::disturb,
+        ))
         .with_state(context)
 }
 
@@ -207,6 +224,21 @@ async fn answer_stop(State(context): State<Arc<Context>>) -> Reply<Handover> {
     Ok(Json(ask(&context, GuestOperation::AnswerStop).await?))
 }
 
+fn volumes(spec: &InstanceSpec) -> Vec<MountedVolume> {
+    spec.mounts
+        .iter()
+        .map(|mount| MountedVolume {
+            path: mount.target.clone(),
+            read_only: mount.read_only,
+            replaced: spec
+                .rebuild
+                .as_ref()
+                .and_then(|rebuild| rebuild.replaced.get(&mount.target).copied())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
 async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
     let instance = &context.attempt.instance;
     let environment = &instance.spec.environment;
@@ -219,10 +251,13 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
         ordinal: environment
             .get(REPLICA_ORDINAL_ENVIRONMENT)
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
+        address: instance.private_address,
         node: instance.worker,
+        labels: context.gateway.labels.get(),
         resources: instance.spec.resources.clone(),
         egress: instance.spec.egress,
         ledgers: ledgers::bindings(&context),
+        volumes: volumes(&instance.spec),
         children: instance.spec.children.clone(),
     })
 }

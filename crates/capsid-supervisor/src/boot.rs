@@ -31,7 +31,7 @@ use capsid_host::{
 };
 use capsid_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
-    logs::LogStream, standby::Standby, time::UnixMillis, versions,
+    logs::LogStream, time::UnixMillis, versions,
 };
 use capsid_network::{GuestLink, NetworkLease, NetworkPlan, Uplink};
 use capsid_protocol::reason;
@@ -748,7 +748,7 @@ impl Attempt<'_> {
         launched: &mut Launched,
         environment: Option<LaunchEnvironment>,
     ) -> Result<()> {
-        let leased = self.config.spec.standby == Standby::Always;
+        let leased = self.config.spec.leased();
         let gate = Arc::new(Gate::new(
             self.state,
             root,

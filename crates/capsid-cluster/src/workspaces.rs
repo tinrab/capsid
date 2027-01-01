@@ -11,6 +11,9 @@ use capsid_model::cluster::{Role, WorkerSession};
 use capsid_placement::node::Capability;
 use capsid_workspace_host::{data, gateway::Connector};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::polling::current_session;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,10 +44,14 @@ pub(crate) fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Resu
     data::select(root, store, request.source, request.session.node)
 }
 
-pub(crate) fn connector(root: StateRoot, link: MemberLink) -> Connector {
-    Arc::new(move |session, source| {
-        let (root, link) = (root.clone(), link.clone());
-        Box::pin(async move { connect(&root, &link, session, source).await })
+pub(crate) fn connector(
+    root: StateRoot,
+    link: MemberLink,
+    session: watch::Receiver<Option<WorkerSession>>,
+) -> Connector {
+    Arc::new(move |source| {
+        let (root, link, session) = (root.clone(), link.clone(), current_session(&session));
+        Box::pin(async move { connect(&root, &link, session?, source).await })
     })
 }
 

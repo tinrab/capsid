@@ -2,7 +2,7 @@ use capsid_error::{Error, Result};
 use capsid_identity::Voucher;
 use capsid_model::{
     DurableClassId, FunctionId, NodeId, ProjectId, ScriptId, WorkloadId,
-    bucket::{Bucket, Listing, Object},
+    bucket::{Bucket, Deletion, Listing, Object},
     ca,
     durable::SandboxCall,
     event,
@@ -100,8 +100,12 @@ pub enum GuestReply {
 
     Object(Box<Object>),
 
+    ReadableObject(Box<ReadableObject>),
+
     // The object a delete removed, if there was one.
     Deleted(Option<Box<Object>>),
+
+    Deletion(Deletion),
 
     Listing(Listing),
 
@@ -115,6 +119,10 @@ pub enum GuestReply {
 
     // A ledger the acting script binds.
     Ledger(ledger::Binding),
+
+    LedgerShards(Vec<ledger::ListedShard>),
+
+    AssignedShards(ledger::AssignedShards),
 
     Handover(Handover),
 
@@ -149,6 +157,15 @@ pub struct Admitted {
 
     // Proves the admission to the holders; none without a cluster.
     pub voucher: Option<Voucher>,
+}
+
+// An object, with what the leader admits for a read of its bytes.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadableObject {
+    pub object: Object,
+
+    pub admitted: Admitted,
 }
 
 // Each kind of answer from the reply that carries it; any other reply is an
@@ -202,6 +219,8 @@ replies! {
     Buckets(buckets) => Vec<Bucket> = buckets;
     Admitted(admitted) => Admitted = admitted;
     Object(object) => Object = *object;
+    ReadableObject(readable) => ReadableObject = *readable;
+    Deletion(deletion) => Deletion = deletion;
     Deleted(object) => Option<Object> = object.map(|object| *object);
     Listing(listing) => Listing = listing;
     Kms(answer) => kms::Answer = answer;
@@ -209,6 +228,8 @@ replies! {
     Bundle(bundle) => ca::Bundle = bundle;
     Signed(signed) => ca::Signed = signed;
     Ledger(binding) => ledger::Binding = binding;
+    LedgerShards(shards) => Vec<ledger::ListedShard> = shards;
+    AssignedShards(shards) => ledger::AssignedShards = shards;
     Handover(handover) => Handover = handover;
 }
 

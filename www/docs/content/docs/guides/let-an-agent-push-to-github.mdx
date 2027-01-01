@@ -1,15 +1,20 @@
 ---
-title: Let an agent push to GitHub without the token
-description: Give a coding agent in a Capsid sandbox Git, the GitHub CLI, and npm with your login, and keep the tokens outside the sandbox.
+title: Let a coding agent push to GitHub without your token
+description: Give a coding agent git push and the GitHub CLI in a sandbox, and keep your GitHub token where the agent and the code it runs can't read it.
 ---
 
 A coding agent that opens pull requests needs a GitHub token, and anything that the agent runs can read what the agent can.
+A package with a bad install script, or a page that talks the agent into it, can then send the token away.
+
 In this guide, you start a sandbox in which `git push` and `gh pr create` work, and no token is in it.
-Capsid adds the token to the requests outside the sandbox.
+A sandbox is a small VM that Capsid runs on a Linux host of yours.
+Git and `gh` send their requests as usual, and Capsid adds the token to the ones for GitHub after they have left the sandbox.
 
 ## Before you start
 
-You need a repository on GitHub, here `acme/shop`, and a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for it.
+You need a [host with Capsid](/docs/installation), and the `capsid` command there in a root shell or [on your machine](/docs/guides/use-capsid-from-another-machine).
+
+You also need a repository on GitHub, here `acme/shop`, and a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for it.
 Choose only this repository, and give the token these permissions:
 
 - **Contents**, read and write, to clone and push.
@@ -20,7 +25,8 @@ So give the token no more than the agent should do, and [protect the main branch
 
 ## Store the token
 
-With the token in the variable `GITHUB_TOKEN`:
+A [secret](/docs/concepts/secrets-and-identity) is a value that Capsid keeps encrypted and gives only to the sandboxes that name it.
+Store the token as one, here from the variable `GITHUB_TOKEN`:
 
 ```sh
 printf '%s' "$GITHUB_TOKEN" | capsid secret put github-token
@@ -28,7 +34,8 @@ printf '%s' "$GITHUB_TOKEN" | capsid secret put github-token
 
 ## Make an image with Git
 
-Install Git and the GitHub CLI once, and save the result as an image:
+A sandbox starts from an [image](/docs/concepts/images), the files it has at the start.
+Debian's image has no Git, so start a sandbox from it, install Git and the GitHub CLI, and save the result as an image of your own:
 
 ```sh
 capsid run -d --name git-setup --egress public docker.io/library/debian:13-slim -- sleep infinity
@@ -37,6 +44,10 @@ capsid exec git-setup -- sh -c \
 capsid commit git-setup git-tools
 capsid stop git-setup && capsid rm git-setup
 ```
+
+`--egress public` lets this sandbox reach the internet, which it needs for the packages.
+Without it, a sandbox has no network.
+To have your agent in the image too, install it in the same command.
 
 ## Start the sandbox
 
@@ -49,14 +60,33 @@ capsid run -d --name coder \
   git-tools -- sleep infinity
 ```
 
+Each `--secret-host` names the secret and the one host whose requests get it.
+
 - `basic` sends the token as a password, with the user name that GitHub expects for tokens.
-- `GH_TOKEN` gets a placeholder, because `gh` refuses to start without a token.
+- `GH_TOKEN` is a variable in the sandbox, which gets a placeholder, because `gh` refuses to start without a token.
   It doesn't matter what it holds.
 
 The sandbox can reach these two hosts and nothing else.
-If the agent also needs packages or a model, add their hosts with `--allow-host`, or with another `--secret-host`.
+An agent that runs in this sandbox also needs its model, and often packages.
+Store the key of the model as a secret too, and add the hosts when you start the sandbox, here for Anthropic's API and PyPI:
+
+```sh
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put model-key
+capsid run -d --name coder \
+  --secret-host github-token@github.com:basic \
+  --secret-host GH_TOKEN=github-token@api.github.com \
+  --secret-host ANTHROPIC_API_KEY=model-key@api.anthropic.com:x-api-key \
+  --allow-host pypi.org --allow-host files.pythonhosted.org \
+  git-tools -- sleep infinity
+```
+
+Use this command instead of the first one, or remove that sandbox before, since both have the name `coder`.
+An agent that runs on your own machine works in the sandbox through `capsid exec`, as the next step does, or [over MCP](/docs/guides/connect-an-agent-over-mcp).
 
 ## Push a branch
+
+These are the commands that an agent would run.
+Replace `acme/shop` with your repository:
 
 ```sh
 capsid exec -i coder -- sh -e <<'EOS'
@@ -81,7 +111,8 @@ Git over SSH would need a key in the sandbox.
 
 ## Publish a package to npm
 
-npm works the same way, with a token of the npm registry.
+npm works the same way, with a token of the npm registry in `NPM_TOKEN`.
+`capsid set` changes what a sandbox can reach while it runs.
 The host needs one more line, since npm looks for a token in its own settings before it sends anything:
 
 ```sh
@@ -109,6 +140,7 @@ capsid set coder --deny-host github.com --deny-host api.github.com
 ```
 
 To replace the token, for example because the old one ends, put the new one with the reference that the first `put` printed.
+The reference keeps you from replacing a value that somebody else has changed since.
 Sandboxes that run use it within seconds:
 
 ```sh
@@ -117,7 +149,8 @@ printf '%s' "$NEW_GITHUB_TOKEN" | capsid secret put github-token --expect REFERE
 
 ## Allow only Git
 
-The token decides what the agent can do at GitHub, and an egress policy can narrow it further.
+The token decides what the agent can do at GitHub, and an **egress policy** can narrow it further.
+This is a named set of rules for what sandboxes can reach, and it can list the paths at a host.
 With this one, the sandbox can clone and push one repository, and can't use the API:
 
 ```json title="shop.json"
@@ -139,6 +172,8 @@ capsid egress put shop --file shop.json
 capsid set coder --egress-policy shop
 ```
 
+The policy replaces everything that the sandbox could reach before, so an agent in it needs the rule for its model here as well.
+
 ## What doesn't work
 
 - **Git LFS files and the files of releases** are on other hosts, and GitHub answers with signed addresses for them.
@@ -156,14 +191,16 @@ capsid egress ls
 capsid egress rm POLICY_ID:1
 capsid secret rm github-token
 capsid secret rm npm-token
+capsid secret rm model-key
 capsid image rm git-tools --yes
 ```
 
 `POLICY_ID:1` is the reference of `shop` in the output of `capsid egress ls`.
+Leave out the secrets that you didn't store.
 Delete the tokens on GitHub and npm, and the branch `try-capsid`.
 
 ## Next
 
-- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): hosts, limits, and other APIs
-- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): give an agent sandboxes as tools
+- [Restrict a sandbox's internet access to a list of hosts](/docs/guides/restrict-outbound-traffic): hosts, limits, and other APIs
+- [Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp): give an agent sandboxes as tools
 - [Egress](/docs/reference/egress#requests-to-a-host-with-a-secret): what happens to a request with a secret

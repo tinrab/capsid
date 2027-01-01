@@ -34,7 +34,7 @@ You see instances start and stop, updates of a service move along, and why somet
 | `workload`, `function`, `script_version`, `pool`, `route` | What was deployed, and how the update goes                                                     |
 | `volume`, `backup`, `checkpoint`, `workspace`             | What became ready, was restored, or failed                                                     |
 | `durable`, `durable_shard`                                | Which keys and [shards](/docs/reference/durable-class#shards) moved to another worker, and why |
-| `ledger`                                                  | Which [ledgers](/docs/concepts/ledgers) moved to other workers, and why                        |
+| `ledger`, `ledger_shard`                                  | Which [ledgers](/docs/concepts/ledgers) and shards moved to other workers or ended, and why    |
 | `cluster_backup`                                          | Whether the backups of the cluster to your bucket succeed, and what they lack                  |
 | `gpu`                                                     | Which GPUs take no work, and why                                                               |
 | `budget`                                                  | Which project passed a mark of its [budget](/docs/concepts/usage-and-budgets#budgets)          |
@@ -69,7 +69,7 @@ They're labeled by project, not by instance, so their number stays small however
 ## Next
 
 - [Monitor a cluster with logs and metrics](/docs/guides/monitor-a-cluster) collects the metrics and sends logs to your own system.
-- [Find out why it won't start](/docs/guides/find-out-why-it-wont-start) uses events to find a cause.
+- [Troubleshoot a sandbox or service that won't start](/docs/guides/troubleshoot-a-sandbox-that-wont-start) uses events to find a cause.
 - The [metrics reference](/docs/reference/metrics) lists every metric and label.
 - The [script reference](/docs/reference/script-runtime#events) and the [guest API](/docs/reference/guest-api) show how programs read events.
 - The [commands](/docs/reference/cli/projects-and-access#capsid-events) list every option.

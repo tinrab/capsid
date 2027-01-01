@@ -24,18 +24,7 @@ pub(crate) async fn serve(received: Received<'_>) -> Result<Reply> {
     let connection = received.connection.clone();
     let (peer, claim, upgrade) = received.admit_upgrade::<Claim>(ATTACHMENT_PROTOCOL).await?;
     let session = claim.session;
-    let (certificate, broker, epoch) = (
-        peer.clone(),
-        Arc::clone(&connection.attachments),
-        connection.epoch,
-    );
-    let claimed = connection
-        .registry(move |registry| {
-            registry.with_execution(&certificate, session, epoch, Moment::now()?, |_| {
-                broker.claim(claim)
-            })
-        })
-        .await?;
+    let claimed = self::claim(&connection, peer.clone(), claim).await?;
     let tasks = connection.attachments.tasks.clone();
     let attachment = Attachment {
         connection,
@@ -44,6 +33,21 @@ pub(crate) async fn serve(received: Received<'_>) -> Result<Reply> {
     };
     tasks.spawn(attachment.run(claimed, upgrade));
     Ok(net::switching_protocols(ATTACHMENT_PROTOCOL))
+}
+
+pub(crate) async fn claim(
+    connection: &Connection,
+    peer: PeerDigest,
+    claim: Claim,
+) -> Result<Claimed> {
+    let (broker, epoch) = (Arc::clone(&connection.attachments), connection.epoch);
+    connection
+        .registry(move |registry| {
+            registry.with_execution(&peer, claim.session, epoch, Moment::now()?, |_| {
+                broker.claim(claim)
+            })
+        })
+        .await
 }
 
 struct Attachment {

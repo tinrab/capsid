@@ -53,15 +53,25 @@ pub struct Config {
 
     pub ssh_listen: Option<SocketAddr>,
 
-    // Whether the host also runs a worker beside its controller.
-    pub worker: bool,
-
-    // The edge of that worker.
-    pub edge: Option<Listen>,
+    pub beside: Beside,
 
     // The MCP tools the API serves over HTTP, which live in the binary.
     pub mcp: Arc<dyn api::Mcp>,
 }
+
+// What a daemon runs in its process beside the controller.
+pub enum Beside {
+    Nothing,
+
+    // This host's worker, with its edge.
+    Worker { edge: Option<Listen> },
+
+    // Workers of the caller, which join the controller within the process. The
+    // daemon ends once they do.
+    Simulated(Simulation),
+}
+
+pub type Simulation = Box<dyn FnOnce(Arc<Service>, Authority) -> ServiceTask<Error> + Send>;
 
 // Why the daemon ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,14 +93,13 @@ pub async fn serve(config: Config) -> Result<Exit> {
         registry_ca,
         api_listen,
         ssh_listen,
-        worker,
-        edge,
+        beside,
         mcp,
     } = config;
     let Runtime {
         host,
         dataset_storage,
-    } = runtime.resolve(state_dir, worker)?;
+    } = runtime.resolve(state_dir, matches!(beside, Beside::Worker { .. }))?;
     let registry = registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
@@ -149,12 +158,13 @@ pub async fn serve(config: Config) -> Result<Exit> {
         root: root.clone(),
         ..host
     };
-    let worker = if worker {
-        HostWorker::open(host, edge, budget).await?
-    } else {
-        None
-    }
-    .map(HostWorker::start);
+    let worker = match beside {
+        Beside::Nothing => None,
+        Beside::Worker { edge } => HostWorker::open(host, edge, budget)
+            .await?
+            .map(HostWorker::start),
+        Beside::Simulated(start) => Some(start(Arc::clone(&cluster), authority.clone())),
+    };
     let failed = worker
         .as_ref()
         .map_or_else(CancellationToken::new, ServiceTask::finished);

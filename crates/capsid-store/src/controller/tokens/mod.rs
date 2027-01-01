@@ -80,7 +80,7 @@ impl ControllerStore {
 
         match token.project {
             Some(project) => quota::admit_record(&tx, self.home, project, Limit::Tokens)?,
-            None => quota::admit_cluster_record(&tx, Limit::Tokens)?,
+            None => quota::admit_cluster_records(&tx, Limit::Tokens, 1)?,
         }
 
         records::execute(

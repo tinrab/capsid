@@ -339,6 +339,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[
             route::LEDGER,
+            route::LEDGER_SHARDS,
             route::LEDGER_ENTRIES,
             route::LEDGER_TAIL,
             route::LEDGER_CLAIM,
@@ -347,8 +348,19 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             route::LEDGER_SNAPSHOT,
             route::LEDGER_SNAPSHOTS,
             route::LEDGER_FORK,
+            route::LEDGER_REOPEN,
         ],
         dispatch(ledgers::Get { target: tasks() }, &mut world.core),
+    );
+    cases.hidden(
+        &[route::LEDGER_SET],
+        dispatch(
+            ledgers::Set {
+                target: tasks(),
+                change: serde_json::from_value(json!({"max_mib": 64}))?,
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::LEDGER_REMOVE],

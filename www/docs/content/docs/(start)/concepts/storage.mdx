@@ -36,6 +36,7 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
 ```
 
 It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
+What a program [syncs](/docs/architecture/syncs) there survives a crash of the sandbox and of the host.
 Only one sandbox at a time can use it.
 Except in Docker, it takes its full size on the host from the start.
 
@@ -86,6 +87,7 @@ These also cover volumes without a schedule, once a day.
 
 When a worker is lost for good, its volumes come back only from their latest backup.
 A volume without a backup is lost with its worker.
+Replicas that can copy their data from each other can start with [empty volumes](/docs/reference/manifest#volumes-that-start-empty) instead.
 
 </Callout>
 
@@ -108,7 +110,7 @@ A sandbox that mounts one can't sleep and can't be checkpointed.
 ## Next
 
 - [Run PostgreSQL with backups](/docs/guides/run-postgresql) keeps one on a volume with backups.
-- [Recover a cluster](/docs/guides/recover-a-cluster) brings volumes back after a host is lost.
+- [Recover a cluster that lost its controllers](/docs/guides/recover-a-cluster) brings volumes back after a host is lost.
 - The [commands](/docs/reference/cli/storage) list every option.
 - [Failures](/docs/architecture/failures) says what survives when a host dies.
 - [How storage works](/docs/architecture/storage) explains disks, encryption, and backups.

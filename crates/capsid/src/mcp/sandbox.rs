@@ -328,6 +328,7 @@ impl Call {
             names,
             placement: None,
             network: None,
+            append_ledgers: Vec::new(),
             queued: false,
         };
         let _: Fork = self.client.post(route, &request).await?;

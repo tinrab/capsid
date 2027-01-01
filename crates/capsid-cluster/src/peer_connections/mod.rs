@@ -4,7 +4,9 @@
 //
 // A message on the wire is its request ID, a `u64`, and then its length and
 // bytes as `net::write_message` writes them; an answer's bytes start with 0 and
-// the reply, or with 1 and the failure as JSON. A p2p stream has a deadline and
+// the reply, or with 1 and the failure as JSON. An empty message takes back the
+// request with its ID, for one that only looks, and an empty answer says that
+// its handler was dropped. A p2p stream has a deadline and
 // a byte budget for both directions (`capsid-p2p`'s `operation_timeout_ms` and
 // `stream_bytes`), so a connection takes no new requests after
 // `RENEW_INTERVAL` or once `MAX_BYTES` can't hold another; the next request
@@ -12,7 +14,8 @@
 // request counts from the start with the longest answer that its caller
 // expects, since answers that come later draw on the same budget. A
 // connection that fails fails every request on it, and the next request
-// connects again.
+// connects again. Whether the other worker did one that was sent is unknown, so
+// it fails as timed out, and one that wasn't as busy.
 
 use std::{
     collections::BTreeMap,
@@ -37,6 +40,7 @@ use capsid_protocol::reason;
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufWriter},
     sync::{Semaphore, mpsc, oneshot},
+    task::AbortHandle,
     time::{self, Instant},
 };
 
@@ -63,7 +67,7 @@ pub(crate) type Connecting = Pin<Box<dyn Future<Output = Result<Attachment>> + S
 
 pub(crate) type Connector = Arc<dyn Fn(NodeId) -> Connecting + Send + Sync>;
 
-// A request that waits for its answer, and the longest one it expects.
+// A request whose answer is outstanding, and the longest one it expects.
 struct Pending {
     answer: oneshot::Sender<Result<Vec<u8>>>,
 
@@ -109,6 +113,29 @@ impl PeerConnections {
         expected: u64,
         timeout: Duration,
     ) -> Result<Vec<u8>> {
+        self.send(node, message, expected, timeout, false).await
+    }
+
+    // The same for a message that changes nothing and may wait long for its
+    // reply: once the caller stops waiting, the other worker does too.
+    pub(crate) async fn watch(
+        &self,
+        node: NodeId,
+        message: Vec<u8>,
+        expected: u64,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        self.send(node, message, expected, timeout, true).await
+    }
+
+    async fn send(
+        &self,
+        node: NodeId,
+        message: Vec<u8>,
+        expected: u64,
+        timeout: Duration,
+        revocable: bool,
+    ) -> Result<Vec<u8>> {
         if len_u64(message.len()) > self.max_message {
             return Err(Error::invalid(format!(
                 "a message to worker {node} holds more than {} bytes",
@@ -119,7 +146,7 @@ impl PeerConnections {
         with_deadline(timeout, &format!("request to worker {node}"), async {
             let bytes = len_u64(message.len()).saturating_add(expected);
             let connection = self.connection(node, bytes).await?;
-            connection.call(message, expected).await
+            connection.send(message, expected, revocable).await
         })
         .await?
     }
@@ -170,8 +197,8 @@ impl Shared {
     fn close(&self, error: &Error) {
         let pending = lock(&self.pending).take().unwrap_or_default();
         for waiting in pending.into_values() {
-            let _ = waiting.answer.send(Err(Error::busy(format!(
-                "the connection failed: {}",
+            let _ = waiting.answer.send(Err(Error::timed_out(format!(
+                "the connection failed before the answer: {}",
                 reason::of(error)
             ))));
         }
@@ -189,16 +216,32 @@ impl Shared {
 }
 
 // Forgets a request that was answered or abandoned. What an abandoned one
-// reserved stays reserved, since its answer may still come.
+// reserved stays reserved, since its answer may still come. One that can be taken
+// back stays until the other worker says that nothing comes.
 struct Waiting<'a> {
-    shared: &'a Shared,
+    connection: &'a Connection,
 
     id: u64,
+
+    revocable: bool,
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if let Some(pending) = lock(&self.shared.pending).as_mut() {
+        let mut pending = lock(&self.connection.shared.pending);
+        let Some(pending) = pending
+            .as_mut()
+            .filter(|pending| pending.contains_key(&self.id))
+        else {
+            return;
+        };
+        let revoked = self.revocable
+            && self
+                .connection
+                .outgoing
+                .try_send((self.id, Vec::new()))
+                .is_ok();
+        if !revoked {
             pending.remove(&self.id);
         }
     }
@@ -232,7 +275,8 @@ impl Connection {
     // answers.
     fn open(stream: Attachment, max_message: u64) -> Self {
         let (reader, writer) = io::split(stream);
-        let (outgoing, queued) = mpsc::channel(IN_FLIGHT);
+        // Each request may also be taken back.
+        let (outgoing, queued) = mpsc::channel(2 * IN_FLIGHT);
         let shared = Arc::new(Shared {
             pending: Mutex::new(Some(BTreeMap::new())),
             bytes: AtomicU64::new(0),
@@ -269,6 +313,10 @@ impl Connection {
 
     // Sends a message for which `reserve` took its length and `expected`.
     pub(crate) async fn call(&self, message: Vec<u8>, expected: u64) -> Result<Vec<u8>> {
+        self.send(message, expected, false).await
+    }
+
+    async fn send(&self, message: Vec<u8>, expected: u64, revocable: bool) -> Result<Vec<u8>> {
         let closed = || Error::busy("the connection to another worker closed");
         let _permit = self
             .permits
@@ -282,13 +330,16 @@ impl Connection {
             .ok_or_else(closed)?
             .insert(id, Pending { answer, expected });
         let _waiting = Waiting {
-            shared: &self.shared,
+            connection: self,
             id,
+            revocable,
         };
         if self.outgoing.send((id, message)).await.is_err() {
             return Err(closed());
         }
-        reply.await.map_err(|error| closed().with_source(error))?
+        reply.await.map_err(|error| {
+            Error::timed_out("the connection closed before the answer").with_source(error)
+        })?
     }
 }
 
@@ -353,7 +404,7 @@ async fn read(
 
 // Serves the requests on one connection from another worker: each runs in
 // a task of its own, at most `IN_FLIGHT` at once, and its answer goes back
-// with its ID when it is ready.
+// with its ID when it is ready, or an empty one once it was taken back.
 pub(crate) async fn serve<S, H, F>(stream: S, max_message: u64, handler: H) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -373,25 +424,46 @@ where
     });
 
     let permits = Arc::new(Semaphore::new(IN_FLIGHT));
+    let running: Arc<Mutex<BTreeMap<u64, AbortHandle>>> = Arc::default();
     let result = loop {
         let (id, message) = match read(&mut reader, max_message).await {
             Ok(Some(message)) => message,
             Ok(None) => break Ok(()),
             Err(error) => break Err(error),
         };
+        if message.is_empty() {
+            let taken_back = lock(&running).remove(&id);
+            if let Some(handler) = taken_back {
+                handler.abort();
+                let _ = answers.send((id, Vec::new())).await;
+            }
+
+            continue;
+        }
+
         let Ok(permit) = Arc::clone(&permits).acquire_owned().await else {
             break Ok(());
         };
         let answers = answers.clone();
         let handled = handler(message);
-        tokio::spawn(async move {
+        let held = Arc::clone(&running);
+        // Locked until it is there, so that a handler which ends at once finds
+        // itself.
+        let mut running = lock(&running);
+        let task = tokio::spawn(async move {
             let _permit = permit;
+            let encoded = answer(handled.await);
+            if lock(&held).remove(&id).is_none() {
+                return;
+            }
+
             // Only a failure that doesn't serialize goes unanswered; its
             // request then ends at its deadline.
-            if let Ok(encoded) = answer(handled.await) {
+            if let Ok(encoded) = encoded {
                 let _ = answers.send((id, encoded)).await;
             }
         });
+        running.insert(id, task.abort_handle());
     };
     drop(answers);
     let written = writing.await?;

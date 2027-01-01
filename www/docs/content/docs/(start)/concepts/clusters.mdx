@@ -48,6 +48,8 @@ You can steer the choice in three ways:
 
 You set both with `capsid cluster label` and `capsid cluster taint`, or in the token that a host joins with.
 The controllers keep them, so a worker can't change its own.
+Programs in sandboxes can read two labels of the workers that they and their peers run on, `region` and `zone`.
+They can't read any other label.
 A new taint or label doesn't move what's already there, except the replicas of a [system workload](/docs/concepts/workloads), which runs on every worker that matches.
 A project's [profile](/docs/concepts/profiles) decides which taints its sandboxes may tolerate, and `default` allows none.
 
@@ -121,9 +123,9 @@ From these you can bring the cluster back when all of its hosts are gone.
 
 ## Next
 
-- [Set up a cluster](/docs/guides/set-up-a-cluster) from one file, or [add workers](/docs/guides/add-workers) by hand.
-- [Run three controllers](/docs/guides/run-three-controllers) so that you can lose one.
+- [Set up a cluster from one file](/docs/guides/set-up-a-cluster), or [add workers](/docs/guides/add-workers) by hand.
+- [Run three controllers for high availability](/docs/guides/run-three-controllers) so that you can lose one.
 - [Drain or replace a host](/docs/guides/drain-or-replace-a-host) has the steps for each.
-- [Back up the cluster](/docs/guides/back-up-a-cluster) and practice a restore.
+- [Back up a cluster and restore it](/docs/guides/back-up-a-cluster)
 - [Scheduling](/docs/architecture/scheduling) explains the choice of a worker and the order of what waits.
 - [Failures](/docs/architecture/failures) says what is lost when each part fails.

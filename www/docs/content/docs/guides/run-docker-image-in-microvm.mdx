@@ -3,13 +3,18 @@ title: Run a Docker image in a microVM
 description: Run an existing Docker image in a Firecracker microVM without changing it, and find the Capsid version of the docker commands you know.
 ---
 
+In this guide, you run Docker images in Firecracker microVMs: one from a registry, one that you build, and one that you make from a running sandbox.
+You don't change anything in an image for this.
+
 Containers on a host share its kernel.
 In a microVM, the same image gets a kernel of its own, so a program that takes over that kernel still isn't on your host.
-You don't have to change the image.
+[Capsid](/docs) pulls the image, makes a disk from it, and boots a small VM from that disk, with commands that are close to Docker's.
 
 ## Before you start
 
 You need a [host with Capsid](/docs/installation).
+Run the commands there, in a root shell.
+
 For the image that you build yourself, you also need Docker with buildx, on the host or on another machine.
 
 ## Run an image from a registry
@@ -18,7 +23,17 @@ For the image that you build yourself, you also need Docker with buildx, on the 
 capsid run --rm docker.io/library/redis:8-alpine -- redis-server --version
 ```
 
+The command prints the version of Redis, and `--rm` removes the VM when it ends.
 As with `docker run`, the image's `ENTRYPOINT` stays, and what you write after `--` replaces its `CMD`.
+
+To see that the VM has its own kernel, compare the kernel's version inside with the one on the host:
+
+```sh
+capsid run --rm docker.io/library/alpine:3.22 -- uname -r
+uname -r
+```
+
+The VM's kernel comes from Capsid, not from the image.
 
 The first run of an image takes longer, because Capsid pulls it and makes a disk from it.
 To do that ahead of time, pull the image:
@@ -37,7 +52,8 @@ FROM docker.io/library/python:3.13-slim
 CMD ["python3", "-m", "http.server", "8000"]
 ```
 
-Export the image from Docker as an OCI archive, and import it under a name:
+Docker keeps the images that it builds in its own storage, which Capsid doesn't read.
+So export the image as an OCI archive, a file that holds all of it, and import that file under a name:
 
 ```sh
 docker buildx build --output type=oci,dest=listing.tar .
@@ -46,6 +62,9 @@ capsid run -d --name listing -p 8000:8000 listing
 curl http://127.0.0.1:8000
 ```
 
+`-d` returns once the VM has started, and `-p 8000:8000` sends port 8000 of the host to port 8000 in the VM.
+`curl` prints a web page with the files in the image's root directory.
+
 If Docker answers that its driver doesn't support the OCI exporter, run `docker buildx create --use` first, which adds a builder that does.
 If the first `curl` is refused, the server is still starting: try again.
 
@@ -53,7 +72,8 @@ Without Docker, [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) 
 
 ## From docker to capsid
 
-Most commands and flags are the same:
+Capsid calls the isolated place where a program runs a **sandbox**, whether it's a VM or a container.
+`capsid ps` lists the sandboxes, and most commands and flags are the same as Docker's:
 
 | Docker                                     | Capsid                                              |
 | ------------------------------------------ | --------------------------------------------------- |
@@ -73,9 +93,9 @@ Most commands and flags are the same:
 
 These things are different:
 
-- There's no internet access by default. Add `--egress public`, or a [policy](/docs/guides/restrict-outbound-traffic). Published ports work either way.
-- The disk has a fixed size, 2 GiB unless you set `--writable-mib`.
-- You can't mount a directory of the host. Copy files with `capsid cp`, or use a volume, which you create first with `capsid volume create data --size 10GiB`.
+- There's no internet access by default. Add `--egress public`, or allow [only some hosts](/docs/guides/restrict-outbound-traffic). Published ports work either way.
+- The disk for changed files has a fixed size, 2 GiB unless you set `--writable-mib`.
+- You can't mount a directory of the host. Copy files with `capsid cp`, or use a [volume](/docs/concepts/storage#volumes), a disk that outlives the sandbox. Create it first, with `capsid volume create data --size 10GiB`.
 - Ctrl-C stops the VM if you started it without `-d`. In `capsid logs -f`, it only ends the output.
 - `capsid stop` and `capsid rm` take one sandbox at a time. As with Docker, `rm` needs `--force` for one that still runs.
 
@@ -83,7 +103,8 @@ The [command reference](/docs/reference/cli/sandboxes#capsid-run) lists every fl
 
 ## Save your changes as an image
 
-Start a sandbox with internet access, change its files, and commit it while it runs:
+To try something before you write a Dockerfile, change a running sandbox by hand, and save the result as an image.
+Start a sandbox with internet access, install a package in it, and commit it while it runs:
 
 ```sh
 capsid run -d --name requests-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -91,6 +112,9 @@ capsid exec requests-setup -- pip install requests
 capsid commit requests-setup py-requests
 capsid run --rm py-requests -- python3 -c "import requests; print(requests.__version__)"
 ```
+
+`sleep infinity` keeps the sandbox running while you work in it.
+The last command runs the new image without internet access, and prints the version of `requests`.
 
 The sandbox pauses for a moment while its files are read.
 The new image has the sandbox's command, directory, and user, but not the variables you set with `-e`.
@@ -103,9 +127,11 @@ To use the image elsewhere, write it to a file, which `docker load` can read:
 capsid image export py-requests py-requests.tar
 ```
 
-Or push it to a registry of yours, with its password in a [secret](/docs/guides/pass-secrets):
+Or push it to a registry of yours.
+Capsid reads the registry's password from a [secret](/docs/concepts/secrets-and-identity#secrets), a value that it stores encrypted:
 
 ```sh
+read -rsp 'Password: ' PASSWORD
 printf '%s' "$PASSWORD" | capsid secret put registry-password
 capsid registry login registry.example.com --username ci --secret registry-password
 capsid image push py-requests registry.example.com/team/py-requests:1
@@ -113,7 +139,8 @@ capsid image push py-requests registry.example.com/team/py-requests:1
 
 ## Run the image in a container instead
 
-If the daemon can use [Docker](/docs/guides/add-a-runtime#docker) or [gVisor](/docs/guides/add-a-runtime#gvisor), you can run the same image in a container:
+A Firecracker VM can't use a GPU, and it needs KVM on the host.
+Where that's a problem, run the same image in a container, after you've added [Docker](/docs/guides/add-a-runtime#docker) or [gVisor](/docs/guides/add-a-runtime#gvisor) to the host:
 
 ```sh
 capsid run --rm --runtime docker docker.io/library/alpine:3.22 -- uname -r
@@ -133,12 +160,15 @@ capsid stop requests-setup
 capsid rm requests-setup
 ```
 
-Then remove the images:
+Then remove the images that you made, and the files:
 
 ```sh
 capsid image rm listing --yes
 capsid image rm py-requests --yes
+rm Dockerfile listing.tar py-requests.tar
 ```
+
+The images from Docker Hub stay, so the next run doesn't pull them again.
 
 If you logged in to a registry only for this guide, forget the login and its password:
 
@@ -150,5 +180,5 @@ capsid secret rm registry-password
 ## Next
 
 - [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): limits, and the same from Python and TypeScript.
-- [Deploy a web service](/docs/guides/deploy-a-web-service): keep the image running, with several replicas.
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service): keep the image running, with several replicas.
 - [Runtimes](/docs/architecture/runtimes): what each one isolates.

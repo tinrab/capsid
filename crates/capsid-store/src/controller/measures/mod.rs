@@ -4,6 +4,7 @@ use capsid_core::named_enum;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Instance, ProjectId,
+    ledger::LedgerStatus,
     metrics::Times,
     time::UnixMillis,
     usage::{Item, Meter},
@@ -187,15 +188,15 @@ pub struct DurableMeasures {
     pub commit_times: Times,
 }
 
-// One ledger: what was appended to it, and where it stands as its sequencer
-// last reported.
+// One ledger: what was appended to it, and what its shards add up to as their
+// sequencers last reported.
 #[derive(Debug, Default)]
 pub struct LedgerMeasures {
     pub project: String,
 
     pub name: String,
 
-    pub generation: u64,
+    pub shards: u32,
 
     pub appends: u64,
 
@@ -427,6 +428,12 @@ impl ControllerStore {
 
         let mut kept = Vec::new();
         for ledger in ledgers::in_scope(&tx, scope)? {
+            let LedgerStatus {
+                ledger,
+                shards,
+                stored_bytes,
+                ..
+            } = ledgers::status(&tx, ledger)?;
             let counted = counted(ledger.project, ledger.id.to_string());
             let count = |counter: Counter| {
                 counted
@@ -437,10 +444,10 @@ impl ControllerStore {
             kept.push(LedgerMeasures {
                 project: path(ledger.project),
                 name: ledger.name.to_string(),
-                generation: ledger.generation,
+                shards,
                 appends: count(Counter::LedgerAppends),
                 append_bytes: count(Counter::LedgerAppendBytes),
-                stored_bytes: ledger.stored_bytes(),
+                stored_bytes,
             });
         }
 

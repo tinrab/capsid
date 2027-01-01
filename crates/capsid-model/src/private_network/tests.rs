@@ -11,7 +11,6 @@ fn test_membership_does_not_imply_access_and_network_identity_is_fixed() -> Resu
         name: "db".parse()?,
         address: Ipv4Addr::new(198, 19, 0, 1),
         ports: vec![5432.try_into()?],
-        ordinals: vec![],
         holder: None,
         source: None,
     };

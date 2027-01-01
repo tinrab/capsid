@@ -383,31 +383,57 @@ impl Transfer {
         Err(failure.unwrap_or_else(|| Error::busy(format!("no worker holds blob {digest}"))))
     }
 
-    // The bytes of a blob from `start` to `end`, each piece read from the
-    // first of `sources` that serves it as the body is sent.
-    pub fn body(self, sources: Vec<NodeId>, digest: ContentDigest, start: u64, end: u64) -> Body {
-        let pieces = stream::try_unfold((self, start), move |(mut transfer, offset)| {
-            let (sources, digest) = (sources.clone(), digest.clone());
-            async move {
-                if offset >= end {
-                    return Ok(None);
-                }
+    // The next piece of a blob from `offset` on, up to `end`.
+    async fn piece(
+        &mut self,
+        sources: &[NodeId],
+        digest: &ContentDigest,
+        offset: u64,
+        end: u64,
+    ) -> Result<Option<Bytes>> {
+        if offset >= end {
+            return Ok(None);
+        }
 
-                let mut data = transfer.read(&sources, &digest, offset).await?;
-                if data.is_empty() {
-                    return Err(Error::internal("an object ended before its size"));
-                }
+        let mut data = self.read(sources, digest, offset).await?;
+        if data.is_empty() {
+            return Err(Error::internal("an object ended before its size"));
+        }
 
-                // A length past `usize` is past the piece too.
-                if let Ok(wanted) = usize::try_from(end - offset) {
-                    data.truncate(wanted);
-                }
+        // A length past `usize` is past the piece too.
+        if let Ok(wanted) = usize::try_from(end - offset) {
+            data.truncate(wanted);
+        }
+        Ok(Some(Bytes::from(data)))
+    }
 
-                let next = offset + len_u64(data.len());
-                Ok::<_, Error>(Some((Bytes::from(data), (transfer, next))))
-            }
-        });
-        Body::from_stream(pieces)
+    // The bytes of a blob from `start` to `end`. It fails unless one of `sources`
+    // serves the first piece, and reads the others as the body is sent.
+    pub async fn open(
+        mut self,
+        sources: Vec<NodeId>,
+        digest: ContentDigest,
+        start: u64,
+        end: u64,
+    ) -> Result<Body> {
+        let first = self.piece(&sources, &digest, start, end).await?;
+        let pieces = stream::try_unfold(
+            (self, start, first),
+            move |(mut transfer, offset, ready)| {
+                let (sources, digest) = (sources.clone(), digest.clone());
+                async move {
+                    let piece = match ready {
+                        Some(piece) => Some(piece),
+                        None => transfer.piece(&sources, &digest, offset, end).await?,
+                    };
+                    Ok::<_, Error>(piece.map(|piece| {
+                        let next = offset + len_u64(piece.len());
+                        (piece, (transfer, next, None))
+                    }))
+                }
+            },
+        );
+        Ok(Body::from_stream(pieces))
     }
 }
 

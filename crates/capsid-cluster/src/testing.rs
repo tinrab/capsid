@@ -16,7 +16,7 @@ use capsid_identity::{
     CERT_TTL, Certificate, CertificateAuthority, ControlTransport, Identity, PeerDigest,
     SigningRequest,
 };
-use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
+use capsid_ledger_storage::{Ledgers, NoLedgerAuthority};
 use capsid_model::{
     AgentId, AgentTag, NodeId,
     cluster::{Endpoint, Role, WorkerSession},
@@ -27,8 +27,14 @@ use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
 use crate::{
-    blobs::BlobHolders, bootstrap, edge::Shares, ingress_server::Serving, ledgers::SegmentPeers,
-    private_calls::CallCounter, private_services::RouteTable, replicas::ReplicaPeers,
+    blobs::BlobHolders,
+    bootstrap,
+    edge::Shares,
+    ingress_server::Serving,
+    ledgers::{SegmentPeers, SequencerPeers},
+    private_calls::CallCounter,
+    private_services::RouteTable,
+    replicas::ReplicaPeers,
 };
 
 // A state directory that only this user can read, as a daemon wants its own.
@@ -98,11 +104,12 @@ pub(crate) fn serving(root: &StateRoot) -> Result<Serving> {
         calls: CallCounter::default(),
         shares: Shares::open(root.clone())?,
         shards: Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone()))),
-        ledgers: Ledgers::new(
+        ledgers: Ledgers::open(
             root.clone(),
             Arc::new(SegmentPeers::new(root.clone())),
-            Arc::new(NoLedgerKeys),
-        ),
+            Arc::new(SequencerPeers::new(root.clone())),
+            Arc::new(NoLedgerAuthority),
+        )?,
         holders: BlobHolders::new(root.clone()),
     })
 }

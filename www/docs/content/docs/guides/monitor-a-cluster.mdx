@@ -1,13 +1,19 @@
 ---
 title: Monitor a cluster with logs and metrics
-description: See what runs on each worker of a Capsid cluster, follow events and logs, send logs to your own system, and collect metrics with Prometheus.
+description: See what runs on each host of a Capsid cluster, follow events and logs, export logs over OTLP, and scrape metrics with Prometheus for alerts.
 ---
 
-In this guide, you look at a cluster with the CLI, send its logs to your own system, and have Prometheus collect its metrics.
+In this guide, you see what runs on a Capsid host or [cluster](/docs/concepts/clusters) and how much it uses, and follow what changes.
+Then you send the logs of your programs to a system of your own over OTLP, the protocol of OpenTelemetry, and have Prometheus collect metrics.
+At the end is a list of [what to watch](#what-to-watch), for your alerts.
+
+Capsid runs programs in [sandboxes](/docs/concepts), on hosts called **workers**.
+A **controller** is a host that decides what runs where, and it has the events and metrics of all.
+With a single host, both are the same.
 
 ## Before you start
 
-- You need the `cluster-admin` role, or root on a controller.
+- You need the `cluster-admin` role, or root on a controller or your only host.
 - To send logs, you need a service that takes OTLP over HTTP, such as the OpenTelemetry Collector.
 - To collect metrics, you need a Prometheus server that reaches the controllers.
 
@@ -38,7 +44,7 @@ With `--once`, or if you send the output to a file, it prints one picture and ex
   `OFFLINE` counts those on workers that can't be reached, and `WAITING` those that [find no room](/docs/architecture/scheduling#when-theres-no-room).
 - `GPU BUSY` is an average, and `GPU MEMORY` is in MiB.
 
-Without `--all-projects`, you see your own project.
+Without `--all-projects`, you see your own [project](/docs/concepts/projects), a space with its own sandboxes and names.
 
 ## Follow events
 
@@ -97,7 +103,7 @@ For `authorization`, that includes `Bearer `.
 The sink is for the project and all projects below it that have none of their own.
 Each worker sends the logs of its instances, so every worker must reach the address.
 
-A project other than `default` can only send where its profile allows.
+A project other than `default` can only send where its [profile](/docs/concepts/profiles), the list of what it may do, allows.
 Make a profile that does, and give it to the project, here `PROJECT`:
 
 ```sh
@@ -141,8 +147,18 @@ capsid_api_requests_total{route="/v1/backups",status="200"} 1
 ```
 
 Prometheus needs the controllers' network API.
-A cluster from `capsid cluster up` has it.
-Otherwise, [turn it on](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) first.
+A cluster from `capsid cluster up` or with three controllers has it, and so does a host where people use tokens.
+Otherwise, turn it on at your controller, with its address for Prometheus in `--api-listen`, and its private one in `--endpoint`:
+
+```sh
+systemctl cat capsid | grep ExecStart
+sudo capsid install --api-listen 10.0.0.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+`capsid install` replaces the daemon's flags, so add the other ones that the first command shows, except `--guest-assets` and `--seal-file`.
+In a cluster, `--endpoint` is the address where the other hosts joined, and it can't change.
+On a single host, it's where others would join later.
 
 As root on a controller, make a role for the whole cluster that can only read metrics, and create a token with it:
 
@@ -181,6 +197,9 @@ scrape_configs:
       - targets: ['10.0.0.10:7443']
 ```
 
+Prometheus reads `token` and `ca.pem` from the directory of `prometheus.yml`.
+Once it runs with that file, its status page for targets shows the controller as up.
+
 The token is valid for 90 days, so make another one before that.
 
 A customer can collect the metrics of their own project at `/v1/project-metrics`, with a token that has the `viewer` role there.
@@ -195,11 +214,29 @@ A customer can collect the metrics of their own project at `/v1/project-metrics`
 | Function calls that wait     | `capsid_function_oldest_call_seconds` rises                                               |
 | Failed API requests          | `capsid_api_requests_total` with a `status` of 500 or higher                              |
 | Durables that change workers | `capsid events --kind durable_shard`                                                      |
-| Ledgers that move or wait    | `capsid events --kind ledger`, and `waiting` in `capsid ledger inspect NAME`              |
+| Ledgers that move or wait    | `capsid events --kind ledger_shard`, and `waiting` in `capsid ledger shards NAME`         |
 | Volumes that fill up         | `capsid volume ls`, or `nearly full` in `capsid events --kind volume`                     |
 | Backups that fail or are old | `capsid_cluster_backup_failed` is 1, or `capsid_cluster_last_backup_seconds` is hours ago |
 | Backups that lack files      | `capsid_cluster_backup_missing_files` is above 0                                          |
 
+For Prometheus, an alert for the first line and one for the backups look like this:
+
+```yaml title="capsid-alerts.yml"
+groups:
+  - name: capsid
+    rules:
+      - alert: CapsidWorkerOffline
+        expr: capsid_worker_online == 0
+        for: 2m
+        annotations:
+          summary: 'The worker {{ $labels.node }} is offline'
+      - alert: CapsidBackupFailed
+        expr: capsid_cluster_backup_failed == 1
+        annotations:
+          summary: 'The last backup of the cluster failed'
+```
+
+Name the file under `rule_files` in `prometheus.yml`.
 [Metrics](/docs/reference/metrics) lists every metric.
 
 ## Clean up
@@ -218,4 +255,4 @@ If you made the profile, give the project its old one back with `capsid project 
 
 - [When things fail](/docs/architecture/failures) says what Capsid does after each failure, and how soon.
 - [Usage and budgets](/docs/concepts/usage-and-budgets) shows who uses how much.
-- [Find out why it won't start](/docs/guides/find-out-why-it-wont-start)
+- [Troubleshoot a sandbox or service that won't start](/docs/guides/troubleshoot-a-sandbox-that-wont-start)

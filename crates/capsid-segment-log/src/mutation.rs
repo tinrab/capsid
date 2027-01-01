@@ -21,6 +21,12 @@ pub(crate) enum Mutation {
 
     // A trim goes past the snapshot.
     TrimPastSnapshot,
+
+    // The log of a damaged replica counts like any other.
+    CountDamaged,
+
+    // Whatever doesn't check is a torn end, and is cut.
+    CutDamage,
 }
 
 thread_local! {

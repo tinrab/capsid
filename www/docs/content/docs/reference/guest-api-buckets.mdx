@@ -24,6 +24,7 @@ A key is the query parameter `key`, because it can contain `/`, `?`, and `..`.
 | `GET /v1/buckets/NAME/objects?key=K`    | Optionally the headers `range`, `if-match`, and `if-none-match`     | The object's bytes, with the headers of the object                           |
 | `GET /v1/buckets/NAME/head?key=K`       |                                                                     | The object, without its bytes                                                |
 | `DELETE /v1/buckets/NAME/objects?key=K` | Optionally the header `if-match`, or `if_match` in the query        | The object it deleted. If there is none, a 404 whose body has the `key`      |
+| `POST /v1/buckets/NAME/delete`          | `keys`, up to 1,000, and optionally [`after`](#deleting-many)       | How many it deleted, how many wait, and which it refused                     |
 | `POST /v1/buckets/NAME/copy`            | `copy`, optionally `request_id`                                     | The new object in the bucket `NAME`                                          |
 | `GET /v1/buckets/NAME/list`             | Optionally `prefix`, `delimiter`, `after`, and `limit`, up to 1,000 | `objects`, `prefixes`, and `next`, which you pass as `after` for more        |
 
@@ -53,6 +54,41 @@ A bucket that the sandbox doesn't bind gets 403, and so does a write through a `
 | `if-none-match: ETAG` | get              | 304 without the bytes if the key still has this object                                                                        |
 | `range`               | get              | 206 with one range of the bytes. A list of ranges returns the whole object, and a range that the object doesn't have gets 400 |
 | `x-capsid-request-id` | put              | A put that you send again succeeds even if its condition fails by now, because the object is the first put's                  |
+
+A get with `if-match` can come from what the worker remembers.
+For 10 minutes after a sandbox read an object, its worker answers further gets of the same key and ETag without asking the leader, even if the object was replaced or deleted since.
+The bytes are right either way, because an ETag names them.
+
+### Deleting many
+
+```sh
+curl -s http://127.0.0.1:7377/v1/buckets/pages/delete -H 'content-type: application/json' \
+  -d '{"keys": ["run/17", "run/18"], "after": {"ledger": "orders", "shard": 0, "index": 4021}}'
+```
+
+```json
+{ "deleted": 0, "waiting": 2 }
+```
+
+Without `after`, the objects are deleted at once.
+A key without an object counts as neither deleted nor waiting.
+An object that a snapshot of a ledger [keeps](/docs/reference/guest-api-ledgers#snapshots-of-bucket-objects) is left, and `refused` has its `key`, the `failure`, and the `reason`.
+
+With `after`, they stay until nobody can need them.
+A database that keeps its data in files, and writes in its ledger which files it has, can't delete a file as soon as an entry replaces it.
+Another replica may still be before that entry, and read the file.
+Name the entry, and Capsid deletes each object once all of this is true:
+
+- the shard is trimmed past the entry;
+- the shard that it was split from, if there is one, is gone;
+- no snapshot names the object.
+
+A few rules apply:
+
+- `shard` is 0 by default, and the sandbox must bind the ledger for `append`.
+- If you delete an object again for another shard, it waits for both.
+- A put or a copy to the key ends the wait, and so does a delete without `after`.
+- If the shard or its ledger is removed, nothing waits for it.
 
 ### Copying
 

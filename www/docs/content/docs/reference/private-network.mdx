@@ -8,7 +8,7 @@ You create one with [`capsid network create`](/docs/reference/cli/network-and-se
 [Connect services on a private network](/docs/guides/connect-services) shows one in use.
 
 ```sh
-capsid network create store --service kv:8080 --service kv:9090 --ordinals kv=3 --holder kv=kv-log
+capsid network create store --service kv:8080 --service kv:9090 --holder kv=kv-log
 ```
 
 This network has one service, `kv`, on two ports.
@@ -20,7 +20,7 @@ To change them, create another network.
 | Name        | Leads to                                                            |
 | ----------- | ------------------------------------------------------------------- |
 | `kv`        | Any ready instance that provides the service                        |
-| `0.kv`      | The replica with that number, for a service with ordinal names      |
+| `0.kv`      | The workload's replica with that number                             |
 | `holder.kv` | The replica that holds a ledger's claim, for one with a holder name |
 
 **Rules**
@@ -34,11 +34,15 @@ To change them, create another network.
 ### Reach one replica
 
 The replicas of a database often need to reach a certain other replica.
-`--ordinals kv=3` gives the service three numbered names, `0.kv`, `1.kv`, and `2.kv`.
-Each leads to the replica of the workload with that number.
+`0.kv`, `1.kv`, and so on lead to the replica of the workload with that number.
 If that replica [sleeps](/docs/reference/sleep-and-standby), a call to its name wakes it.
 
-A program can also look the names up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
+Each instance that provides a service also has an address of its own, which it keeps for as long as it exists.
+A program gets the addresses of a service's replicas, and learns about changes, from the [guest API](/docs/reference/guest-api#private-services).
+A call to such an address reaches that instance whether it's ready or not, but doesn't wake it.
+
+While Capsid updates a replica, two instances have the same number.
+The number leads to the one that serves, and each has its own address.
 
 ### Reach the replica that writes
 
@@ -47,6 +51,8 @@ When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the
 The ledger `kv-log` has to exist when you create the network.
 
 `holder.kv` leads to the replica whose attempt holds the claim on `kv-log`.
+If the ledger has several shards, that's the claim of shard 0.
+A store that splits puts the address of each holder into its claims instead.
 While no ready replica holds it, the name leads to none, and a call doesn't wake one.
 
 When another replica claims the ledger, the name follows it a few seconds later, because the ledger's worker reports its holder every 2 seconds.
@@ -147,7 +153,7 @@ capsid --project team/ana network create dev --import store/kv
 ```
 
 Capsid looks for a network called `store` that shares `kv` in the projects above, the nearest first.
-The import has the ports, the ordinal names, and the holder name of its source, and its own address.
+The import has the ports and the names of its source, and its own address.
 
 **Rules**
 
@@ -164,14 +170,14 @@ The import has the ports, the ordinal names, and the holder name of its source, 
 
 ## Copy a network
 
-`--like` creates a network with the services, ordinal names, and addresses of another:
+`--like` creates a network with the services and addresses of another:
 
 ```sh
 capsid network create store-test --like store
 ```
 
 Instances that you restore from [checkpoints](/docs/concepts/checkpoints) of the first network's members find the same addresses in the second.
-Holder names aren't copied.
+Holder names aren't copied, and an instance's own address is always new.
 
 ## Inspect a network
 
@@ -181,6 +187,7 @@ Each member has:
 | Field         | Meaning                                                                                                      |
 | ------------- | ------------------------------------------------------------------------------------------------------------ |
 | `instance`    | The instance's ID, with its `name`, `attempt`, `worker`, and, for a replica of a workload, `ordinal`         |
+| `address`     | Its own address, if it provides a service                                                                    |
 | `attachment`  | What it provides, allows, and accepts                                                                        |
 | `active`      | Whether it can make calls                                                                                    |
 | `ready`       | Whether it can get calls                                                                                     |
@@ -213,7 +220,6 @@ The built-in role `member` has both.
 | Networks in a cluster                                            | 128   |
 | Service ports in a network                                       | 64    |
 | Imported services in a network                                   | 16    |
-| Ordinal names of a service                                       | 16    |
 | Service ports that an instance provides                          | 16    |
 | Service ports that an instance allows                            | 16    |
 | Callers that an instance lists                                   | 16    |

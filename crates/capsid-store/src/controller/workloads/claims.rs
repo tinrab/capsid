@@ -4,8 +4,8 @@ use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     InstanceSpec, Name, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
     time::UnixMillis,
-    volume::{Owner, State as VolumeState, Volume},
-    workload::{State, Template, Workload},
+    volume::{Owner, Rebuild, State as VolumeState, Volume},
+    workload::{FailoverPolicy, State, Template, Workload},
 };
 use capsid_placement::Candidate;
 use rusqlite::{Connection, params};
@@ -15,8 +15,8 @@ use crate::{
         ControllerStore,
         placement::{self, NewVolumes},
         projects::policy,
-        volumes::{VolumeInput, growth},
-        workloads::find,
+        volumes::{VolumeInput, growth, update_volume},
+        workloads::{find, update_workload},
     },
     named,
     scope::Scope,
@@ -32,7 +32,11 @@ const LIST_OWNED_VOLUMES: &str = "
 #[derive(Debug)]
 pub enum ClaimVolumes {
     // Every claim has a ready volume; these mount them.
-    Ready(Vec<VolumeMount>),
+    Ready {
+        mounts: Vec<VolumeMount>,
+
+        rebuild: Option<Rebuild>,
+    },
 
     // A volume is not ready, or another owner holds its name.
     Waiting(String),
@@ -40,7 +44,9 @@ pub enum ClaimVolumes {
     // Some claims have no volume yet. A replica's volumes share a worker, so
     // the missing ones go beside `existing`, or, when there are none, where
     // the replica is placed.
-    Missing { existing: Vec<Volume> },
+    Missing {
+        existing: Vec<Volume>,
+    },
 }
 
 // The volume with the name `owner` claims, whoever owns it.
@@ -144,6 +150,7 @@ impl ControllerStore {
         ordinal: u16,
     ) -> Result<ClaimVolumes> {
         let mut mounts = Vec::new();
+        let mut replaced = BTreeMap::new();
         let mut existing = Vec::new();
         let mut missing = false;
         for (owner, claim) in template.claims(ordinal) {
@@ -177,6 +184,10 @@ impl ControllerStore {
                 return Ok(ClaimVolumes::Waiting(reason));
             }
 
+            if volume.replaced > 0 {
+                replaced.insert(claim.path.clone(), volume.replaced);
+            }
+
             mounts.push(VolumeMount {
                 volume: volume.id,
                 target: claim.path.clone(),
@@ -188,11 +199,17 @@ impl ControllerStore {
         if missing {
             return Ok(ClaimVolumes::Missing { existing });
         }
-        Ok(ClaimVolumes::Ready(mounts))
+
+        let rebuild = template.rebuilds().then(|| Rebuild {
+            leased: workload.failover == FailoverPolicy::ReplaceUnreachable,
+            replaced,
+        });
+        Ok(ClaimVolumes::Ready { mounts, rebuild })
     }
 
     // Makes the missing volumes of a replica's claims on `worker`, in the
-    // workload's project, owned by the replica.
+    // workload's project, owned by the replica. One for an ordinal that had
+    // another before says so.
     pub fn create_replica_volumes(
         &mut self,
         workload: WorkloadId,
@@ -209,6 +226,7 @@ impl ControllerStore {
                 }
 
                 let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
+                let name = owner.claim.clone();
                 let input = VolumeInput {
                     spec: Valid::create(spec)?,
                     backup: None,
@@ -217,7 +235,33 @@ impl ControllerStore {
                 };
                 // The name is what makes this idempotent: a second try finds the
                 // volume the first one made.
-                store.create_volume(RequestId::new(), input, worker, now)?;
+                store.create_volume_with(
+                    RequestId::new(),
+                    input,
+                    worker,
+                    now,
+                    |connection, volume| {
+                        let mut workload = find(connection, workload.id)?;
+                        let had = workload
+                            .claimed
+                            .entry(name)
+                            .or_default()
+                            .entry(ordinal)
+                            .or_default();
+                        let replaced = *had;
+                        *had += 1;
+                        update_workload(connection, &workload, now)?;
+                        if replaced == 0 {
+                            return Ok(());
+                        }
+
+                        let volume = Volume {
+                            replaced,
+                            ..volume.clone()
+                        };
+                        update_volume(connection, &volume, now)
+                    },
+                )?;
             }
             Ok(())
         })

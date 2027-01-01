@@ -320,14 +320,24 @@ pub(crate) fn admit_launch(
     Ok(())
 }
 
-// Admits one more record of a counted kind, such as a pool: every level's
-// limit first, so that a full project hears about its own limits, then the
-// cluster's.
+// Admits one more record of a counted kind, such as a pool.
 pub(crate) fn admit_record(
     connection: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
     limit: Limit,
+) -> Result<()> {
+    admit_records(connection, home, project, limit, 1)
+}
+
+// Admits `needed` more: every level's limit first, so that a full project hears
+// about its own limits, then the cluster's.
+pub(crate) fn admit_records(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    limit: Limit,
+    needed: u64,
 ) -> Result<()> {
     let path = path_to(connection, project)?;
     check_open(&path, false, home)?;
@@ -335,18 +345,18 @@ pub(crate) fn admit_record(
     for (level, at) in terms.levels.iter().enumerate() {
         if let Some(bound) = terms.level_limit(level, limit) {
             let used = count(connection, Scope::Subtree(at.project), limit)?;
-            if used >= bound.value {
+            if used + needed > bound.value {
                 return Err(StoreError::quota_exceeded(terms.describe(&Shortfall {
                     limit,
                     level,
                     used,
-                    needed: 1,
+                    needed,
                     maximum: bound.value,
                 })));
             }
         }
     }
-    admit_cluster_record(connection, limit)
+    admit_cluster_records(connection, limit, needed)
 }
 
 // Admits one more record of a kind whose limit is the same in every project
@@ -390,9 +400,13 @@ pub(crate) fn storage_full(
     Ok(false)
 }
 
-pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {
+pub(crate) fn admit_cluster_records(
+    connection: &Connection,
+    limit: Limit,
+    needed: u64,
+) -> Result<()> {
     if let Some(cap) = limit.cluster_cap()
-        && count(connection, Scope::All, limit)? >= cap
+        && count(connection, Scope::All, limit)? + needed > cap
     {
         return Err(StoreError::quota_exceeded(format!(
             "the cluster holds its maximum of {cap} {}",

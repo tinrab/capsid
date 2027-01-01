@@ -1,0 +1,32 @@
+[package]
+name = "capsid-check"
+description = "Tests a database that runs on Capsid under faults, and checks what it answered."
+version = "0.1.0-alpha.6"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/capsid-check"
+license.workspace = true
+readme = "README.md"
+keywords = ["capsid", "linearizability", "jepsen", "database", "testing"]
+categories = ["database", "development-tools::testing"]
+include.workspace = true
+
+[dependencies]
+capsid-client.workspace = true
+capsid-core.workspace = true
+capsid-history.workspace = true
+capsid-model.workspace = true
+capsid-protocol.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }
+
+[lints]
+workspace = true

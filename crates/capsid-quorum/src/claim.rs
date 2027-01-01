@@ -4,8 +4,8 @@ use capsid_core::ErrorReport as _;
 use capsid_error::{Error, Result};
 use capsid_model::{NodeId, cluster::majority};
 
-// The replicas a claim asks: a majority of `replicas` must answer, and while
-// a change of them is unsettled one of `previous`, those before the change.
+// The replicas a claim asks. A majority of `replicas` must answer, and while a
+// change of them is unsettled, a majority of `previous`, those before it, too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quorum {
     pub replicas: Vec<NodeId>,
@@ -43,6 +43,10 @@ pub struct ClaimAnswers<T> {
 
     answers: BTreeMap<NodeId, T>,
 
+    // Those of the answers whose replica lost some of what it held: it took
+    // the generation, but can't tell what was acknowledged.
+    damaged: BTreeSet<NodeId>,
+
     // The newest generation a replica refused the claim for.
     refused: Option<u64>,
 
@@ -55,6 +59,7 @@ impl<T> ClaimAnswers<T> {
         Self {
             quorum,
             answers: BTreeMap::new(),
+            damaged: BTreeSet::new(),
             refused: None,
             missed: BTreeMap::new(),
         }
@@ -62,6 +67,11 @@ impl<T> ClaimAnswers<T> {
 
     pub fn answered(&mut self, node: NodeId, answer: T) {
         self.answers.insert(node, answer);
+    }
+
+    pub fn damaged(&mut self, node: NodeId, answer: T) {
+        self.answers.insert(node, answer);
+        self.damaged.insert(node);
     }
 
     pub fn refused(&mut self, generation: u64) {
@@ -76,6 +86,45 @@ impl<T> ClaimAnswers<T> {
         &self.answers
     }
 
+    // The answers of replicas that still hold all they acknowledged.
+    pub fn whole(&self) -> impl Iterator<Item = (NodeId, &T)> {
+        self.answers
+            .iter()
+            .filter(|(node, _)| !self.damaged.contains(node))
+            .map(|(node, answer)| (*node, answer))
+    }
+
+    pub fn damaged_replicas(&self) -> &BTreeSet<NodeId> {
+        &self.damaged
+    }
+
+    // Why the whole replicas that answered may lack something acknowledged,
+    // if they may. What a majority of a set acknowledged is on one of any
+    // `len - majority + 1` of its replicas.
+    pub fn uncertain(&self) -> Option<String> {
+        [&self.quorum.replicas, &self.quorum.previous]
+            .into_iter()
+            .filter(|set| !set.is_empty())
+            .find_map(|set| {
+                let whole = set
+                    .iter()
+                    .filter(|node| self.answers.contains_key(node) && !self.damaged.contains(node))
+                    .count();
+                let needed = set.len() - majority(set.len()) + 1;
+                (whole < needed).then(|| {
+                    let damaged: Vec<String> = set
+                        .iter()
+                        .filter(|node| self.damaged.contains(node))
+                        .map(ToString::to_string)
+                        .collect();
+                    format!(
+                        "{whole} of the {needed} undamaged replicas it needs answered; damaged: {}",
+                        damaged.join(", ")
+                    )
+                })
+            })
+    }
+
     pub fn replicas(&self) -> &[NodeId] {
         &self.quorum.replicas
     }
@@ -84,10 +133,11 @@ impl<T> ClaimAnswers<T> {
     // refused, or it reached its majorities.
     pub fn is_decided(&self) -> bool {
         self.refused.is_some()
-            || self
+            || (self
                 .quorum
                 .missing(|node| self.answers.contains_key(node))
                 .is_none()
+                && self.uncertain().is_none())
     }
 
     // Fails when a replica refused the claim of `what`, or too few answered.

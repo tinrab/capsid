@@ -1,10 +1,15 @@
 ---
-title: Publish a TCP service through a proxy
-description: Give a service that isn't HTTP a fixed address that stays the same when the leader or a worker is lost.
+title: Give a TCP service a fixed address with a proxy
+description: Put a TCP proxy in front of Redis, or another service that isn't HTTP, so that its address stays the same when a host of the cluster is lost.
 ---
 
-In a cluster, the published port of a service is open on the host of the [leader](/docs/concepts/clusters#roles), and moves when another controller becomes the leader.
-In this guide, a host of its own runs a **proxy**, which gives Redis one address that doesn't move.
+In this guide, you run Redis in a Capsid cluster and give it one address, `10.0.0.30:6379`, which clients keep using whichever host Redis runs on.
+A **proxy** on a host of its own listens there, and passes each connection on to a Redis that's ready.
+The same works for PostgreSQL, MQTT, or any other TCP service.
+
+A [cluster](/docs/concepts/clusters) is several hosts that Capsid uses as one: workers run your programs, and one or three controllers decide what runs where.
+Without a proxy, the published port of a service is open on the host of the **leader**, the controller that makes the decisions at the moment.
+When another controller becomes the leader, the port moves to that host, and your clients have to follow.
 
 For HTTP, use an [edge](/docs/guides/serve-routes-over-https) instead, or several that [share an address](/docs/guides/share-an-address-between-edges).
 
@@ -12,7 +17,8 @@ For HTTP, use an [edge](/docs/guides/serve-routes-over-https) instead, or severa
 
 You need:
 
-- a [cluster](/docs/guides/set-up-a-cluster) whose workers were installed with `--ingress-endpoint`, as `capsid cluster up` does;
+- a [cluster](/docs/guides/set-up-a-cluster) with two workers or more.
+  They must have been installed with `--ingress-endpoint`, the address where other hosts reach them, as `capsid cluster up` does;
 - another Linux host with systemd that runs nothing of Capsid, here `10.0.0.30`, for the proxy.
   It needs no KVM;
 - the archive of the `capsid` command, `capsid-command-VERSION-x86_64-linux.tar.gz`, from the [release](/docs/installation#download-a-release) that the cluster runs.
@@ -26,6 +32,7 @@ name = "session-store"
 kind = "service"
 image = "docker.io/library/redis:8"
 replicas = 1
+failover = "replace_unreachable"
 published_ports = ["127.0.0.1:6379:6379"]
 
 [resources]
@@ -41,12 +48,24 @@ port = 6379
 capsid deploy session-store.toml
 ```
 
-A proxy can publish only guest ports that `published_ports` has, here 6379.
-The address `127.0.0.1` keeps the port on the leader's host closed to others.
+A service is a program that Capsid keeps running, and each running instance of it is a replica.
+
+- `published_ports` has the port of the leader's host first, and then the **guest port**, where Redis listens in its sandbox.
+  A proxy can publish only guest ports from this list, and the address `127.0.0.1` keeps the port on the leader's host closed to others.
+- `failover = "replace_unreachable"` starts another Redis when the worker has been silent for 40 seconds.
+  Otherwise Capsid waits for the worker, because it can't tell a dead host from a broken cable, and two copies of a service can do harm.
+- `[readiness]` keeps connections away from a Redis that doesn't accept any yet.
+
+This Redis has no volume, so another one starts empty.
+That suits sessions or a cache.
+For data that has to stay, see [Run PostgreSQL with backups](/docs/guides/run-postgresql).
 
 ## Enroll the proxy
 
-On the leader, write an enrollment file for the proxy, and copy it to the proxy's host with the archive of the command:
+The proxy's host joins the cluster, so that the leader can tell it where the replicas are.
+For that it needs an **enrollment file**, which lets one host in.
+On the leader, write one for a proxy, and copy it to the proxy's host with the archive of the command.
+If you have several controllers, `sudo capsid cluster controllers` shows which one is the leader:
 
 ```sh
 sudo capsid cluster token --role proxy --output /root/proxy.json
@@ -98,7 +117,7 @@ capsid proxy status --state-dir /var/lib/capsid-proxy
 When `bound` and `connected` are `true`, the port is open and the proxy follows the leader.
 If they aren't, `error` says why.
 
-From another host on the network:
+From another host on the network that has `redis-cli`:
 
 ```sh
 redis-cli -h 10.0.0.30 ping
@@ -115,7 +134,8 @@ PONG
   If there's [no leader for long](/docs/architecture/failures#most-controllers-or-all-of-them), it continues until its certificate ends, after an hour at the earliest and a day at the latest.
 - **A worker:** its connections break.
   The proxy sends new ones to a replica elsewhere, as soon as one is ready.
-- **The proxy's host:** its address is gone.
+  With one replica, that's the one that starts after 40 seconds.
+- **The proxy's host:** its address is gone, and the services keep running.
   Enroll a second proxy on another host if clients can use two addresses.
 
 If the proxy's host doesn't come back, the cluster still counts its ports as open, and can't finish removing the service.

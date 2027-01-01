@@ -78,7 +78,7 @@ A token that belongs to no project needs a role on the cluster for `*`.
 
 ### Versions
 
-The version of this API is 2, and `GET /v1/health` returns it as `api_version`.
+The version of this API is 6, and `GET /v1/health` returns it as `api_version`.
 If you send `x-capsid-api` with another version, the answer is `invalid_input`.
 Send it if you'd rather fail than misread an answer after an upgrade.
 [`capsid version`](/docs/reference/cli/host#capsid-version) prints the versions of the other formats.
@@ -466,24 +466,28 @@ Another controller that takes over continues with it, and its record stays for a
 ### Ledgers
 
 The routes from `entries` on work like those of the [guest API](/docs/reference/guest-api-ledgers), which has their parameters and formats.
+Each also takes the number of a shard as `shard`, 0 by default.
 The writer is the operator.
 
-| Route                                    | Input                                       | Returns                  | Action         | Meaning                    |
-| ---------------------------------------- | ------------------------------------------- | ------------------------ | -------------- | -------------------------- |
-| `GET /v1/ledgers`                        |                                             | List of `ledger::Ledger` | `ledger.read`  | List the ledgers           |
-| `POST /v1/ledgers`                       | `ledger::CreateRequest`                     | `ledger::Ledger`         | `ledger.write` | Create a ledger            |
-| `GET /v1/ledgers/TARGET`                 |                                             | `ledger::Ledger`         | `ledger.read`  | Read a ledger              |
-| `POST /v1/ledgers/TARGET/fork`           | `ledger::ForkRequest`                       | `ledger::Ledger`         | `ledger.write` | Copy a ledger to a new one |
-| `POST /v1/ledgers/TARGET/remove`         | `IdempotentRequest`                         | `ledger::Ledger`         | `ledger.write` | Remove a ledger            |
-| `GET /v1/ledgers/TARGET/entries`         | Query: `from`, `limit`, `wait_ms`, `follow` | A page of entries        | `ledger.read`  | Read entries               |
-| `POST /v1/ledgers/TARGET/entries`        | The entries; query: `expect_next`, `epoch`  | `Appended`               | `ledger.write` | Append entries             |
-| `GET /v1/ledgers/TARGET/tail`            | Query: `linearizable`                       | `Tail`                   | `ledger.read`  | Read where the ledger ends |
-| `POST /v1/ledgers/TARGET/claim`          | Query: `expect_next`                        | `Claimed`                | `ledger.write` | Become the only writer     |
-| `POST /v1/ledgers/TARGET/release`        | Query: `epoch`                              | `Claimed`                | `ledger.write` | End a claim                |
-| `POST /v1/ledgers/TARGET/trim`           | Query: `through`, `epoch`                   | `Trimmed`                | `ledger.write` | Delete the oldest entries  |
-| `GET /v1/ledgers/TARGET/snapshots`       |                                             | List of descriptions     | `ledger.read`  | List the snapshots         |
-| `GET /v1/ledgers/TARGET/snapshots/INDEX` |                                             | The bytes                | `ledger.read`  | Read a snapshot            |
-| `PUT /v1/ledgers/TARGET/snapshots/INDEX` | The bytes; query: `epoch`                   | Its description          | `ledger.write` | Store a snapshot           |
+| Route                                    | Input                                    | Returns                        | Action         | Meaning                                                   |
+| ---------------------------------------- | ---------------------------------------- | ------------------------------ | -------------- | --------------------------------------------------------- |
+| `GET /v1/ledgers`                        |                                          | List of `ledger::LedgerStatus` | `ledger.read`  | List the ledgers                                          |
+| `POST /v1/ledgers`                       | `ledger::CreateRequest`                  | `ledger::Ledger`               | `ledger.write` | Create a ledger                                           |
+| `GET /v1/ledgers/TARGET`                 |                                          | `ledger::LedgerStatus`         | `ledger.read`  | Read a ledger                                             |
+| `GET /v1/ledgers/TARGET/shards`          | Query: `after`                           | List of `ledger::ShardStatus`  | `ledger.read`  | List the ledger's shards after a number, a page at a time |
+| `POST /v1/ledgers/TARGET/fork`           | `ledger::ForkRequest`                    | `ledger::Ledger`               | `ledger.write` | Copy a ledger to a new one                                |
+| `POST /v1/ledgers/TARGET/set`            | `ledger::SetRequest`                     | `ledger::Ledger`               | `ledger.write` | Change a ledger's limits or how many snapshots it keeps   |
+| `POST /v1/ledgers/TARGET/reopen`         | Query: `shard`                           | `ledger::Shard`                | `ledger.write` | Accept the loss of a stopped shard's missing entries      |
+| `POST /v1/ledgers/TARGET/remove`         | `IdempotentRequest`                      | `ledger::Ledger`               | `ledger.write` | Remove a ledger                                           |
+| `GET /v1/ledgers/TARGET/entries`         | Query: `from`, `limit`, `wait_ms`        | A page of entries              | `ledger.read`  | Read entries                                              |
+| `POST /v1/ledgers/TARGET/entries`        | The entry; query: `expect_next`, `epoch` | `Appended`                     | `ledger.write` | Append an entry                                           |
+| `GET /v1/ledgers/TARGET/tail`            |                                          | `Tail`                         | `ledger.read`  | Read where a shard ends                                   |
+| `POST /v1/ledgers/TARGET/claim`          | The holder's data; query: `expect_next`  | `Claimed`                      | `ledger.write` | Become the only writer                                    |
+| `POST /v1/ledgers/TARGET/release`        | Query: `epoch`                           | `Claimed`                      | `ledger.write` | End a claim                                               |
+| `POST /v1/ledgers/TARGET/trim`           | Query: `through`, `epoch`                | `Trimmed`                      | `ledger.write` | Delete the oldest entries                                 |
+| `GET /v1/ledgers/TARGET/snapshots`       |                                          | List of descriptions           | `ledger.read`  | List the snapshots                                        |
+| `GET /v1/ledgers/TARGET/snapshots/INDEX` |                                          | The bytes                      | `ledger.read`  | Read a snapshot                                           |
+| `PUT /v1/ledgers/TARGET/snapshots/INDEX` | The bytes; query: `epoch`                | Its description                | `ledger.write` | Store a snapshot                                          |
 
 ### Scripts and kinds
 
@@ -782,7 +786,7 @@ Your own sessions need no action, and other people's need `session.read` or `ses
 
 #### MCP
 
-[Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp) shows how to use these.
+[Connect a coding agent to Capsid over MCP](/docs/guides/connect-an-agent-over-mcp) shows how to use these.
 Each tool needs the actions of the routes that it calls.
 
 | Route                 | Input                    | Returns | Action | Meaning                                     |

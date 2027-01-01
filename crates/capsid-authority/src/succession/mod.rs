@@ -67,10 +67,26 @@ const ADOPT_CHANNELS: &str = "
 
 // Workers may have seen newer generations of what these fence than the restored
 // state has. Adding the era passes them, and any that another restore handed out.
-const PASS_GENERATIONS: [&str; 3] = [
+const PASS_GENERATIONS: [&str; 4] = [
+    // The versions of shards count on past this one, and every worker gets the
+    // lists of ledgers from the start.
     "UPDATE ledgers
      SET record = json_set(
-        record, '$.generation', json_extract(record, '$.generation') + ?1
+        record, '$.forgotten', COALESCE(json_extract(record, '$.forgotten'), 0) + ?1
+     )",
+    // Its workers have to say first whether its replicas moved since.
+    "UPDATE ledger_shards
+     SET version = version + ?1,
+        record = json_set(
+        record,
+        '$.version', version + ?1,
+        '$.generation', json_extract(record, '$.generation') + ?1,
+        '$.recovering', json_object(
+            'generation', COALESCE(
+                json_extract(record, '$.recovering.generation'),
+                json_extract(record, '$.generation')
+            )
+        )
      )
      WHERE json_extract(record, '$.generation') > 0",
     "UPDATE durable_shards

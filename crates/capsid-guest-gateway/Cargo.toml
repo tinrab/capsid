@@ -27,7 +27,7 @@ capsid-durable-storage.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
-capsid-membership.workspace = true
+capsid-ledger-storage.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
@@ -40,6 +40,7 @@ hyper-util = { workspace = true, features = ["service", "tokio"] }
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = [
     "fs",
     "rt-multi-thread",

@@ -1,18 +1,24 @@
 ---
-title: Checkpoint and fork a sandbox
+title: Checkpoint a running sandbox and fork copies of it
 description: Save a running Capsid sandbox with its memory and programs, continue it later, and start several copies from the same point.
 ---
 
-A checkpoint is a running sandbox, saved to disk with its memory, its programs, and its files.
-You can continue it later, or start copies that all begin at the same moment.
-That helps when an agent has set up a project, for example, and you want to try three ideas from there.
+In this guide, you save a program in the middle of its work, start copies that continue from that moment, and take the original back to it.
+That helps when getting to some state takes long, for example when an agent has set up a project, and you want to try three ideas from there.
+
+The program runs in a **sandbox** of [Capsid](/docs), a small VM that starts from a Docker image.
+A **checkpoint** is such a sandbox, saved to disk with its memory, its programs, and its files.
+A **fork** is a new sandbox that continues from a checkpoint.
 
 ## Before you start
 
-You need a host with 40 GiB of free disk space in `/var/lib`.
+You need a [host with Capsid](/docs/installation) that has 40 GiB of free disk space in `/var/lib`.
+Run the commands there, in a root shell.
 All checkpoints together may take a quarter of that filesystem, and Capsid reserves about twice a sandbox's memory and the data on its disks while it saves them.
 
-The sandbox has to run in Firecracker, which is the default, or in gVisor on a host whose daemon runs as root.
+The sandbox has to run in Firecracker, which is the default, or in gVisor on a host whose daemon runs as root, as `capsid install` sets it up.
+
+For the Python part, you need Python 3.12 or later with `venv` on the host.
 
 ## Start a sandbox
 
@@ -29,6 +35,8 @@ while True:
 capsid exec tally -- cat /root/n
 ```
 
+The count is in the program's memory, in the variable `n`, and the file `/root/n` shows it.
+
 ## Save the sandbox in a checkpoint
 
 ```sh
@@ -44,7 +52,7 @@ Without `--keep-running`, the checkpoint stops the sandbox.
 
 The command waits until the checkpoint is encrypted and `ready`.
 With `--no-wait-sealed`, it returns as soon as the sandbox runs again, while the checkpoint is `sealing`.
-You can already fork it then, on the [worker](/docs/concepts/clusters#roles) that has it.
+You can already fork it then, on the **worker** that has it, which is what Capsid calls a [host that runs sandboxes](/docs/concepts/clusters#roles).
 
 ## Start copies from the checkpoint
 
@@ -86,7 +94,7 @@ Capsid takes a checkpoint for this and removes it once the copies run.
 
 ## Take the sandbox back to the checkpoint
 
-Take the sandbox back to the checkpoint, and continue it from there.
+`capsid restore` continues the sandbox from the checkpoint, under the same name.
 Its files and its volumes go back too, so what it did since then is lost:
 
 ```sh
@@ -99,7 +107,9 @@ You can restore the same checkpoint as often as you like.
 
 ## Copy a sandbox with a volume
 
-A checkpoint holds a copy of each of the sandbox's volumes.
+A [volume](/docs/concepts/storage#volumes) is a disk with a name, which outlives the sandbox that uses it.
+Only one sandbox at a time can use it, so a fork can't share the original's.
+A checkpoint therefore holds a copy of each of the sandbox's volumes.
 
 ```sh
 capsid volume create drafts --size 1GiB
@@ -118,28 +128,47 @@ On ext4, it copies what's in the volume while the sandbox is paused.
 
 ## Copy a sandbox on a private network
 
-A fork of a sandbox on a [private network](/docs/guides/connect-services) joins the same network and can call the services the original could.
-It provides none of them, so callers keep reaching the original.
-
-To run a fork in the original's place, give it a network made like the original's.
-Here, `CHECKPOINT` is a checkpoint of a sandbox that provides a service on the network `app`:
+Sandboxes reach each other only over a [private network](/docs/guides/connect-services), where one provides a service under a name and others call it.
+Here, `shelf` provides `files`, a web server that lists its files:
 
 ```sh
-capsid network create trial --like app
-capsid checkpoint fork CHECKPOINT --name trial-api --network trial
+capsid network create desk --service files:8000
+capsid run -d --name shelf --network desk --private-service files:8000 \
+  docker.io/library/python:3.13-slim -- python3 -m http.server 8000
+capsid checkpoint create shelf --name shelf-ready --keep-running
 ```
 
-`trial` has the same services as `app`, at the same addresses, and `trial-api` provides there what the original provides in `app`.
+A fork joins the same network and can call the services that the original could.
+It provides none of them, so callers keep reaching the original.
+
+To try something with a fork in the original's place, give it a network made like the original's:
+
+```sh
+capsid network create desk-trial --like desk
+capsid checkpoint fork shelf-ready --name shelf-trial --network desk-trial
+```
+
+`desk-trial` has the same services as `desk`, at the same addresses, and `shelf-trial` provides `files` there.
+A caller on that network reaches the copy:
+
+```sh
+capsid run --rm --network desk-trial --allow-service files:8000 \
+  docker.io/library/alpine:3.22 -- wget -qO- http://files:8000
+```
+
 Connections through the network that were open at the checkpoint end in the copy, so its programs have to connect again.
 
 ## Share with projects below
+
+A [project](/docs/concepts/projects) is a space with its own sandboxes and names, for a team or a customer, and it can have projects below it.
+Share a checkpoint with these, so that each of them starts from the same state:
 
 ```sh
 capsid checkpoint share tally-ready --with subtree
 ```
 
-The [projects below](/docs/concepts/projects) yours can then use the name `tally-ready` in `capsid checkpoint fork`, and as the [`seed`](/docs/guides/start-replicas-from-a-checkpoint) of a service.
-To fork it, a person there needs `checkpoint.write` in their own project, which `member` has.
+The projects below yours can then use the name `tally-ready` in `capsid checkpoint fork`, and as the [`seed`](/docs/guides/start-replicas-from-a-checkpoint) of a service.
+To fork it, a person there needs `checkpoint.write` in their own project, which the [role](/docs/concepts/access#roles) `member` has.
 `--with none` stops new forks.
 
 A copy has everything that was in the sandbox's memory and on its disk, including the values of its secrets.
@@ -147,7 +176,14 @@ A checkpoint of a sandbox with secrets can therefore be shared only while each o
 
 ## Fork from Python
 
-`fork` does the same as `capsid fork`:
+Install the Python SDK in a virtual environment:
+
+```sh
+python3 -m venv venv
+venv/bin/pip install capsidpy
+```
+
+Its `fork` does the same as `capsid fork`:
 
 ```python title="plans.py"
 import capsidpy
@@ -164,7 +200,19 @@ with capsidpy.Sandbox.create(IMAGE) as original:
         copy.remove()
 ```
 
-[Run untrusted code](/docs/guides/run-untrusted-code#run-it-from-python) installs the SDK, and the [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes) has the same `fork`.
+```sh
+venv/bin/python plans.py
+```
+
+```txt
+start here
+idea 0
+
+start here
+idea 1
+```
+
+The [TypeScript SDK](/docs/reference/typescript-sdk#sandboxes) has the same `fork`.
 In both, `fork` has the option `gradually`.
 
 ## Limits
@@ -182,7 +230,7 @@ In both, `fork` has the option `gradually`.
 Remove the copies first:
 
 ```sh
-for name in tally-copy idea-1 idea-2 idea-3 now-1 now-2 writer-copy; do
+for name in tally-copy idea-1 idea-2 idea-3 now-1 now-2 writer-copy shelf-trial; do
   capsid stop $name
   capsid rm $name
 done
@@ -192,17 +240,19 @@ capsid volume rm writer-copy-drafts --yes
 A sandbox can't be removed while it has checkpoints, so remove those next:
 
 ```sh
-capsid checkpoint rm tally-ready
-capsid checkpoint rm writer-ready
-capsid stop tally
-capsid rm tally
-capsid stop writer
-capsid rm writer
+for name in tally writer shelf; do
+  capsid checkpoint rm $name-ready
+  capsid stop $name
+  capsid rm $name
+done
 capsid volume rm drafts --yes
+capsid network rm desk-trial
+capsid network rm desk
+rm -r plans.py venv
 ```
 
 ## Next
 
-- [Start replicas from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas of a service that skip a slow start.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): checkpoints that Capsid takes and restores for you.
+- [Start replicas faster from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas of a service that skip a slow start.
+- [Put idle sandboxes to sleep and wake them on demand](/docs/guides/let-idle-sandboxes-sleep): checkpoints that Capsid takes and restores for you.
 - [Checkpoints](/docs/architecture/checkpoints): how capture, fork, and restore work.

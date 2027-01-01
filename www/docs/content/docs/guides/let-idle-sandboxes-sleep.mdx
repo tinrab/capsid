@@ -1,18 +1,27 @@
 ---
-title: Let idle sandboxes sleep
+title: Put idle sandboxes to sleep and wake them on demand
 description: Make a Capsid sandbox give its memory back after it sits idle, and wake it with the next command, file operation, SSH session, or connection.
 ---
 
-A sandbox holds all its memory on its [worker](/docs/concepts/clusters#roles), the host that runs it, even while it only waits for an agent's next tool call.
-With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops it.
-The next command wakes it, and its programs continue where they were.
+In this guide, a sandbox that nobody uses gives its memory and CPU back to the host, and wakes when somebody runs a command in it or connects to it.
+Its programs then continue where they were.
+
+A **sandbox** is an isolated place where a program runs, in [Capsid](/docs) a small VM that starts from a Docker image.
+It holds all its memory on its host even while it only waits, for example for an agent's next tool call.
+With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it to disk with its memory and programs, and stops it.
+So one host can keep many more of them than fit into its memory at once.
 
 ## Before you start
 
-You need a host with 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints) on its disk.
-The sandbox runs in Firecracker, or in gVisor if the host's daemon runs as root.
-For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that [match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match).
-For the part on memory that others need, you need a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host).
+You need a [host with Capsid](/docs/installation) that has 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints), a saved sandbox on that disk.
+Run the commands there, in a root shell.
+The sandbox runs in Firecracker, which is the default, or in gVisor if the host's daemon runs as root.
+
+Two parts need more, and you can leave them out:
+
+- To [sleep only when others need the memory](#sleep-only-when-others-need-the-memory), you need a host with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host).
+- To [survive the loss of its host](#survive-the-loss-of-its-host), you need a [cluster](/docs/guides/set-up-a-cluster), several hosts that Capsid uses as one.
+  Two of them have to be workers, which are the hosts that run sandboxes, and [match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match): the same CPU model, kernel, and Firecracker version.
 
 ## Start a sandbox that sleeps
 
@@ -27,6 +36,8 @@ Leave a file and a program in it, so you can see both again later:
 ```sh
 capsid exec napper -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid'
 ```
+
+The program is a `sleep` in the background, and `/root/pid` has its process ID.
 
 ## Put the sandbox to sleep
 
@@ -45,8 +56,9 @@ napper  sleeping  firecracker         INSTANCE  ATTEMPT
 
 `capsid inspect napper` shows under `sleep` when it fell asleep, and the reason: `idle`, or `requested` by `capsid sleep`.
 
-A program that uses the CPU doesn't keep its sandbox awake, but a running `capsid exec` does.
-[Sleep and standby](/docs/reference/sleep-and-standby#what-counts-as-idle) has the rules, and shows how a program holds its sandbox awake.
+A sandbox is idle when no `capsid exec` command runs in it and no connection from outside is open.
+A program that computes in the background doesn't count, so it's paused when the sandbox falls asleep.
+To let it finish first, start it with `capsid exec -d`, or have it [hold the sandbox awake](/docs/reference/sleep-and-standby#what-counts-as-idle).
 
 ## Wake the sandbox
 
@@ -67,8 +79,9 @@ If its worker has no memory free, the sandbox wakes on another worker of the clu
 
 ## Sleep only when others need the memory
 
-On a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host), a sandbox can stay awake for as long as nobody needs its memory.
-Start it with `--memory-reserve-mib` below its size:
+A wake takes time, so you may want a sandbox to stay awake for as long as nobody needs its memory.
+That works on a worker with a [memory overcommit](/docs/guides/fit-more-sandboxes-on-a-host), which promises its memory to more sandboxes than it has room for at once.
+Start the sandbox with `--memory-reserve-mib`, the memory that it has for sure, below its size:
 
 ```sh
 capsid run -d --name sharer --memory-mib 1024 --memory-reserve-mib 512 \
@@ -81,22 +94,44 @@ One without `--sleep-after`, such as `sharer`, also wakes when memory is free ag
 
 ## Know when it slept
 
-A program in the sandbox can follow its own sleeps and wakes, for example to reconnect to a database after a long sleep.
-With the [Python SDK](/docs/reference/python-in-a-sandbox) in the sandbox's image:
+A program doesn't notice that it slept, except that the clock has jumped and its connections to other machines have ended.
+It can follow its own sleeps and wakes, for example to reconnect to a database:
 
-```python
+```python title="wakes.py"
 import capsidpy
 
 for event in capsidpy.lifecycle():
     if event["kind"] == "woke":
-        print("slept for", event["slept_ms"], "ms")
+        print("slept for", event["slept_ms"], "ms", flush=True)
 ```
 
-Without the SDK, read the same events from the [guest API](/docs/reference/guest-api#sleep-and-wake).
+`capsidpy` is the Python SDK, which has to be in the sandbox's image.
+Make such an image: install the package in a sandbox with internet access, and save its files:
+
+```sh
+capsid run -d --name napper-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec napper-setup -- pip install capsidpy
+capsid commit napper-setup python-wakes
+```
+
+Run the program, put its sandbox to sleep, and wake it with a command that does nothing:
+
+```sh
+capsid run -d --name listener python-wakes -- python3 -c "$(cat wakes.py)"
+capsid sleep listener
+capsid exec listener -- true
+capsid logs listener
+```
+
+The log has a line such as `slept for 4127 ms`.
+
+Programs in other languages read the same events over HTTP, from the [guest API](/docs/reference/guest-api#sleep-and-wake), which answers inside every sandbox.
 
 ## Let a service sleep
 
-A service with one replica sleeps too, with `sleep_after_ms` in its [manifest](/docs/reference/manifest):
+A **service** is a program that Capsid keeps running, and its running instances are its **replicas**.
+You describe it in a file, its [manifest](/docs/reference/manifest).
+A service with one replica sleeps too, with `sleep_after_ms` in that file:
 
 ```toml title="napping-web.toml"
 name = "napping-web"
@@ -123,11 +158,11 @@ curl http://127.0.0.1:8088
 About a minute after the `curl`, `capsid ps` shows the replica as `sleeping`, under a name that starts with `wl-`.
 The next `curl` wakes it, and waits until it answers.
 
-Any use of the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call on a [private network](/docs/guides/connect-services).
+Any use of the service wakes it: a request through a [route](/docs/concepts/routes), which gives the service a host name for HTTP clients, a connection to a published port, or a call from another sandbox on a [private network](/docs/guides/connect-services).
 A client that stops waiting before the replica answers has to try again.
 
 The replica keeps its volumes and its place in the service while it sleeps, and nothing starts another one for it.
-To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) instead.
+To stop a service that nobody calls and that has nothing to remember, without keeping its memory, [scale it to zero](/docs/guides/autoscale-a-service#stop-it-when-nobody-uses-it) instead.
 
 ## Survive the loss of its host
 
@@ -158,7 +193,11 @@ A sandbox that is awake when its host dies suddenly loses its memory, unless it 
 capsid rm --force napper
 capsid rm --force napper-2
 capsid rm --force sharer
+capsid rm --force napper-setup
+capsid rm --force listener
+capsid image rm python-wakes --yes
 capsid workload rm napping-web
+rm wakes.py napping-web.toml
 ```
 
 ## Next

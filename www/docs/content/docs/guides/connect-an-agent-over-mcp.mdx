@@ -1,29 +1,57 @@
 ---
-title: Connect an agent over MCP
-description: Give a coding agent or a hosted assistant sandboxes, browsers, files, and checkpoints as MCP tools, on your machine or over HTTP.
+title: Connect a coding agent to Capsid over MCP
+description: Give Claude Code, Cursor, or a hosted assistant MCP tools for sandboxes on your own host, so it runs code, browsers, and files in VMs.
 ---
 
-In this guide, you connect an agent to Capsid with the Model Context Protocol (MCP).
-The agent then has tools to run a sandbox, run commands in it, read, write, and copy its files, and checkpoint or fork it.
-It can also model in Blender, and use a browser if you allow a network.
+A coding agent runs commands on the machine where you start it, next to your own files.
+In this guide, you give it sandboxes instead: small VMs on a Linux host of yours that runs Capsid.
+
+The agent's client, such as Claude Code or Cursor, connects with the Model Context Protocol (MCP), the usual way to give a model tools.
+The agent can then start a sandbox, run commands in it, and read, write, and copy its files.
+It can also save a running sandbox and go back to that state, model in Blender, and use a browser if you allow a network.
 The token you give it reaches one project and nothing else.
 
 There are two ways to connect:
 
 - **`capsid mcp`**, a server on standard input and output that a client on your machine starts.
 - **HTTP**, for clients that run elsewhere, such as Claude or ChatGPT.
-  This needs a [route to the API](#connect-over-http).
+  This needs [a public address](#connect-over-http) for the host.
 
 ## Before you start
 
-- A host whose daemon [serves its API to other machines](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
-  `capsid token create` needs that address.
-- The `capsid` command on the machine where the agent's client runs.
+- A [host with Capsid](/docs/installation), and a root shell on it.
 - A client that speaks MCP, such as Claude Code or Cursor.
+- The `capsid` command on the machine where that client runs.
+  This installs it in `~/.local/bin` on x86-64 Linux, without root:
+
+  ```sh
+  curl -fsSL https://capsid.rabzelj.com/install.sh | sh
+  ```
+
+## Let other machines reach the host
+
+The daemon, which is the Capsid service on the host, answers only on the host itself until you give it a network address.
+Run these on the host, with the address at which the client's machine reaches it in place of `203.0.113.10`, and with the host's private address in place of `10.0.0.10`:
+
+```sh
+capsid install --api-listen 203.0.113.10:7443
+capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+- Open port 7443 in the host's firewall for the client's machine.
+- `capsid cluster init` stores the API's address, which the agent's token needs.
+  `--endpoint` is where other hosts would reach this one if you add some later.
+  It has to be a private address, and can't change afterwards.
+  A host without one can use `127.0.0.1:7000`, but then no other host can join it.
+
+If you did this before, such as [for a colleague](/docs/guides/use-capsid-from-another-machine), skip it.
 
 ## Make a project for the agent
 
-On the host, create a project, and pull an image into it so that the agent's first sandbox doesn't wait for it:
+A [project](/docs/concepts/projects) is a space with its own sandboxes, images, and secrets.
+Create one on the host, and pull an image into it so that the agent's first sandbox doesn't wait for it.
+An image is the files that a sandbox starts with, here Python from Docker Hub:
 
 ```sh
 capsid project create coding-agent
@@ -41,10 +69,15 @@ capsid --project coding-agent token create assistant --role member --ttl 30d \
 It can't see other projects or manage tokens.
 [Roles](/docs/reference/roles) lists narrower ones.
 
-`assistant.json` holds the token.
-Move it to the machine where the client runs, to a file that only your user can read.
+`assistant.json` holds the token, the host's address, and the certificate to check it with.
+Move it to the machine where the client runs, to a file that only your user can read, because whoever has it can use the token.
 
-To limit how many sandboxes and how much CPU and memory the agent can use at once, give the project a [profile](/docs/reference/profiles).
+To limit how many sandboxes and how much CPU and memory the agent can use at once, give the project a [profile](/docs/reference/profiles):
+
+```sh
+capsid profile put small-agent --instances 10 --vcpus 8 --memory 16GiB
+capsid project set coding-agent --profile small-agent
+```
 
 ## Add the server to the client
 
@@ -92,7 +125,8 @@ capsid --project coding-agent ps
 ## Choose an image and when sandboxes sleep
 
 The agent names an image for each sandbox, and may pick one that your project doesn't have yet.
-With `--image`, a sandbox that it starts without naming one gets yours:
+With `--image`, a sandbox that it starts without naming one gets yours.
+Here and below, only the line in `.mcp.json` that changes is shown:
 
 ```json title=".mcp.json"
 "args": ["mcp", "--image", "docker.io/library/python:3.13-slim"]
@@ -123,10 +157,23 @@ To allow only some hosts, list them instead:
 "args": ["mcp", "--allow-host", "pypi.org", "--allow-host", "files.pythonhosted.org"]
 ```
 
-`--secret-host` lets the sandboxes [use an API without having its key](/docs/guides/restrict-outbound-traffic#keep-api-keys-out-of-the-sandbox), or [push to GitHub](/docs/guides/let-an-agent-push-to-github) without having the token.
+With `--secret-host`, the sandboxes can use an API or push to GitHub, and nothing in them can read the key or the token.
+You store it as a [secret](/docs/concepts/secrets-and-identity) of the project, and Capsid adds it to the requests to one host, outside the sandbox.
+For example, this lets Git in the sandboxes clone and push over HTTPS:
 
-With a network, the agent can start browsers.
-Build their image in the project first, which takes about 5 minutes:
+```sh
+printf '%s' "$GITHUB_TOKEN" | capsid --project coding-agent secret put github-token
+```
+
+```json title=".mcp.json"
+"args": ["mcp", "--secret-host", "github-token@github.com:basic"]
+```
+
+[The guide on GitHub](/docs/guides/let-an-agent-push-to-github) says which permissions to give the token, and adds the GitHub CLI and npm.
+
+With `--egress public`, the agent can also start browsers.
+Build their image in the project first.
+That takes about 5 minutes and 40 GiB of free disk on the host:
 
 ```sh
 capsid --project coding-agent browser build
@@ -140,21 +187,63 @@ So keep secrets and data that the agent doesn't need out of its project, and lis
 
 ## Connect over HTTP
 
-The API serves the same tools at `/v1/mcp` on the cluster's [route to the API](/docs/reference/route#the-api).
-For that, you need:
+A client that runs in someone else's cloud can't start `capsid mcp`.
+For these, the API serves the same tools over HTTPS at `/v1/mcp`, and the host becomes an **edge**: a host that accepts requests from the internet for your [routes](/docs/concepts/routes).
+You need a host with a public address where port 443 is free, and a DNS record that points a name at it, here `capsid.example.com`.
 
-- An edge that [serves HTTPS](/docs/guides/serve-routes-over-https) for the route's host name.
-- A provider of the cluster that [signs people in through a browser](/docs/guides/sign-in-with-your-identity-provider#sign-in-with-a-browser), here `corp`.
-
-Create the route, and give the person who signs in a role in the project:
+Start the edge, get its certificates from Let's Encrypt, and make a route to the API:
 
 ```sh
+capsid install --api-listen 203.0.113.10:7443 --edge 0.0.0.0:443 --edge-acme
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
 capsid route put api --api --access public --host capsid.example.com
-capsid --project coding-agent access grant member --to person/corp/alice@example.com
 ```
+
+`--access public` lets every request through to the API, which refuses those without a valid sign-in or token.
+`capsid route ls` shows `ready` under CERTIFICATE when the certificate has arrived.
+If it doesn't, [this guide](/docs/guides/serve-routes-over-https#when-it-fails) says how to find out why.
 
 The project is the last part of the server's URL: `https://capsid.example.com/v1/mcp/coding-agent`.
 Without that part, the tools act in the token's own project, or in the default project for a person who signed in.
+To give the sandboxes a network, add `?egress=public` or `?allow-host=pypi.org` to the URL.
+
+### With a token
+
+A client that can send headers can use the token that you made:
+
+```sh
+claude mcp add --transport http capsid https://capsid.example.com/v1/mcp/coding-agent \
+  --header "Authorization: Bearer $(jq -r .token assistant.json)"
+```
+
+### With a sign-in
+
+Claude and ChatGPT send you to a page where you sign in.
+Capsid has no passwords of its own, so this needs an OpenID Connect provider that knows you, such as Okta, Entra ID, Keycloak, or Google.
+Register an application there with the redirect URI `https://capsid.example.com/oauth/callback`, and add the provider with the application's ID and secret, here as `corp`:
+
+```sh
+read -rs CLIENT_SECRET
+printf '%s' "$CLIENT_SECRET" > client-secret
+capsid oidc create corp --cluster --browser \
+  --issuer https://acme.okta.example \
+  --client-id CLIENT_ID --client-secret-file client-secret \
+  --domain example.com
+rm client-secret
+```
+
+`--issuer` is exactly what the provider calls itself, and `--domain` lets in only people whose address ends in `@example.com`.
+[The guide on sign-ins](/docs/guides/sign-in-with-your-identity-provider#settings-for-some-providers) has notes on single providers.
+
+Give the person who signs in a role in the project:
+
+```sh
+capsid --project coding-agent access grant member --to person/corp/alice@example.com
+```
+
+Then add the server to the client:
 
 | Client      | Add the server                                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------------------------------- |
@@ -163,22 +252,14 @@ Without that part, the tools act in the token's own project, or in the default p
 | ChatGPT     | A connector with the URL and OAuth. ChatGPT registers itself at `/oauth/register`                               |
 | Cursor      | `{"mcpServers": {"capsid": {"url": "https://capsid.example.com/v1/mcp/coding-agent"}}}` in `mcp.json`           |
 
-To give the sandboxes a network, add `?egress=public` or `?allow-host=pypi.org` to the URL.
-
 When the client first connects, it sends you to sign in, and a page asks whether you allow it.
 It then acts as you, with your roles in that project, until the session ends or you revoke it with `capsid session revoke`.
 [OAuth](/docs/reference/oauth) describes the sign-in and how long its tokens last.
 
-A client that can send headers can use a token instead:
-
-```sh
-claude mcp add --transport http capsid https://capsid.example.com/v1/mcp/coding-agent \
-  --header "Authorization: Bearer $(jq -r .token assistant.json)"
-```
-
 ## Run the agent in a sandbox
 
-An agent that runs as a service in Capsid can start `capsid mcp` without credentials, if `capsid` is in its image.
+The agent itself can also run in Capsid, as a [service](/docs/concepts/workloads), which is a program that Capsid keeps running.
+It can then start `capsid mcp` without credentials, if `capsid` is in its image.
 There, `capsid` talks to the [guest API](/docs/reference/guest-api#the-project-api), and acts with the roles of the sandbox's workload.
 Deploy the workload first, here `assistant` in the agent's project, then grant it a role:
 
@@ -196,16 +277,25 @@ Then, on the host:
 ```sh
 capsid --project coding-agent token revoke assistant
 capsid project rm coding-agent --purge --yes
+capsid profile rm small-agent
 ```
 
-`--purge` stops and removes the sandboxes that the agent left.
-If you made the route, remove it with `capsid route rm api`.
+`--purge` stops and removes the sandboxes that the agent left, with the project's images and secrets.
+
+If you connected over HTTP, remove the route, the provider, and the account at Let's Encrypt, and install the daemon again without the edge:
+
+```sh
+capsid route rm api
+capsid oidc rm corp --cluster
+capsid certificate acme rm
+capsid install --api-listen 203.0.113.10:7443
+```
 
 ## Next
 
-- [Run a browser for an agent](/docs/guides/run-a-browser-for-an-agent): the same browsers from the command line
-- [Let an agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): 3D models from code and pictures
+- [Run a browser for an AI agent](/docs/guides/run-a-browser-for-an-agent): the same browsers from the command line
+- [Let an AI agent build a 3D model in Blender](/docs/guides/model-in-blender-with-an-agent): 3D models from code and pictures
 - [MCP tools](/docs/reference/mcp): every tool, its limits, and what a failed call returns
-- [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): for an agent that runs in Capsid
-- [Checkpoint and fork](/docs/guides/checkpoint-and-fork): what the checkpoint tools do
+- [Let an AI agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): for an agent that runs in Capsid
+- [Checkpoint a running sandbox and fork copies of it](/docs/guides/checkpoint-and-fork): what the checkpoint tools do
 - [Profiles](/docs/concepts/profiles): limits for the agent's project

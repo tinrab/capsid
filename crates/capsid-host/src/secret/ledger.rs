@@ -6,6 +6,7 @@ use aws_lc_rs::{
     iv::FixedLength,
     rand,
 };
+use capsid_model::ShardId;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -14,11 +15,13 @@ use crate::{
     secret::{KEY_BYTES, SealingKey, TAG_BYTES, expand},
 };
 
-// What sets the two keys of a ledger apart from each other and from other
+// What sets the two keys of a shard apart from each other and from other
 // keys that HKDF could expand from the same data key.
 const ENTRY_INFO: &[u8] = b"capsid ledger entries aes-256-gcm-siv";
 
 const SNAPSHOT_INFO: &[u8] = b"capsid ledger snapshots aes-256-ctr";
+
+const SHARD_INFO: &[u8] = b"capsid ledger shard ";
 
 const BLOCK_BYTES: u64 = 16;
 
@@ -28,8 +31,16 @@ pub const ENTRY_OVERHEAD: usize = TAG_BYTES;
 // The counter block that a snapshot's file starts with.
 pub const SNAPSHOT_IV_BYTES: usize = 16;
 
-// How a worker keeps one ledger on its disk, under keys expanded from the
-// ledger's data key: each entry sealed with AES-256-GCM-SIV, whose nonce is
+impl SealingKey {
+    // The data key of one shard of the ledger that this is the data key of.
+    pub fn of_ledger_shard(&self, shard: ShardId) -> Result<Self> {
+        let info = [SHARD_INFO, shard.as_uuid().as_bytes()].concat();
+        Ok(Self(expand(self, &info)?))
+    }
+}
+
+// How a worker keeps one shard of a ledger on its disk, under keys expanded from
+// the shard's data key: each entry sealed with AES-256-GCM-SIV, whose nonce is
 // the entry's index and generation, and each snapshot with AES-256-CTR from
 // a random counter block, so a part at any offset reads alone. GCM-SIV only
 // shows that two entries are equal if a position ever took two.

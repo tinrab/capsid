@@ -5,7 +5,7 @@ description: The fields and states of an address that several edges share, what 
 
 A shared address is an IP address that several [edges](/docs/reference/edge) serve, so clients still reach the cluster when one of them fails.
 [`capsid cluster address put NAME FILE`](/docs/reference/cli/clusters#capsid-cluster-address-put) reads its fields from a TOML file.
-[Share an IP address between edges](/docs/guides/share-an-address-between-edges) goes through it step by step.
+[Share one IP address between edges with BGP or keepalived](/docs/guides/share-an-address-between-edges) goes through it step by step.
 
 ```toml title="address.toml"
 address = "203.0.113.10"

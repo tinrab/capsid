@@ -417,6 +417,7 @@ impl Validate for Spec {
 
         kms::Binding::validate_all(self.kms.values())?;
         ledger::Binding::validate_all(self.ledgers.values())?;
+        ledger::Binding::check_outside_service(self.ledgers.values())?;
         ca::Binding::validate_all(self.ca.values())?;
 
         if let Some(budget) = &self.sandboxes {

@@ -1,17 +1,22 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use capsid_core::units::{KIB, bytes_usize};
+use capsid_core::{
+    is_default,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::{ContentDigest, workspace::RequiredMount};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, VolumeId,
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ShardId, VolumeId,
     checkpoint::{Checkpoint, RestoreSource},
     cluster::WorkerSession,
     error::Result,
+    ledger::{ListedShard, Parent},
     logs::RetainedLog,
     management::{self, Intent},
     pool::{Arm, Lease},
+    private_network::ShardRoute,
     usage::Span,
     volume::Volume,
     worker::WorkerRecord,
@@ -103,6 +108,66 @@ pub struct Inventory {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<Volume>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledger_shards: Vec<HeldShard>,
+}
+
+// A ledger's shard that a worker keeps a replica of, by the newest route it got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HeldShard {
+    pub id: ShardId,
+
+    pub ledger: LedgerId,
+
+    pub number: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
+
+    // Its parent ended and named it, which the state may not know that a restore
+    // brought back.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub opened: bool,
+
+    pub generation: u64,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<NodeId>,
+
+    pub replicas: Vec<NodeId>,
+
+    // Those before them, unless the controller had recorded that the new ones
+    // hold everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous: Vec<NodeId>,
+}
+
+impl HeldShard {
+    // `listed` is the shard as the worker knows it from its ledger's list.
+    pub fn of(ledger: LedgerId, route: &ShardRoute, listed: Option<&ListedShard>) -> Self {
+        Self {
+            id: route.id,
+            ledger,
+            number: route.number,
+            note: listed.and_then(|listed| listed.note.clone()),
+            parent: route.parent,
+            opened: route.opened,
+            generation: route.generation,
+            sequencer: route.sequencer,
+            replicas: route.replicas.clone(),
+            previous: if route.settled {
+                Vec::new()
+            } else {
+                route.previous.clone()
+            },
+        }
+    }
 }
 
 // An instance that a worker has and didn't remove.

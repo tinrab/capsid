@@ -17,10 +17,7 @@ use std::{
     fs, mem, thread,
 };
 
-use capsid_core::{
-    testing::{Result, Rng},
-    uuid::Uuid,
-};
+use capsid_core::{random::Rng, testing::Result, uuid::Uuid};
 use capsid_host::StateRoot;
 use capsid_model::{DurableClassId, NodeId, ProjectId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;
@@ -142,7 +139,7 @@ enum Job {
         // The key whose object a sandbox claims, with the claim's number.
         object: Option<(&'static str, Writer)>,
         route: Route,
-        round: ClaimRound,
+        round: Box<ClaimRound>,
         phase: Box<Phase>,
         transfers: VecDeque<Transfer>,
         done: bool,
@@ -987,7 +984,7 @@ impl World {
             local,
             object,
             route,
-            round,
+            round: Box::new(round),
             phase: Box::new(Phase::Asking),
             transfers: VecDeque::new(),
             done: false,

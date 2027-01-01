@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, StartupStage,
+    AttemptId, DesiredState, Instance, InstanceId,
     private_network::{Attachment, ConnectRequest, Network},
 };
 use capsid_runtime::Purpose;
@@ -41,14 +41,7 @@ pub fn verify_source(
         || !matches!(config.purpose, Purpose::Application)
         || !status.supervisor.is_live(&capsid_host::boot_id()?)?
         || !status.runtime.is_live()?
-        || !matches!(
-            status.observed,
-            ObservedState::Running { .. }
-                | ObservedState::Pending {
-                    stage: StartupStage::Application,
-                    ..
-                }
-        )
+        || !status.observed.runs()
     {
         return Err(denied());
     }

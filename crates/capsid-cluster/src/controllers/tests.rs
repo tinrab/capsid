@@ -8,7 +8,7 @@ use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::private_read;
 use capsid_model::{
     NodeId, RequestId, Valid,
-    ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},
+    ledger::{LedgerReport, Shard, ShardSettled, ShardUse, SnapshotRef, Spec},
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -123,13 +123,14 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
     Err("condition was not reached within 15 seconds".into())
 }
 
-fn ledger(store: &ControllerStore) -> capsid_database::Result<Ledger> {
-    store.find_ledger("tasks")
+// The first shard of the ledger "tasks".
+fn shard(store: &ControllerStore) -> capsid_database::Result<Shard> {
+    store.find_shard(store.find_ledger("tasks")?.id, 0)
 }
 
-// Gives the ledger "tasks" its first sequencer, settles it, and has the
-// sequencer report `snapshots` snapshots, the first at index 3.
-fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
+// Gives the shard its first sequencer, settles it, and has the sequencer report
+// `snapshots` snapshots, the first at index 3.
+fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Shard> {
     let node = NodeId::new();
     let contact = WorkerContact {
         node,
@@ -139,11 +140,11 @@ fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
         ingress: true,
     };
     store.assign_ledgers(UnixMillis::from_ms(1), &[contact])?;
-    let assigned = ledger(store)?;
+    let assigned = shard(store)?;
     store.settle_ledgers(
         node,
-        &[LedgerSettled {
-            ledger: assigned.id,
+        &[ShardSettled {
+            shard: assigned.id,
             generation: assigned.generation,
             end: 0,
         }],
@@ -151,13 +152,14 @@ fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
     )?;
     let report = LedgerReport {
         sequence: 1,
-        ledgers: vec![LedgerUse {
-            ledger: assigned.id,
+        shards: vec![ShardUse {
+            shard: assigned.id,
             generation: assigned.generation,
             first: 1,
             next: 4 + snapshots,
             epoch: 1,
-            holder: Some(Writer::Operator),
+            holder: None,
+            ended: None,
             stored_bytes: 64,
             snapshots: (3..3 + snapshots)
                 .map(|index| SnapshotRef {
@@ -165,27 +167,23 @@ fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
                     size_bytes: 10,
                     digest: ContentDigest::of(b"state"),
                     epoch: 1,
-                    holder: Some(Writer::Operator),
+                    holder: None,
                     objects: false,
                 })
                 .collect(),
+            damaged: Vec::new(),
             appends: 4,
             append_bytes: 40,
         }],
     };
     store.report_ledgers(node, &report, UnixMillis::from_ms(2))?;
-    Ok(ledger(store)?)
+    Ok(shard(store)?)
 }
 
 fn create(store: &mut ControllerStore) -> Result {
     store.create_ledger(
         RequestId::new(),
-        Valid::create(Spec {
-            name: valid_name("tasks"),
-            max_mib: None,
-            spread: None,
-            keep_snapshots: None,
-        })?,
+        Valid::create(Spec::new(valid_name("tasks")))?,
         UnixMillis::now(),
     )?;
     Ok(())
@@ -212,7 +210,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
         Some(3)
     );
     for follower in [&b, &c] {
-        wait(|| Ok(ledger(follower.store()?).is_ok_and(|seen| seen == expected))).await?;
+        wait(|| Ok(shard(follower.store()?).is_ok_and(|seen| seen == expected))).await?;
         // Followers refuse changes instead of diverging.
         assert!(!follower.store()?.is_leader());
     }
@@ -225,7 +223,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
         &mut c
     };
     assert!(leader.store()?.controllers()?.term > 1);
-    assert_eq!(ledger(leader.store()?)?, expected);
+    assert_eq!(shard(leader.store()?)?, expected);
 
     // The old leader restarts from its own state and rejoins as a follower.
     let mut a = Controller::start(a.root)?;
@@ -240,7 +238,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
         .store_mut()?
         .remove_ledger("tasks", RequestId::new(), UnixMillis::now());
     assert!(matches!(refused, Err(StoreError::NotLeader)), "{refused:?}");
-    wait(|| Ok(ledger(a.store()?).is_ok_and(|seen| seen == expected))).await?;
+    wait(|| Ok(shard(a.store()?).is_ok_and(|seen| seen == expected))).await?;
     assert!(!a.store()?.is_leader());
     for controller in [&mut a, &mut b, &mut c] {
         controller.stop().await;
@@ -307,7 +305,7 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     // Raft carries the whole changeset, which can exceed the 32 KiB limit
     // of member requests.
     let large = chain(a.store_mut()?, 400)?;
-    wait(|| Ok(ledger(b.store()?).is_ok_and(|seen| seen == large))).await?;
+    wait(|| Ok(shard(b.store()?).is_ok_and(|seen| seen == large))).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

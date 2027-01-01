@@ -143,7 +143,17 @@ test-function-snapshots *args:
 test-snapshots *args:
     {{ python }} scripts/test_snapshots.py "$@"
 
-# Drive a ledger on workers as the operator: batches, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
+# Drive the SDKs against `capsid sim`: ledgers, replicas, a SQLite state, kills, and handovers, without a VM.
+[positional-arguments]
+test-sim *args:
+    {{ python }} scripts/test_sim.py "$@"
+
+# Test the databases of examples/databases with `capsid check sim`, and versions of them with one mistake each, which have to be found.
+[positional-arguments]
+test-check *args:
+    {{ python }} scripts/test_check.py "$@"
+
+# Drive a ledger on workers as the operator: lines, binary entries, reads and follows, `tail`, `expect_next`, retries by request ID, claims and epochs, snapshots and trims, and removal.
 [positional-arguments]
 test-ledgers *args:
     {{ python }} scripts/test_ledgers.py "$@"
@@ -289,7 +299,7 @@ build-batch-image output:
 build-browser-image output:
     docker buildx build --output type=oci,dest={{ output }} crates/capsid/src/browser/image
 
-# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, or `databases`, as their users would.
+# Run one of the examples, `chat`, `batch`, `platform`, `rooms`, `databases`, or `quorum`, as their users would.
 [positional-arguments]
 test-examples *args:
     {{ python }} scripts/test_examples.py "$@"
@@ -472,6 +482,11 @@ test-usage *args:
 [positional-arguments]
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
+
+# Slow, fill, and fail a volume, and lose what no program synced.
+[positional-arguments]
+test-disk-faults *args:
+    {{ python }} scripts/test_disk_faults.py "$@"
 
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]

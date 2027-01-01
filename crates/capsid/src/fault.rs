@@ -20,7 +20,9 @@ const MOVE_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Refuse private calls between two sets of instances, and cut open ones")]
+    #[command(
+        about = "Refuse calls between two sets of instances, or to the guest API, and cut open ones"
+    )]
     Partition {
         #[command(flatten)]
         sides: Sides,
@@ -29,13 +31,33 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Hold each piece of the private calls between two sets of instances")]
+    #[command(
+        about = "Hold each piece of the calls between two sets of instances, or each call to the guest API"
+    )]
     Delay {
         #[command(flatten)]
         sides: Sides,
 
         #[arg(long, value_parser = parse::duration, help = "How long each piece waits, such as 200ms")]
         by: Duration,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Do some of an instance's writes through the guest API, and answer that they took too long"
+    )]
+    LostAnswers {
+        #[arg(help = "An instance, workload/NAME, or workload/NAME/ORDINAL")]
+        instance: Target,
+
+        #[arg(
+            long,
+            default_value = "1",
+            help = "Lose the answer of one in this many writes"
+        )]
+        one_in: u32,
 
         #[command(flatten)]
         lasting: Lasting,
@@ -78,19 +100,89 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
-    #[command(about = "Give a ledger a new generation with another of its replicas sequencing")]
+    #[command(about = "Slow down a volume of a Firecracker instance")]
+    DiskSlow {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[arg(
+            long,
+            help = "How many reads, writes, and flushes it takes a second, 1 to 10000"
+        )]
+        per_second: u32,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Fail every read and write of a volume of a Firecracker instance, and then kill its attempt"
+    )]
+    DiskFail {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(about = "Take the free space of a volume of a Firecracker instance")]
+    DiskFull {
+        #[command(flatten)]
+        disk: Disk,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Keep what a Firecracker instance's programs don't sync off its disks, and then kill its attempt"
+    )]
+    LoseWrites {
+        #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
+        instance: Target,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Kill a replica's attempt, and start the replica with empty volumes, as after the loss of its worker"
+    )]
+    LoseVolumes {
+        #[arg(
+            help = "One replica as workload/NAME/ORDINAL, whose volume claims have `rebuild = true`"
+        )]
+        instance: Target,
+
+        #[command(flatten)]
+        lasting: Lasting,
+    },
+
+    #[command(
+        about = "Give a ledger's shard a new generation with another of its replicas sequencing"
+    )]
     LedgerMove {
         ledger: Name,
+
+        #[arg(long, default_value_t, help = "The number of the shard")]
+        shard: u32,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    #[command(about = "Stop a ledger's sequencer sending to the replica on a worker, or delay it")]
+    #[command(about = "Stop a shard's sequencer sending to the replica on a worker, or delay it")]
     LedgerReplica {
         ledger: Name,
 
-        #[arg(long, help = "The worker of the replica, from `capsid ledger inspect`")]
+        #[arg(long, default_value_t, help = "The number of the shard")]
+        shard: u32,
+
+        #[arg(
+            long,
+            help = "The worker of the replica, from `capsid ledger shards --json`"
+        )]
         node: NodeId,
 
         #[arg(long, value_parser = parse::duration, help = "Delay each send by this much instead")]
@@ -116,12 +208,25 @@ pub(crate) struct Sides {
         long,
         required = true,
         num_args = 1..,
-        help = "Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL"
+        help = "One side: an instance, workload/NAME, workload/NAME/ORDINAL, or capsid/api for the guest API"
     )]
     between: Vec<Target>,
 
-    #[arg(long, required = true, num_args = 1.., help = "Instances on the other side")]
+    #[arg(long, required = true, num_args = 1.., help = "The other side")]
     and: Vec<Target>,
+}
+
+#[derive(Args)]
+pub(crate) struct Disk {
+    #[arg(help = "An instance, or one replica as workload/NAME/ORDINAL")]
+    instance: Target,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Where the instance mounts the volume; it can be left out if there is only one"
+    )]
+    volume: Option<String>,
 }
 
 #[derive(Args)]
@@ -186,9 +291,15 @@ fn kind(fault: &Fault) -> &'static str {
     match fault.spec.kind {
         Kind::Partition { .. } => "partition",
         Kind::Delay { .. } => "delay",
+        Kind::LostAnswers { .. } => "lost-answers",
         Kind::Pause { .. } => "pause",
         Kind::Kill { .. } => "kill",
         Kind::Clock { .. } => "clock",
+        Kind::DiskSlow { .. } => "disk-slow",
+        Kind::DiskFail { .. } => "disk-fail",
+        Kind::DiskFull { .. } => "disk-full",
+        Kind::LoseWrites { .. } => "lose-writes",
+        Kind::LoseVolumes { .. } => "lose-volumes",
         Kind::LedgerMove { .. } => "ledger-move",
         Kind::LedgerReplica { .. } => "ledger-replica",
     }
@@ -211,6 +322,14 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
+        Command::LostAnswers {
+            instance,
+            one_in,
+            lasting,
+        } => {
+            let kind = Kind::LostAnswers { instance, one_in };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
         Command::Pause { instance, lasting } => {
             let kind = Kind::Pause { instance };
             create(client, kind, lasting.duration, lasting.request, output).await?;
@@ -230,18 +349,58 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             create(client, kind, lasting.duration, lasting.request, output).await?;
         }
-        Command::LedgerMove { ledger, request } => {
-            let kind = Kind::LedgerMove { ledger };
+        Command::DiskSlow {
+            disk,
+            per_second,
+            lasting,
+        } => {
+            let kind = Kind::DiskSlow {
+                instance: disk.instance,
+                volume: disk.volume,
+                per_second,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::DiskFail { disk, lasting } => {
+            let kind = Kind::DiskFail {
+                instance: disk.instance,
+                volume: disk.volume,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::DiskFull { disk, lasting } => {
+            let kind = Kind::DiskFull {
+                instance: disk.instance,
+                volume: disk.volume,
+            };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LoseWrites { instance, lasting } => {
+            let kind = Kind::LoseWrites { instance };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LoseVolumes { instance, lasting } => {
+            let kind = Kind::LoseVolumes { instance };
+            create(client, kind, lasting.duration, lasting.request, output).await?;
+        }
+        Command::LedgerMove {
+            ledger,
+            shard,
+            request,
+        } => {
+            let kind = Kind::LedgerMove { ledger, shard };
             create(client, kind, MOVE_TTL, request, output).await?;
         }
         Command::LedgerReplica {
             ledger,
+            shard,
             node,
             by,
             lasting,
         } => {
             let kind = Kind::LedgerReplica {
                 ledger,
+                shard,
                 node,
                 ms: by.map(ms).transpose()?,
             };

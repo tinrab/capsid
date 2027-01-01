@@ -4,13 +4,14 @@ use capsid_core::is_default;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DurableClassId, InstanceId, LedgerId, ServiceId,
+    DurableClassId, InstanceId, ServiceId,
+    cluster::Labels,
     error::{Error, Result},
     fault::CallFault,
     load::Wakes,
     private_network::{
-        CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute, Routes, Seat,
-        ServeRoute, Sleeper,
+        Backend, CallRoute, Canary, DurableRoute, Endpoint, HttpRule, Identity, LedgerRoute,
+        Routes, Seat, ServeRoute, Sleeper,
     },
 };
 
@@ -45,12 +46,6 @@ pub(crate) struct Packed {
     ledgers: Vec<LedgerRoute>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    held_ledgers: Vec<LedgerId>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    lost_ledgers: Vec<LedgerId>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sleepers: Vec<Sleeper>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -58,19 +53,25 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "is_default")]
     keep_unnamed: bool,
+
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    labels: Labels,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Backends {
-    endpoints: Vec<Endpoint>,
+    backends: Vec<Backend>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canary: Option<Canary>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wakes: Option<Wakes>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sleeping: Vec<u16>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +108,9 @@ struct Call {
 #[serde(deny_unknown_fields)]
 struct Serve {
     backend: Endpoint,
+
+    #[serde(default, skip_serializing_if = "is_default")]
+    serves: bool,
 
     service: ServiceId,
 
@@ -146,9 +150,10 @@ impl From<Routes> for Packed {
                 to: position(
                     &mut backends,
                     Backends {
-                        endpoints: route.backends,
+                        backends: route.backends,
                         canary: route.canary,
                         wakes: route.wakes,
+                        sleeping: route.sleeping,
                     },
                 ),
             })
@@ -158,6 +163,7 @@ impl From<Routes> for Packed {
             .into_iter()
             .map(|route| Serve {
                 backend: route.backend,
+                serves: route.serves,
                 service: route.service,
                 port: route.port,
                 from: position(
@@ -179,11 +185,10 @@ impl From<Routes> for Packed {
             removed_durables: routes.removed_durables,
             seats: routes.seats,
             ledgers: routes.ledgers,
-            held_ledgers: routes.held_ledgers,
-            lost_ledgers: routes.lost_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
             keep_unnamed: routes.keep_unnamed,
+            labels: routes.labels,
         }
     }
 }
@@ -197,18 +202,20 @@ impl TryFrom<Packed> for Routes {
             .into_iter()
             .map(|call| {
                 let Backends {
-                    endpoints,
+                    backends,
                     canary,
                     wakes,
+                    sleeping,
                 } = at(&packed.backends, call.to)?;
                 Ok(CallRoute {
                     caller: call.caller,
                     address: call.address,
                     port: call.port,
                     service: call.service,
-                    backends: endpoints,
+                    backends,
                     canary,
                     wakes,
+                    sleeping,
                 })
             })
             .collect::<Result<_>>()?;
@@ -223,6 +230,7 @@ impl TryFrom<Packed> for Routes {
                 } = at(&packed.callers, serve.from)?;
                 Ok(ServeRoute {
                     backend: serve.backend,
+                    serves: serve.serves,
                     service: serve.service,
                     port: serve.port,
                     callers: endpoints,
@@ -238,11 +246,10 @@ impl TryFrom<Packed> for Routes {
             removed_durables: packed.removed_durables,
             seats: packed.seats,
             ledgers: packed.ledgers,
-            held_ledgers: packed.held_ledgers,
-            lost_ledgers: packed.lost_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
             keep_unnamed: packed.keep_unnamed,
+            labels: packed.labels,
         })
     }
 }

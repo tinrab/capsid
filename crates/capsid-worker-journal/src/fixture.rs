@@ -67,6 +67,7 @@ impl Fixture {
             changes: 0,
             handover: None,
             captured_secrets: BTreeSet::new(),
+            private_address: None,
             stops_for: None,
             fault: None,
         };

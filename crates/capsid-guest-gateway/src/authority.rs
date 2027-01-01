@@ -7,7 +7,7 @@ use std::{
 use capsid_artifact::payload;
 use capsid_attachment as attachment;
 use capsid_authority::Commits;
-use capsid_cluster_registry::placement::placement_candidates;
+use capsid_cluster_registry::placement::{placement_candidates, shown_labels, worker_inventory};
 use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
@@ -21,7 +21,8 @@ use capsid_model::{
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
     kind::Reconciler,
-    kms, ledger,
+    kms,
+    ledger::{self, Binding, ListedShard},
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
@@ -32,7 +33,7 @@ use tokio::time::{self, Instant};
 
 use crate::{
     Admitted, BlobAdmission, BucketOperation, CaOperation, FunctionOperation, GuestCall,
-    GuestOperation, GuestReply, KindOperation, Reach, ScriptOperation,
+    GuestOperation, GuestReply, KindOperation, Reach, ReadableObject, ScriptOperation,
     blobs::{self, BlobAccess},
     children,
 };
@@ -170,7 +171,7 @@ impl Caller<'_> {
         }
     }
 
-    fn script_ledger(&self, name: &str) -> Result<ledger::Binding> {
+    fn script_ledger(&self, name: &str) -> Result<Binding> {
         let Some((script, spec)) = &self.script else {
             return Err(Error::denied(
                 "only a script binds ledgers by its own names",
@@ -179,6 +180,54 @@ impl Caller<'_> {
         spec.ledgers.get(name).cloned().ok_or_else(|| {
             Error::not_found(format!("script {} binds no ledger {name}", script.name))
         })
+    }
+
+    // The ledger that a replica binds as `name`, and as which reader.
+    fn replica_ledger(
+        &self,
+        store: &ControllerStore,
+        name: &Name,
+        allows: impl FnOnce(&Binding) -> bool,
+        refusal: &str,
+    ) -> Result<(LedgerId, Option<&Name>)> {
+        let binding = self
+            .instance
+            .spec
+            .ledgers
+            .iter()
+            .find(|binding| self.script.is_none() && binding.name == *name)
+            .ok_or_else(|| Error::not_found(format!("the sandbox binds no ledger {name}")))?;
+        if !allows(binding) || store.replica_workload(self.instance.id)?.is_none() {
+            return Err(Error::denied(format!("ledger {name}: {refusal}")));
+        }
+
+        let ledger = binding
+            .ledger
+            .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
+        Ok((ledger, binding.reader.as_ref()))
+    }
+
+    // The ledger whose shards Capsid divides among the replicas of the caller's
+    // service.
+    fn assigned_ledger(
+        &self,
+        store: &ControllerStore,
+        name: &Name,
+    ) -> Result<(LedgerId, Option<&Name>)> {
+        let refusal =
+            "shards are assigned only to replicas of a service that binds it with assign = true";
+        self.replica_ledger(store, name, |binding| binding.assign, refusal)
+    }
+
+    // The ledger that the caller's service reads under a name of its own.
+    fn read_ledger(&self, store: &ControllerStore, name: &Name) -> Result<(LedgerId, &Name)> {
+        let refusal = "only replicas of a service that binds it with a reader say how far it is";
+        let bound =
+            self.replica_ledger(store, name, |binding| binding.reader.is_some(), refusal)?;
+        let (ledger, Some(reader)) = bound else {
+            return Err(Error::denied(refusal));
+        };
+        Ok((ledger, reader))
     }
 
     // Refuses unless the caller binds `ledger` to append.
@@ -252,7 +301,12 @@ fn dispatch(
         }
         GuestOperation::Events(query) => GuestReply::Events(events(store, caller, query, now)?),
         GuestOperation::Service { name, .. } => {
-            GuestReply::Service(store.private_service_view(instance.id, name)?)
+            let nodes = worker_inventory(root, store)?.map_or_else(Vec::new, |(_, nodes)| nodes);
+            GuestReply::Service(store.private_service_view(
+                instance.id,
+                name,
+                &shown_labels(&nodes),
+            )?)
         }
         GuestOperation::Durable { class, key } => {
             GuestReply::Durable(durable(root, store, instance, class, key, now)?)
@@ -269,13 +323,36 @@ fn dispatch(
             GuestReply::Handover(store.answer_handover(instance.id, instance.attempt, now)?)
         }
         GuestOperation::ScriptLedger { name } => GuestReply::Ledger(caller.script_ledger(name)?),
+        GuestOperation::Shards {
+            ledger,
+            ready,
+            asked_ms,
+            ..
+        } => GuestReply::AssignedShards(store.assigned_shards(
+            instance,
+            caller.assigned_ledger(store, ledger)?,
+            ready,
+            *asked_ms,
+            now,
+        )?),
+        GuestOperation::ReportReader { ledger, report } => {
+            let (ledger, reader) = caller.read_ledger(store, ledger)?;
+            store.report_reader(ledger, reader, report)?;
+            GuestReply::Done
+        }
+        GuestOperation::CreateLedgerShards { ledger, request } => {
+            caller.appends_to(*ledger)?;
+            let shards = store.create_shards(*ledger, request.request_id, &request.shards, now)?;
+            GuestReply::LedgerShards(shards.iter().map(ListedShard::of).collect())
+        }
         GuestOperation::KeepSnapshotObjects {
             ledger,
+            shard,
             index,
             objects,
         } => {
             caller.appends_to(*ledger)?;
-            store.keep_snapshot_objects(*ledger, *index, objects, now)?;
+            store.keep_snapshot_objects(*ledger, *shard, *index, objects, now)?;
             GuestReply::Done
         }
         GuestOperation::CheckpointKey(checkpoint) => GuestReply::Key(
@@ -530,11 +607,27 @@ fn bucket_operation(
         BucketOperation::Head { key } => {
             GuestReply::Object(Box::new(store.find_object(bucket.id, key)?))
         }
+        BucketOperation::Read { key } => {
+            let object = store.find_object(bucket.id, key)?;
+            let admission = BlobAdmission::Read {
+                digest: object.digest.clone(),
+            };
+            let admitted = admit_blob(store, caller, &bucket, &admission, now)?;
+            GuestReply::ReadableObject(Box::new(ReadableObject { object, admitted }))
+        }
         BucketOperation::Delete { key, conditions } => GuestReply::Deleted(
             store
                 .delete_object(bucket.id, key, conditions)?
                 .map(Box::new),
         ),
+        BucketOperation::DeleteMany { objects, after } => {
+            if let Some(dropped) = after {
+                let ledger = store.find_ledger(dropped.ledger.as_str())?;
+                caller.appends_to(ledger.id)?;
+            }
+
+            GuestReply::Deletion(store.delete_objects(bucket.id, objects, after.as_ref())?)
+        }
         BucketOperation::List { query } => {
             let query = Valid::create(query.clone())?;
             GuestReply::Listing(store.list_objects(bucket.id, &query)?)
@@ -567,10 +660,11 @@ where
                 Some(function) => commits.calls(function),
                 None => commits.changes(),
             },
-            // Any commit may add an event, change which backends are ready,
-            // or change an object of a kind.
+            // Any commit may add an event, change which backends are ready or
+            // which shards a replica should have, or change an object of a kind.
             GuestOperation::Events(_)
             | GuestOperation::Service { .. }
+            | GuestOperation::Shards { .. }
             | GuestOperation::Kind(KindOperation::Work { .. }) => commits.changes(),
             _ => return decide().await,
         };
@@ -597,6 +691,10 @@ where
             GuestReply::Work(work) => work.held && work.objects.is_empty() && !work.more,
             GuestReply::Service(view) => match &call.operation {
                 GuestOperation::Service { after, .. } => after.as_ref() == Some(&view.version),
+                _ => false,
+            },
+            GuestReply::AssignedShards(list) => match &call.operation {
+                GuestOperation::Shards { after, .. } => after.as_ref() == Some(&list.version),
                 _ => false,
             },
             _ => false,

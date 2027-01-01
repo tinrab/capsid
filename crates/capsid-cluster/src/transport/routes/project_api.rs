@@ -3,8 +3,8 @@ use capsid_cluster_protocol::API_PROTOCOL;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{
     GuestCall, GuestOperation, GuestReply, ScriptOperation,
-    api::{ApiReply, ApiRequest, ApiStream},
-    calls::GuestCallRequest,
+    api::{ApiReply, ApiRequest, ApiSender},
+    calls::InSession,
 };
 use capsid_host::net;
 use capsid_identity::PeerDigest;
@@ -24,17 +24,17 @@ use crate::{
 // the instance's current attempt sent it, from a script host of the script's
 // project when it names a script, then the API serves it with the roles of
 // the script or of the sandbox's workload.
-pub(crate) async fn forward(received: Received<'_>) -> Result<ApiReply> {
-    let connection = received.connection;
-    let (peer, request) = received.admit::<ApiRequest>().await?;
-    let stream = ApiStream {
-        session: request.session,
-        instance: request.instance,
-        attempt: request.attempt,
-        script: request.script.clone(),
+pub(crate) async fn forward(
+    connection: &Connection,
+    peer: PeerDigest,
+    InSession { session, asked }: InSession<ApiRequest>,
+) -> Result<ApiReply> {
+    let sender = InSession {
+        session,
+        asked: asked.sender.clone(),
     };
-    let caller = caller(connection, peer, stream).await?;
-    connection.api()?.serve(caller, request).await
+    let caller = caller(connection, peer, sender).await?;
+    connection.api()?.serve(caller, asked).await
 }
 
 // A sandbox's request to the project API that upgrades, such as an exec
@@ -42,8 +42,8 @@ pub(crate) async fn forward(received: Received<'_>) -> Result<ApiReply> {
 // then the API serves the connection as the script or the sandbox's workload.
 pub(crate) async fn stream(received: Received<'_>) -> Result<Reply> {
     let connection = received.connection;
-    let (peer, stream, upgrade) = received.admit_upgrade::<ApiStream>(API_PROTOCOL).await?;
-    let caller = caller(connection, peer, stream).await?;
+    let (peer, sender, upgrade) = received.admit_upgrade(API_PROTOCOL).await?;
+    let caller = caller(connection, peer, sender).await?;
     let api = connection.api()?;
     Ok(switch_to_api(upgrade, move |stream| {
         api.serve_guest(stream, caller)
@@ -65,26 +65,32 @@ pub(crate) fn switch_to_api(
 }
 
 // Who a sandbox's request acts as, once the guest authority checked it.
-async fn caller(connection: &Connection, peer: PeerDigest, stream: ApiStream) -> Result<ApiCaller> {
-    let operation = match stream.script {
+pub(crate) async fn caller(
+    connection: &Connection,
+    peer: PeerDigest,
+    InSession { session, asked }: InSession<ApiSender>,
+) -> Result<ApiCaller> {
+    let ApiSender {
+        instance,
+        attempt,
+        script,
+    } = asked;
+    let operation = match script {
         Some(script) => GuestOperation::Script(ScriptOperation::Caller { script }),
         None => GuestOperation::Workload,
     };
-    let call = GuestCallRequest {
-        session: stream.session,
-        call: GuestCall {
-            instance: stream.instance,
-            attempt: stream.attempt,
+    let call = InSession {
+        session,
+        asked: GuestCall {
+            instance,
+            attempt,
             script: None,
             operation,
         },
     };
     match submit(connection, peer, call).await? {
         GuestReply::Script(script) => Ok(ApiCaller::Script(script)),
-        GuestReply::Workload(workload) => Ok(ApiCaller::Workload {
-            workload,
-            instance: stream.instance,
-        }),
+        GuestReply::Workload(workload) => Ok(ApiCaller::Workload { workload, instance }),
         _ => Err(Error::unexpected_reply("the guest authority")),
     }
 }

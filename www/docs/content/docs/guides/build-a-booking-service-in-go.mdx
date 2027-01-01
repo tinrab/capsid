@@ -1,0 +1,378 @@
+---
+title: Build a booking service in Go without double bookings
+description: Write a replicated seat reservation service in Go that never books one seat twice, without a database, a lock server, or a leader that has to fail over.
+---
+
+Two people click on the same seat in the same second.
+Each request reaches another server, both servers see that the seat is free, and both book it.
+Most fixes put a database with a transaction behind the servers, or a lock in Redis, and then everything depends on that one place.
+
+In this guide, you build the service without either.
+Three copies of a Go program take bookings at the same time, and each keeps all of them in memory.
+Before anybody decides about a request, it goes into a list that all three read in the same order.
+The first request for a seat in this list gets it, and since all copies read the same list, all of them know who that was.
+
+None of the three is in charge, so nothing has to take over when one crashes.
+The program has about 500 lines and uses only Go's standard library.
+Replace the seat with a user name, an appointment, or the last item in stock, and it's the same program.
+
+## Before you start
+
+- A Linux host with [Capsid](/docs/installation).
+  All steps work on one host, but the bookings survive the loss of a host only on a cluster with [three of them](/docs/guides/add-workers).
+- 4 vCPUs and 1 GiB of free memory for the service, and 4 GiB of memory and 40 GiB of disk while the image is built.
+
+Run the commands on the host in a root shell, which `sudo -i` opens, and in a new directory:
+
+```sh
+mkdir booking && cd booking
+```
+
+If the host has no KVM, as is the case for many rented VMs, add the line `runtime = "gvisor"` below `kind` in the manifest.
+The service then runs in [gVisor](/docs/guides/add-a-runtime#hosts-without-kvm) instead of VMs.
+
+## How it decides
+
+The list is a **ledger**, which Capsid keeps on the disks of up to three hosts.
+An entry that is in the ledger can't get lost or change its place.
+Each running copy of the program is a **replica**, and handles a booking like this:
+
+```mermaid
+sequenceDiagram
+  participant Ana
+  participant Zero as Replica 0
+  participant Ledger
+  participant One as Replica 1
+  participant Ben
+  Ana->>Zero: book B7
+  Ben->>One: book B7
+  One->>Ledger: "Ben wants B7"
+  Zero->>Ledger: "Ana wants B7"
+  Ledger-->>Zero: 1. Ben wants B7, 2. Ana wants B7
+  Ledger-->>One: 1. Ben wants B7, 2. Ana wants B7
+  Zero->>Ana: 409, taken by Ben
+  One->>Ben: 200
+```
+
+1. The replica writes the request to the ledger, without looking whether the seat is free.
+2. It reads the ledger, and applies every entry in order to its copy of the bookings.
+3. When it comes to its own request, it knows the answer, and sends it to the client.
+
+Between the steps 1 and 2, other requests can get into the ledger first.
+That's fine, because the decision is made in step 2, where the order is fixed.
+
+In the usual design, one server decides everything, and the others forward requests to it.
+It's called the leader, and when it fails, bookings wait until another one is chosen.
+Here every replica can take requests at any time.
+The price is that refused requests take room in the ledger too.
+
+## Write the rules
+
+The program has three files.
+The first one has the rules, and nothing about HTTP or the ledger:
+
+<include cwd lang="go" meta='title="bookings.go"'>
+  ../../examples/databases/booking/bookings.go
+</include>
+
+`apply` has to come to the same result at every replica, or the same seat would belong to different people.
+So it uses only the entries.
+If a booking should end after ten minutes, for example, take the time from the entry, which has it in `committed_at`, and never from `time.Now()`.
+
+Whoever has a seat can book it again.
+This matters when an answer gets lost: the client doesn't know whether it has the seat, asks again, and gets a yes in both cases.
+
+## Talk to the ledger
+
+Inside a sandbox, Capsid answers an HTTP API at `127.0.0.1:7377`, the [guest API](/docs/reference/guest-api).
+So a program in any language can use a ledger.
+This file has the five requests that the service needs:
+
+<include cwd lang="go" meta='title="ledger.go"'>
+  ../../examples/databases/booking/ledger.go
+</include>
+
+Look at `errNotWritten`.
+When an append fails, there are two cases, and mixing them up is the most common mistake in such a program.
+If Capsid answers that `done` is `no`, the request isn't in the ledger and never will be.
+After everything else, such as a broken connection, it may be there.
+
+## Write the server
+
+<include cwd lang="go" meta='title="main.go"'>
+  ../../examples/databases/booking/main.go
+</include>
+
+The main parts are these:
+
+- `follow` reads the ledger all the time, in one goroutine.
+  When it applies an entry that one of this replica's clients waits for, it passes the decision on.
+- `decide` writes a request and waits for its decision.
+  If the append ended with an unclear error, it waits nevertheless, because the entry often turns up a moment later.
+  If it doesn't within 1.5 seconds, the client gets a 504, which says that nobody knows.
+- `catchUp` comes before every read.
+  A replica that was cut off for a moment has old bookings and doesn't know it, so it asks the ledger for the index of the next entry, and waits until it has all before that.
+- After every 1,000 entries, a replica stores all bookings as a **snapshot** and removes the entries before it.
+  A replica that starts loads the snapshot, and reads the entries after it.
+
+The last handler, `checked`, exists for [a test](#test-it-under-faults) and is off unless you turn it on.
+
+## Build the image
+
+The program needs a module file:
+
+```go title="go.mod"
+module booking
+
+go 1.26
+```
+
+The image has nothing but the compiled program:
+
+```dockerfile title="Dockerfile"
+FROM docker.io/library/golang:1.26-alpine AS build
+COPY . /src
+RUN cd /src && CGO_ENABLED=0 go build -o /booking .
+
+FROM scratch
+COPY --from=build /booking /booking
+```
+
+```sh
+capsid build . -t booking
+```
+
+`capsid build` runs the Dockerfile in a VM of its own on the host, so you need neither Go nor Docker there.
+
+## Deploy three replicas
+
+A **manifest** describes a service for Capsid:
+
+```toml title="booking.toml"
+name = "booking"
+kind = "service"
+image = "booking"
+replicas = 3
+restart = "on_failure"
+egress = "none"
+argv = ["/booking"]
+ledgers = [{ name = "booking", access = "append" }]
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 64
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
+[private_network]
+network = "hall"
+provide = ["booking:8080"]
+```
+
+- `ledgers` lets the replicas read the ledger `booking` and append to it.
+- The **private network** is how your website reaches the service, at `booking:8080`.
+  Nothing else can, and `egress = "none"` keeps the replicas off the internet.
+
+Create the ledger and the network, and start the service:
+
+```sh
+capsid ledger create booking
+capsid network create hall --service booking:8080
+capsid deploy booking.toml
+```
+
+Don't run `capsid ledger claim` on this ledger.
+A claim makes one sandbox the only writer, and after it, Capsid refuses entries from everyone who has no claim.
+
+## Book seats
+
+Start a sandbox with `curl` on the network, in the place of your website, and define a function that runs `curl` in it:
+
+```sh
+capsid run -d --name client --network hall --allow-service booking:8080 \
+  docker.io/curlimages/curl:8.17.0 -- sleep infinity
+ask() { capsid exec client -- curl -s -w '\n' "$@"; }
+```
+
+`capsid exec` prints a line with the ID of each request first, which is left out below.
+
+Book a seat for Ana, and then for Ben:
+
+```sh
+ask -X PUT http://booking:8080/seats/A1/ana
+ask -X PUT http://booking:8080/seats/A1/ben
+```
+
+```txt
+ana
+taken by ana
+```
+
+`booking:8080` is any of the replicas, and `2.booking:8080` is a certain one.
+It knows about Ana's seat, even if another replica booked it:
+
+```sh
+ask http://2.booking:8080/seats/A1
+```
+
+```txt
+ana
+```
+
+Then let six people want the same seat at the same time:
+
+```sh
+capsid exec client -- sh -c '
+  for name in ana ben cleo dan eva finn; do
+    curl -s -X PUT -w " ($name got %{http_code})\n" \
+      http://booking:8080/seats/B7/$name &
+  done
+  wait'
+```
+
+One of them gets a 200, and the others a 409, whichever replicas they reached:
+
+```txt
+dan (dan got 200)
+taken by dan
+ (finn got 409)
+taken by dan
+ (ana got 409)
+…
+```
+
+Only the one who has a seat can give it back:
+
+```sh
+ask -X DELETE http://booking:8080/seats/A1/ben
+ask -X DELETE http://booking:8080/seats/A1/ana
+ask http://booking:8080/seats
+```
+
+```txt
+taken by ana
+
+{"B7":{"name":"dan","version":4}}
+```
+
+The ledger has all of it, also the requests that were refused:
+
+```sh
+capsid ledger read booking
+```
+
+```txt
+{"id":"add38ace-ef68-9b03-08cf-636123bf3724","seat":"A1","name":"ana","free":true}
+{"id":"13d9dbe7-6e5b-cc59-f807-bd5e64603ac0","seat":"A1","name":"ben","free":true}
+…
+```
+
+## Kill a replica
+
+End the VM of one replica at once, as a crash would, and book five seats right after:
+
+```sh
+capsid fault kill workload/booking/0
+for row in C1 C2 C3 C4 C5; do
+  ask -X PUT http://booking:8080/seats/$row/ana
+done
+```
+
+A request that was with the killed replica fails, and you can send it again.
+The two others continue at once, because they don't have to agree on a new leader.
+After some seconds, replica 0 is back and has all bookings:
+
+```sh
+ask http://0.booking:8080/seats
+```
+
+## Test it under faults
+
+You've seen one crash.
+What you want to know is whether a seat can ever be booked twice, or a booking get lost, whatever fails and when.
+
+`capsid check` is a test for that.
+Eight clients send requests to all replicas, while one fault after another hits them: kills, cut connections, late answers.
+At the end, it looks for an order of all operations that explains every answer.
+It knows nothing of seats, and uses a few requests that every key-value store has, such as `PUT /kv/KEY` with `If-None-Match: *`, which writes only if the key is free.
+That's a booking by another name, and `checked` in `main.go` translates it.
+
+The test needs no image and no VM.
+On a Linux machine with Go and the [`capsid` command](/docs/installation#install-only-the-command), it simulates a cluster in one process, with your program as three others:
+
+```sh
+go build -o booking .
+capsid check sim --name booking --port 8080 --ledger booking --for 1m \
+  -- env BOOKING_CHECK=1 ./booking
+```
+
+```txt
+pass: no violation in 5314 operations with 7 faults
+seed 1, 56 s, 8 clients, 33 keys, 3961 ok, 1323 refused, 30 unknown
+
+step 1 at 5.0 s: kill of replica 0, served again after 0.3 s
+step 2 at 9.1 s: kill of replica 1, served again after 0.2 s
+step 3 at 13.1 s: kill of replica 2, served again after 0.2 s
+step 4 at 17.7 s: ledger_move, served again after 0.1 s
+…
+```
+
+To see it fail, let `who` answer without `catchUp`, and run it again.
+The report shows a client that reads an old booking after it was told about a newer one.
+
+To test the deployed service in the same way, add `environment = { BOOKING_CHECK = "1" }` below `argv` in the manifest, deploy it, and run `capsid check run booking:8080`.
+It writes random keys and breaks replicas, so do this with a copy for tests.
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) explains the reports.
+
+## Put your website in front
+
+The service has no login, and believes the name in the path.
+So don't publish it, and let your website call it after it has checked who the user is.
+In the website's manifest, these lines let it into the network:
+
+```toml
+[private_network]
+network = "hall"
+allow = ["booking:8080"]
+```
+
+The website has to handle three failures:
+
+| Status | What it means                      | What to do                            |
+| ------ | ---------------------------------- | ------------------------------------- |
+| 409    | Somebody else has the seat         | Show the user another one             |
+| 503    | Nothing was booked                 | Send the request again                |
+| 504    | Nobody knows whether it was booked | Send the request again, which is safe |
+
+A broken connection is like a 504.
+
+## Limits
+
+- The ledger takes 200 entries each second, and every request that changes something is one.
+  For more, collect the requests of some milliseconds and write them as one entry.
+- All bookings have to fit into the memory of each replica.
+  A program with one ledger for each event has more room, and events don't wait for each other.
+- While two of three hosts are gone, nothing can be booked, because no entry can be confirmed.
+
+## Clean up
+
+```sh
+capsid rm --force client
+capsid workload rm booking
+capsid ledger rm booking --yes
+capsid network rm hall
+capsid image rm booking --yes
+```
+
+This deletes the bookings.
+
+## Next
+
+- [Choose how to replicate and shard your database](/docs/guides/choose-how-to-replicate-a-database): this design beside those with a leader
+- [Build a replicated SQLite database in Python](/docs/guides/build-a-replicated-sqlite-database): one replica decides, and you can use SQL
+- [Ledgers over HTTP](/docs/reference/guest-api-ledgers): every request, and what each failure means
+- [Deploy a web service with health checks and rollback](/docs/guides/deploy-a-web-service): your website in front of the service

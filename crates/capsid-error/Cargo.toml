@@ -20,6 +20,7 @@ capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-file.workspace = true
+capsid-history.workspace = true
 capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }
 capsid-image.workspace = true

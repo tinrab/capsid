@@ -24,6 +24,12 @@ pub struct ForkRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
 
+    // The source's ledgers that the forks may append to as it does. They only
+    // read the others, since a copy that believes it holds a claim would take
+    // it from its source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub append_ledgers: Vec<Name>,
+
     // A single fork of a checkpoint that finds no room keeps a place in line,
     // and idle sandboxes may sleep for it, while its request is repeated. One
     // that fails is kept.

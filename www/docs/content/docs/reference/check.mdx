@@ -1,0 +1,235 @@
+---
+title: Check
+description: The requests that a database answers for capsid check, the faults it meets, the verdicts, and the format of a history.
+---
+
+`capsid check` tests whether a database keeps its promises while things fail.
+Clients use it at every replica while faults hit it, and at the end the check looks for one order of all their operations that explains every answer.
+[Find consistency bugs in a distributed database](/docs/guides/find-consistency-bugs-in-a-database) shows a check from start to end.
+
+```sh
+capsid check run kv:8080
+capsid check sim --name kv --port 8080 --ledger kv -- ./my-database
+capsid check history history.jsonl
+```
+
+- `run` tests a service that runs in your project, given by its name and port.
+- `sim` starts the program three times in the [simulator](/docs/reference/simulator) and tests that.
+  `--bucket` gives the replicas a bucket, and `--volume` each of them a [volume](/docs/reference/simulator#volumes).
+- `history` checks what other clients recorded.
+
+`run` and `sim` need no client in the database's language, because every database answers the same few requests.
+
+## Requests
+
+Each replica answers these at its port:
+
+| Request                               | What it does                                                                     |
+| ------------------------------------- | -------------------------------------------------------------------------------- |
+| `GET /kv/KEY`                         | Answers the value as the body, or 404 if the key is absent                       |
+| `PUT /kv/KEY`                         | Stores the body under the key                                                    |
+| `PUT /kv/KEY` with `If-Match`         | Stores it only if the key's version is this `ETag`                               |
+| `PUT /kv/KEY` with `If-None-Match: *` | Stores it only if the key is absent                                              |
+| `DELETE /kv/KEY`                      | Removes the key                                                                  |
+| `DELETE /kv/KEY` with `If-Match`      | Removes it only if the key's version is this `ETag`                              |
+| `POST /kv/KEY`                        | Adds the body to the key's list, which a `GET` answers with one element per line |
+| `GET /kv?from=A&to=B&limit=N`         | Answers up to `N` keys from `A` on and before `B`, in order                      |
+| `POST /kv-test/split?key=KEY`         | Splits the shard that has the key, and answers once the new shards take writes   |
+
+The first two are required.
+A database that doesn't offer one of the others answers it with 404, 405, or 501.
+For the conditions, `GET` and `PUT` answer the key's version in `ETag`.
+A `DELETE` of a key that is absent answers with a success or with 404.
+
+If the database does a write only once for each `Idempotency-Key`, half of the writes have that header.
+A client sends such a write again with the same key, up to three times and to other replicas, while it doesn't know whether the write was done.
+It also repeats one in five of those that were done, up to 20 seconds later.
+A repeat has to change nothing and get a success, and isn't in the history.
+The database has to remember a key for at least a minute.
+The check finds out at the start whether the database can do this.
+
+A range is JSON, where `next` is the first key that this answer left out, and missing or `null` if it left out none:
+
+```json
+{ "items": [{ "key": "a", "value": "1" }], "next": "b" }
+```
+
+**Rules**
+
+- Every status from 400 to 499 and 503 say that nothing was done.
+  After any other failure, the check assumes that a write may take effect at any later time.
+- A client waits 2 seconds for an answer.
+- Keys are lowercase letters, digits, and dashes, and values are lowercase letters and digits.
+- Your answers can have other headers and JSON fields besides these, which the check ignores.
+- Every run uses keys that no run had before, so the database doesn't have to be empty.
+- Every replica has to answer a `GET` within 2 minutes after the check starts.
+- Start `run` once all replicas of the service are ready.
+  It's refused while one of them is missing, as in an update.
+
+A database with another protocol needs a small program that translates these requests, as part of the service or as a [sidecar](/docs/reference/manifest#init-steps-and-sidecars) of each replica.
+
+## Faults
+
+A run starts with 5 quiet seconds.
+Then one step follows another, each a [fault](/docs/reference/faults) that hits one replica or all of them, until `--for` is over, which is at least a minute.
+After each step, the check waits until every replica answers a read and one takes a write.
+
+| `kind`          | What happens                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| `kill`          | The replica's sandbox ends, and starts again by its policy                                  |
+| `pause`         | The VM stands still                                                                         |
+| `clock`         | The VM's clock is wrong by `offset_ms`                                                      |
+| `disk_slow`     | The replica's volume takes `per_second` requests a second                                   |
+| `disk_fail`     | The replica's volume fails every read and write, and the replica starts again at the end    |
+| `disk_full`     | The replica's volume has no free space                                                      |
+| `lose_writes`   | The replica's disks get only what it syncs, and at the end it's killed                      |
+| `lose_volumes`  | The replica starts again with empty volumes                                                 |
+| `partition`     | The replica and the others can't reach each other                                           |
+| `delay`         | What they send each other is late by `ms`                                                   |
+| `api_partition` | The replica can't reach Capsid, but still answers its clients                               |
+| `api_delay`     | The replica's calls to Capsid are late by `ms`                                              |
+| `lost_answers`  | One in `one_in` of the replica's writes to Capsid is done and gets a 504                    |
+| `take_claim`    | The holder of a shard's claim can't reach Capsid, and loses the claim without hearing of it |
+| `ledger_move`   | Another worker numbers the shard's entries                                                  |
+
+- The steps follow from the seed: each seed picks half of the kinds that are possible.
+- The first step is a `take_claim` if the replicas claim their ledger, and otherwise each replica is killed once at the start.
+- On a cluster, `pause` and `clock` need Firecracker.
+- `partition` and `delay` more than one replica, and `ledger_move` a ledger with copies on several workers.
+- The [faults of disks](/docs/reference/faults#disks) need Firecracker and a volume, the first that each replica can write to.
+- `lose_volumes` needs volumes that may [start empty](/docs/reference/manifest#volumes-that-start-empty).
+- In the simulator, `pause` works as it does on a cluster, while `clock` and the faults of disks aren't possible.
+- A quarter of the `kill` and `lose_writes` steps hit all replicas at once, like a power cut, if the database has a ledger or a volume.
+- If the replicas claim their ledger, most steps hit one that holds a claim.
+  Otherwise each replica has its turn, also when all of them append to a ledger that [nobody ever claimed](/docs/guides/choose-how-to-replicate-a-database#a-shared-log-without-a-leader).
+- If the ledger has several shards, each step takes another one of those that get entries.
+  `--ledger` names the ledger; without it, `run` takes the only one that the replicas append to.
+- With a [follower](#a-service-that-follows-the-database), every third step hits that service, with a `kill` or an `api_partition`.
+- If the database can split a shard when it's asked to, every second step has a split too: during the fault, or shortly before a `kill`, a `lose_volumes`, or a `ledger_move`.
+
+The seed also decides the operations of each client, but not how they interleave, so two runs with one seed aren't the same.
+
+With `--steps FILE` you choose the steps yourself, one JSON object on each line:
+
+```json
+{"quiet_ms": 3000, "kind": "partition", "target": "holder", "duration_ms": 5000}
+{"quiet_ms": 1500, "kind": "kill", "target": "0", "split_ms": 200}
+```
+
+`quiet_ms` is the time without a fault before the step.
+`target` is the number of a replica, `holder`, `follower`, or `all`, which only `kill` and `lose_writes` take.
+`kill`, `lose_volumes`, and `ledger_move` have no `duration_ms`, and `take_claim` and `ledger_move` no `target`.
+With `split_ms`, the database is asked to split a shard so many milliseconds after the fault began, or before a `kill`, a `lose_volumes`, or a `ledger_move`.
+A replica whose shards Capsid [assigns](/docs/reference/guest-api-ledgers#the-shards-of-each-replica) loses them after 10 seconds, so give `take_claim` at least 13.
+A file has at most 200 steps.
+
+A trim of a ledger keeps the entries of the last minute.
+So a replica that starts again has to load a snapshot only in a run that is longer than a minute.
+
+## A service that follows the database
+
+A database often has a second service beside it that follows its [ledger](/docs/concepts/ledgers#follow-a-ledger), such as a search index.
+`--follower` checks that it misses nothing:
+
+```sh
+capsid check run kv:8080 --follower search:8080
+```
+
+The follower answers `GET /kv/KEY` as the database does, from its own copy.
+It may be behind while clients write.
+After the last write, it has a minute until it has to answer every key as the database does, and otherwise the verdict is `violation`.
+Its first replica is compared.
+
+## Verdicts
+
+| Verdict        | Exit code | Meaning                                                                          |
+| -------------- | --------- | -------------------------------------------------------------------------------- |
+| `pass`         | 0         | Nothing contradicts anything in this run                                         |
+| `violation`    | 20        | Some answers can't come from a correct database, or the follower differs from it |
+| `stuck`        | 21        | The database didn't serve again within a minute after a fault                    |
+| `inconclusive` | 22        | Too little happened to tell, and the report says what was missing                |
+
+A `pass` says that this run found nothing, not that the database is correct.
+It requires all of these, and otherwise the verdict is `inconclusive`:
+
+- at least two clients and two replicas;
+- at least 100 reads and 100 writes that succeeded;
+- no key with so many operations at the same time that the check gives up;
+- for each replica, a read that returned what was written at another one;
+- if the replicas claim their ledger, a fault that hit the holder of a claim, and a claim that passed to another replica while its holder was alive;
+- if they don't, a fault that hit each replica;
+- a split, if the database offers them.
+
+With `--steps`, the rules about the faults and the split don't apply.
+
+What is checked is **linearizability**: each operation takes effect at one moment between its start and its answer, on all replicas at once.
+A read may not return a value that was replaced before the read started, on whichever replica.
+A database that promises less, such as reads that may be old, gets a `violation`.
+Each key is checked alone, and a range against the keys that were there, so the check doesn't see the order of writes to different keys.
+
+With `--seeds N`, up to `N` runs follow each other with one seed after another, and the first `violation` or `stuck` is the last.
+The report you see and the exit code are those of this run, or else of the first `inconclusive` one, and `--json` has the reports of all.
+
+## Histories
+
+Each run writes two files: `steps-SEED.jsonl`, which `--steps` takes, and `history-SEED.jsonl`.
+They're in the directory that `--out` names, and otherwise in a temporary one that is kept only if a run finds something.
+`sim` also writes what each replica prints there, in `NAME-N.log`.
+
+A history has one JSON object on each line, one for the start of an operation and one for its end:
+
+```json
+{"time": 12000000, "type": "invoke", "process": 1, "f": "write", "key": "a", "value": "x1", "node": "0"}
+{"time": 12400000, "type": "ok", "process": 1, "f": "write", "key": "a", "node": "0"}
+{"time": 12500000, "type": "invoke", "process": 2, "f": "read", "key": "a", "node": "1"}
+{"time": 12900000, "type": "ok", "process": 2, "f": "read", "key": "a", "value": "x1", "node": "1"}
+```
+
+| Field     | Meaning                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------- |
+| `time`    | Nanoseconds of one clock, never less than on the line before                                  |
+| `type`    | `invoke` for a start, then `ok` if it was done, `fail` if certainly not, or `info` if unknown |
+| `process` | The number of a client, which has one operation at a time                                     |
+| `f`       | The operation, below                                                                          |
+| `key`     | The key, except for a range                                                                   |
+| `value`   | What the operation writes, and for a read or a range what it returned                         |
+| `node`    | The replica that was asked, which you can leave out                                           |
+| `error`   | Why it failed, which you can leave out                                                        |
+
+| `f`      | `value` at the start                        | `value` at an `ok`                               |
+| -------- | ------------------------------------------- | ------------------------------------------------ |
+| `read`   | none                                        | the value, none if the key is absent, or a list  |
+| `write`  | the value                                   | none                                             |
+| `cas`    | `[from, to]`, with `null` for an absent key | none                                             |
+| `delete` | none                                        | none                                             |
+| `add`    | the element                                 | none                                             |
+| `range`  | `{"from": …, "to": …, "limit": …}`          | `{"items": [{"key": …, "value": …}], "next": …}` |
+
+A `cas` writes `to` only if the key has the value `from`.
+With `null` as `to`, it deletes the key.
+A `cas` that failed can have the value that the key had instead in the `value` of its `fail`.
+
+The faults are in the history too, as two lines of the process `nemesis` for the start and the end of each step:
+
+```json
+{
+  "time": 5000000000,
+  "type": "info",
+  "process": "nemesis",
+  "f": "start",
+  "value": { "step": 1, "kind": "kill", "target": "0", "hit": "replica 0" }
+}
+```
+
+They only tell which step an operation that contradicts another one fell into, and you can leave them out.
+
+**Rules**
+
+- No value is written twice to one key, so a value that is read says which write it came from.
+- A key has either one value or the elements of its `add` operations, never both.
+  The check refuses a file that mixes them for one key.
+- After an `info`, the client continues under a new `process`, because its last operation may still take effect.
+- A client that can't tell whether a write was done says `info`, never `fail`.
+
+`capsid check history` reads such a file, from any clients and any database.
+With `--model set`, what `add` fills is a set, whose elements have no order.

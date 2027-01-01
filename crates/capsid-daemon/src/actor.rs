@@ -391,6 +391,14 @@ fn place_storage(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<(
         "ledger segments",
         store.assign_ledgers(context.wall, &workers),
     );
+    report(
+        "shards that ended",
+        store.remove_unneeded_shards(context.wall),
+    );
+    report(
+        "shards of services",
+        store.assign_shards(context.wall, context.now, &workers),
+    );
     report("blobs of buckets", store.place_blobs(&workers));
     Ok(())
 }
