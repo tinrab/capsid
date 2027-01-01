@@ -126,10 +126,13 @@ impl<'h> Key<'h> {
             // A read without an answer says nothing.
             (Call::Read { .. } | Call::Range { .. }, _) => return,
             (Call::Write { value, .. }, _) => Action::Write(value),
-            (Call::Swap { from, to, .. }, _) => Action::Swap {
-                from: from.as_deref(),
-                to,
-            },
+            (Call::Swap { from, to, .. }, _) => {
+                self.deleted |= to.is_none();
+                Action::Swap {
+                    from: from.as_deref(),
+                    to: to.as_deref(),
+                }
+            }
             (Call::Delete { .. }, _) => {
                 self.deleted = true;
                 Action::Delete
@@ -163,8 +166,17 @@ impl<'h> Key<'h> {
             .iter()
             .filter_map(|event| {
                 let action = match event.action {
-                    Action::Delete | Action::Read(None) => return None,
-                    Action::Swap { from: None, to } => Action::Write(to),
+                    // One that deletes saw the value, if it happened.
+                    Action::Swap { from, to: None } if event.known() && from.is_some() => {
+                        Action::Read(from)
+                    }
+                    Action::Delete | Action::Read(None) | Action::Swap { to: None, .. } => {
+                        return None;
+                    }
+                    Action::Swap {
+                        from: None,
+                        to: Some(to),
+                    } => Action::Write(to),
                     action => action,
                 };
                 Some(Event { action, ..*event })

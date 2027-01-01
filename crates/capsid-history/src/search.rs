@@ -65,7 +65,7 @@ pub(crate) fn check(events: &[Event<'_>]) -> Searched {
             .copied()
             .filter(|other| !goes_with(event, other))
             .collect();
-        let removes = matches!(event.action, Action::Delete);
+        let removes = event.deletes();
         if rest.len() < kept.len()
             && !deletes
                 .iter()
@@ -110,7 +110,7 @@ fn needed(event: &Event<'_>, kept: &[&Event<'_>]) -> bool {
     }
 
     // What found nothing after a write saw another delete than one before it.
-    matches!(event.action, Action::Delete)
+    event.deletes()
         && kept
             .iter()
             .filter(|other| {
@@ -187,7 +187,7 @@ impl<'h> Event<'h> {
         match self.action {
             Action::Write(written) => *value = Some(written),
             Action::Delete => *value = None,
-            Action::Swap { from, to } if from == *value => *value = Some(to),
+            Action::Swap { from, to } if from == *value => *value = to,
             Action::Read(read) if read == *value => {}
             _ => return false,
         }

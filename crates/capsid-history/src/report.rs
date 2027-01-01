@@ -283,7 +283,10 @@ fn call(call: &Call) -> String {
     match call {
         Call::Read { .. } => "read".to_owned(),
         Call::Write { value, .. } => format!("write {value}"),
-        Call::Swap { from, to, .. } => format!("cas {} to {to}", value(from.as_deref())),
+        Call::Swap { from, to, .. } => {
+            let [from, to] = [from, to].map(|side| value(side.as_deref()));
+            format!("cas {from} to {to}")
+        }
         Call::Delete { .. } => "delete".to_owned(),
         Call::Range { from, to, limit } => format!("range {from} to {to}, at most {limit}"),
         Call::Add { element, .. } => format!("add {element}"),

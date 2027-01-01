@@ -153,8 +153,8 @@ pub(crate) struct Finished<'h> {
 
     pub(crate) replicas: Vec<String>,
 
-    // The database keeps its data in a ledger, so somebody holds a claim.
-    pub(crate) ledger: bool,
+    // Somebody holds the claims of the database's ledger.
+    pub(crate) claimed: bool,
 
     pub(crate) history: &'h History,
 
@@ -266,7 +266,7 @@ impl Finished<'_> {
         }
 
         let effective: Vec<_> = self.steps.iter().filter(|step| step.effective()).collect();
-        if self.ledger {
+        if self.claimed {
             let held = |step: &&&Taken| step.hits.iter().any(|hit| hit.holder);
             need(
                 effective.iter().any(|step| held(&step)),
@@ -307,12 +307,16 @@ impl Finished<'_> {
             .filter_map(|operation| {
                 let (key, value) = match &operation.call {
                     Call::Write { key, value }
-                    | Call::Swap { key, to: value, .. }
+                    | Call::Swap {
+                        key,
+                        to: Some(value),
+                        ..
+                    }
                     | Call::Add {
                         key,
                         element: value,
                     } => (key.as_str(), value.as_str()),
-                    Call::Read { .. } | Call::Delete { .. } | Call::Range { .. } => return None,
+                    _ => return None,
                 };
                 Some(((key, value), operation.node.as_deref()))
             })

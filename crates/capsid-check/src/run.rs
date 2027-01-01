@@ -45,7 +45,7 @@ pub async fn check(
     say: &dyn Fn(&str),
 ) -> Result<Vec<Report>> {
     plan.check()?;
-    let (subject, replicas) = Subject::find(plan, client).await?;
+    let (mut subject, replicas) = Subject::find(plan, client).await?;
     let api = &Api(client);
     let follower = match &plan.follower {
         Some(service) => Some(Follower::find(api, service).await?),
@@ -61,11 +61,16 @@ pub async fn check(
             .chain(follower.as_ref().map(Follower::replica)),
     )
     .await?;
+    let extras = offered(&replicas).await?;
+    if let Some(ledger) = &subject.ledger {
+        subject.claimed = api.claimed(ledger).await?;
+    }
+
     let run = Run {
         plan,
         api,
         subject: &subject,
-        extras: offered(&replicas).await?,
+        extras,
         replicas: &replicas,
         follower,
         directory,
@@ -75,6 +80,7 @@ pub async fn check(
     for seed in &plan.seeds {
         say(&format!("seed {seed}"));
         let report = run.report(*seed).await?;
+        say(&format!("seed {seed}: {}", report.verdict));
         let found = matches!(report.verdict, Verdict::Violation | Verdict::Stuck);
         reports.push(report);
         if found {
@@ -165,7 +171,7 @@ impl Run<'_> {
                 .iter()
                 .map(|replica| replica.name.clone())
                 .collect(),
-            ledger: self.subject.ledger.is_some(),
+            claimed: self.subject.claimed,
             history: &history,
             chosen: self.plan.steps.is_some(),
             steps: taken,
@@ -267,6 +273,13 @@ async fn offered(replicas: &[Replica]) -> Result<Vec<Extra>> {
         }
     }
 
+    if offered.contains(&Extra::Swap)
+        && offered.contains(&Extra::Delete)
+        && heeded(address, &format!("{prefix}-4")).await?
+    {
+        offered.push(Extra::DeleteIf);
+    }
+
     if split(address, &format!("{prefix}-1")).await? != Split::Unsupported {
         offered.push(Extra::Split);
     }
@@ -275,6 +288,30 @@ async fn offered(replicas: &[Replica]) -> Result<Vec<Extra>> {
         offered.push(Extra::Retry);
     }
     Ok(offered)
+}
+
+// Whether a delete heeds the version that it names.
+async fn heeded(address: &Address, key: &str) -> Result<bool> {
+    let write = async |value: &str| {
+        let call = Call::Write {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        };
+        Ok::<_, Error>(answered(address, call.into()).await?.version)
+    };
+    let delete = async |from: &str, version| {
+        let asked = Asked {
+            version,
+            ..Asked::from(Call::Swap {
+                key: key.to_owned(),
+                from: Some(from.to_owned()),
+                to: None,
+            })
+        };
+        Ok::<_, Error>(answered(address, asked).await?.stage)
+    };
+    let (old, new) = (write("1").await?, write("2").await?);
+    Ok(delete("1", old).await? == Stage::Fail && delete("2", new).await? == Stage::Ok)
 }
 
 // Whether a write that is sent again with its ID is still done once.

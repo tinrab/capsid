@@ -21,6 +21,11 @@ pub(crate) struct Subject {
 
     pub(crate) ledger: Option<Name>,
 
+    // The replicas claim the ledger's shards, so one of them is a holder. It is
+    // known once the database takes writes. Where nobody claims, all replicas
+    // append.
+    pub(crate) claimed: bool,
+
     // Every replica is a VM.
     pub(crate) virtual_machines: bool,
 
@@ -64,6 +69,7 @@ impl Subject {
                 .as_ref()
                 .map(|follower| follower.workload.clone()),
             ledger,
+            claimed: false,
             virtual_machines: replicas
                 .iter()
                 .all(|(_, instance)| instance.spec.runtime == Runtime::Firecracker),

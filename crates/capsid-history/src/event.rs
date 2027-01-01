@@ -17,7 +17,10 @@ pub(crate) struct Event<'h> {
 #[derive(Clone, Copy)]
 pub(crate) enum Action<'h> {
     Write(&'h str),
-    Swap { from: Option<&'h str>, to: &'h str },
+    Swap {
+        from: Option<&'h str>,
+        to: Option<&'h str>,
+    },
     Delete,
     Read(Option<&'h str>),
     Add(&'h str),
@@ -55,11 +58,15 @@ impl<'h> Event<'h> {
 
     pub(crate) fn written(&self) -> Option<&'h str> {
         match self.action {
-            Action::Write(value) | Action::Swap { to: value, .. } | Action::Add(value) => {
-                Some(value)
-            }
+            Action::Write(value) | Action::Add(value) => Some(value),
+            Action::Swap { to, .. } => to,
             Action::Delete | Action::Read(_) | Action::ReadAll(_) => None,
         }
+    }
+
+    // Whether it leaves the key absent.
+    pub(crate) fn deletes(&self) -> bool {
+        matches!(self.action, Action::Delete | Action::Swap { to: None, .. })
     }
 
     // Whether it took effect, by its own answer.

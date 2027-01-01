@@ -32,6 +32,9 @@ const FOLLOWER_TURN: u32 = 3;
 
 const FOLLOWER_KINDS: [Kind; 2] = [Kind::Kill, Kind::ApiPartition];
 
+// A run that is shorter may have no time for its first step.
+pub(crate) const MIN_SEEDED_MS: u64 = 45 * SECOND_MS;
+
 // How often a step hits the holder, in percent.
 const AIM: u64 = 70;
 
@@ -356,10 +359,10 @@ impl Step {
 }
 
 // The steps of a seed, for about `duration_ms`: half of the kinds that are
-// possible, so that each seed tries another mix, and with a ledger always one
-// that takes the claim from a holder which is alive. With `splits`, every second
-// step splits a shard too, and of three steps one hits the follower, if there is
-// one.
+// possible, so that each seed tries another mix. First comes what every run needs:
+// where replicas claim shards, the loss of a claim while its holder is alive, and
+// otherwise a kill of each replica. With `splits`, every second step splits a
+// shard too, and of three steps one hits the follower, if there is one.
 pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u64) -> Vec<Step> {
     let mut random = Rng::new(seed);
     let mut possible: Vec<_> = Kind::ALL
@@ -379,8 +382,7 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
         })
         .collect();
     let mut kinds: Vec<_> = subject
-        .ledger
-        .is_some()
+        .claimed
         .then_some(Kind::TakeClaim)
         .into_iter()
         .collect();
@@ -388,35 +390,41 @@ pub(crate) fn seeded(seed: u64, subject: &Subject, splits: bool, duration_ms: u6
         kinds.push(possible.swap_remove(random.index(possible.len())));
     }
 
-    // Without a ledger nobody knows a holder, and every replica has its turn.
+    let mut first = if subject.claimed {
+        vec![Kind::TakeClaim]
+    } else {
+        vec![Kind::Kill; usize::from(subject.replicas)]
+    }
+    .into_iter()
+    .filter(|kind| !subject.without.contains(kind));
+    // Without a holder, every replica has its turn.
     let mut turn = random.below(u64::from(subject.replicas));
     let mut quiet_ms = FIRST_QUIET_MS;
     let mut left = duration_ms.saturating_sub(LAST_QUIET_MS);
-    let mut first = kinds.first().copied();
-    let mut follows = FOLLOWER_KINDS.iter().cycle().peekable();
+    let mut follows = FOLLOWER_KINDS.iter().copied().cycle();
     let mut split = false;
     let mut number = 0;
     // One that keeps nothing may lose everything.
     let durable = subject.ledger.is_some() || subject.volume.is_some();
     iter::from_fn(|| {
         number += 1;
-        let kind = first
-            .take()
-            .unwrap_or_else(|| kinds[random.index(kinds.len())]);
-        turn += 1;
-        let target = if subject.ledger.is_some() && random.chance(AIM) {
-            Target::Holder
+        let (kind, target) = if subject.follower.is_some() && number % FOLLOWER_TURN == 0 {
+            (follows.next()?, Target::Follower)
         } else {
-            Target::Replica(small(turn % u64::from(subject.replicas)))
+            let kind = first
+                .next()
+                .unwrap_or_else(|| kinds[random.index(kinds.len())]);
+            let target = if durable && kind.hits_all() && random.chance(TOGETHER) {
+                Target::All
+            } else if subject.claimed && random.chance(AIM) {
+                Target::Holder
+            } else {
+                // A move hits no replica.
+                turn += u64::from(kind != Kind::LedgerMove);
+                Target::Replica(small(turn % u64::from(subject.replicas)))
+            };
+            (kind, target)
         };
-        let target = if durable && kind.hits_all() && random.chance(TOGETHER) {
-            Target::All
-        } else {
-            target
-        };
-        let (kind, target) = follows
-            .next_if(|_| subject.follower.is_some() && number % FOLLOWER_TURN == 0)
-            .map_or((kind, target), |kind| (*kind, Target::Follower));
         let mut step = random_step(kind, target, quiet_ms, &mut random);
         if split {
             let longest = if step.action.momentary() {

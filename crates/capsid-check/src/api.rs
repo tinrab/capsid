@@ -84,12 +84,24 @@ impl Api<'_> {
         Ok(current[Rng::new(number.into()).index(current.len())])
     }
 
+    async fn tail(&self, ledger: &Name, shard: u32) -> Result<Tail> {
+        let path = format!("{}?shard={shard}", route::ledger_tail(ledger));
+        self.patiently(async |client| client.get(&path).await).await
+    }
+
+    // Whether anybody ever claimed a shard of the ledger.
+    pub(crate) async fn claimed(&self, ledger: &Name) -> Result<bool> {
+        for status in self.shards(ledger).await? {
+            if self.tail(ledger, status.shard.number).await?.epoch > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     // The instance that holds the shard's claim.
     pub(crate) async fn holder(&self, ledger: &Name, shard: u32) -> Result<Option<InstanceId>> {
-        let path = format!("{}?shard={shard}", route::ledger_tail(ledger));
-        let tail: Tail = self
-            .patiently(async |client| client.get(&path).await)
-            .await?;
+        let tail = self.tail(ledger, shard).await?;
         Ok(tail.holder.and_then(|holder| match holder.writer {
             Writer::Attempt { instance, .. } => Some(instance),
             Writer::Operator => None,

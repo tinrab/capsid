@@ -5,7 +5,7 @@ use capsid_model::Name;
 
 use crate::{
     error::{Error, Result},
-    steps::{Kind, MAX_STEPS, Step},
+    steps::{Kind, MAX_STEPS, MIN_SEEDED_MS, Step},
 };
 
 pub const MAX_CLIENTS: u16 = 64;
@@ -36,6 +36,7 @@ pub struct Plan {
 
     pub clients: u16,
 
+    // Of a run whose steps its seed makes.
     pub duration_ms: u64,
 
     // One run for each.
@@ -51,7 +52,15 @@ pub struct Plan {
 impl Plan {
     pub fn check(&self) -> Result<()> {
         range::check("clients", self.clients, 1..=MAX_CLIENTS)?;
-        range::check("duration_ms", self.duration_ms, 1..=MAX_DURATION_MS)?;
+        // Steps that somebody chose take as long as they say.
+        if self.steps.is_none() {
+            range::check(
+                "duration_ms",
+                self.duration_ms,
+                MIN_SEEDED_MS..=MAX_DURATION_MS,
+            )?;
+        }
+
         if self.seeds.is_empty() || self.seeds.len() > usize::from(MAX_SEEDS) {
             return Err(Error::invalid(format!(
                 "a check has between 1 and {MAX_SEEDS} seeds"

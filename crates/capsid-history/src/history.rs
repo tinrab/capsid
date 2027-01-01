@@ -3,7 +3,7 @@ use std::{
     io::BufRead,
 };
 
-use capsid_core::{Category, Failure};
+use capsid_core::truncate;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -11,6 +11,9 @@ use crate::{
     error::{Error, Result},
     line::{Function, Line, Process, Stage, Step},
 };
+
+// How much of a value an error shows.
+const MAX_VALUE_BYTES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "f", rename_all = "snake_case", deny_unknown_fields)]
@@ -22,12 +25,13 @@ pub enum Call {
         key: String,
         value: String,
     },
-    // A write that takes effect only if the key has the value `from`.
+    // A write that takes effect only if the key has the value `from`. Without
+    // `to`, it deletes the key.
     #[serde(rename = "cas")]
     Swap {
         key: String,
         from: Option<String>,
-        to: String,
+        to: Option<String>,
     },
     Delete {
         key: String,
@@ -158,7 +162,7 @@ impl Call {
     pub(crate) fn written(&self) -> Option<&str> {
         match self {
             Self::Write { value, .. } => Some(value),
-            Self::Swap { to, .. } => Some(to),
+            Self::Swap { to, .. } => to.as_deref(),
             Self::Add { element, .. } => Some(element),
             Self::Read { .. } | Self::Delete { .. } | Self::Range { .. } => None,
         }
@@ -372,8 +376,11 @@ impl Operation {
 
 fn parse<T: DeserializeOwned>(value: &Value) -> Result<T> {
     T::deserialize(value).map_err(|error| {
-        Error::Failure(
-            Failure::new(Category::InvalidInput, "its value has another form").with_source(error),
-        )
+        let value = value.to_string();
+        Error::invalid(format!(
+            "its value {} has another form",
+            truncate(&value, MAX_VALUE_BYTES)
+        ))
+        .with_source(error)
     })
 }

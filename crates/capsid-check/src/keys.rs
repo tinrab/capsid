@@ -62,6 +62,12 @@ pub(crate) struct Keys {
 #[derive(Default)]
 pub(crate) struct Seen(HashMap<String, Option<(String, String)>>);
 
+impl Seen {
+    fn last(&self, key: &str) -> Option<(String, String)> {
+        self.0.get(key).cloned().flatten()
+    }
+}
+
 impl Keys {
     pub(crate) fn new(seed: u64, extras: Vec<Extra>) -> Self {
         let mut keys = Self {
@@ -140,10 +146,26 @@ impl Keys {
                 })
             },
             Shape::List => Asked::read(name, true),
-            Shape::Passing if draw < 15 => Asked {
-                id,
-                ..Asked::from(Call::Delete { key: name })
-            },
+            Shape::Passing if draw < 15 => {
+                let expected = seen
+                    .last(&name)
+                    .filter(|_| self.offers(Extra::DeleteIf) && random.chance(50));
+                let (from, version) = expected.unzip();
+                let call = if from.is_some() {
+                    Call::Swap {
+                        key: name,
+                        from,
+                        to: None,
+                    }
+                } else {
+                    Call::Delete { key: name }
+                };
+                Asked {
+                    version,
+                    id,
+                    ..Asked::from(call)
+                }
+            }
             _ if draw < 40 => Asked {
                 id,
                 ..Asked::from(Call::Write {
@@ -152,14 +174,14 @@ impl Keys {
                 })
             },
             _ if draw < 65 && self.offers(Extra::Swap) => {
-                let (from, version) = seen.0.get(&name).cloned().flatten().unzip();
+                let (from, version) = seen.last(&name).unzip();
                 Asked {
                     version,
                     id,
                     ..Asked::from(Call::Swap {
                         key: name,
                         from,
-                        to: text(random),
+                        to: Some(text(random)),
                     })
                 }
             }
@@ -194,7 +216,8 @@ impl Keys {
     ) -> Option<String> {
         let key = asked.call.key().filter(|_| !asked.list)?;
         let written = match &asked.call {
-            Call::Write { value, .. } | Call::Swap { to: value, .. } => Some(value.clone()),
+            Call::Write { value, .. } => Some(value.clone()),
+            Call::Swap { to, .. } => to.clone(),
             _ => None,
         };
         let value = match (&outcome.answer, outcome.stage == Stage::Ok) {

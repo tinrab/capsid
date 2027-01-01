@@ -135,7 +135,7 @@ fn observed<'h>(events: &[Event<'h>]) -> HashSet<&'h str> {
         match event.action {
             Action::Read(value) => found.extend(value),
             Action::Swap { from, .. } if event.known() => found.extend(from),
-            Action::Swap { from, to } => {
+            Action::Swap { from, to: Some(to) } => {
                 unknown.insert(to, from);
             }
             _ => {}

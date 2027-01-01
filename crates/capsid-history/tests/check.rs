@@ -83,11 +83,12 @@ fn random(rng: &mut Rng, shape: Shape) -> History {
             _ if choice < 4 => (Call::Write { key, value }, None),
             _ if choice < 6 => {
                 let from = seen(rng, &written);
+                let deletes = shape == Shape::Deletes && rng.chance(30);
                 (
                     Call::Swap {
                         key,
                         from,
-                        to: value,
+                        to: (!deletes).then_some(value),
                     },
                     None,
                 )
@@ -114,7 +115,9 @@ fn random(rng: &mut Rng, shape: Shape) -> History {
             _ => (Call::Read { key }, Some(Answer::Value(seen(rng, &written)))),
         };
         if let Call::Write { value, .. }
-        | Call::Swap { to: value, .. }
+        | Call::Swap {
+            to: Some(value), ..
+        }
         | Call::Add { element: value, .. } = &call
         {
             written.push(value.clone());
@@ -192,7 +195,9 @@ fn apply(operation: &Operation, key: &str, state: &State, shape: Shape) -> Optio
             agrees.then(|| state.clone())
         }
         (Call::Write { value, .. }, _) => Some(vec![value.clone()]),
-        (Call::Swap { from, to, .. }, _) => holds(from.as_ref()).then(|| vec![to.clone()]),
+        (Call::Swap { from, to, .. }, _) => {
+            holds(from.as_ref()).then(|| to.iter().cloned().collect())
+        }
         (Call::Delete { .. }, _) => Some(State::new()),
         (Call::Add { element, .. }, _) => Some(state.iter().chain([element]).cloned().collect()),
     }

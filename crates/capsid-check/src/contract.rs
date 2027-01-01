@@ -29,6 +29,8 @@ named_enum! {
     pub enum Extra {
         Swap = "cas",
         Delete = "delete",
+        // A delete of a key only while it has a version.
+        DeleteIf = "delete_if",
         Add = "add",
         Range = "range",
         Split = "split",
@@ -163,8 +165,12 @@ impl Asked {
         let (method, path, body) = match &self.call {
             Call::Read { key } => (Method::GET, format!("/kv/{key}"), ""),
             Call::Write { key, value } => (Method::PUT, format!("/kv/{key}"), value.as_str()),
-            Call::Swap { key, to, .. } => (Method::PUT, format!("/kv/{key}"), to.as_str()),
-            Call::Delete { key } => (Method::DELETE, format!("/kv/{key}"), ""),
+            Call::Swap {
+                key, to: Some(to), ..
+            } => (Method::PUT, format!("/kv/{key}"), to.as_str()),
+            Call::Swap { key, to: None, .. } | Call::Delete { key } => {
+                (Method::DELETE, format!("/kv/{key}"), "")
+            }
             Call::Add { key, element } => (Method::POST, format!("/kv/{key}"), element.as_str()),
             Call::Range { from, to, limit } => (
                 Method::GET,
