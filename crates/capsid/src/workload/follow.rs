@@ -290,8 +290,10 @@ fn converged(inspection: &Inspection) -> Result<bool> {
                 )));
             }
             State::Bound { .. } => {
+                // The update replaces it, whatever happened to it.
                 if entry.replica.generation != workload.template_generation {
                     pending = true;
+                    continue;
                 }
 
                 let readiness = entry
