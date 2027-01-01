@@ -1,7 +1,7 @@
 [package]
 name = "capsid-offsite"
 description = "Backups of a Capsid cluster in an S3 bucket: a client for the bucket, sealed pieces that backups share, and the index of each backup."
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

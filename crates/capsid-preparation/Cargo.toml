@@ -1,7 +1,7 @@
 [package]
 name = "capsid-preparation"
 description = "Brings OCI images into a Capsid cluster: registry pulls, imports, their checks, and the builder VM that makes disks of them."
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -1,7 +1,7 @@
 [package]
 name = "capsid-sim"
 description = "Runs a Capsid cluster in one process, with a real leader and workers whose sandboxes are only sockets, for the tests of programs that use the guest API."
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -1,6 +1,6 @@
 [project]
 name = "capsidpy"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 description = "Run Python functions in Capsid sandboxes, and call the Capsid API from inside one"
 readme = "README.md"
 license = "Apache-2.0"
